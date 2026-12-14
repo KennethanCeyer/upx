@@ -90,3 +90,32 @@ z = 20
     assertTrue(hasArity)
     assertTrue(hasFrozen)
 }
+
+test "parser and checker reject trailing same-line tokens, undefined identifiers, and discard underscore reads" {
+    reg = TypeRegistry()
+
+    # 1. Trailing token on same line (`a = up sumRange(200)145215`)
+    pTrail = usParseSource("func sumRange(n: int) -> int { return n }\nfunc main() {\n    a = up sumRange(200)145215\n    print(down a)\n}\n", "trail.up")
+    assertTrue(len(pTrail.diags) > 0)
+    assertEq(pTrail.diags[0].code, "E_PARSE")
+
+    # 2. Undefined identifier (`acc += E`)
+    pUndef = usParseSource("func sumRange(n: int) -> int {\n    acc = 0\n    for i in range(n) { acc += E }\n    return acc\n}\n", "undef.up")
+    assertEq(len(pUndef.diags), 0)
+    dUndef = usCheckProgram(pUndef, reg)
+    assertTrue(len(dUndef) > 0)
+    assertEq(dUndef[0].code, "E_UNDEFINED_NAME")
+
+    # 3. Reading discard underscore as a value (`acc += _`)
+    pDisc = usParseSource("func sumRange(n: int) -> int {\n    acc = 0\n    for i in range(n) { acc += _ }\n    return acc\n}\n", "discard.up")
+    assertEq(len(pDisc.diags), 0)
+    dDisc = usCheckProgram(pDisc, reg)
+    assertTrue(len(dDisc) > 0)
+    assertEq(dDisc[0].code, "E_INVALID_DISCARD")
+
+    # 4. Legitimate discard assignment (`_ = 1`) and match wildcard (`_ => 0`) remain valid
+    pValid = usParseSource("func main() -> int {\n    _ = 42\n    x = 1\n    match x {\n        1 => return 10\n        _ => return 0\n    }\n}\n", "valid_discard.up")
+    assertEq(len(pValid.diags), 0)
+    dValid = usCheckProgram(pValid, reg)
+    assertEq(len(dValid), 0)
+}

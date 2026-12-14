@@ -612,9 +612,26 @@ class UsParser {
 
     func parseProgram() -> nil {
         testIdx = 0
+        stmtCnt = 0
         while this.curTok.kind != TokKind.EOF {
             this.skipSemi()
             if this.curTok.kind == TokKind.EOF { break }
+            if stmtCnt > 0 {
+                prevT = this.prevTok
+                curT = this.curTok
+                if prevT.kind != TokKind.EOF && prevT.kind != TokKind.Semicolon && prevT.kind != TokKind.RBrace && prevT.kind != TokKind.LBrace && curT.line == prevT.line && curT.file == prevT.file {
+                    if prevT.kind == TokKind.Str && curT.kind == TokKind.Str {
+                        this.addErr("E_ADJACENT_LITERAL", "adjacent string literals are not allowed", "use '+' to concatenate strings or separate statements with a newline or ';'", curT)
+                    } else {
+                        this.addErr("E_PARSE", "unexpected token '" + curT.val + "' on the same line", "separate statements with a newline or ';'", curT)
+                    }
+                    badLn = curT.line
+                    while this.curTok.kind != TokKind.EOF && this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.Semicolon && this.curTok.line == badLn {
+                        this.adv()
+                    }
+                    continue
+                }
+            }
             beforePos = this.sc.pos
             beforeTok = this.cur().startByte
             st = this.parseTopLevel(testIdx)
@@ -625,6 +642,7 @@ class UsParser {
                 }
                 this.stmts.push(st)
             }
+            stmtCnt += 1
             if this.sc.pos == beforePos && this.curTok.startByte == beforeTok && this.curTok.kind != TokKind.EOF {
                 this.adv()
             }
@@ -1538,13 +1556,31 @@ class UsParser {
     func parseBlock(explicitScope: int) -> int {
         t0 = this.expect(TokKind.LBrace)
         bid = this.addNode(NodeKind.Block, "", "", explicitScope, -1, -1, -1, t0)
+        stmtCnt = 0
         while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
             this.skipSemi()
             if this.curTok.kind == TokKind.RBrace || this.curTok.kind == TokKind.EOF { break }
+            if stmtCnt > 0 {
+                prevT = this.prevTok
+                curT = this.curTok
+                if prevT.kind != TokKind.EOF && prevT.kind != TokKind.Semicolon && prevT.kind != TokKind.RBrace && prevT.kind != TokKind.LBrace && curT.line == prevT.line && curT.file == prevT.file {
+                    if prevT.kind == TokKind.Str && curT.kind == TokKind.Str {
+                        this.addErr("E_ADJACENT_LITERAL", "adjacent string literals are not allowed", "use '+' to concatenate strings or separate statements with a newline or ';'", curT)
+                    } else {
+                        this.addErr("E_PARSE", "unexpected token '" + curT.val + "' on the same line", "separate statements with a newline or ';'", curT)
+                    }
+                    badLn = curT.line
+                    while this.curTok.kind != TokKind.EOF && this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.Semicolon && this.curTok.line == badLn {
+                        this.adv()
+                    }
+                    continue
+                }
+            }
             beforePos = this.sc.pos
             beforeTok = this.cur().startByte
             st = this.parseStmt()
             this.pushKid(bid, st)
+            stmtCnt += 1
             if this.sc.pos == beforePos && this.curTok.startByte == beforeTok && this.curTok.kind != TokKind.EOF {
                 this.adv()
             }

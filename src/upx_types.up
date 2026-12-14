@@ -316,6 +316,21 @@ class UsTypeChecker {
             if n.s2.startsWith("*:") {
                 ns = n.s2.readN(2, len(n.s2) - 2).toStr()
                 this.bindVar(ns, "module:" + modSpec)
+            } else if n.s2.startsWith("defns:") {
+                rest = n.s2.readN(6, len(n.s2) - 6).toStr()
+                col = rest.indexOf(":")
+                if col > 0 {
+                    df = rest.readN(0, col).toStr()
+                    ns = rest.readN(col + 1, len(rest) - col - 1).toStr()
+                    symIdx = this.reg.lookupModuleSymbol(modSpec, "default")
+                    if symIdx >= 0 {
+                        this.bindVar(df, this.reg.symbols[symIdx].typeStr)
+                    } else {
+                        this.bindVar(df, "module:" + modSpec)
+                    }
+                    this.importedSyms[df] = modSpec + "::default"
+                    this.bindVar(ns, "module:" + modSpec)
+                }
             } else if n.s2.startsWith("def:") {
                 df = n.s2.readN(4, len(n.s2) - 4).toStr()
                 symIdx = this.reg.lookupModuleSymbol(modSpec, "default")
@@ -397,6 +412,20 @@ class UsTypeChecker {
                         this.rejectAnyType(m.tlist[pi], m)
                     }
                 }
+            }
+            return
+        }
+        if n.kind == UsNode.VarDecl {
+            ht = "unknown"
+            if n.s2 != "" { ht = usNormalizeType(n.s2) }
+            this.bindPattern(n.a, ht)
+            return
+        }
+        if n.kind == NodeKind.VarAssign {
+            if n.s1 != "" && n.s1 != "_" && this.lookupVar(n.s1) == "" {
+                ht = "unknown"
+                if n.s2 != "" { ht = usNormalizeType(n.s2) }
+                this.bindVar(n.s1, ht)
             }
             return
         }
@@ -490,6 +519,13 @@ class UsTypeChecker {
         }
         if k == NodeKind.VarAssign {
             this.rejectAnyType(n.s2, n)
+            if n.s1 == "_" {
+                if n.i1 != TokKind.Assign {
+                    this.addErr("E_INVALID_DISCARD", "cannot apply compound assignment to '_'", "'_' is a discard placeholder and cannot be mutated", n)
+                }
+                this.checkExpr(n.a)
+                return
+            }
             if this.frozenVars.has(n.s1) {
                 this.addErr("E_FROZEN_MUT", "cannot reassign frozen variable '" + n.s1 + "'", "remove 'freeze' or assign to a new binding", n)
             }
@@ -498,10 +534,13 @@ class UsTypeChecker {
                 this.addErr("E_TYPE_MISMATCH", "variable '" + n.s1 + "' expects " + n.s2 + ", got " + rt, "", n)
             }
             existing = this.lookupVar(n.s1)
+            if existing == "" && n.i1 != TokKind.Assign && !this.isKnownBuiltinOrGlobal(n.s1) {
+                this.addErr("E_UNDEFINED_NAME", "undefined identifier '" + n.s1 + "'", "declare '" + n.s1 + "' before applying compound assignment", n)
+            }
             if existing != "" && n.s2 == "" && n.i1 == TokKind.Assign && !this.isAssignable(existing, rt) {
                 this.addErr("E_TYPE_MISMATCH", "cannot reassign '" + n.s1 + "' of type " + existing + " with " + rt, "", n)
             }
-            if existing == "" {
+            if existing == "" || existing == "unknown" {
                 tBind = rt
                 if n.s2 != "" { tBind = n.s2 }
                 this.bindVar(n.s1, tBind)
@@ -699,6 +738,50 @@ class UsTypeChecker {
         }
     }
 
+    func isKnownBuiltinOrGlobal(name: str) -> bool {
+        if name == "" { return true }
+        match name {
+            "this", "self", "super", "arguments", "it",
+            "print", "eprint", "write", "format", "input", "read_line", "readLine", "dbg",
+            "str", "int", "float", "byte", "bool", "chr", "ord", "len", "cap", "clear", "copy",
+            "abs", "sqrt", "min", "max", "clamp", "floor", "ceil", "round", "trunc", "pow", "sign",
+            "is_nan", "isNaN", "is_inf", "isInf", "is_finite", "isFinite",
+            "is_nil", "isNil", "is_some", "isSome", "unwrap_or", "unwrapOr", "expect",
+            "weak", "freeze", "is_alive", "isAlive", "is_frozen", "isFrozen", "drop",
+            "StrBuf", "Error", "list_fill", "listFill", "down_all", "downAll",
+            "clock_ms", "clockMs", "mem_live", "memLive", "mem_freed", "memFreed",
+            "mem_str_live", "memStrLive", "mem_scope_slots", "memScopeSlots",
+            "mem_scope_regions", "memScopeRegions", "map_cap", "mapCap",
+            "assert", "assert_eq", "assertEq", "assert_ne", "assertNe", "assert_true", "assertTrue",
+            "assert_false", "assertFalse", "assert_lt", "assertLt", "assert_gt", "assertGt",
+            "assert_le", "assertLe", "assert_ge", "assertGe", "assert_no_leak", "assertNoLeak",
+            "panic", "fail", "todo", "unreachable", "sleep", "typeof", "stacktrace", "range",
+            "format_float", "formatFloat", "hash", "set", "pipe", "syscall", "take",
+            "List", "list", "Array", "array", "Bytes", "bytes", "Map", "Set", "Weak", "Span", "StrSpan",
+            "UpFlow", "upflow", "Side", "side", "Pipe", "FlowGroup", "Ptr", "CMem",
+            "io", "os", "file", "process", "math", "time", "date", "json", "http", "net",
+            "tcp", "udp", "crypto", "regex", "random", "sys", "env", "path", "fmt", "sync",
+            "chan", "atomic", "strings", "errors", "log", "lock", "dynlib", "term",
+            "asyncio", "cancel", "signal", "reflect", "mock", "c", "fs",
+            "console", "Math", "JSON", "Object", "String", "Number", "Boolean", "Symbol", "BigInt",
+            "Date", "RegExp", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError",
+            "Promise", "WeakMap", "WeakSet", "URL", "URLSearchParams", "TextEncoder", "TextDecoder",
+            "Uint8Array", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array",
+            "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "ArrayBuffer", "DataView",
+            "fetch", "Request", "Response", "Headers", "AbortController", "AbortSignal",
+            "setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask",
+            "structuredClone", "parseInt", "parseFloat", "encodeURI", "decodeURI",
+            "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity",
+            "globalThis", "window", "document", "navigator", "location", "history",
+            "localStorage", "sessionStorage", "performance", "Intl", "Proxy", "Reflect",
+            "Buffer", "require", "module", "exports", "__dirname", "__filename",
+            "requestAnimationFrame", "cancelAnimationFrame", "atob", "btoa",
+            "Event", "CustomEvent", "FormData", "Blob", "File", "FileReader", "WebSocket",
+            "MutationObserver", "ResizeObserver", "IntersectionObserver", "HTMLElement", "Node" => return true
+            _ => return false
+        }
+    }
+
     func checkExpr(nid: int) -> str {
         if nid < 0 || nid >= len(this.p.nodes) { return "unknown" }
         n = this.p.nodes[nid]
@@ -721,12 +804,19 @@ class UsTypeChecker {
             return "str"
         }
         if k == NodeKind.Ident {
+            if n.s1 == "_" {
+                this.addErr("E_INVALID_DISCARD", "cannot use '_' as a value", "'_' is a discard placeholder and cannot be read as an expression", n)
+                return "unknown"
+            }
             t = this.lookupVar(n.s1)
             if t != "" { return t }
             gIdx = this.reg.lookupGlobal(n.s1)
             if gIdx >= 0 { return usNormalizeType(this.reg.symbols[gIdx].typeStr) }
             if this.fnRets.has(n.s1) { return "func" }
-            if n.s1 == "this" || n.s1 == "arguments" { return "unknown" }
+            if this.clsParents.has(n.s1) { return "class:" + n.s1 }
+            if this.enums.has(n.s1) { return "enum:" + n.s1 }
+            if this.isKnownBuiltinOrGlobal(n.s1) { return "unknown" }
+            this.addErr("E_UNDEFINED_NAME", "undefined identifier '" + n.s1 + "'", "", n)
             return "unknown"
         }
         if k == NodeKind.FreezeExpr {
@@ -904,6 +994,9 @@ class UsTypeChecker {
             prevRet = this.curFnRet
             this.curFnRet = usNormalizeType(n.s2)
             this.pushScope()
+            if len(n.kids) == 0 {
+                this.bindVar("it", "unknown")
+            }
             for i in range(len(n.kids)) {
                 pn = this.p.nodes[n.kids[i]]
                 this.rejectAnyType(pn.s2, pn)
@@ -958,6 +1051,11 @@ class UsTypeChecker {
             if canon == "len" || canon == "clock_ms" || canon == "hash" { return "int" }
             if canon == "str" || canon == "typeof" { return "str" }
             if canon == "is_frozen" { return "bool" }
+            if fname == "_" {
+                this.addErr("E_INVALID_DISCARD", "cannot call '_' as a function", "'_' is a discard placeholder", n)
+            } else if fname != "" && this.lookupVar(fname) == "" && !this.isKnownBuiltinOrGlobal(fname) && !this.enums.has(fname) {
+                this.addErr("E_UNDEFINED_NAME", "undefined function '" + fname + "'", "", n)
+            }
             return "unknown"
         }
         if k == UsNode.CallExpr || k == UsNode.OptCall {

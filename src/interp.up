@@ -2212,6 +2212,8 @@ class UpEngine {
 
     func registerHostFn(name: str, hostId: int) -> nil {
         this.vm.registerHostFn(name, hostId)
+        this.reg.registerFunc("__global__", name, list<str>(), list<str>(), "unknown", "<host>")
+        this.checkDiags = usCheckProgram(this.vm.p, this.reg)
     }
 
     func run() -> UsVal {
