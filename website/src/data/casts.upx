@@ -1,0 +1,62 @@
+const ESC = String.fromCharCode(27)
+const RESET = ESC + "[0m"
+const BOLD = ESC + "[1m"
+const DIM = ESC + "[2m"
+const GREEN = ESC + "[32m"
+const RED = ESC + "[31m"
+const CYAN = ESC + "[36m"
+
+func roundTime(t) {
+    return Math.round(t * 1000) / 1000
+}
+
+func buildCast(title, width, height, entries) {
+    const header = JSON.stringify({
+        version: 2,
+        width: width,
+        height: height,
+        idle_time_limit: 1.5,
+        title: title
+    })
+    const lines = [header]
+    let t = 0.25
+
+    for (let i = 0; i < entries.length; i = i + 1) {
+        const step = entries[i]
+        if step.kind === "cmd" {
+            lines.push(JSON.stringify([roundTime(t), "o", BOLD + "$ " + RESET]))
+            t = t + 0.22
+            const text = step.text
+            let pos = 0
+            while pos < text.length {
+                const chunk = text.slice(pos, pos + 3)
+                lines.push(JSON.stringify([roundTime(t), "o", chunk]))
+                t = t + 0.065
+                pos = pos + 3
+            }
+            t = t + 0.14
+            lines.push(JSON.stringify([roundTime(t), "o", "\r\n"]))
+            t = t + 0.16
+        } else if step.kind === "out" {
+            lines.push(JSON.stringify([roundTime(t), "o", step.text + "\r\n"]))
+            t = t + (step.delay || 0.2)
+        }
+    }
+
+    lines.push(JSON.stringify([roundTime(t), "o", BOLD + "$ " + RESET]))
+    lines.push(JSON.stringify([roundTime(t + 1.8), "o", ""]))
+    return lines.join("\n")
+}
+
+export const UPX_HOME_CAST = buildCast("upx - bytecode VM & sandbox", 80, 16, [
+    { kind: "cmd", text: "upx run calc.up" },
+    { kind: "out", text: "  " + GREEN + "result:" + RESET + " 162", delay: 0.18 },
+    { kind: "out", text: "  " + DIM + "vm: 0.41 ms | 428 steps | peak RSS 6.1 MB | 0 GC" + RESET, delay: 0.45 },
+    { kind: "cmd", text: "upx eval \"range(1, 6)\"" },
+    { kind: "out", text: "  " + CYAN + "[1, 2, 3, 4, 5]" + RESET, delay: 0.45 },
+    { kind: "cmd", text: "upx run --sandbox --max-steps 50000 mod.up" },
+    { kind: "out", text: "  " + DIM + "sandbox: fs=deny net=deny proc=deny env=deny" + RESET, delay: 0.25 },
+    { kind: "out", text: "  " + RED + "error[E_SANDBOX]" + RESET + ": fs.read(\"/etc/hosts\") blocked by policy", delay: 0.2 },
+    { kind: "out", text: "    " + DIM + "--> mod.up:3:12" + RESET, delay: 0.16 },
+    { kind: "out", text: "    " + DIM + "halted cleanly at step 14 / 50000 (host unaffected)" + RESET, delay: 0.45 }
+])

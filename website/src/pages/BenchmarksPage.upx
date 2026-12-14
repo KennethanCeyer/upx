@@ -4,10 +4,9 @@ import { CodeBlock } from '../components/CodeBlock.upx'
 export func BenchmarksPage() {
     return <div className="section">
         <div className="container">
-            <p className="section-eyebrow">Performance</p>
-            <h1 className="section-title">upx Runtime Benchmarks</h1>
+            <h1 className="section-title">upx Benchmarks</h1>
             <p className="section-lead">
-                Verified stdout parity across up (LLVM -O3), upx (Bytecode VM), LuaJIT, Lua, Bun 1.4.5, Python 3.13, Node.js, Deno, and Node-TS.
+                Measured latency and peak RSS across nine runtimes with byte-for-byte stdout verification.
             </p>
 
             <UpxBenchmarkChart />
@@ -21,14 +20,6 @@ export func BenchmarksPage() {
 cd upx
 python3 benchmarks/run.py && python3 benchmarks/render_charts.py`}
                 />
-            </div>
-
-            <div className="companion-note">
-                <i className="ri-arrow-right-up-box-line" aria-hidden="true" />
-                <span>
-                    Looking for JavaScript transpiler and web bundler benchmarks? See{" "}
-                    <a href="https://uptrans.uplang.dev" target="_blank" rel="noopener noreferrer" className="inline-link">uptrans.uplang.dev</a>.
-                </span>
             </div>
         </div>
     </div>

@@ -26,7 +26,7 @@ export func Footer({ navigate }) {
                 </div>
                 <div className="footer-links">
                     <a href="/install" onClick={(e) => go(e, "/install")}>Install</a>
-                    <a href="/docs/overview" onClick={(e) => go(e, "/docs/overview")}>Docs</a>
+                    <a href="/docs/quick-start" onClick={(e) => go(e, "/docs/quick-start")}>Docs</a>
                     <a href="/benchmarks" onClick={(e) => go(e, "/benchmarks")}>Benchmarks</a>
                     <a href="/playground" onClick={(e) => go(e, "/playground")}>Playground</a>
                     <a href="https://uptrans.uplang.dev" target="_blank" rel="noopener noreferrer">uptrans</a>

@@ -2698,3 +2698,26 @@ pre {
     display: none;
   }
 }
+
+
+/* Interactive termrec .cast player */
+.cast-player-wrap {
+  margin-top: var(--space-5);
+}
+
+.termrec-player-mount {
+  width: 100%;
+  min-height: 310px;
+}
+
+.termrec-player-mount .trp-root {
+  width: 100%;
+  max-width: 100%;
+}
+
+.cast-player-caption {
+  margin: var(--space-2) 0 0 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-tertiary);
+}

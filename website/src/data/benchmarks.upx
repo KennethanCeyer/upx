@@ -13,9 +13,10 @@ export const UPX_BENCH_SUITES = [
     {
         id: "fib_loop",
         label: "fib(22) + 50k",
-        title: "fib(22) + 50k Loop Runtime Latency",
+        title: "fib(22) + 50k Loop Latency",
         unit: "ms",
-        note: "Flat-register Bytecode VM executes in 28.39 ms with zero GC pauses, outperforming Bun, Python 3.13, Node.js, Deno, and Node-TS.",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/tree/main/benchmarks/fib_loop",
+        note: "28.39 ms on flat-register Bytecode VM with zero GC pauses.",
         rows: [
             { name: "up (LLVM -O3)", val: 3.23, highlight: true },
             { name: "LuaJIT", val: 8.99, highlight: false },
@@ -31,9 +32,10 @@ export const UPX_BENCH_SUITES = [
     {
         id: "data_pipeline",
         label: "data_pipeline",
-        title: "data_pipeline Runtime Latency",
+        title: "data_pipeline Latency",
         unit: "ms",
-        note: "upx Bytecode VM finishes in 10.31 ms: 2.8x faster than Bun, 4.2x faster than Python 3.13, and 6.5x faster than Node.js.",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/tree/main/benchmarks/data_pipeline",
+        note: "10.31 ms (2.8x faster than Bun, 6.5x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 3.22, highlight: true },
             { name: "LuaJIT", val: 9.54, highlight: false },
@@ -49,9 +51,10 @@ export const UPX_BENCH_SUITES = [
     {
         id: "startup",
         label: "Cold Startup",
-        title: "Process Cold Startup Time",
+        title: "Process Cold Startup",
         unit: "ms",
-        note: "Single native upx binary boots in 6.15 ms: 3.1x faster than Bun and 6.1x faster than Node.js.",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        note: "6.15 ms single-binary boot (3.1x faster than Bun, 6.1x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 4.16, highlight: true },
             { name: "upx (Bytecode VM)", val: 6.15, highlight: true },

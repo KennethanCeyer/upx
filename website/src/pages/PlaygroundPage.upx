@@ -32,18 +32,13 @@ export func PlaygroundPage({ initialCode }) {
     const [code, setCode] = useState(startCode)
     const [sandbox, setSandbox] = useState(true)
     const [maxSteps, setMaxSteps] = useState(UPX_PRESETS[0].defaultMaxSteps)
-    // Deterministic initial SSR state (measureTime: false avoids server/client clock mismatch)
-    const [result, setResult] = useState(() => runUpInBrowser(startCode, {
-        sandbox: true,
-        maxSteps: UPX_PRESETS[0].defaultMaxSteps,
-        measureTime: false
-    }))
+    const [result, setResult] = useState(null)
 
     useEffect(() => {
         if initialCode {
             setPresetId("custom")
             setCode(initialCode)
-            setResult(runUpInBrowser(initialCode, { sandbox: sandbox, maxSteps: maxSteps, measureTime: true }))
+            setResult(null)
         }
     }, [initialCode])
 
@@ -58,45 +53,38 @@ export func PlaygroundPage({ initialCode }) {
     const toggleSandbox = () => {
         const next = !sandbox
         setSandbox(next)
-        execute(code, next, maxSteps)
+        if result { execute(code, next, maxSteps) }
     }
 
     const handleStepSlide = (e) => {
         const idx = Number(e.target.value)
         const nextLimit = STEP_MARKS[idx] || 50000
         setMaxSteps(nextLimit)
-        execute(code, sandbox, nextLimit)
+        if result { execute(code, sandbox, nextLimit) }
     }
 
     const selectPreset = (preset) => {
         setPresetId(preset.id)
         setCode(preset.code)
-        const nextSb = preset.defaultSandbox
-        const nextLimit = preset.defaultMaxSteps
-        setSandbox(nextSb)
-        setMaxSteps(nextLimit)
-        execute(preset.code, nextSb, nextLimit)
-    }
-
-    const onKeyDown = (e) => {
-        if (e.ctrlKey || e.metaKey) && e.key === "Enter" {
-            e.preventDefault()
-            handleRun()
-        }
+        setSandbox(preset.defaultSandbox)
+        setMaxSteps(preset.defaultMaxSteps)
+        setResult(null)
     }
 
     const cliPreview = "upx run " + (sandbox ? "--sandbox " : "") + "--max-steps " + String(maxSteps) + " script.up"
-    const statusLabel = result.ok ? "ok" : (result.blockedCapability !== "" ? "blocked" : "error")
+    const statusLabel = !result
+        ? "ready"
+        : (result.ok ? "ok · " + result.steps + " / " + result.maxSteps + " steps" + (result.elapsedMs !== null ? " · " + result.elapsedMs + " ms" : "")
+            : (result.blockedCapability !== "" ? "blocked" : "error") + " · " + result.steps + " steps")
 
     return <div className="section-tight">
         <div className="container">
-            <p className="section-eyebrow">Bytecode VM & Sandbox Runner</p>
             <h1 className="section-title">upx Playground</h1>
             <p className="section-lead" style={{ marginBottom: "20px" }}>
-                Execute .up scripts locally with live IntelliSense, --sandbox capability guards, and --max-steps execution budgets.
+                Test .up scripts locally with --sandbox guards, --max-steps budgets, and live IntelliSense. Choose a tab, then click Run.
             </p>
 
-            <div className="pg-presets-bar">
+            <div className="pg-presets-bar pg-tabs-bar">
                 <div className="tab-strip" role="tablist" aria-label="upx presets">
                     {UPX_PRESETS.map((p) => <button
                         key={p.id}
@@ -147,12 +135,7 @@ export func PlaygroundPage({ initialCode }) {
                             <i className="ri-file-code-line" aria-hidden="true" />
                             <span>script.up</span>
                         </span>
-                        <div className="code-actions">
-                            <button type="button" className="btn-primary" style={{ minHeight: "32px", padding: "0 12px", fontSize: "13px" }} onClick={handleRun}>
-                                <i className="ri-play-fill" aria-hidden="true" />
-                                <span>Run</span>
-                            </button>
-                        </div>
+                        <span className="pg-bar-hint">Ctrl+Space · IntelliSense</span>
                     </div>
                     <PlaygroundEditor
                         value={code}
@@ -160,6 +143,13 @@ export func PlaygroundPage({ initialCode }) {
                         onRun={handleRun}
                         ariaLabel="upx source editor"
                     />
+                    <button type="button" className="pg-run-bar" onClick={handleRun}>
+                        <span className="pg-run-bar-main">
+                            <i className="ri-play-fill" aria-hidden="true" />
+                            <span>Run</span>
+                        </span>
+                        <span className="pg-run-bar-kbd">Ctrl+Enter</span>
+                    </button>
                 </div>
 
                 <div className="pg-pane">
@@ -168,22 +158,23 @@ export func PlaygroundPage({ initialCode }) {
                             <i className="ri-terminal-line" aria-hidden="true" />
                             <span>VM Output</span>
                         </span>
-                        <span className="chart-unit tnum">
-                            {statusLabel}, {result.steps} / {result.maxSteps} steps{result.elapsedMs !== null ? ", " + result.elapsedMs + " ms" : ""}
-                        </span>
+                        <span className="chart-unit tnum">{statusLabel}</span>
                     </div>
 
-                    {result.blockedCapability !== "" && <div className="pg-sandbox-banner">
+                    {result && result.blockedCapability !== "" && <div className="pg-sandbox-banner">
                         <i className="ri-shield-cross-line" aria-hidden="true" />
                         <span>
                             SandboxPolicy blocked <code>{result.blockedCapability}</code>. Toggle <code>--sandbox</code> off to test trusted mode.
                         </span>
                     </div>}
 
-                    <pre className="pg-output">
+                    {!result ? <div className="pg-idle">
+                        <i className="ri-terminal-line" aria-hidden="true" />
+                        <span>Click <strong>Run</strong> or press <code>Ctrl+Enter</code> to execute in the VM.</span>
+                    </div> : <pre className="pg-output">
                         {result.output}
                         {!result.ok && <div className="pg-error">{result.output ? "\n" : ""}Error: {result.error}</div>}
-                    </pre>
+                    </pre>}
                 </div>
             </div>
         </div>

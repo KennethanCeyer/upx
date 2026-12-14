@@ -1,10 +1,19 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
-import { CodeBlock } from '../components/CodeBlock.upx'
 import { UpxBenchmarkChart } from '../components/UpxBenchmarkChart.upx'
+import { Accordion } from '../components/Accordion.upx'
+import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
+import { UPX_HOME_CAST } from '../data/casts.upx'
+import { runUpInBrowser } from '../lib/upRunner.upx'
 
-const HERO_SNIPPET = `# Same .up runs on up (LLVM -O3) and upx (Bytecode VM)
-func int.cube() -> int => this * this * this
+const HERO_TABS = [
+    {
+        id: "vm",
+        label: "Bytecode VM",
+        file: "calc.up",
+        sandbox: true,
+        maxSteps: 50000,
+        code: `func int.cube() -> int => this * this * this
 
 func sumFloor(n: int) -> int {
     acc = 0
@@ -15,46 +24,126 @@ func sumFloor(n: int) -> int {
 }
 
 func main() {
-    print((4).cube() + sumFloor(10))  # 166
+    print("result:", (4).cube() + sumFloor(10))
 }`
+    },
+    {
+        id: "sandbox",
+        label: "Sandbox",
+        file: "untrusted.up",
+        sandbox: true,
+        maxSteps: 50000,
+        code: `func main() {
+    print("reading /etc/hosts under --sandbox...")
+    data = fs.read("/etc/hosts")
+    print(data)
+}`
+    },
+    {
+        id: "budget",
+        label: "Step Budget",
+        file: "budget.up",
+        sandbox: true,
+        maxSteps: 500,
+        code: `func fib(n: int) -> int {
+    if n <= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
 
-const FEATURES = [
-    {
-        icon: "ri-cpu-line",
-        title: "Flat-Register Bytecode VM",
-        text: "Compiles .up functions into compact 4-int register instructions with zero GC pauses."
-    },
-    {
-        icon: "ri-shield-keyhole-line",
-        title: "Capability Sandbox",
-        text: "Blocks filesystem, network, process, and env access via SandboxPolicy and --sandbox."
-    },
-    {
-        icon: "ri-timer-line",
-        title: "Deterministic Step Limits",
-        text: "Enforces --max-steps, call depth, and arena object caps to halt runaway scripts."
-    },
-    {
-        icon: "ri-plug-line",
-        title: "Embeddable UpEngine",
-        text: "Parse scripts once and invoke per-frame hooks inside up game engines and plugin hosts."
-    },
-    {
-        icon: "ri-code-s-slash-line",
-        title: "Full .up Parity",
-        text: "Runs the exact same classes, extension methods, generics, enums, and match arms."
-    },
-    {
-        icon: "ri-checkbox-circle-line",
-        title: "Check & Test Built In",
-        text: "Type-checks directories with upx check and runs inline test blocks with upx test."
+func main() {
+    print("fib(14) =", fib(14))
+}`
     }
 ]
 
-const RUN_CMD = "upx run --sandbox --max-steps 50000 mod_script.up"
+const ADVANTAGES = [
+    {
+        id: "flat-vm",
+        icon: "ri-cpu-line",
+        title: "Compact 4-int register VM with zero GC pauses",
+        meta: "6.15 ms cold start",
+        body: "upx compiles .up source directly into flat 4-int register bytecode backed by arena storage, with no tracing GC, no JIT warmup spikes, and 3.1x faster cold startup than Bun.",
+        bullets: [
+            "Identical classes, generics, enums, extensions, and match arms as native up",
+            "Flat 6-7 MB peak RSS across scripting workloads"
+        ]
+    },
+    {
+        id: "capability-sandbox",
+        icon: "ri-shield-keyhole-line",
+        title: "Deny-by-default capability sandbox",
+        meta: "--sandbox",
+        body: "Pass --sandbox or configure SandboxPolicy in host code to block filesystem, network, subprocess, and environment access before untrusted scripts touch the OS.",
+        bullets: [
+            "Fine-grained per-capability flags for fs, net, proc, and env",
+            "Clean diagnostic errors without crashing the host process"
+        ]
+    },
+    {
+        id: "step-limits",
+        icon: "ri-timer-line",
+        title: "Deterministic instruction and call-depth budgets",
+        meta: "--max-steps",
+        body: "Bound every untrusted script with --max-steps, maximum call depth, and arena object caps so infinite loops halt predictably on every platform.",
+        bullets: [
+            "Ideal for game mods, workflow hooks, and multi-tenant user scripts",
+            "Reproducible E_STEP_LIMIT termination with exact step counts"
+        ]
+    },
+    {
+        id: "embed",
+        icon: "ri-plug-line",
+        title: "Embeddable UpEngine for native hosts",
+        meta: "0 external deps",
+        body: "Parse and compile .up scripts once inside an UpEngine instance, then invoke per-frame or per-request callbacks with sub-millisecond overhead.",
+        bullets: [
+            "Built-in upx check and upx test verify scripts before deployment",
+            "Share identical .up libraries with native up LLVM binaries"
+        ]
+    }
+]
+
+const FAQ_ITEMS = [
+    {
+        id: "upx-vs-up",
+        title: "When should I use upx instead of the native up compiler?",
+        body: "Use up when shipping standalone native binaries at C/Rust throughput. Use upx when you need fast zero-compile script execution, hot-reloaded plugins, or capability-sandboxed untrusted code with strict --max-steps budgets."
+    },
+    {
+        id: "upx-vs-uptrans",
+        title: "Does upx transpile to JavaScript or bundle web apps?",
+        body: "No. upx is strictly the native Bytecode VM and sandboxed interpreter. JavaScript ES2022 transpilation, .upx JSX compilation, and zero-dependency web bundling live in uptrans (uptrans.uplang.dev)."
+    },
+    {
+        id: "upx-parity",
+        title: "Do scripts written for upx compile cleanly with native up?",
+        body: "Yes. Both runtimes share the same .up grammar, type system, classes, extension methods, and test blocks so scripts can graduate to native LLVM -O3 binaries without rewrites."
+    },
+    {
+        id: "upx-sandbox-safety",
+        title: "What does --sandbox restrict at runtime?",
+        body: "Enabling --sandbox denies filesystem reads/writes, network sockets, subprocess execution, and environment variable lookups while enforcing instruction step and call-stack ceilings."
+    }
+]
+
+const RUN_CMD = "upx run --sandbox --max-steps 50000 script.up"
 
 export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const [copied, setCopied] = useState(false)
+    const [heroTabId, setHeroTabId] = useState(HERO_TABS[0].id)
+    const [heroResult, setHeroResult] = useState(null)
+    const [animReady, setAnimReady] = useState(false)
+    const [replayTick, setReplayTick] = useState(0)
+
+    useEffect(() => {
+        const t = setTimeout(() => setAnimReady(true), 60)
+        return () => clearTimeout(t)
+    }, [replayTick])
+
+    const replayMetrics = () => {
+        setAnimReady(false)
+        setTimeout(() => setReplayTick((n) => n + 1), 40)
+    }
 
     const copyCmd = () => {
         if typeof navigator !== "undefined" && navigator.clipboard {
@@ -69,16 +158,36 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
         navigate(path)
     }
 
+    let activeHero = HERO_TABS[0]
+    for (let i = 0; i < HERO_TABS.length; i = i + 1) {
+        if HERO_TABS[i].id === heroTabId {
+            activeHero = HERO_TABS[i]
+            break
+        }
+    }
+
+    const selectHeroTab = (id) => {
+        setHeroTabId(id)
+        setHeroResult(null)
+    }
+
+    const runHero = () => {
+        setHeroResult(runUpInBrowser(activeHero.code, {
+            sandbox: activeHero.sandbox,
+            maxSteps: activeHero.maxSteps,
+            measureTime: true
+        }))
+    }
+
     return <div>
         <section className="hero-wrap">
             <AsciiHeroCanvas theme={theme} />
             <div className="container">
                 <div className="hero-grid">
                     <div>
-                        <p className="section-eyebrow">Bytecode VM & Sandboxed Interpreter</p>
                         <h1 className="hero-title">Run .up scripts.<br />Sandbox every call.</h1>
                         <p className="hero-desc">
-                            A lightweight flat-register Bytecode VM and capability-sandboxed interpreter engine for executing and embedding <code>.up</code> programs with zero GC pauses.
+                            Flat-register Bytecode VM and capability sandbox for embedding <code>.up</code> with zero GC pauses.
                         </p>
                         <div className="btn-row">
                             <a href="/install" className="btn-primary" onClick={(e) => go(e, "/install")}>
@@ -87,11 +196,11 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                             </a>
                             <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
                                 <i className="ri-play-line" aria-hidden="true" />
-                                <span>Sandbox Runner</span>
+                                <span>Playground</span>
                             </a>
-                            <a href="/docs/overview" className="btn-secondary" onClick={(e) => go(e, "/docs/overview")}>
+                            <a href="/docs/quick-start" className="btn-secondary" onClick={(e) => go(e, "/docs/quick-start")}>
                                 <i className="ri-book-open-line" aria-hidden="true" />
-                                <span>Read Docs</span>
+                                <span>Docs</span>
                             </a>
                         </div>
                         <div className="install-bar">
@@ -102,73 +211,172 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                         </div>
                     </div>
 
-                    <div>
-                        <CodeBlock
-                            title="calc.up"
-                            lang="up"
-                            code={HERO_SNIPPET}
-                            runnable={true}
-                            onOpenPlayground={openPlaygroundWith}
-                        />
+                    <div className="hero-runner">
+                        <div className="hero-runner-head">
+                            <div className="tab-strip tab-strip-compact" role="tablist" aria-label="upx hero examples">
+                                {HERO_TABS.map((tab) => <button
+                                    key={tab.id}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={tab.id === heroTabId}
+                                    className={tab.id === heroTabId ? "tab-btn is-active" : "tab-btn"}
+                                    onClick={() => selectHeroTab(tab.id)}
+                                >
+                                    {tab.label}
+                                </button>)}
+                            </div>
+                            <button
+                                type="button"
+                                className="code-action-btn"
+                                onClick={() => openPlaygroundWith(activeHero.code)}
+                                title="Open in Playground"
+                            >
+                                <i className="ri-external-link-line" aria-hidden="true" />
+                                <span>Edit</span>
+                            </button>
+                        </div>
+
+                        <pre className="hero-runner-code"><code>{activeHero.code}</code></pre>
+
+                        <button type="button" className="pg-run-bar" onClick={runHero}>
+                            <span className="pg-run-bar-main">
+                                <i className="ri-play-fill" aria-hidden="true" />
+                                <span>Run {activeHero.file}</span>
+                            </span>
+                            <span className="pg-run-bar-kbd tnum">
+                                {heroResult ? (heroResult.ok ? "ok · " + heroResult.steps + " steps" : (heroResult.blockedCapability ? "blocked" : "error")) : "--sandbox ON"}
+                            </span>
+                        </button>
+
+                        {heroResult && <pre className="hero-runner-out">
+                            {heroResult.output}
+                            {!heroResult.ok && ((heroResult.output ? "\n" : "") + "Error: " + heroResult.error)}
+                        </pre>}
                     </div>
                 </div>
             </div>
         </section>
 
         <section className="container">
-            <div className="metric-strip">
-                <div className="metric-item">
-                    <span className="metric-value tnum">6.15 ms</span>
-                    <span className="metric-label">Cold VM startup (3.1x faster than Bun)</span>
+            <div className="impact-head">
+                <span className="impact-caption">Measured Bytecode VM impact</span>
+                <button type="button" className="code-action-btn" onClick={replayMetrics} aria-label="Replay metric bars">
+                    <i className="ri-restart-line" aria-hidden="true" />
+                    <span>Replay</span>
+                </button>
+            </div>
+            <div className="impact-grid">
+                <div className="impact-card">
+                    <div className="impact-top">
+                        <span className="impact-num tnum">3.1x</span>
+                        <span className="impact-tag">faster startup</span>
+                    </div>
+                    <p className="impact-sub">Cold VM boot compared to Bun</p>
+                    <div className="mini-bars">
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl is-up">upx</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "32%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">6.15 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Bun</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">19.1 ms</span>
+                        </div>
+                    </div>
                 </div>
-                <div className="metric-item">
-                    <span className="metric-value tnum">10.31 ms</span>
-                    <span className="metric-label">data_pipeline (2.8x faster than Bun)</span>
+
+                <div className="impact-card">
+                    <div className="impact-top">
+                        <span className="impact-num tnum">2.8x</span>
+                        <span className="impact-tag">faster pipeline</span>
+                    </div>
+                    <p className="impact-sub">data_pipeline workload vs Bun</p>
+                    <div className="mini-bars">
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl is-up">upx</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "36%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">10.3 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Bun</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">28.9 ms</span>
+                        </div>
+                    </div>
                 </div>
-                <div className="metric-item">
-                    <span className="metric-value tnum">28.39 ms</span>
-                    <span className="metric-label">fib(22) + 50k (2.3x faster than Node.js)</span>
+
+                <div className="impact-card">
+                    <div className="impact-top">
+                        <span className="impact-num tnum">2.3x</span>
+                        <span className="impact-tag">faster loops</span>
+                    </div>
+                    <p className="impact-sub">fib(22) + 50k loop vs Node.js</p>
+                    <div className="mini-bars">
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl is-up">upx</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "43%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">28.4 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Node</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">65.3 ms</span>
+                        </div>
+                    </div>
                 </div>
-                <div className="metric-item">
-                    <span className="metric-value tnum">0 GC</span>
-                    <span className="metric-label">Flat arena with strict step caps</span>
+
+                <div className="impact-card">
+                    <div className="impact-top">
+                        <span className="impact-num tnum">0 GC</span>
+                        <span className="impact-tag">arena VM</span>
+                    </div>
+                    <p className="impact-sub">Deterministic step and call-depth caps</p>
+                    <svg className="gc-spark" viewBox="0 0 180 34" aria-hidden="true">
+                        <path className="gc-spark-other" d="M2 26 L36 26 L42 7 L48 26 L98 26 L104 5 L110 26 L178 26" fill="none" strokeWidth="1.25" />
+                        <path className={animReady ? "gc-spark-up is-drawn" : "gc-spark-up"} d="M2 29 L178 29" fill="none" strokeWidth="2" />
+                    </svg>
                 </div>
             </div>
         </section>
 
         <section className="section">
             <div className="container">
-                <p className="section-eyebrow">Engine</p>
-                <h2 className="section-title">Fast scripting without runtime compromises</h2>
-                <p className="section-lead">
-                    Execute standalone .up scripts from the shell or embed UpEngine directly inside host applications.
-                </p>
-                <div className="feature-grid">
-                    {FEATURES.map((f) => <div key={f.title} className="feature-item">
-                        <i className={f.icon + " feature-icon"} aria-hidden="true" />
-                        <h3 className="feature-title">{f.title}</h3>
-                        <p className="feature-text">{f.text}</p>
-                    </div>)}
-                </div>
-
-                <div className="companion-note">
-                    <i className="ri-arrow-right-up-box-line" aria-hidden="true" />
-                    <span>
-                        Need ES2022 JavaScript transpilation, <code>.upx</code> JSX compilation, or web bundling? Visit{" "}
-                        <a href="https://uptrans.uplang.dev" target="_blank" rel="noopener noreferrer" className="inline-link">uptrans.uplang.dev</a>.
-                    </span>
+                <p className="section-eyebrow">Live Bytecode VM Session</p>
+                <h2 className="section-title">Run scripts. Trap every boundary.</h2>
+                <div className="cast-player-wrap">
+                    <TermrecCastPlayer
+                        cast={UPX_HOME_CAST}
+                        title="upx - bytecode VM & sandbox"
+                        autoplay={true}
+                        loop={true}
+                    />
+                    <p className="cast-player-caption">Powered by termrec (.cast)</p>
                 </div>
             </div>
         </section>
 
         <section className="section section-muted">
             <div className="container">
-                <p className="section-eyebrow">Benchmarks</p>
-                <h2 className="section-title">Bytecode VM speed verified across nine runtimes</h2>
+                <h2 className="section-title">Built to embed safely.</h2>
+                <Accordion items={ADVANTAGES} defaultOpenIndex={0} />
+            </div>
+        </section>
+
+        <section className="section">
+            <div className="container">
+                <h2 className="section-title">Instant startup, zero pauses.</h2>
                 <p className="section-lead">
-                    Compare identical workloads across up (LLVM -O3), upx (Bytecode VM), LuaJIT, Lua, Bun, Python 3.13, Node.js, Deno, and Node-TS.
+                    Verified stdout across nine scripting runtimes.
                 </p>
                 <UpxBenchmarkChart />
+            </div>
+        </section>
+
+        <section className="section section-muted">
+            <div className="container">
+                <h2 className="section-title">Questions engineers ask.</h2>
+                <Accordion items={FAQ_ITEMS} defaultOpenIndex={0} />
             </div>
         </section>
     </div>

@@ -8,10 +8,9 @@ export func InstallPage({ navigate }) {
 
     return <div className="section">
         <div className="container" style={{ maxWidth: "820px" }}>
-            <p className="section-eyebrow">Install</p>
             <h1 className="section-title">Install upx</h1>
             <p className="section-lead">
-                Download the standalone Linux x86_64 binary or build upx directly from source with up.
+                Download the standalone Linux x86_64 binary or build from source with <code>up</code>.
             </p>
 
             <h2 className="sub-heading">Prebuilt Binary (Linux x86_64)</h2>
@@ -32,7 +31,7 @@ cd up/upx
 UP_PATH=src:../src up build -O3 -o ~/.local/bin/upx src/main.up`}
             />
 
-            <h2 className="sub-heading">Run, Check & Test Scripts</h2>
+            <h2 className="sub-heading">Run, Check & Test</h2>
             <CodeBlock
                 title="shell"
                 lang="bash"
@@ -43,21 +42,13 @@ upx test tests/
 upx run --sandbox --max-steps 50000 mod_script.up`}
             />
 
-            <div className="companion-note">
-                <i className="ri-arrow-right-up-box-line" aria-hidden="true" />
-                <span>
-                    For ES2022 JavaScript transpilation, <code>.upx</code> JSX compilation, and web bundling, install uptrans from{" "}
-                    <a href="https://uptrans.uplang.dev" target="_blank" rel="noopener noreferrer" className="inline-link">uptrans.uplang.dev</a>.
-                </span>
-            </div>
-
             <div className="btn-row" style={{ marginTop: "32px" }}>
-                <a href="/docs/overview" className="btn-primary" onClick={(e) => go(e, "/docs/overview")}>
-                    <span>Read VM Architecture</span>
+                <a href="/docs/quick-start" className="btn-primary" onClick={(e) => go(e, "/docs/quick-start")}>
+                    <span>Continue to Quick Start</span>
                     <i className="ri-arrow-right-line" aria-hidden="true" />
                 </a>
                 <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
-                    <span>Open Sandbox Runner</span>
+                    <span>Open Playground</span>
                 </a>
             </div>
         </div>

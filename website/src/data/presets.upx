@@ -27,7 +27,7 @@ func main() {
     },
     {
         id: "sandbox-guard",
-        label: "Sandbox Guard",
+        label: "Sandbox",
         defaultSandbox: true,
         defaultMaxSteps: 50000,
         code: `# Toggle --sandbox above to block or allow host filesystem reads
@@ -58,7 +58,7 @@ func main() {
     },
     {
         id: "host-tick",
-        label: "Host Script Tick",
+        label: "Host Tick",
         defaultSandbox: true,
         defaultMaxSteps: 50000,
         code: `# Simulating an embedded UpEngine script called per frame
@@ -96,7 +96,7 @@ func main() {
     },
     {
         id: "unit-tests",
-        label: "Test Runner",
+        label: "Tests",
         defaultSandbox: true,
         defaultMaxSteps: 50000,
         code: `# Executes test blocks like upx test
