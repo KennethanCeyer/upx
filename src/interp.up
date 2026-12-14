@@ -18,7 +18,7 @@ import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import BcChunk, bcCompileProgram, bcRun from bytecode
-import jitRun from jit
+import JitModule, jitRun, jitCompileModule, JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit
 
 enum ValKind {
     VNil = 0
@@ -2163,18 +2163,27 @@ class UsInterp {
 }
 
 # --- High-level Embeddable Game/App Script Engine API (`UpEngine`) ---
-# Allows host `up` applications to parse & type-check `.us` once and invoke
-# per-frame hooks (`call`) inside a strict capability-sandboxed VM with zero re-parsing.
+# Compiles pure functions ONCE into a persistent native x86-64 JitModule when supported,
+# so per-frame hooks (`callInt`, `callFloat`, `call`) run directly in machine code with
+# zero re-parsing, zero per-tick mmap, O(1) string arena reset, and full SandboxPolicy traps.
 
 class UpEngine {
     vm: UsInterp
     reg: TypeRegistry
     checkDiags: list<Diag>
+    jitMod: JitModule
 
     func init(src: str, file: str, policy: SandboxPolicy) {
         this.reg = TypeRegistry()
         this.vm = UsInterp(src, file, policy)
         this.checkDiags = usCheckProgram(this.vm.p, this.reg)
+        this.jitMod = JitModule(policy, this.vm.outputs)
+        if len(this.checkDiags) == 0 && len(this.vm.p.errs) == 0 {
+            bc = bcCompileProgram(this.vm.p, file)
+            if bc.ok {
+                this.jitMod = jitCompileModule(bc, policy, this.vm.outputs)
+            }
+        }
     }
 
     func registerHostFn(name: str, hostId: int) -> nil {
@@ -2189,8 +2198,108 @@ class UpEngine {
         return this.vm.runProgram()
     }
 
+    func callInt0(fnName: str) -> int {
+        if this.jitMod.hasFn(fnName, 0) && this.jitMod.fnRetTy[fnName] == JT_INT {
+            res = this.jitMod.callInt0(fnName)
+            if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
+            return res
+        }
+        v = this.call(fnName, list<UsVal>())
+        return v.iv
+    }
+
+    func callInt(fnName: str, arg0: int) -> int {
+        if this.jitMod.canCallInt1(fnName) {
+            res = this.jitMod.callInt1(fnName, arg0)
+            if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
+            return res
+        }
+        args = list<UsVal>(); args.push(vInt(arg0))
+        v = this.call(fnName, args)
+        return v.iv
+    }
+
+    func callInt2(fnName: str, arg0: int, arg1: int) -> int {
+        if this.jitMod.hasFn(fnName, 2) && this.jitMod.fnParam0Ty[fnName] == JT_INT && this.jitMod.fnParam1Ty[fnName] == JT_INT && this.jitMod.fnRetTy[fnName] == JT_INT {
+            res = this.jitMod.callInt2(fnName, arg0, arg1)
+            if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
+            return res
+        }
+        args = list<UsVal>(); args.push(vInt(arg0)); args.push(vInt(arg1))
+        v = this.call(fnName, args)
+        return v.iv
+    }
+
+    func callFloat(fnName: str, arg0: float) -> float {
+        if this.jitMod.hasFn(fnName, 1) && this.jitMod.fnParam0Ty[fnName] == JT_FLT && this.jitMod.fnRetTy[fnName] == JT_FLT {
+            res = this.jitMod.callFloat1(fnName, arg0)
+            if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0.0 }
+            return res
+        }
+        args = list<UsVal>(); args.push(vFloat(arg0))
+        v = this.call(fnName, args)
+        return v.fv
+    }
+
+    func wrapJitRet(retTy: int, raw: int) -> UsVal {
+        if retTy == JT_INT { return vInt(raw) }
+        if retTy == JT_FLT { return vFloat(this.jitMod.bitsToFloat(raw)) }
+        if retTy == JT_BOOL { return vBool(raw != 0) }
+        return vNil()
+    }
+
     func call(fnName: str, args: list<UsVal>) -> UsVal {
         this.vm.steps = 0
+        argc = len(args)
+        if this.jitMod.hasFn(fnName, argc) {
+            rt = this.jitMod.fnRetTy[fnName]
+            if argc == 0 {
+                raw = this.jitMod.callInt0(fnName)
+                if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
+                return this.wrapJitRet(rt, raw)
+            }
+            if argc == 1 {
+                p0 = this.jitMod.fnParam0Ty[fnName]
+                a0 = args[0]
+                if p0 == JT_INT && a0.kind == ValKind.VInt {
+                    raw = this.jitMod.callInt1(fnName, a0.iv)
+                    if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
+                    return this.wrapJitRet(rt, raw)
+                }
+                if p0 == JT_BOOL && a0.kind == ValKind.VBool {
+                    bv = 0; if a0.bv { bv = 1 }
+                    raw = this.jitMod.callInt1(fnName, bv)
+                    if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
+                    return this.wrapJitRet(rt, raw)
+                }
+                if p0 == JT_FLT && a0.kind == ValKind.VFloat {
+                    raw = this.jitMod.callInt1(fnName, this.jitMod.floatToBits(a0.fv))
+                    if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
+                    return this.wrapJitRet(rt, raw)
+                }
+            }
+            if argc == 2 {
+                p0 = this.jitMod.fnParam0Ty[fnName]
+                p1 = this.jitMod.fnParam1Ty[fnName]
+                a0 = args[0]
+                a1 = args[1]
+                ok0 = (p0 == JT_INT && a0.kind == ValKind.VInt) || (p0 == JT_FLT && a0.kind == ValKind.VFloat)
+                ok1 = (p1 == JT_INT && a1.kind == ValKind.VInt) || (p1 == JT_FLT && a1.kind == ValKind.VFloat)
+                if ok0 && ok1 {
+                    r0 = a0.iv
+                    if p0 == JT_FLT { r0 = this.jitMod.floatToBits(a0.fv) }
+                    r1 = a1.iv
+                    if p1 == JT_FLT { r1 = this.jitMod.floatToBits(a1.fv) }
+                    raw = this.jitMod.callInt2(fnName, r0, r1)
+                    if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
+                    return this.wrapJitRet(rt, raw)
+                }
+            }
+        }
         return this.vm.callByName(fnName, args)
+    }
+
+    func close() -> nil {
+        this.jitMod.close()
     }
 }

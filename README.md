@@ -37,9 +37,10 @@ Build `upx` from source inside the `up` repository workspace:
 UP_PATH=src:../src up build -O3 -o ~/.local/bin/upx src/main.up
 ```
 
-Run a script, evaluate an expression, type-check a directory, or enforce sandbox limits:
+Run the interactive REPL, execute a script, evaluate an expression, type-check a directory, or enforce sandbox limits:
 
 ```bash
+upx                                # interactive REPL (type exit() to quit)
 upx run app.up
 upx run --no-jit app.up
 upx eval "range(1, 6)"
@@ -146,40 +147,46 @@ Every runtime below executes identical workloads with verified stdout parity on 
   <img src="./docs/assets/bench_memory_light.svg#gh-light-mode-only" width="860" alt="up and upx peak memory RSS benchmarks" />
 </p>
 
-| Runtime | `fib(34)` (ms) | `10M int mod` (ms) | `2M pipeline` (ms) | `5M float` (ms) | Peak RSS (MB) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `up` (LLVM -O3) | 19.73 | 7.76 | 5.08 | 26.54 | 1.4 - 1.6 |
-| `upx` (JIT) | 28.78 | 18.54 | 9.75 | 31.09 | 3.2 - 3.4 |
-| LuaJIT 2.1 | 53.02 | 21.85 | 20.49 | 30.37 | 2.3 - 2.5 |
-| Bun | 59.57 | 36.78 | 29.08 | 50.87 | 22.9 - 32.5 |
-| Node.js (V8) | 90.50 | 48.68 | 36.02 | 59.14 | 46.4 - 53.0 |
-| Deno | 97.10 | 51.29 | 39.27 | 60.75 | 32.0 - 36.2 |
+| Runtime | `fib(34)` (ms) | `10M int mod` (ms) | `2M pipeline` (ms) | `5M float` (ms) | `1M sieve` (ms) | Peak RSS (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `up` (LLVM -O3) | 19.37 | 10.49 | 7.28 | 27.96 | 8.92 | 1.4 - 1.5 |
+| `upx` (JIT) | 31.16 | 20.15 | 14.56 | 33.11 | 16.50 | 3.2 - 3.5 |
+| LuaJIT 2.1 | 52.84 | 20.96 | 22.66 | 33.13 | 12.66 | 2.3 - 2.5 |
+| Bun | 63.53 | 35.49 | 26.88 | 45.98 | 25.66 | 22.8 - 28.3 |
+| Node.js (V8) | 111.66 | 52.88 | 36.07 | 63.93 | 42.60 | 44.6 - 50.5 |
+| Deno | 107.22 | 57.83 | 46.20 | 67.32 | 46.41 | 31.9 - 35.2 |
 
 <details>
-<summary>Cold startup, short-script latency, and parallel multi-VM scaling tables</summary>
+<summary>Cold startup, short-script latency, persistent UpEngine ticks, and parallel multi-VM scaling tables</summary>
 
 ### Short Scripts and Cold Startup
 
 | Runtime | `fib(22) + 50k` (ms) | `data_pipeline` (ms) | Cold Startup (ms) | Startup RSS (MB) |
 | --- | ---: | ---: | ---: | ---: |
-| `up` (LLVM -O3) | 3.79 | 4.06 | 4.69 | 1.48 |
-| `upx` (JIT) | 7.77 | 9.31 | 7.38 | 3.18 |
-| LuaJIT 2.1 | 7.22 | 7.68 | 7.28 | 2.38 |
-| Lua | 13.72 | 9.89 | 9.21 | 2.61 |
-| Bun | 26.42 | 20.27 | 20.16 | 22.90 |
-| Python 3.13 | 29.92 | 27.42 | 20.24 | 9.07 |
-| Node.js (V8) | 37.20 | 33.20 | 31.65 | 46.36 |
-| Deno | 41.21 | 36.61 | 40.10 | 31.97 |
-| Node-TS (`--experimental-strip-types`) | 68.07 | 64.33 | 68.93 | 60.30 |
+| `up` (LLVM -O3) | 3.52 | 3.69 | 4.37 | 1.49 |
+| `upx` (JIT) | 7.32 | 8.38 | 8.52 | 3.20 |
+| LuaJIT 2.1 | 7.50 | 7.12 | 9.46 | 2.32 |
+| Lua | 11.94 | 9.09 | 12.24 | 2.55 |
+| Bun | 22.83 | 26.26 | 23.14 | 22.77 |
+| Python 3.13 | 34.08 | 24.20 | 25.35 | 9.18 |
+| Node.js (V8) | 41.58 | 37.53 | 34.32 | 44.58 |
+| Deno | 39.11 | 38.87 | 42.22 | 31.92 |
+| Node-TS (`--experimental-strip-types`) | 70.85 | 67.00 | 70.66 | 60.01 |
+
+### Persistent `UpEngine` Host Callbacks (Compile Once, Call Per Tick)
+
+| Workload | Total Calls | Compute Time (ms) | Latency / Call | Peak RSS (MB) |
+| --- | ---: | ---: | ---: | ---: |
+| Sandboxed `eng.callInt("onTick", i)` | 1,000,000 | 128.28 | 128.3 ns (7.8M ticks/sec) | 3.70 |
 
 ### Parallel Isolated JIT VMs (1M-iter loop per VM on M:N `upflow` threads)
 
 | Concurrent Isolated VMs | Total Loop Iterations | In-Process Compute (ms) | Process Wall Time (ms) | Total Peak RSS (MB) |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1,000,000 | 1.73 | 6.44 | 3.18 |
-| 4 | 4,000,000 | 2.39 | 8.70 | 4.12 |
-| 8 | 8,000,000 | 3.71 | 9.88 | 8.41 |
-| 16 | 16,000,000 | 5.65 | 12.73 | 4.60 |
+| 1 | 1,000,000 | 1.67 | 7.57 | 3.16 |
+| 4 | 4,000,000 | 3.61 | 10.94 | 3.78 |
+| 8 | 8,000,000 | 5.52 | 14.03 | 6.14 |
+| 16 | 16,000,000 | 7.42 | 16.80 | 4.68 |
 
 Reproduce all benchmarks and regenerate the charts locally from [`benchmarks/`](./benchmarks/):
 

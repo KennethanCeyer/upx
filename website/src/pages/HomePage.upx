@@ -60,12 +60,12 @@ const ADVANTAGES = [
     {
         id: "flat-vm",
         icon: "ri-cpu-line",
-        title: "Compact 4-int register VM with zero GC pauses",
-        meta: "6.15 ms cold start",
-        body: "upx compiles .up source directly into flat 4-int register bytecode backed by arena storage, with no tracing GC, no JIT warmup spikes, and 3.1x faster cold startup than Bun.",
+        title: "Native x86-64 JIT with automatic Bytecode VM fallback",
+        meta: "1.7x vs LuaJIT",
+        body: "Hot loops and functions compile to native x86-64 machine code (W^X pages, AVX/SSE2 scalar floats, hoisted 64-bit magic-multiplier division, inline bounds-checked list<int>/list<float>). Non-x86-64 hosts or --no-jit run automatically on the portable register Bytecode VM.",
         bullets: [
-            "Identical classes, generics, enums, extensions, and match arms as native up",
-            "Flat 6-7 MB peak RSS across scripting workloads"
+            "3.2 to 3.5 MB peak RSS with zero tracing GC pauses",
+            "Identical classes, generics, enums, extensions, and match arms as native up"
         ]
     },
     {
@@ -76,7 +76,7 @@ const ADVANTAGES = [
         body: "Pass --sandbox or configure SandboxPolicy in host code to block filesystem, network, subprocess, and environment access before untrusted scripts touch the OS.",
         bullets: [
             "Fine-grained per-capability flags for fs, net, proc, and env",
-            "Clean diagnostic errors without crashing the host process"
+            "Enforced identically in both native JIT and portable Bytecode VM modes"
         ]
     },
     {
@@ -87,17 +87,17 @@ const ADVANTAGES = [
         body: "Bound every untrusted script with --max-steps, maximum call depth, and arena object caps so infinite loops halt predictably on every platform.",
         bullets: [
             "Ideal for game mods, workflow hooks, and multi-tenant user scripts",
-            "Reproducible E_STEP_LIMIT termination with exact step counts"
+            "Reproducible E_STEP_LIMIT and E_BOUNDS termination without crashing the host"
         ]
     },
     {
         id: "embed",
         icon: "ri-plug-line",
-        title: "Embeddable UpEngine for native hosts",
-        meta: "0 external deps",
-        body: "Parse and compile .up scripts once inside an UpEngine instance, then invoke per-frame or per-request callbacks with sub-millisecond overhead.",
+        title: "Persistent UpEngine for native hosts",
+        meta: "128 ns / tick",
+        body: "Compile .up scripts once inside a persistent UpEngine instance, then invoke per-frame or per-request callbacks at 7.8M ticks/sec (128.3 ns/tick) with zero per-call recompilation.",
         bullets: [
-            "Built-in upx check and upx test verify scripts before deployment",
+            "Zero shared mutable globals: 16 isolated JIT VMs scale cleanly on upflow threads",
             "Share identical .up libraries with native up LLVM binaries"
         ]
     }
@@ -106,27 +106,42 @@ const ADVANTAGES = [
 const FAQ_ITEMS = [
     {
         id: "upx-vs-up",
-        title: "When should I use upx instead of the native up compiler?",
-        body: "Use up when shipping standalone native binaries at C/Rust throughput. Use upx when you need fast zero-compile script execution, hot-reloaded plugins, or capability-sandboxed untrusted code with strict --max-steps budgets."
+        title: "When should I use `upx` instead of the native `up` compiler?",
+        body: "Use [up](https://uplang.dev) when shipping standalone LLVM `-O3` native binaries. Use `upx` when you need zero-compile script execution, persistent `UpEngine` plugin hooks (128 ns/tick), or capability-sandboxed untrusted code with strict `--max-steps` budgets.",
+        docHref: "/docs/overview",
+        docLabel: "Show more in Overview"
+    },
+    {
+        id: "upx-cpu-fallback",
+        title: "Does `upx` require an x86-64 CPU for JIT execution?",
+        body: "No. On Linux `x86_64`, `upx` compiles hot loops and functions to native machine code (selecting AVX 3-operand or SSE2 automatically via `cpuid`). On ARM64, Apple Silicon, RISC-V, Windows, macOS, or when `--no-jit` / `UPX_NO_JIT=1` is set, `upx` falls back automatically to its portable register Bytecode VM with identical output and sandbox checks.",
+        docHref: "/docs/run-eval",
+        docLabel: "Show more in Run & Eval"
     },
     {
         id: "upx-vs-uptrans",
-        title: "Does upx transpile to JavaScript or bundle web apps?",
-        body: "No. upx is strictly the native Bytecode VM and sandboxed interpreter. JavaScript ES2022 transpilation, .upx JSX compilation, and zero-dependency web bundling live in uptrans (uptrans.uplang.dev)."
+        title: "Does `upx` transpile to JavaScript or bundle web apps?",
+        body: "No. `upx` is strictly the native JIT, Bytecode VM, and capability-sandboxed scripting engine. JavaScript ES2022 transpilation, `.upx` JSX compilation, and zero-dependency web bundling live in [uptrans](https://uptrans.uplang.dev).",
+        docHref: "/docs/cli-reference",
+        docLabel: "Show more in CLI Reference"
     },
     {
         id: "upx-parity",
-        title: "Do scripts written for upx compile cleanly with native up?",
-        body: "Yes. Both runtimes share the same .up grammar, type system, classes, extension methods, and test blocks so scripts can graduate to native LLVM -O3 binaries without rewrites."
+        title: "Do scripts written for `upx` compile cleanly with native `up`?",
+        body: "Yes. Both runtimes share the same `.up` grammar, strict static type system, `list<T>` operations, extension methods, and `test` blocks so scripts can graduate to native LLVM `-O3` binaries without rewrites.",
+        docHref: "/docs/language-parity",
+        docLabel: "Show more in Language Parity"
     },
     {
         id: "upx-sandbox-safety",
-        title: "What does --sandbox restrict at runtime?",
-        body: "Enabling --sandbox denies filesystem reads/writes, network sockets, subprocess execution, and environment variable lookups while enforcing instruction step and call-stack ceilings."
+        title: "What does `--sandbox` restrict at runtime?",
+        body: "Enabling `--sandbox` denies filesystem reads and writes, network sockets, subprocess execution, and environment variable lookups while enforcing instruction step budgets (`--max-steps`), call-stack ceilings, and division/bounds traps in both JIT and Bytecode VM modes.",
+        docHref: "/docs/sandbox-policy",
+        docLabel: "Show more in SandboxPolicy"
     }
 ]
 
-const RUN_CMD = "upx run --sandbox --max-steps 50000 script.up"
+const INSTALL_CMD = "curl -fsSL https://github.com/KennethanCeyer/upx/releases/download/v0.1.0/upx-linux-x86_64 -o ~/.local/bin/upx && chmod +x ~/.local/bin/upx"
 
 export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const [copied, setCopied] = useState(false)
@@ -147,7 +162,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
     const copyCmd = () => {
         if typeof navigator !== "undefined" && navigator.clipboard {
-            navigator.clipboard.writeText(RUN_CMD).catch(() => {})
+            navigator.clipboard.writeText(INSTALL_CMD).catch(() => {})
         }
         setCopied(true)
         setTimeout(() => setCopied(false), 1600)
@@ -187,7 +202,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                     <div>
                         <h1 className="hero-title">Run .up scripts.<br />Sandbox every call.</h1>
                         <p className="hero-desc">
-                            Flat-register Bytecode VM and capability sandbox for embedding <code>.up</code> with zero GC pauses.
+                            Native x86-64 JIT, portable Bytecode VM, and capability sandbox for running and embedding <code>.up</code> with zero GC pauses.
                         </p>
                         <div className="btn-row">
                             <a href="/install" className="btn-primary" onClick={(e) => go(e, "/install")}>
@@ -204,8 +219,8 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                             </a>
                         </div>
                         <div className="install-bar">
-                            <code className="install-cmd">{RUN_CMD}</code>
-                            <button type="button" className="code-action-btn" onClick={copyCmd} aria-label="Copy sandbox command">
+                            <code className="install-cmd">{INSTALL_CMD}</code>
+                            <button type="button" className="code-action-btn" onClick={copyCmd} aria-label="Copy install command">
                                 <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
                             </button>
                         </div>
@@ -244,7 +259,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                                 <span>Run {activeHero.file}</span>
                             </span>
                             <span className="pg-run-bar-kbd tnum">
-                                {heroResult ? (heroResult.ok ? "ok · " + heroResult.steps + " steps" : (heroResult.blockedCapability ? "blocked" : "error")) : "--sandbox ON"}
+                                {heroResult ? (heroResult.ok ? "ok - " + heroResult.steps + " steps" : (heroResult.blockedCapability ? "blocked" : "error")) : "--sandbox ON"}
                             </span>
                         </button>
 
@@ -259,7 +274,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
         <section className="container">
             <div className="impact-head">
-                <span className="impact-caption">Measured Bytecode VM impact</span>
+                <span className="impact-caption">Measured Native JIT & VM characteristics</span>
                 <button type="button" className="code-action-btn" onClick={replayMetrics} aria-label="Replay metric bars">
                     <i className="ri-restart-line" aria-hidden="true" />
                     <span>Replay</span>
@@ -268,73 +283,72 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
             <div className="impact-grid">
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">3.1x</span>
-                        <span className="impact-tag">faster startup</span>
+                        <span className="impact-num tnum">31.2 ms</span>
+                        <span className="impact-tag">fib(34) JIT</span>
                     </div>
-                    <p className="impact-sub">Cold VM boot compared to Bun</p>
+                    <p className="impact-sub">Recursive workload on native x86-64 JIT</p>
                     <div className="mini-bars">
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl is-up">upx</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "32%" : "0%" }} /></div>
+                            <span className="mini-bar-lbl is-up">JIT</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "31%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">31.2 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">start</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "12%" : "0%" }} /></div>
                             <span className="mini-bar-val tnum">6.15 ms</span>
                         </div>
-                        <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">Bun</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">19.1 ms</span>
-                        </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">2.8x</span>
-                        <span className="impact-tag">faster pipeline</span>
+                        <span className="impact-num tnum">14.6 ms</span>
+                        <span className="impact-tag">2M pipeline</span>
                     </div>
-                    <p className="impact-sub">data_pipeline workload vs Bun</p>
+                    <p className="impact-sub">Flat 4-int register VM over 2M records</p>
                     <div className="mini-bars">
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl is-up">upx</span>
+                            <span className="mini-bar-lbl is-up">pipe</span>
                             <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "36%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">10.3 ms</span>
+                            <span className="mini-bar-val tnum">14.6 ms</span>
                         </div>
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">Bun</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">28.9 ms</span>
+                            <span className="mini-bar-lbl">tick</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "10%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">128 ns</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">2.3x</span>
-                        <span className="impact-tag">faster loops</span>
+                        <span className="impact-num tnum">3.4 MB</span>
+                        <span className="impact-tag">peak RSS</span>
                     </div>
-                    <p className="impact-sub">fib(22) + 50k loop vs Node.js</p>
+                    <p className="impact-sub">Arena-backed memory with 0 GC heap reserve</p>
                     <div className="mini-bars">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">upx</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "43%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">28.4 ms</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "18%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">3.4 MB</span>
                         </div>
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">Node</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">65.3 ms</span>
+                            <span className="mini-bar-lbl">script</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "32%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">6.5 MB</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">0 GC</span>
-                        <span className="impact-tag">arena VM</span>
+                        <span className="impact-num tnum">7.8M/s</span>
+                        <span className="impact-tag">sandboxed ticks</span>
                     </div>
-                    <p className="impact-sub">Deterministic step and call-depth caps</p>
+                    <p className="impact-sub">Persistent UpEngine JIT (128 ns/tick, 0 GC)</p>
                     <svg className="gc-spark" viewBox="0 0 180 34" aria-hidden="true">
-                        <path className="gc-spark-other" d="M2 26 L36 26 L42 7 L48 26 L98 26 L104 5 L110 26 L178 26" fill="none" strokeWidth="1.25" />
-                        <path className={animReady ? "gc-spark-up is-drawn" : "gc-spark-up"} d="M2 29 L178 29" fill="none" strokeWidth="2" />
+                        <path className={animReady ? "gc-spark-up is-drawn" : "gc-spark-up"} d="M2 22 L178 22" fill="none" strokeWidth="2" />
                     </svg>
                 </div>
             </div>
@@ -359,7 +373,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
         <section className="section section-muted">
             <div className="container">
                 <h2 className="section-title">Built to embed safely.</h2>
-                <Accordion items={ADVANTAGES} defaultOpenIndex={0} />
+                <Accordion items={ADVANTAGES} defaultOpenIndex={0} navigate={navigate} />
             </div>
         </section>
 
@@ -376,7 +390,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
         <section className="section section-muted">
             <div className="container">
                 <h2 className="section-title">Questions engineers ask.</h2>
-                <Accordion items={FAQ_ITEMS} defaultOpenIndex={0} />
+                <Accordion items={FAQ_ITEMS} defaultOpenIndex={0} navigate={navigate} />
             </div>
         </section>
     </div>

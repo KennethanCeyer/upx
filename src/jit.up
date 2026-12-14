@@ -105,6 +105,9 @@ const JT_FLT = 2
 const JT_STR = 3
 const JT_BOOL = 4
 const JT_NIL = 5
+const JT_LIST_I = 6
+const JT_LIST_F = 7
+const JT_LIST_UNK = 8
 const JT_CONFLICT = 99
 
 func jitMergeTy(a: int, b: int) -> int {
@@ -114,6 +117,8 @@ func jitMergeTy(a: int, b: int) -> int {
     if a == JT_CONFLICT || b == JT_CONFLICT { return JT_CONFLICT }
     if a == JT_NIL { return b }
     if b == JT_NIL { return a }
+    if a == JT_LIST_UNK && (b == JT_LIST_I || b == JT_LIST_F) { return b }
+    if b == JT_LIST_UNK && (a == JT_LIST_I || a == JT_LIST_F) { return a }
     return JT_CONFLICT
 }
 
@@ -219,17 +224,102 @@ func jitMagicSigned64(d: int) -> JitMagic {
     return JitMagic(ms, p - 64, addFlag)
 }
 
-# Host runtime state bridged into JIT via @c.callback pointers for Print and string operations.
+# Host runtime state bridged into JIT via @c.callback pointers for Print, strings, and list buffers.
 class JitHost {
     strs: list<str>
     outputs: list<str>
     curParts: list<str>
+    listHdrs: list<int>
 
     func init(sconsts: list<str>, outputs: list<str>) {
         this.strs = list<str>()
         for i in range(len(sconsts)) { this.strs.push(sconsts[i]) }
         this.outputs = outputs
         this.curParts = list<str>()
+        this.listHdrs = list<int>()
+    }
+
+    func resetStrings(baseCount: int) -> nil {
+        while len(this.strs) > baseCount {
+            _ = this.strs.pop()
+        }
+    }
+
+    func allocList(initCap: int) -> int {
+        cap = initCap
+        if cap < 8 { cap = 8 }
+        hdr = c.malloc(24)
+        if hdr.isNull() { return 0 }
+        data = c.malloc(cap * 8)
+        if data.isNull() {
+            c.free(hdr)
+            return 0
+        }
+        hdr.writeI64(0, data.addr())
+        hdr.writeI64(8, 0)
+        hdr.writeI64(16, cap)
+        this.listHdrs.push(hdr.addr())
+        return hdr.addr()
+    }
+
+    func growList(hdrAddr: int) -> int {
+        if hdrAddr == 0 { return 0 }
+        hdr = c.ptr(hdrAddr)
+        oldData = c.ptr(hdr.readI64(0))
+        oldCap = int(hdr.readI64(16))
+        newCap = oldCap * 2
+        if newCap < 16 { newCap = 16 }
+        newData = c.realloc(oldData, newCap * 8)
+        if newData.isNull() { return 0 }
+        hdr.writeI64(0, newData.addr())
+        hdr.writeI64(16, newCap)
+        return 0
+    }
+
+    func fillListI(n: int, val: int) -> int {
+        cnt = n
+        if cnt < 0 { cnt = 0 }
+        cap = cnt
+        if cap < 8 { cap = 8 }
+        hdrAddr = this.allocList(cap)
+        if hdrAddr == 0 { return 0 }
+        hdr = c.ptr(hdrAddr)
+        data = c.ptr(hdr.readI64(0))
+        for i in range(cnt) {
+            data.writeI64(i * 8, val)
+        }
+        hdr.writeI64(8, cnt)
+        return hdrAddr
+    }
+
+    func fillListF(n: int, val: float) -> int {
+        cnt = n
+        if cnt < 0 { cnt = 0 }
+        cap = cnt
+        if cap < 8 { cap = 8 }
+        hdrAddr = this.allocList(cap)
+        if hdrAddr == 0 { return 0 }
+        hdr = c.ptr(hdrAddr)
+        data = c.ptr(hdr.readI64(0))
+        for i in range(cnt) {
+            data.writeF64(i * 8, val)
+        }
+        hdr.writeI64(8, cnt)
+        return hdrAddr
+    }
+
+    func freeLists() -> nil {
+        if len(this.listHdrs) == 0 { return }
+        for i in range(len(this.listHdrs)) {
+            addr = this.listHdrs[i]
+            if addr != 0 {
+                hdr = c.ptr(addr)
+                dAddr = hdr.readI64(0)
+                if dAddr != 0 { c.free(c.ptr(dAddr)) }
+                c.free(hdr)
+            }
+        }
+        this.listHdrs = list<int>()
     }
 
     func addStr(s: str) -> int {
@@ -333,6 +423,30 @@ func jitCbStrToFloat(ctx: Ptr, id: int64) -> int64 {
     if int(id) >= 0 && int(id) < len(h.strs) { fv = h.strs[int(id)].toFloat() }
     ctx.writeF64(120, fv)
     return 0
+}
+
+@c.callback
+func jitCbListNew(ctx: Ptr, initCap: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.allocList(int(initCap))
+}
+
+@c.callback
+func jitCbListGrow(ctx: Ptr, hdrAddr: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.growList(int(hdrAddr))
+}
+
+@c.callback
+func jitCbListFillI(ctx: Ptr, n: int64, val: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.fillListI(int(n), int(val))
+}
+
+@c.callback
+func jitCbListFillF(ctx: Ptr, n: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.fillListF(int(n), ctx.readF64(120))
 }
 
 # Direct x86-64 machine code emitter writing straight into an mmap RW page.
@@ -563,6 +677,80 @@ class JitAsm {
             return
         }
         this.aluRI(7, dst, imm)
+    }
+
+    func cmpRM(lhs: int, base: int, disp: int) -> nil {
+        this.rex(1, lhs, 0, base)
+        this.b1(0x3B)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, lhs, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, lhs, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    # mov dst, [base + idx*8]  (idx != RSP)
+    func movRMIdx8(dst: int, base: int, idx: int) -> nil {
+        this.rex(1, dst, idx, base)
+        this.b1(0x8B)
+        if (base & 7) == 5 {
+            this.modrm(1, dst, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dst, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # mov [base + idx*8], src  (idx != RSP)
+    func movMRIdx8(base: int, idx: int, src: int) -> nil {
+        this.rex(1, src, idx, base)
+        this.b1(0x89)
+        if (base & 7) == 5 {
+            this.modrm(1, src, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, src, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # movsd dstX, [base + idx*8]  (idx != RSP)
+    func movsdXMIdx8(dstX: int, base: int, idx: int) -> nil {
+        this.b1(0xF2)
+        if dstX >= 8 || idx >= 8 || base >= 8 { this.rex(0, dstX, idx, base) }
+        this.b1(0x0F)
+        this.b1(0x10)
+        if (base & 7) == 5 {
+            this.modrm(1, dstX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dstX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # movsd [base + idx*8], srcX  (idx != RSP)
+    func movsdMXIdx8(base: int, idx: int, srcX: int) -> nil {
+        this.b1(0xF2)
+        if srcX >= 8 || idx >= 8 || base >= 8 { this.rex(0, srcX, idx, base) }
+        this.b1(0x0F)
+        this.b1(0x11)
+        if (base & 7) == 5 {
+            this.modrm(1, srcX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, srcX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
     }
 
     func testRR(a: int, b: int) -> nil {
@@ -903,7 +1091,11 @@ class JitFuncInfo {
     maxCallArity: int
     fconstRegs: list<int>
     hasHoistedFconsts: bool
+    magicDivs: list<int>
+    magicRegs: list<int>
+    hasHoistedMagics: bool
     trackDepth: bool
+    trampOff: int
     savedGprs: list<int>
     spillCount: int
     useRbp: bool
@@ -930,7 +1122,11 @@ class JitFuncInfo {
         this.maxCallArity = 0
         this.fconstRegs = list<int>()
         this.hasHoistedFconsts = false
+        this.magicDivs = list<int>()
+        this.magicRegs = list<int>()
+        this.hasHoistedMagics = false
         this.trackDepth = false
+        this.trampOff = -1
         this.savedGprs = list<int>()
         this.spillCount = 0
         this.useRbp = false
@@ -944,6 +1140,7 @@ class JitCompiler {
     pol: SandboxPolicy
     hasSteps: bool
     useAvx: bool
+    compileAll: bool
     funcs: list<JitFuncInfo>
     entryFi: int
     asm: JitAsm
@@ -961,6 +1158,7 @@ class JitCompiler {
     trapDivPatches: list<int>
     trapModPatches: list<int>
     trapFdivPatches: list<int>
+    trapBoundsPatches: list<int>
     callPatchesOff: list<int>
     callPatchesFid: list<int>
 
@@ -969,6 +1167,7 @@ class JitCompiler {
         this.pol = pol
         this.hasSteps = pol.maxSteps > 0
         this.useAvx = useAvx
+        this.compileAll = false
         this.funcs = list<JitFuncInfo>()
         this.entryFi = len(ch.fnEntry)
         this.asm = asm
@@ -985,6 +1184,7 @@ class JitCompiler {
         this.trapDivPatches = list<int>()
         this.trapModPatches = list<int>()
         this.trapFdivPatches = list<int>()
+        this.trapBoundsPatches = list<int>()
         this.callPatchesOff = list<int>()
         this.callPatchesFid = list<int>()
     }
@@ -1338,6 +1538,16 @@ class JitCompiler {
                 }
                 if op == BcOp.StrLen {
                     tb = curTy[b]
+                    if tb == JT_LIST_I || tb == JT_LIST_F {
+                        this.pcBTy[pc] = tb
+                        this.pcDstTy[pc] = JT_INT
+                        curTy[a] = JT_INT
+                        if recordNow {
+                            this.markRegClass(fn, b, tb)
+                            this.markRegClass(fn, a, JT_INT)
+                        }
+                        continue
+                    }
                     if recordNow && tb != JT_STR { return false }
                     fn.isLeaf = false
                     if recordNow { this.markFltAtCall(fn, curTy) }
@@ -1347,6 +1557,89 @@ class JitCompiler {
                     if recordNow {
                         this.markRegClass(fn, b, JT_STR)
                         this.markRegClass(fn, a, JT_INT)
+                    }
+                    continue
+                }
+                if op == BcOp.ListNew {
+                    fn.isLeaf = false
+                    if recordNow { this.markFltAtCall(fn, curTy) }
+                    lt = JT_LIST_I
+                    if b == 1 { lt = JT_LIST_F }
+                    else if b == 2 { lt = JT_LIST_UNK }
+                    curTy[a] = lt
+                    this.pcDstTy[pc] = lt
+                    if recordNow { this.markRegClass(fn, a, lt) }
+                    continue
+                }
+                if op == BcOp.ListPush {
+                    fn.isLeaf = false
+                    if recordNow { this.markFltAtCall(fn, curTy) }
+                    ta = curTy[a]
+                    tb = curTy[b]
+                    if recordNow && (tb != JT_INT && tb != JT_FLT) { return false }
+                    if ta == JT_LIST_UNK {
+                        if tb == JT_FLT { ta = JT_LIST_F } else if tb == JT_INT { ta = JT_LIST_I }
+                        curTy[a] = ta
+                    }
+                    if recordNow && (ta != JT_LIST_I && ta != JT_LIST_F) { return false }
+                    this.pcDstTy[pc] = ta
+                    this.pcBTy[pc] = tb
+                    if recordNow {
+                        this.markRegClass(fn, a, ta)
+                        this.markRegClass(fn, b, tb)
+                    }
+                    continue
+                }
+                if op == BcOp.ListGet {
+                    tb = curTy[b]
+                    tc = curTy[c]
+                    if recordNow && ((tb != JT_LIST_I && tb != JT_LIST_F) || tc != JT_INT) { return false }
+                    et = JT_UNK
+                    if tb == JT_LIST_I { et = JT_INT }
+                    else if tb == JT_LIST_F { et = JT_FLT }
+                    this.pcBTy[pc] = tb
+                    this.pcCTy[pc] = tc
+                    this.pcDstTy[pc] = et
+                    curTy[a] = et
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, c, JT_INT)
+                        this.markRegClass(fn, a, et)
+                    }
+                    continue
+                }
+                if op == BcOp.ListSet {
+                    ta = curTy[a]
+                    tb = curTy[b]
+                    tc = curTy[c]
+                    if recordNow && ((ta != JT_LIST_I && ta != JT_LIST_F) || tb != JT_INT || (tc != JT_INT && tc != JT_FLT)) { return false }
+                    this.pcDstTy[pc] = ta
+                    this.pcBTy[pc] = tb
+                    this.pcCTy[pc] = tc
+                    if recordNow {
+                        this.markRegClass(fn, a, ta)
+                        this.markRegClass(fn, b, JT_INT)
+                        this.markRegClass(fn, c, tc)
+                    }
+                    continue
+                }
+                if op == BcOp.ListFill {
+                    fn.isLeaf = false
+                    if recordNow { this.markFltAtCall(fn, curTy) }
+                    tb = curTy[b]
+                    tc = curTy[c]
+                    if recordNow && (tb != JT_INT || (tc != JT_INT && tc != JT_FLT)) { return false }
+                    lt = JT_UNK
+                    if tc == JT_FLT { lt = JT_LIST_F }
+                    else if tc == JT_INT { lt = JT_LIST_I }
+                    this.pcBTy[pc] = tb
+                    this.pcCTy[pc] = tc
+                    this.pcDstTy[pc] = lt
+                    curTy[a] = lt
+                    if recordNow {
+                        this.markRegClass(fn, b, JT_INT)
+                        this.markRegClass(fn, c, tc)
+                        this.markRegClass(fn, a, lt)
                     }
                     continue
                 }
@@ -1473,11 +1766,27 @@ class JitCompiler {
             } else if op == BcOp.LoadInt || op == BcOp.LoadFloat || op == BcOp.LoadStr || op == BcOp.LoadBool || op == BcOp.LoadNil {
                 d = 1 << a
                 succ1[rel] = rel + 1
+            } else if op == BcOp.ListNew {
+                d = 1 << a
+                succ1[rel] = rel + 1
+                callMask[rel] = 2
+            } else if op == BcOp.ListPush {
+                u = (1 << a) | (1 << b)
+                succ1[rel] = rel + 1
+                callMask[rel] = 2
+            } else if op == BcOp.ListSet {
+                u = (1 << a) | (1 << b) | (1 << c)
+                succ1[rel] = rel + 1
+            } else if op == BcOp.ListFill {
+                d = 1 << a
+                u = (1 << b) | (1 << c)
+                succ1[rel] = rel + 1
+                callMask[rel] = 2
             } else if op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.Neg || op == BcOp.Abs || op == BcOp.Not || op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.StrLen {
                 d = 1 << a
                 u = 1 << b
                 succ1[rel] = rel + 1
-                if op == BcOp.ToStr || op == BcOp.StrLen || ((op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.Not) && this.pcBTy[pc] == JT_STR) {
+                if op == BcOp.ToStr || (op == BcOp.StrLen && this.pcBTy[pc] == JT_STR) || ((op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.Not) && this.pcBTy[pc] == JT_STR) {
                     callMask[rel] = 2
                 }
             } else {
@@ -1538,7 +1847,22 @@ class JitCompiler {
             ep = this.ch.entryPc
             if fi + 1 < nf { ep = this.ch.fnEntry[fi + 1] }
             if this.ch.fnArity[fi] > 6 { return false }
-            this.funcs.push(JitFuncInfo(sp, ep, this.ch.fnFrame[fi], this.ch.fnArity[fi]))
+            finfo = JitFuncInfo(sp, ep, this.ch.fnFrame[fi], this.ch.fnArity[fi])
+            if this.compileAll && fi < len(this.ch.fnParamHints) {
+                ph = this.ch.fnParamHints[fi]
+                allKnown = finfo.arity <= 2
+                for pi in range(finfo.arity) {
+                    ht = 0
+                    if pi < len(ph) { ht = ph[pi] }
+                    if ht == 0 { allKnown = false }
+                    else { finfo.paramTy[pi] = ht }
+                }
+                if fi < len(this.ch.fnRetHint) && this.ch.fnRetHint[fi] != 0 {
+                    finfo.retTy = this.ch.fnRetHint[fi]
+                }
+                if allKnown { finfo.isCalled = true }
+            }
+            this.funcs.push(finfo)
         }
         entryFn = JitFuncInfo(this.ch.entryPc, nOps, this.ch.entryFrame, 0)
         entryFn.isCalled = true
@@ -1674,6 +1998,40 @@ class JitCompiler {
                         fn.fconstRegs[ci] = nextXmm
                         fn.hasHoistedFconsts = true
                         nextXmm += 1
+                    }
+                }
+            }
+        }
+
+        # Hoist loop-invariant 64-bit magic multipliers for constant Mod/FloorDiv into spare GPRs!
+        fn.magicDivs = list<int>()
+        fn.magicRegs = list<int>()
+        fn.hasHoistedMagics = false
+        for pc in range(fn.startPc + 1, fn.endPc) {
+            op = this.ch.ops[pc]
+            if (op == BcOp.Mod || op == BcOp.FloorDiv) && this.ch.ops[pc - 1] == BcOp.LoadInt && this.ch.ra[pc - 1] == this.ch.rc[pc] {
+                dv = this.ch.rb[pc - 1]
+                if dv >= 2 && (dv & (dv - 1)) != 0 {
+                    seen = false
+                    for mi in range(len(fn.magicDivs)) {
+                        if fn.magicDivs[mi] == dv { seen = true; break }
+                    }
+                    if !seen {
+                        mReg = -1
+                        if fn.isLeaf && nextLeaf < len(leafPool) {
+                            mReg = leafPool[nextLeaf]
+                            nextLeaf += 1
+                            if mReg == RBX || mReg == R12 || mReg == R13 { usedSaved.push(mReg) }
+                        } else if !fn.isLeaf && nextCallee < len(calleePool) {
+                            mReg = calleePool[nextCallee]
+                            nextCallee += 1
+                            usedSaved.push(mReg)
+                        }
+                        if mReg >= 0 {
+                            fn.magicDivs.push(dv)
+                            fn.magicRegs.push(mReg)
+                            fn.hasHoistedMagics = true
+                        }
                     }
                 }
             }
@@ -1822,8 +2180,14 @@ class JitCompiler {
                 k -= 1
             }
         }
-        # Preload hoisted float constants into spare XMM registers
+        # Preload hoisted float constants and 64-bit magic multipliers
         this.emitReloadFconsts(fn)
+        if fn.hasHoistedMagics {
+            for mi in range(len(fn.magicDivs)) {
+                mg = jitMagicSigned64(fn.magicDivs[mi])
+                this.asm.movAbs(fn.magicRegs[mi], mg.m)
+            }
+        }
     }
 
     func emitEpilogue(fn: JitFuncInfo) -> nil {
@@ -1887,7 +2251,7 @@ class JitCompiler {
 
     # Emit fast signed 64-bit constant division/modulo/floorDiv using magic multiplier (ZERO idiv!).
     # mode: 0 = Mod (%), 1 = FloorDiv (//)
-    func emitConstDivMod(dst: int, rx: int, d: int, mode: int) -> nil {
+    func emitConstDivMod(fn: JitFuncInfo, dst: int, rx: int, d: int, mode: int) -> nil {
         xReg = rx
         if xReg == RAX || xReg == RDX {
             this.asm.movRR(RCX, rx)
@@ -1913,7 +2277,18 @@ class JitCompiler {
             return
         }
         mg = jitMagicSigned64(d)
-        this.asm.movAbs(RAX, mg.m)
+        hoistedReg = -1
+        for mi in range(len(fn.magicDivs)) {
+            if fn.magicDivs[mi] == d {
+                hoistedReg = fn.magicRegs[mi]
+                break
+            }
+        }
+        if hoistedReg >= 0 {
+            this.asm.movRR(RAX, hoistedReg)
+        } else {
+            this.asm.movAbs(RAX, mg.m)
+        }
         this.asm.imul1R(xReg)
         if mg.addFlag {
             this.asm.addRR(RDX, xReg)
@@ -2078,6 +2453,7 @@ class JitCompiler {
         cValid = listFill(fn.frame, 0)
         cVal = listFill(fn.frame, 0)
         fcReg = listFill(fn.frame, -1)
+        fcNonZero = listFill(fn.frame, 0)
 
         pc = startEmitPc
         while pc < fn.endPc {
@@ -2087,7 +2463,7 @@ class JitCompiler {
             }
             pcOff[relPc] = this.asm.pos
             if isTarget[relPc] == 1 {
-                for ci in range(fn.frame) { cValid[ci] = 0; fcReg[ci] = -1 }
+                for ci in range(fn.frame) { cValid[ci] = 0; fcReg[ci] = -1; fcNonZero[ci] = 0 }
             }
 
             op = this.ch.ops[pc]
@@ -2116,6 +2492,8 @@ class JitCompiler {
 
             if op == BcOp.LoadFloat {
                 cValid[a] = 0
+                fv = this.ch.fconsts[b]
+                if fv != 0.0 { fcNonZero[a] = 1 } else { fcNonZero[a] = 0 }
                 cx = -1
                 if b >= 0 && b < len(fn.fconstRegs) { cx = fn.fconstRegs[b] }
                 if cx >= 0 {
@@ -2125,7 +2503,6 @@ class JitCompiler {
                     }
                 } else {
                     fcReg[a] = -1
-                    fv = this.ch.fconsts[b]
                     if fn.vlocFlt[a] >= 0 {
                         this.asm.movsdImm(fn.vlocFlt[a], fv)
                     } else {
@@ -2435,10 +2812,12 @@ class JitCompiler {
             if op == BcOp.Div {
                 xb = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
                 xc = this.loadFlt(fn, c, this.pcCTy[pc], 15, fcReg)
-                # Check divisor == +/-0.0 via movq rax, xc; shl rax, 1; jz trap
-                this.asm.movqRX(RAX, xc)
-                this.asm.shlRI(RAX, 1)
-                this.trapDivPatches.push(this.asm.jccRel32(JCC_E))
+                # Elide zero check when divisor is a known non-zero float constant
+                if !(fcNonZero[c] == 1 && fcReg[c] >= 0) {
+                    this.asm.movqRX(RAX, xc)
+                    this.asm.shlRI(RAX, 1)
+                    this.trapDivPatches.push(this.asm.jccRel32(JCC_E))
+                }
                 dx = fn.vlocFlt[a]
                 if dx >= 0 {
                     if this.useAvx {
@@ -2460,7 +2839,7 @@ class JitCompiler {
                     }
                     this.storeFlt(fn, a, 14)
                 }
-                cValid[a] = 0; fcReg[a] = -1
+                cValid[a] = 0; fcReg[a] = -1; fcNonZero[a] = 0
                 pc += 1
                 continue
             }
@@ -2471,7 +2850,7 @@ class JitCompiler {
                 d = this.dstGpr(fn, a, RAX)
                 if cValid[c] == 1 && cVal[c] >= 2 {
                     gb = this.loadGpr(fn, b, RCX)
-                    this.emitConstDivMod(d, gb, cVal[c], mode)
+                    this.emitConstDivMod(fn, d, gb, cVal[c], mode)
                     this.finishGpr(fn, a, d)
                 } else {
                     gc = this.loadGpr(fn, c, RCX)
@@ -2930,12 +3309,130 @@ class JitCompiler {
             }
 
             if op == BcOp.StrLen {
-                gb = this.loadGpr(fn, b, RAX)
+                tb = this.pcBTy[pc]
+                if tb == JT_LIST_I || tb == JT_LIST_F {
+                    gLst = this.loadGpr(fn, b, RAX)
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.movRM(d, gLst, 8)
+                    this.finishGpr(fn, a, d)
+                } else {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRR(RSI, gb)
+                    this.asm.callM(R14, 72)
+                    this.storeGpr(fn, a, RAX)
+                    for ci in range(fn.frame) { fcReg[ci] = -1; fcNonZero[ci] = 0 }
+                    if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                }
+                cValid[a] = 0; fcReg[a] = -1; fcNonZero[a] = 0
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ListNew {
                 this.asm.movRR(RDI, R14)
-                this.asm.movRR(RSI, gb)
-                this.asm.callM(R14, 72)
+                this.asm.movRI(RSI, 16)
+                this.asm.callM(R14, 136)  # cbListNew
                 this.storeGpr(fn, a, RAX)
-                cValid[a] = 0; fcReg[a] = -1
+                for ci in range(fn.frame) { fcReg[ci] = -1; fcNonZero[ci] = 0 }
+                if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                cValid[a] = 0
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ListFill {
+                gn = this.loadGpr(fn, b, RAX)
+                if this.pcDstTy[pc] == JT_LIST_F {
+                    xv = this.loadFlt(fn, c, this.pcCTy[pc], 14, fcReg)
+                    this.asm.movsdMX(R14, 120, xv)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRR(RSI, gn)
+                    this.asm.callM(R14, 160)  # cbListFillF
+                } else {
+                    gv = this.loadGpr(fn, c, RCX)
+                    this.asm.movRR(RDX, gv)
+                    this.asm.movRR(RSI, gn)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.callM(R14, 152)  # cbListFillI
+                }
+                this.storeGpr(fn, a, RAX)
+                for ci in range(fn.frame) { fcReg[ci] = -1; fcNonZero[ci] = 0 }
+                if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                cValid[a] = 0
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ListPush {
+                # Inline fast path: if len < cap store directly, else call cbListGrow
+                gLst = this.loadGpr(fn, a, RDX)
+                this.asm.movRM(RAX, gLst, 8)
+                this.asm.cmpRM(RAX, gLst, 16)
+                jFast = this.asm.jccRel32(JCC_B)
+                this.asm.movRR(RDI, R14)
+                this.asm.movRR(RSI, gLst)
+                this.asm.callM(R14, 144)  # cbListGrow
+                this.emitReloadFconsts(fn)
+                this.asm.patchRel32(jFast, this.asm.pos)
+                # Note: on slow path, callee-saved regs survived; reload gLst if spilled
+                gLst2 = this.loadGpr(fn, a, RDX)
+                if this.pcDstTy[pc] == JT_LIST_F {
+                    xv = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
+                    this.asm.movRM(RAX, gLst2, 8)
+                    this.asm.movRM(RCX, gLst2, 0)
+                    this.asm.movsdMXIdx8(RCX, RAX, xv)
+                } else {
+                    this.asm.movRM(RCX, gLst2, 0)
+                    this.asm.movRM(RDX, gLst2, 8)
+                    gv = this.loadGpr(fn, b, RAX)
+                    this.asm.movMRIdx8(RCX, RDX, gv)
+                    gLst2 = this.loadGpr(fn, a, RDX)
+                }
+                this.asm.incM(gLst2, 8)
+                for ci in range(fn.frame) { fcReg[ci] = -1; fcNonZero[ci] = 0 }
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ListGet {
+                gLst = this.loadGpr(fn, b, RDX)
+                gIdx = this.loadGpr(fn, c, RCX)
+                this.asm.cmpRM(gIdx, gLst, 8)
+                this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                this.asm.movRM(RAX, gLst, 0)
+                if this.pcDstTy[pc] == JT_FLT {
+                    dx = fn.vlocFlt[a]
+                    if dx >= 0 {
+                        this.asm.movsdXMIdx8(dx, RAX, gIdx)
+                    } else {
+                        this.asm.movsdXMIdx8(14, RAX, gIdx)
+                        this.storeFlt(fn, a, 14)
+                    }
+                } else {
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.movRMIdx8(d, RAX, gIdx)
+                    this.finishGpr(fn, a, d)
+                }
+                cValid[a] = 0; fcReg[a] = -1; fcNonZero[a] = 0
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ListSet {
+                gLst = this.loadGpr(fn, a, RDX)
+                gIdx = this.loadGpr(fn, b, RCX)
+                this.asm.cmpRM(gIdx, gLst, 8)
+                this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                if this.pcDstTy[pc] == JT_LIST_F {
+                    xv = this.loadFlt(fn, c, this.pcCTy[pc], 14, fcReg)
+                    this.asm.movRM(RDX, gLst, 0)
+                    this.asm.movsdMXIdx8(RDX, gIdx, xv)
+                } else {
+                    this.asm.movRM(RDX, gLst, 0)
+                    gv = this.loadGpr(fn, c, RAX)
+                    this.asm.movMRIdx8(RDX, gIdx, gv)
+                }
                 pc += 1
                 continue
             }
@@ -3000,6 +3497,117 @@ class JitCompiler {
         this.emitTrapStub(this.trapDivPatches, 3, exitLabel)
         this.emitTrapStub(this.trapModPatches, 4, exitLabel)
         this.emitTrapStub(this.trapFdivPatches, 5, exitLabel)
+        this.emitTrapStub(this.trapBoundsPatches, 6, exitLabel)
+
+        return !this.asm.overflow
+    }
+
+    func compileModule() -> bool {
+        this.compileAll = true
+        if !this.analyze() { return false }
+
+        # Shared trampoline exit epilogue (returns RAX; error code stored in [R14 + 24])
+        # First emit a jump over shared epilogue? Simpler: emit shared epilogue at offset 0 after a 5-byte skip or directly!
+        jSkip = this.asm.jmpRel32()
+        exitLabel = this.asm.pos
+        this.asm.addRI(RSP, 8)
+        this.asm.pop(R15)
+        this.asm.pop(R14)
+        this.asm.pop(R13)
+        this.asm.pop(R12)
+        this.asm.pop(RBX)
+        this.asm.pop(RBP)
+        this.asm.ret()
+        this.asm.patchRel32(jSkip, this.asm.pos)
+
+        # Emit all compiled functions (skip entryFi if unused, emit user functions)
+        nf = len(this.ch.fnEntry)
+        for fi in range(len(this.funcs)) {
+            if !this.funcs[fi].isCalled { continue }
+            this.emitFunc(fi)
+            if this.asm.overflow { return false }
+        }
+
+        # Emit per-function SysV trampolines for arity 0, 1, 2 (int/bool/float args & returns)
+        # ABI from up closure call:
+        #   arity 0: (rdi=clos, rsi=ctxPtr) -> rax
+        #   arity 1: (rdi=clos, rsi=ctxPtr, rdx=arg0) -> rax
+        #   arity 2: (rdi=clos, rsi=ctxPtr, rdx=arg0, rcx=arg1) -> rax
+        for fi in range(nf) {
+            fn = this.funcs[fi]
+            if !fn.isCalled || fn.arity > 2 { continue }
+            # Skip functions with string/list params or string/list returns in fast typed trampolines
+            okSig = fn.retTy == JT_INT || fn.retTy == JT_FLT || fn.retTy == JT_BOOL || fn.retTy == JT_NIL
+            for pi in range(fn.arity) {
+                pt = fn.paramTy[pi]
+                if pt != JT_INT && pt != JT_FLT && pt != JT_BOOL { okSig = false }
+            }
+            if !okSig { continue }
+            this.asm.align16()
+            fn.trampOff = this.asm.pos
+            this.asm.push(RBP)
+            this.asm.movRR(RBP, RSP)
+            this.asm.push(RBX)
+            this.asm.push(R12)
+            this.asm.push(R13)
+            this.asm.push(R14)
+            this.asm.push(R15)
+            this.asm.subRI(RSP, 8)
+            this.asm.movRR(R14, RSI)
+            this.asm.movMR(R14, 96, RSP)
+            # Reset errCode [R14+24] = 0 and curDepth [R14+8] = 0
+            this.asm.movRI(RAX, 0)
+            this.asm.movMR(R14, 8, RAX)
+            this.asm.movMR(R14, 24, RAX)
+            if this.hasSteps {
+                this.asm.movRM(R15, R14, 0)
+                this.asm.incR(R15)
+            } else {
+                this.asm.movRM(R15, R14, 16)
+            }
+            # Marshal arg0 (RDX) and arg1 (RCX) into SysV callee arg regs (RDI/RSI or XMM0/XMM1)
+            if fn.arity == 1 {
+                if fn.paramTy[0] == JT_FLT {
+                    this.asm.movqXR(0, RDX)
+                } else {
+                    this.asm.movRR(RDI, RDX)
+                }
+            } else if fn.arity == 2 {
+                p0f = fn.paramTy[0] == JT_FLT
+                p1f = fn.paramTy[1] == JT_FLT
+                if p0f && p1f {
+                    this.asm.movqXR(0, RDX)
+                    this.asm.movqXR(1, RCX)
+                } else if p0f && !p1f {
+                    this.asm.movqXR(0, RDX)
+                    this.asm.movRR(RDI, RCX)
+                } else if !p0f && p1f {
+                    this.asm.movRR(RDI, RDX)
+                    this.asm.movqXR(0, RCX)
+                } else {
+                    this.asm.movRR(RDI, RDX)
+                    this.asm.movRR(RSI, RCX)
+                }
+            }
+            cOff = this.asm.callRel32()
+            this.asm.patchRel32(cOff, fn.codeOff)
+            if fn.retTy == JT_FLT {
+                this.asm.movqRX(RAX, 0)
+            }
+            jDone = this.asm.jmpRel32()
+            this.asm.patchRel32(jDone, exitLabel)
+        }
+
+        for ci in range(len(this.callPatchesOff)) {
+            this.asm.patchRel32(this.callPatchesOff[ci], this.funcs[this.callPatchesFid[ci]].codeOff)
+        }
+
+        this.emitTrapStub(this.trapStepPatches, 1, exitLabel)
+        this.emitTrapStub(this.trapDepthPatches, 2, exitLabel)
+        this.emitTrapStub(this.trapDivPatches, 3, exitLabel)
+        this.emitTrapStub(this.trapModPatches, 4, exitLabel)
+        this.emitTrapStub(this.trapFdivPatches, 5, exitLabel)
+        this.emitTrapStub(this.trapBoundsPatches, 6, exitLabel)
 
         return !this.asm.overflow
     }
@@ -3012,9 +3620,260 @@ class JitCompiler {
         }
         this.asm.movRM(RSP, R14, 96)
         this.asm.movRI(RAX, code)
+        this.asm.movMR(R14, 24, RAX)
         jExit = this.asm.jmpRel32()
         this.asm.patchRel32(jExit, exitLabel)
     }
+}
+
+func jitInitCtx(ctx: CMem, host: JitHost, pol: SandboxPolicy) -> int {
+    maxDepth = pol.maxCallDepth
+    if maxDepth <= 0 { maxDepth = 512 }
+    ctx.writeI64(0, pol.maxSteps)
+    ctx.writeI64(8, 0)
+    ctx.writeI64(16, maxDepth)
+    ctx.writeI64(24, 0)
+    ctx.writePtr(32, c.fnPtr(jitCbPrintBegin))
+    ctx.writePtr(40, c.fnPtr(jitCbPrintArg))
+    ctx.writePtr(48, c.fnPtr(jitCbPrintEnd))
+    ctx.writePtr(56, c.fnPtr(jitCbToStr))
+    ctx.writePtr(64, c.fnPtr(jitCbStrConcat))
+    ctx.writePtr(72, c.fnPtr(jitCbStrLen))
+    ctx.writePtr(80, c.fnPtr(jitCbStrEq))
+    ctx.writePtr(88, c.fnPtr(jitCbStrToInt))
+    ctx.writeI64(96, 0)
+    ctx.writePtr(104, c.fnPtr(jitCbStrTruthy))
+    ctx.writeI64(112, c.handleOf(host).addr())
+    ctx.writeF64(120, 0.0)
+    ctx.writePtr(128, c.fnPtr(jitCbStrToFloat))
+    ctx.writePtr(136, c.fnPtr(jitCbListNew))
+    ctx.writePtr(144, c.fnPtr(jitCbListGrow))
+    ctx.writePtr(152, c.fnPtr(jitCbListFillI))
+    ctx.writePtr(160, c.fnPtr(jitCbListFillF))
+    return maxDepth
+}
+
+func jitErrMessage(rc: int, maxSteps: int, maxDepth: int) -> str {
+    if rc == 1 { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+    if rc == 2 { return "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")" }
+    if rc == 3 { return "E_DIV_ZERO: division by zero" }
+    if rc == 4 { return "E_DIV_ZERO: modulo by zero" }
+    if rc == 5 { return "E_DIV_ZERO: division by zero" }
+    if rc == 6 { return "E_BOUNDS: list index out of bounds" }
+    return ""
+}
+
+# Persistent compiled JIT module for zero-overhead repeated host calls (e.g. UpEngine ticks).
+class JitModule {
+    supported: bool
+    closed: bool
+    mem: Ptr
+    codeSize: int
+    ctx: CMem
+    fscratch: CMem
+    callSlot: list<int>
+    lastFnName: str
+    lastFnOff: int
+    lastFnArity: int
+    lastFnP0: int
+    lastFnRet: int
+    host: JitHost
+    baseStrCount: int
+    pol: SandboxPolicy
+    maxDepth: int
+    fnOff: Map<str, int>
+    fnArity: Map<str, int>
+    fnRetTy: Map<str, int>
+    fnParam0Ty: Map<str, int>
+    fnParam1Ty: Map<str, int>
+    lastErr: str
+
+    func init(pol: SandboxPolicy, outputs: list<str>) {
+        this.supported = false
+        this.closed = true
+        this.mem = c.null()
+        this.codeSize = 0
+        this.ctx = c.alloc(192)
+        this.fscratch = c.alloc(16)
+        this.callSlot = list<int>()
+        this.callSlot.push(0)
+        this.lastFnName = ""
+        this.lastFnOff = -1
+        this.lastFnArity = -1
+        this.lastFnP0 = 0
+        this.lastFnRet = 0
+        this.host = JitHost(list<str>(), outputs)
+        this.baseStrCount = 0
+        this.pol = pol
+        this.maxDepth = 512
+        this.fnOff = Map<str, int>()
+        this.fnArity = Map<str, int>()
+        this.fnRetTy = Map<str, int>()
+        this.fnParam0Ty = Map<str, int>()
+        this.fnParam1Ty = Map<str, int>()
+        this.lastErr = ""
+    }
+
+    func hasFn(name: str, arity: int) -> bool {
+        if !this.supported || this.closed { return false }
+        if !this.fnOff.has(name) { return false }
+        return this.fnArity[name] == arity
+    }
+
+    func floatToBits(v: float) -> int {
+        this.fscratch.writeF64(0, v)
+        return int(this.fscratch.readI64(0))
+    }
+
+    func bitsToFloat(bits: int) -> float {
+        this.fscratch.writeI64(0, bits)
+        return this.fscratch.readF64(0)
+    }
+
+    func resolveOff(name: str, arity: int) -> int {
+        if !this.supported || this.closed { return -1 }
+        if name == this.lastFnName && arity == this.lastFnArity { return this.lastFnOff }
+        if !this.fnOff.has(name) { return -1 }
+        if this.fnArity[name] != arity { return -1 }
+        off = this.fnOff[name]
+        this.lastFnName = name
+        this.lastFnArity = arity
+        this.lastFnOff = off
+        this.lastFnRet = this.fnRetTy[name]
+        if arity >= 1 { this.lastFnP0 = this.fnParam0Ty[name] } else { this.lastFnP0 = 0 }
+        return off
+    }
+
+    func canCallInt1(name: str) -> bool {
+        if !this.supported || this.closed { return false }
+        if name == this.lastFnName && this.lastFnArity == 1 {
+            return this.lastFnP0 == JT_INT && this.lastFnRet == JT_INT
+        }
+        if this.resolveOff(name, 1) < 0 { return false }
+        return this.lastFnP0 == JT_INT && this.lastFnRet == JT_INT
+    }
+
+    func callInt0(name: str) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 0)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        this.ctx.writeI64(112, c.handleOf(this.host).addr())
+        this.callSlot[0] = this.mem.addr() + off
+        fn = c.fromHandle<(Ptr) -> int>(c.handleOf(this.callSlot))
+        res = fn(this.ctx.ptr())
+        this.host.resetStrings(this.baseStrCount)
+        this.host.freeLists()
+        rc = int(this.ctx.readI64(24))
+        if rc != 0 {
+            this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth)
+            return 0
+        }
+        return res
+    }
+
+    func callInt1(name: str, arg0: int) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 1)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        this.ctx.writeI64(112, c.handleOf(this.host).addr())
+        this.callSlot[0] = this.mem.addr() + off
+        fn = c.fromHandle<(Ptr, int) -> int>(c.handleOf(this.callSlot))
+        res = fn(this.ctx.ptr(), arg0)
+        this.host.resetStrings(this.baseStrCount)
+        this.host.freeLists()
+        rc = int(this.ctx.readI64(24))
+        if rc != 0 {
+            this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth)
+            return 0
+        }
+        return res
+    }
+
+    func callInt2(name: str, arg0: int, arg1: int) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 2)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        this.ctx.writeI64(112, c.handleOf(this.host).addr())
+        this.callSlot[0] = this.mem.addr() + off
+        fn = c.fromHandle<(Ptr, int, int) -> int>(c.handleOf(this.callSlot))
+        res = fn(this.ctx.ptr(), arg0, arg1)
+        this.host.resetStrings(this.baseStrCount)
+        this.host.freeLists()
+        rc = int(this.ctx.readI64(24))
+        if rc != 0 {
+            this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth)
+            return 0
+        }
+        return res
+    }
+
+    func callFloat1(name: str, arg0: float) -> float {
+        bits = this.callInt1(name, this.floatToBits(arg0))
+        if this.lastErr != "" { return 0.0 }
+        return this.bitsToFloat(bits)
+    }
+
+    func close() -> nil {
+        if !this.closed && !this.mem.isNull() {
+            this.host.freeLists()
+            _ = jitSysMunmap(this.mem, this.codeSize)
+            this.mem = c.null()
+            this.closed = true
+            this.supported = false
+        }
+    }
+}
+
+func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitModule {
+    mod = JitModule(pol, outputs)
+    if !pol.allowJit || os.env("UPX_NO_JIT") == "1" || !jitIsX86_64Linux() { return mod }
+
+    useAvx = false
+    if jitChunkUsesFloat(ch) { useAvx = jitDetectAvx() }
+
+    codeSize = 65536
+    est = len(ch.ops) * 64 + 8192
+    if est > codeSize { codeSize = ((est + 4095) / 4096) * 4096 }
+
+    mem = jitSysMmap(c.null(), codeSize, 3, 34, -1, 0)
+    if mem.isNull() || mem.addr() == -1 { return mod }
+
+    asm = JitAsm(mem, codeSize)
+    comp = JitCompiler(ch, pol, asm, useAvx)
+    if !comp.compileModule() {
+        _ = jitSysMunmap(mem, codeSize)
+        return mod
+    }
+    if jitSysMprotect(mem, codeSize, 5) != 0 {
+        _ = jitSysMunmap(mem, codeSize)
+        return mod
+    }
+
+    mod.mem = mem
+    mod.codeSize = codeSize
+    mod.closed = false
+    mod.host = JitHost(ch.sconsts, outputs)
+    mod.baseStrCount = len(ch.sconsts)
+    mod.maxDepth = jitInitCtx(mod.ctx, mod.host, pol)
+    anyFn = false
+    for fi in range(len(ch.fnNames)) {
+        fn = comp.funcs[fi]
+        if fn.trampOff >= 0 {
+            fname = ch.fnNames[fi]
+            mod.fnOff[fname] = fn.trampOff
+            mod.fnArity[fname] = fn.arity
+            mod.fnRetTy[fname] = fn.retTy
+            if fn.arity >= 1 { mod.fnParam0Ty[fname] = fn.paramTy[0] }
+            if fn.arity >= 2 { mod.fnParam1Ty[fname] = fn.paramTy[1] }
+            anyFn = true
+        }
+    }
+    if !anyFn {
+        mod.close()
+        return mod
+    }
+    mod.supported = true
+    return mod
 }
 
 # Tiering gate: skip mmap/JIT overhead on tiny straight-line scripts with no loops or calls beyond main().
@@ -3062,41 +3921,18 @@ func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitRes
     }
 
     host = JitHost(ch.sconsts, outputs)
-    maxDepth = pol.maxCallDepth
-    if maxDepth <= 0 { maxDepth = 512 }
-
-    ctx = c.alloc(160)
-    ctx.writeI64(0, pol.maxSteps)
-    ctx.writeI64(8, 0)
-    ctx.writeI64(16, maxDepth)
-    ctx.writeI64(24, 0)
-    ctx.writePtr(32, c.fnPtr(jitCbPrintBegin))
-    ctx.writePtr(40, c.fnPtr(jitCbPrintArg))
-    ctx.writePtr(48, c.fnPtr(jitCbPrintEnd))
-    ctx.writePtr(56, c.fnPtr(jitCbToStr))
-    ctx.writePtr(64, c.fnPtr(jitCbStrConcat))
-    ctx.writePtr(72, c.fnPtr(jitCbStrLen))
-    ctx.writePtr(80, c.fnPtr(jitCbStrEq))
-    ctx.writePtr(88, c.fnPtr(jitCbStrToInt))
-    ctx.writeI64(96, 0)
-    ctx.writePtr(104, c.fnPtr(jitCbStrTruthy))
-    ctx.writeI64(112, c.handleOf(host).addr())
-    ctx.writeF64(120, 0.0)
-    ctx.writePtr(128, c.fnPtr(jitCbStrToFloat))
+    ctx = c.alloc(192)
+    maxDepth = jitInitCtx(ctx, host, pol)
 
     slot = list<int>()
     slot.push(mem.addr())
     jitFn = c.fromHandle<(Ptr) -> int>(c.handleOf(slot))
     rc = jitFn(ctx.ptr())
 
+    host.freeLists()
     _ = jitSysMunmap(mem, codeSize)
 
-    if rc == 1 { return JitResult(true, "E_SANDBOX: step budget exceeded (" + str(pol.maxSteps) + ")") }
-    if rc == 2 { return JitResult(true, "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")") }
-    if rc == 3 { return JitResult(true, "E_DIV_ZERO: division by zero") }
-    if rc == 4 { return JitResult(true, "E_DIV_ZERO: modulo by zero") }
-    if rc == 5 { return JitResult(true, "E_DIV_ZERO: division by zero") }
-    return JitResult(true, "")
+    return JitResult(true, jitErrMessage(rc, pol.maxSteps, maxDepth))
 }
 
 func jitRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitResult {

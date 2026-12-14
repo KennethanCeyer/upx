@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { UPX_BENCH_ENV, UPX_BENCH_SUITES } from '../data/benchmarks.upx'
 
 export func UpxBenchmarkChart() {
-    const [activeId, setActiveId] = useState("fib_loop")
+    const [activeId, setActiveId] = useState("fib34")
     const [showEnv, setShowEnv] = useState(false)
 
     let suite = UPX_BENCH_SUITES[0]

@@ -68,6 +68,8 @@ func upxUsage() -> str {
     return """upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine for up)
 
 Usage:
+  upx                                                       Start interactive REPL
+  upx repl [--sandbox] [--max-steps N] [--no-jit]           Start interactive REPL
   upx run [--sandbox] [--max-steps N] [--no-jit] <file.up>  Type-check and run (JIT + Bytecode VM)
   upx eval [--sandbox] [--no-jit] "<code>"                  Evaluate an inline .up snippet
   upx check <file.up|dir>                                   Strict static type-check
@@ -279,10 +281,126 @@ func upxCmdTest(args: list<str>) -> int {
     return 0
 }
 
+func upxReplIsDecl(line: str) -> bool {
+    return line.startsWith("func ") || line.startsWith("class ") || line.startsWith("enum ") || line.startsWith("import ")
+}
+
+func upxReplIsStmt(line: str) -> bool {
+    if line.startsWith("if ") || line.startsWith("while ") || line.startsWith("for ") { return true }
+    if line.startsWith("print(") || line.startsWith("assert") || line.startsWith("const ") { return true }
+    if line.startsWith("try ") || line.startsWith("out ") || line.startsWith("return ") { return true }
+    if line.contains(" = ") || line.contains("+=") || line.contains("-=") || line.contains("*=") || line.contains("/=") { return true }
+    return false
+}
+
+func upxReplBuildSource(decls: list<str>, stmts: list<str>, extra: str) -> str {
+    sb = StrBuf()
+    for i in range(len(decls)) {
+        sb.append(decls[i])
+        sb.append("\n")
+    }
+    for i in range(len(stmts)) {
+        sb.append(stmts[i])
+        sb.append("\n")
+    }
+    if extra != "" {
+        sb.append(extra)
+        sb.append("\n")
+    }
+    return sb.str()
+}
+
+func upxCmdRepl(args: list<str>) -> int {
+    useSandbox = false
+    noJit = false
+    maxSteps = 0
+    i = 2
+    while i < len(args) {
+        a = args[i]
+        if a == "--sandbox" { useSandbox = true }
+        else if a == "--no-jit" { noJit = true }
+        else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
+        i += 1
+    }
+    pol = sandboxTrusted()
+    if useSandbox { pol = sandboxStrict() }
+    if maxSteps > 0 { pol.maxSteps = maxSteps }
+    if noJit { pol.allowJit = false }
+
+    print("upx interactive REPL (JIT + Bytecode VM). Type :help or exit() to quit.")
+    decls = list<str>()
+    stmts = list<str>()
+
+    while true {
+        io.print("upx> ")
+        io.flush()
+        raw = io.read_line()
+        if raw == "" { break }
+        line = raw.trim()
+        if line == "" { continue }
+        if line == "exit()" || line == "quit()" || line == ":quit" || line == ":q" || line == ":exit" || line == "exit" || line == "quit" {
+            break
+        }
+        if line == ":help" {
+            print("Commands: :vars, :load <file>, :reset, exit()")
+            continue
+        }
+        if line == ":reset" {
+            decls = list<str>()
+            stmts = list<str>()
+            print("session reset")
+            continue
+        }
+        if line == ":vars" {
+            for si in range(len(stmts)) { print(" ", stmts[si]) }
+            continue
+        }
+        if line.startsWith(":load ") {
+            fp = line.readN(6, len(line) - 6).toStr().trim()
+            rr = upxTryReadFile(fp)
+            if rr.ok {
+                decls.push(rr.text)
+                print("loaded", fp)
+            } else {
+                io.eprintln("upx repl: file not found: " + fp)
+            }
+            continue
+        }
+        if upxReplIsDecl(line) {
+            cand = upxReplBuildSource(decls, stmts, line)
+            p = usParseSource(cand, "<repl>")
+            if len(p.errs) > 0 {
+                srcs = Map<str, str>(); srcs["<repl>"] = cand
+                upxPrintDiags(p.diags, srcs)
+            } else {
+                decls.push(line)
+            }
+            continue
+        }
+        isSt = upxReplIsStmt(line)
+        src = upxReplBuildSource(decls, stmts, line)
+        vm = UsInterp(src, "<repl>", pol)
+        res = vm.runProgram()
+        if vm.hasError {
+            io.eprintln("runtime error: " + vm.errMsg)
+            continue
+        }
+        for oi in range(len(vm.outputs)) {
+            print(vm.outputs[oi])
+        }
+        if !isSt && len(vm.outputs) == 0 && res.kind != 0 {
+            print(vm.valToStr(res))
+        }
+        if isSt && len(vm.outputs) == 0 {
+            stmts.push(line)
+        }
+    }
+    return 0
+}
+
 func upxRunCli(args: list<str>) -> int {
     if len(args) < 2 {
-        print(upxUsage())
-        return 0
+        return upxCmdRepl(args)
     }
     cmd = args[1]
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
@@ -293,6 +411,7 @@ func upxRunCli(args: list<str>) -> int {
         print(upxUsage())
         return 0
     }
+    if cmd == "repl" { return upxCmdRepl(args) }
     if cmd == "run" { return upxCmdRun(args) }
     if cmd == "eval" { return upxCmdEval(args) }
     if cmd == "check" { return upxCmdCheck(args) }

@@ -51,6 +51,23 @@ enum BcOp {
     SubImm = 37      # r[a] = r[b] - c (int64 fast path)
     Nullish = 38     # r[a] = r[b] ?? r[c]
     ToFloat = 39     # r[a] = float(r[b])
+    ListNew = 40     # r[a] = new empty list (b: 0=int, 1=float, 2=infer)
+    ListPush = 41    # r[a].push(r[b])
+    ListGet = 42     # r[a] = r[b][r[c]]
+    ListSet = 43     # r[a][r[b]] = r[c]
+    ListFill = 44    # r[a] = listFill(r[b], r[c])
+}
+
+func bcTypeHint(t: str) -> int {
+    s = t.trim()
+    if s == "int" { return 1 }
+    if s == "float" || s == "number" { return 2 }
+    if s == "str" || s == "string" { return 3 }
+    if s == "bool" || s == "boolean" { return 4 }
+    if s == "nil" || s == "void" { return 5 }
+    if s == "list<int>" { return 6 }
+    if s == "list<float>" || s == "list<number>" { return 7 }
+    return 0
 }
 
 class BcChunk {
@@ -64,6 +81,9 @@ class BcChunk {
     fnEntry: list<int>
     fnFrame: list<int>
     fnArity: list<int>
+    fnNames: list<str>
+    fnParamHints: list<list<int>>
+    fnRetHint: list<int>
     fnIds: Map<str, int>
     entryPc: int
     entryFrame: int
@@ -79,6 +99,9 @@ class BcChunk {
         this.fnEntry = list<int>()
         this.fnFrame = list<int>()
         this.fnArity = list<int>()
+        this.fnNames = list<str>()
+        this.fnParamHints = list<list<int>>()
+        this.fnRetHint = list<int>()
         this.fnIds = Map<str, int>()
         this.entryPc = 0
         this.entryFrame = 16
@@ -300,6 +323,16 @@ class BcCompiler {
                 this.chunk.emit(BcOp.StrLen, dst, dst, 0)
                 return true
             }
+            if fname == "listFill" && len(n.kids) == 2 {
+                saved = this.nextReg
+                rN = this.allocReg()
+                if !this.compileExpr(n.kids[0], rN) { return false }
+                rV = this.allocReg()
+                if !this.compileExpr(n.kids[1], rV) { return false }
+                this.nextReg = saved
+                this.chunk.emit(BcOp.ListFill, dst, rN, rV)
+                return true
+            }
             if this.chunk.fnIds.has(fname) {
                 fid = this.chunk.fnIds[fname]
                 if len(n.kids) != this.chunk.fnArity[fid] { this.failed = true; return false }
@@ -315,6 +348,79 @@ class BcCompiler {
             }
             this.failed = true
             return false
+        }
+        if k == NodeKind.NewGen {
+            if n.s1 == "list" {
+                inner = n.s2.trim()
+                if inner == "int" {
+                    this.chunk.emit(BcOp.ListNew, dst, 0, 0)
+                    return true
+                }
+                if inner == "float" || inner == "number" {
+                    this.chunk.emit(BcOp.ListNew, dst, 1, 0)
+                    return true
+                }
+            }
+            this.failed = true
+            return false
+        }
+        if k == NodeKind.ListLit {
+            if len(n.kids) == 0 {
+                this.failed = true
+                return false
+            }
+            for li in range(len(n.kids)) {
+                ek = this.p.nodes[n.kids[li]].kind
+                if ek == NodeKind.StrLit || ek == NodeKind.ListLit || ek == NodeKind.BoolLit || ek == NodeKind.NilLit || ek == NodeKind.MapLit || ek == NodeKind.TupleLit {
+                    this.failed = true
+                    return false
+                }
+            }
+            this.chunk.emit(BcOp.ListNew, dst, 2, 0)
+            saved = this.nextReg
+            tmp = this.allocReg()
+            for li in range(len(n.kids)) {
+                if !this.compileExpr(n.kids[li], tmp) { return false }
+                this.chunk.emit(BcOp.ListPush, dst, tmp, 0)
+            }
+            this.nextReg = saved
+            return true
+        }
+        if k == NodeKind.Index {
+            saved = this.nextReg
+            rL = dst
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.a].s1) {
+                rL = this.locals[this.p.nodes[n.a].s1]
+            } else {
+                rL = this.allocReg()
+                if !this.compileExpr(n.a, rL) { return false }
+            }
+            rI = dst
+            if n.b >= 0 && this.p.nodes[n.b].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.b].s1) {
+                rI = this.locals[this.p.nodes[n.b].s1]
+            } else {
+                rI = this.allocReg()
+                if !this.compileExpr(n.b, rI) { return false }
+            }
+            this.nextReg = saved
+            this.chunk.emit(BcOp.ListGet, dst, rL, rI)
+            return true
+        }
+        if k == NodeKind.MethodCall && n.s1 == "push" && len(n.kids) == 1 {
+            saved = this.nextReg
+            rL = dst
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.a].s1) {
+                rL = this.locals[this.p.nodes[n.a].s1]
+            } else {
+                rL = this.allocReg()
+                if !this.compileExpr(n.a, rL) { return false }
+            }
+            rV = this.allocReg()
+            if !this.compileExpr(n.kids[0], rV) { return false }
+            this.nextReg = saved
+            this.chunk.emit(BcOp.ListPush, rL, rV, 0)
+            this.chunk.emit(BcOp.LoadNil, dst, 0, 0)
+            return true
         }
         this.failed = true
         return false
@@ -347,6 +453,43 @@ class BcCompiler {
             else if n.i1 == TokKind.ModAssign { op = BcOp.Mod }
             if op < 0 { this.failed = true; return false }
             this.chunk.emit(op, r, r, tmp)
+            return true
+        }
+        if k == NodeKind.IndexAssign {
+            saved = this.nextReg
+            rL = -1
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.a].s1) {
+                rL = this.locals[this.p.nodes[n.a].s1]
+            } else {
+                rL = this.allocReg()
+                if !this.compileExpr(n.a, rL) { return false }
+            }
+            rI = -1
+            if n.b >= 0 && this.p.nodes[n.b].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.b].s1) {
+                rI = this.locals[this.p.nodes[n.b].s1]
+            } else {
+                rI = this.allocReg()
+                if !this.compileExpr(n.b, rI) { return false }
+            }
+            rV = this.allocReg()
+            if !this.compileExpr(n.c, rV) { return false }
+            if n.i1 == TokKind.Assign {
+                this.chunk.emit(BcOp.ListSet, rL, rI, rV)
+                this.nextReg = saved
+                return true
+            }
+            rOld = this.allocReg()
+            this.chunk.emit(BcOp.ListGet, rOld, rL, rI)
+            op = -1
+            if n.i1 == TokKind.AddAssign { op = BcOp.Add }
+            else if n.i1 == TokKind.SubAssign { op = BcOp.Sub }
+            else if n.i1 == TokKind.MulAssign { op = BcOp.Mul }
+            else if n.i1 == TokKind.DivAssign { op = BcOp.Div }
+            else if n.i1 == TokKind.ModAssign { op = BcOp.Mod }
+            if op < 0 { this.failed = true; return false }
+            this.chunk.emit(op, rOld, rOld, rV)
+            this.chunk.emit(BcOp.ListSet, rL, rI, rOld)
+            this.nextReg = saved
             return true
         }
         if k == NodeKind.IfStmt {
@@ -482,6 +625,13 @@ class BcCompiler {
                 this.chunk.fnEntry.push(0)
                 this.chunk.fnFrame.push(0)
                 this.chunk.fnArity.push(len(sn.kids))
+                this.chunk.fnNames.push(sn.s1)
+                pHints = list<int>()
+                for pi in range(len(sn.kids)) {
+                    pHints.push(bcTypeHint(this.p.nodes[sn.kids[pi]].s2))
+                }
+                this.chunk.fnParamHints.push(pHints)
+                this.chunk.fnRetHint.push(bcTypeHint(sn.s2))
                 fnNodes.push(sid)
                 if sn.s1 == "main" { hasMain = true }
             } else if sn.kind == UsNode.TypeAliasDecl || sn.kind == UsNode.InterfaceDecl || sn.kind == NodeKind.PassStmt {
@@ -589,6 +739,8 @@ func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
     regsI = listFill(regCap, 0)
     regsF = listFill(regCap, 0.0)
     regsS = listFill(regCap, "")
+    intLists = list<list<int>>()
+    fltLists = list<list<float>>()
 
     maxDepth = pol.maxCallDepth
     if maxDepth <= 0 { maxDepth = 512 }
@@ -964,7 +1116,99 @@ func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
         }
         if op == BcOp.StrLen {
             ia = fp + a; ib = fp + b
-            regsK[ia] = 1; regsI[ia] = len(regsS[ib])
+            kb = regsK[ib]
+            regsK[ia] = 1
+            if kb == 5 { regsI[ia] = len(intLists[regsI[ib]]) }
+            else if kb == 6 { regsI[ia] = len(fltLists[regsI[ib]]) }
+            else if kb == 7 { regsI[ia] = 0 }
+            else { regsI[ia] = len(regsS[ib]) }
+            continue
+        }
+        if op == BcOp.ListNew {
+            ia = fp + a
+            if b == 0 {
+                lid = len(intLists)
+                intLists.push(list<int>())
+                regsK[ia] = 5; regsI[ia] = lid
+            } else if b == 1 {
+                lid = len(fltLists)
+                fltLists.push(list<float>())
+                regsK[ia] = 6; regsI[ia] = lid
+            } else {
+                regsK[ia] = 7; regsI[ia] = -1
+            }
+            continue
+        }
+        if op == BcOp.ListPush {
+            ia = fp + a; ib = fp + b
+            ka = regsK[ia]; kb = regsK[ib]
+            if ka == 7 {
+                if kb == 2 {
+                    lid = len(fltLists)
+                    nl = list<float>(); nl.push(regsF[ib])
+                    fltLists.push(nl)
+                    regsK[ia] = 6; regsI[ia] = lid
+                } else {
+                    lid = len(intLists)
+                    nl = list<int>(); nl.push(regsI[ib])
+                    intLists.push(nl)
+                    regsK[ia] = 5; regsI[ia] = lid
+                }
+            } else if ka == 5 {
+                intLists[regsI[ia]].push(regsI[ib])
+            } else if ka == 6 {
+                if kb == 2 { fltLists[regsI[ia]].push(regsF[ib]) }
+                else { fltLists[regsI[ia]].push(float(regsI[ib])) }
+            }
+            continue
+        }
+        if op == BcOp.ListGet {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]
+            idx = regsI[ic]
+            if kb == 5 {
+                lst = intLists[regsI[ib]]
+                if idx < 0 || idx >= len(lst) { return "E_BOUNDS: list index out of bounds" }
+                regsK[ia] = 1; regsI[ia] = lst[idx]
+            } else if kb == 6 {
+                lst = fltLists[regsI[ib]]
+                if idx < 0 || idx >= len(lst) { return "E_BOUNDS: list index out of bounds" }
+                regsK[ia] = 2; regsF[ia] = lst[idx]
+            } else {
+                return "E_BOUNDS: list index out of bounds"
+            }
+            continue
+        }
+        if op == BcOp.ListSet {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            ka = regsK[ia]; idx = regsI[ib]
+            if ka == 5 {
+                lst = intLists[regsI[ia]]
+                if idx < 0 || idx >= len(lst) { return "E_BOUNDS: list index out of bounds" }
+                lst[idx] = regsI[ic]
+            } else if ka == 6 {
+                lst = fltLists[regsI[ia]]
+                if idx < 0 || idx >= len(lst) { return "E_BOUNDS: list index out of bounds" }
+                if regsK[ic] == 2 { lst[idx] = regsF[ic] }
+                else { lst[idx] = float(regsI[ic]) }
+            } else {
+                return "E_BOUNDS: list index out of bounds"
+            }
+            continue
+        }
+        if op == BcOp.ListFill {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            cnt = regsI[ib]
+            if cnt < 0 { cnt = 0 }
+            if regsK[ic] == 2 {
+                lid = len(fltLists)
+                fltLists.push(listFill(cnt, regsF[ic]))
+                regsK[ia] = 6; regsI[ia] = lid
+            } else {
+                lid = len(intLists)
+                intLists.push(listFill(cnt, regsI[ic]))
+                regsK[ia] = 5; regsI[ia] = lid
+            }
             continue
         }
     }

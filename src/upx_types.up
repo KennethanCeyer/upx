@@ -70,6 +70,9 @@ class UsTypeChecker {
     diags: list<Diag>
     # Scope stack of variable name -> static type
     scopes: list<Map<str, str>>
+    # Unsettled upflow<T> tracking per scope (name -> declaration node id, -1 when settled)
+    flowScopes: list<Map<str, int>>
+    flowScopeNames: list<list<str>>
     # Frozen variable tracking (`freeze x` immutability enforcement)
     frozenVars: Map<str, int>
     # Declared symbols in current module
@@ -94,6 +97,8 @@ class UsTypeChecker {
         this.reg = reg
         this.diags = list<Diag>()
         this.scopes = list<Map<str, str>>()
+        this.flowScopes = list<Map<str, int>>()
+        this.flowScopeNames = list<list<str>>()
         this.frozenVars = Map<str, int>()
         this.fnRets = Map<str, str>()
         this.fnParamTypes = Map<str, list<str>>()
@@ -112,10 +117,51 @@ class UsTypeChecker {
 
     func pushScope() -> nil {
         this.scopes.push(Map<str, str>())
+        this.flowScopes.push(Map<str, int>())
+        this.flowScopeNames.push(list<str>())
+    }
+
+    func trackFlow(name: str, ty: str, nid: int) -> nil {
+        nt = usNormalizeType(ty)
+        if nt.startsWith("upflow<") {
+            top = this.flowScopes[len(this.flowScopes) - 1]
+            if !top.has(name) {
+                this.flowScopeNames[len(this.flowScopeNames) - 1].push(name)
+            }
+            top[name] = nid
+        }
+    }
+
+    func settleFlow(name: str) -> nil {
+        i = len(this.flowScopes) - 1
+        while i >= 0 {
+            fs = this.flowScopes[i]
+            if fs.has(name) {
+                fs[name] = -1
+                return
+            }
+            i -= 1
+        }
+    }
+
+    func settleExpr(nid: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        en = this.p.nodes[nid]
+        if en.kind == NodeKind.Ident { this.settleFlow(en.s1) }
+        else if en.kind == NodeKind.Index && en.a >= 0 { this.settleExpr(en.a) }
     }
 
     func popScope() -> nil {
         if len(this.scopes) > 1 {
+            topF = this.flowScopes.pop()
+            topNames = this.flowScopeNames.pop()
+            for i in range(len(topNames)) {
+                nm = topNames[i]
+                nid = topF[nm]
+                if nid >= 0 && nid < len(this.p.nodes) {
+                    this.addErr("E_FLOW_UNHANDLED", "upflow '" + nm + "' must be settled with 'down' before scope exits", "await the handle with 'down " + nm + "' or return/pass it explicitly", this.p.nodes[nid])
+                }
+            }
             this.scopes.pop()
         }
     }
@@ -437,6 +483,9 @@ class UsTypeChecker {
             finalT = it
             if n.s2 != "" { finalT = n.s2 }
             this.bindPattern(n.a, finalT)
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident {
+                this.trackFlow(this.p.nodes[n.a].s1, finalT, nid)
+            }
             return
         }
         if k == NodeKind.VarAssign {
@@ -456,6 +505,7 @@ class UsTypeChecker {
                 tBind = rt
                 if n.s2 != "" { tBind = n.s2 }
                 this.bindVar(n.s1, tBind)
+                this.trackFlow(n.s1, tBind, nid)
             }
             return
         }
@@ -479,6 +529,7 @@ class UsTypeChecker {
         }
         if k == NodeKind.ReturnStmt {
             if n.a >= 0 {
+                this.settleExpr(n.a)
                 rt = this.checkExpr(n.a)
                 if this.curFnRet != "" && this.curFnRet != "unknown" && this.curFnRet != "nil" && !this.curFnRet.startsWith("Promise<") && !this.isAssignable(this.curFnRet, rt) {
                     this.addErr("E_RETURN_TYPE", "return type mismatch: expected " + this.curFnRet + ", got " + rt, "", n)
@@ -715,6 +766,7 @@ class UsTypeChecker {
             return "upflow<" + inner + ">"
         }
         if k == NodeKind.DownFlow {
+            this.settleExpr(n.a)
             inner = this.checkExpr(n.a)
             if inner.startsWith("upflow<") && inner.endsWith(">") {
                 return inner.readN(7, len(inner) - 8).toStr()
@@ -877,6 +929,7 @@ class UsTypeChecker {
         if k == NodeKind.Call {
             argTypes = list<str>()
             for i in range(len(n.kids)) {
+                this.settleExpr(n.kids[i])
                 argTypes.push(this.checkExpr(n.kids[i]))
             }
             fname = n.s1
@@ -913,8 +966,14 @@ class UsTypeChecker {
         if k == NodeKind.MethodCall {
             recvT = usStripOpt(this.checkExpr(n.a))
             argTypes = list<str>()
-            for i in range(len(n.kids)) { argTypes.push(this.checkExpr(n.kids[i])) }
+            for i in range(len(n.kids)) {
+                this.settleExpr(n.kids[i])
+                argTypes.push(this.checkExpr(n.kids[i]))
+            }
             mname = n.s1
+            if mname == "down" || mname == "wait" || mname == "then" || mname == "recover" {
+                this.settleExpr(n.a)
+            }
             # Receiver method lookup `Type.method`
             rkey = recvT + "." + mname
             if this.recvMethods.has(rkey) {

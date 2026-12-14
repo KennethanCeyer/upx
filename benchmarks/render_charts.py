@@ -103,6 +103,8 @@ def main():
         ("10M int mod loop (lower is faster)", list(cmp["loop10m"].items())),
         ("2M data pipeline (lower is faster)", list(cmp["pipe2m"].items())),
         ("5M float loop (lower is faster)", list(cmp["fp5m"].items())),
+        ("1M sieve list<int> (lower is faster)", list(cmp["sieve1m"].items())),
+        ("cold startup latency (lower is faster)", list(rt["startup"].items())[:6]),
     ]
     for dark, suffix in ((True, "dark"), (False, "light")):
         render_svg(

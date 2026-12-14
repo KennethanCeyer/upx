@@ -7,7 +7,9 @@ import usParseSource from upx_parser
 import bcCompileProgram, bcRun from bytecode
 import jitMagicSigned64, jitIsX86_64Linux, jitShouldCompile, jitRun, jitRunDirect, JitAsm, JitCompiler from jit
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import UsInterp from interp
+import UsInterp, UpEngine, vInt, vFloat from interp
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
 
 func runJitVsVm(src: str, forceJit: bool) -> str {
     p = usParseSource(src, "jit_test.up")
@@ -362,4 +364,130 @@ test "jit string mixed concat while step budget and nullish fallback" {
     outsN = list<str>()
     rN = jitRunDirect(bcN, sandboxTrusted(), outsN)
     assertFalse(rN.supported)
+}
+
+test "jit native list<int> list<float> listFill sieve and bounds trap" {
+    src = """func sieve(n: int) -> int {
+    flags = listFill(n, 1)
+    flags[0] = 0
+    flags[1] = 0
+    p = 2
+    while p * p < n {
+        if flags[p] == 1 {
+            j = p * p
+            while j < n {
+                flags[j] = 0
+                j += p
+            }
+        }
+        p += 1
+    }
+    cnt = 0
+    for i in range(n) {
+        cnt += flags[i]
+    }
+    return cnt
+}
+func main() {
+    a = list<int>()
+    for i in range(40) { a.push(i * 2) }
+    a[5] += 100
+    b = list<float>()
+    for i in range(20) { b.push(float(i) * 0.5) }
+    b[4] = b[4] + 1.5
+    c = [10, 20, 30]
+    c[1] = c[1] + 5
+    f = listFill(5, 1.25)
+    f[2] += 0.75
+    print(sieve(1000), len(a), a[5], len(b), int(b[4] * 10.0), c[1], int((f[2] + f[0]) * 100.0))
+}"""
+    out = runJitVsVm(src, false)
+    assertEq(out, "168 40 110 20 35 25 325")
+
+    # Out-of-bounds trap in JIT and VM
+    pOob = usParseSource("func main() { a = [1, 2, 3]; print(a[5]) }", "oob.up")
+    bcOob = bcCompileProgram(pOob, "oob.up")
+    outsJ = list<str>()
+    rJ = jitRunDirect(bcOob, sandboxTrusted(), outsJ)
+    if jitIsX86_64Linux() {
+        assertTrue(rJ.supported)
+        assertTrue(rJ.err.contains("E_BOUNDS"))
+    }
+    outsV = list<str>()
+    errV = bcRun(bcOob, sandboxTrusted(), outsV)
+    assertTrue(errV.contains("E_BOUNDS"))
+}
+
+test "UpEngine persistent JIT module repeated ticks and sandbox enforcement" {
+    pol = sandboxStrict()
+    pol.maxSteps = 50000
+    eng = UpEngine("""
+func answer() -> int {
+    return 42
+}
+func onTick(dt: int) -> int {
+    s = 0
+    for i in range(10) {
+        s += (dt + i) * 3 % 97
+    }
+    return s
+}
+func addPair(a: int, b: int) -> int {
+    return a * 10 + b
+}
+func scaleF(x: float) -> float {
+    return (x * 2.0 + 1.0) / 2.0
+}
+func spin(n: int) -> int {
+    s = 0
+    for i in range(n) { s += i }
+    return s
+}
+""", "game_ai.up", pol)
+    if jitIsX86_64Linux() {
+        assertTrue(eng.jitMod.supported)
+    }
+    assertEq(eng.callInt0("answer"), 42)
+    acc = 0
+    for frame in range(1000) {
+        acc += eng.callInt("onTick", frame)
+    }
+    assertTrue(acc > 0)
+    assertEq(eng.callInt2("addPair", 7, 5), 75)
+    assertEq(int(eng.callFloat("scaleF", 3.0) * 10.0), 35)
+
+    # Also test generic UpEngine.call(name, args) JIT fast path
+    a1 = list<UsVal>(); a1.push(vInt(4))
+    assertEq(eng.call("onTick", a1).iv, eng.callInt("onTick", 4))
+    a2 = list<UsVal>(); a2.push(vInt(3)); a2.push(vInt(9))
+    assertEq(eng.call("addPair", a2).iv, 39)
+    af = list<UsVal>(); af.push(vFloat(5.0))
+    assertEq(int(eng.call("scaleF", af).fv * 10.0), 55)
+
+    # Sandbox step budget enforced inside persistent JIT call
+    _ = eng.callInt("spin", 200000)
+    assertTrue(eng.vm.hasError)
+    assertTrue(eng.vm.errMsg.contains("E_SANDBOX"))
+    eng.close()
+}
+
+test "upx static checker enforces E_FLOW_UNHANDLED for unsettled upflow" {
+    pBad = usParseSource("""func worker(x: int) -> int => x * 2
+func main() {
+    f = up worker(10)
+}""", "unhandled_flow.up")
+    diagsBad = usCheckProgram(pBad, TypeRegistry())
+    found = false
+    for i in range(len(diagsBad)) {
+        if diagsBad[i].code == "E_FLOW_UNHANDLED" { found = true }
+    }
+    assertTrue(found)
+
+    pOk = usParseSource("""func worker(x: int) -> int => x * 2
+func main() {
+    f = up worker(10)
+    print(down f)
+}""", "handled_flow.up")
+    diagsOk = usCheckProgram(pOk, TypeRegistry())
+    assertEq(len(diagsOk), 0)
 }

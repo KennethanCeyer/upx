@@ -30,6 +30,28 @@ func renderInline(text) {
                 continue
             }
         }
+        if s[i] === "[" {
+            const closeBracket = s.indexOf("]", i + 1)
+            if closeBracket > i + 1 && s[closeBracket + 1] === "(" {
+                const closeParen = s.indexOf(")", closeBracket + 2)
+                if closeParen > closeBracket + 2 {
+                    const label = s.slice(i + 1, closeBracket)
+                    const href = s.slice(closeBracket + 2, closeParen)
+                    const isExt = href.startsWith("http://") || href.startsWith("https://")
+                    if buf !== "" { parts.push(buf); buf = "" }
+                    parts.push(<a
+                        key={"a" + key}
+                        href={href}
+                        className="inline-link"
+                        target={isExt ? "_blank" : undefined}
+                        rel={isExt ? "noopener noreferrer" : undefined}
+                    >{label}</a>)
+                    key = key + 1
+                    i = closeParen + 1
+                    continue
+                }
+            }
+        }
         buf = buf + s[i]
         i = i + 1
     }
@@ -37,7 +59,7 @@ func renderInline(text) {
     return parts
 }
 
-export func DocsPage({ slug, navigate, openPlaygroundWith }) {
+export func DocsPage({ slug, navigate, openPlaygroundWith, theme }) {
     const [query, setQuery] = useState("")
     const [mobileChaptersOpen, setMobileChaptersOpen] = useState(false)
     const chapter = findUpxDocChapter(slug || "quick-start")
@@ -144,6 +166,22 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
 
             {chapter.sections.map((sec) => <section key={sec.id} className="docs-section">
                 <h2 id={sec.id}>{sec.heading}</h2>
+                {sec.callout && <div className="docs-callout" role="note">
+                    <div className="docs-callout-head">
+                        <i className="ri-information-line" aria-hidden="true" />
+                        <strong>{sec.callout.title}</strong>
+                    </div>
+                    <p className="docs-callout-body">{renderInline(sec.callout.body)}</p>
+                    {sec.callout.href && <a
+                        href={sec.callout.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="docs-callout-link"
+                    >
+                        <span>{sec.callout.linkLabel || "Learn more"}</span>
+                        <i className="ri-arrow-right-up-line" aria-hidden="true" />
+                    </a>}
+                </div>}
                 {sec.body && <p>{renderInline(sec.body)}</p>}
                 {sec.paragraphs && sec.paragraphs.map((para, pIdx) => <p key={pIdx}>{renderInline(para)}</p>)}
 
@@ -163,8 +201,7 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
 
                 {sec.demo && <figure className="docs-demo">
                     <div className="docs-demo-frame">
-                        <img src={sec.demo.light} alt={sec.demo.alt} className="theme-img-light" loading="lazy" />
-                        <img src={sec.demo.dark} alt={sec.demo.alt} className="theme-img-dark" loading="lazy" />
+                        <img src={theme === "dark" ? sec.demo.dark : sec.demo.light} alt={sec.demo.alt} className="docs-demo-img" loading="lazy" />
                     </div>
                     {sec.demo.caption && <figcaption className="docs-demo-caption">{renderInline(sec.demo.caption)}</figcaption>}
                 </figure>}

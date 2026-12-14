@@ -451,31 +451,137 @@ test "floor average" {
         ]
     },
     {
+        slug: "web-with-uptrans",
+        group: "Embedding & Tooling",
+        title: "Web & Frontend (with uptrans)",
+        shortDesc: "Pure .up DOM manipulation and .upx React components transpiled for the browser with uptrans.",
+        description: "Pair isomorphic `.up` and `.upx` modules with `uptrans` to target browser DOM APIs directly or build typed React 19 UIs without JavaScript build tools.",
+        sections: [
+            {
+                id: "uptrans-callout",
+                heading: "How upx and uptrans Work Together for Web",
+                callout: {
+                    title: "Powered by uptrans (Companion Web Transpiler & Bundler)",
+                    body: "`upx` itself is strictly the native JIT, Bytecode VM, and sandbox runtime. The web examples below compile the exact same `.up` and `.upx` syntax into ES2022 browser JavaScript and production bundles using the companion [uptrans](https://uptrans.uplang.dev) tool (`uptrans emit-js` and `uptrans web bundle`).",
+                    href: "https://uptrans.uplang.dev",
+                    linkLabel: "Open uptrans.uplang.dev"
+                },
+                body: "Because `upx` and `uptrans` share the same static parser, type checker, and `.up.d.type` declaration layer, domain logic you test under `upx --sandbox` runs unchanged in browser bundles emitted by `uptrans`."
+            },
+            {
+                id: "pure-dom-js-replacement",
+                heading: "Pure .up DOM Manipulation (Zero-Framework JS Replacement)",
+                body: "Write strongly typed browser scripts in pure `.up` with direct DOM calls (`document.getElementById`, `addEventListener`, `textContent`) and transpile cleanly to readable ES2022 JavaScript with `uptrans emit-js dom_counter.up -o dist/dom_counter.js --sourcemap`.",
+                codeTitle: "dom_counter.up",
+                codeLang: "up",
+                code: `const STEP: int = 1
+
+func formatCount(n: int) -> str => \`Clicks: {n}\`
+
+func mountCounter() {
+    let count = 0
+    label = document.getElementById("counter-label")
+    incBtn = document.getElementById("counter-inc")
+    resetBtn = document.getElementById("counter-reset")
+
+    const render = () => {
+        if label != null {
+            label.textContent = formatCount(count)
+        }
+    }
+
+    if incBtn != null {
+        incBtn.addEventListener("click", () => {
+            count = count + STEP
+            render()
+        })
+    }
+
+    if resetBtn != null {
+        resetBtn.addEventListener("click", () => {
+            count = 0
+            render()
+        })
+    }
+
+    render()
+}
+
+document.addEventListener("DOMContentLoaded", mountCounter)`
+            },
+            {
+                id: "upx-react-component",
+                heading: ".upx React 19 Component (JSX + Native Web Bundler)",
+                body: "Use `.upx` when building component trees with React hooks and JSX. Bundle directly into minified production assets with `uptrans web bundle src/CounterApp.upx -o dist --minify --sourcemap --html index.html`.",
+                codeTitle: "CounterApp.upx",
+                codeLang: "up",
+                code: `import { useState } from 'react'
+
+func clampCount(v: int, maxVal: int) -> int {
+    if v < 0 { return 0 }
+    if v > maxVal { return maxVal }
+    return v
+}
+
+export func CounterApp({ limit }) {
+    const [count, setCount] = useState(0)
+    const maxVal = limit || 10
+
+    const increment = () => setCount((c) => clampCount(c + 1, maxVal))
+    const decrement = () => setCount((c) => clampCount(c - 1, maxVal))
+
+    return <section className="counter-card">
+        <h2>Interactive Counter</h2>
+        <p>Count: <strong>{count}</strong> / {maxVal}</p>
+        <div className="btn-row">
+            <button type="button" onClick={decrement}>-1</button>
+            <button type="button" onClick={increment}>+1</button>
+            <button type="button" onClick={() => setCount(0)}>Reset</button>
+        </div>
+    </section>
+}`
+            },
+            {
+                id: "web-cli-commands",
+                heading: "Transpile and Bundle Commands",
+                body: "Run either single-file ES2022 transpilation for vanilla DOM scripts or full React bundling with zero esbuild, Webpack, or Vite dependencies.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `# 1. Transpile pure .up DOM script to ES2022 + Source Map v3
+uptrans emit-js src/dom_counter.up -o dist/dom_counter.js --sourcemap
+
+# 2. Bundle a .upx React 19 application with CSS and HTML template
+uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html --public-dir public`
+            }
+        ]
+    },
+    {
         slug: "cli-reference",
         group: "Embedding & Tooling",
         title: "CLI Command Reference",
         shortDesc: "All subcommands and flags built into the standalone upx binary.",
-        description: "Complete reference for upx run, upx eval, upx check, upx test, and upx version.",
+        description: "Complete reference for `upx` REPL, `upx run`, `upx eval`, `upx check`, `upx test`, and `upx version`.",
         sections: [
             {
                 id: "commands",
                 heading: "Subcommands",
-                body: "Every subcommand is packaged in the single standalone upx executable.",
+                body: "Every subcommand is packaged in the single standalone `upx` executable.",
                 table: {
                     headers: ["Command", "Description"],
                     rows: [
-                        ["upx run [--sandbox] [--max-steps N] <file.up>", "Type-check and execute a .up file on the Bytecode VM"],
-                        ["upx eval [--sandbox] \"<code>\"", "Evaluate an inline .up snippet directly"],
+                        ["upx / upx repl [--sandbox]", "Launch the interactive JIT + Bytecode VM REPL (type `exit()` to quit)"],
+                        ["upx run [--sandbox] [--max-steps N] [--no-jit] <file.up>", "Type-check and execute a `.up` file on the native JIT or portable Bytecode VM"],
+                        ["upx eval [--sandbox] [--no-jit] \"<code>\"", "Evaluate an inline `.up` snippet directly"],
                         ["upx check <file.up|dir>", "Run strict static type checking on a file or directory"],
-                        ["upx test [paths...]", "Execute test blocks in .up test files"],
-                        ["upx version", "Print the installed upx version string"]
+                        ["upx test [paths...]", "Execute `test` blocks in `.up` test files"],
+                        ["upx version", "Print the installed `upx` version string"]
                     ]
                 }
             },
             {
                 id: "companion-tools",
                 heading: "Companion Tools",
-                body: "Need native ahead-of-time LLVM builds? Use up at uplang.dev. Need JavaScript transpilation, .upx JSX compilation, or web bundling? Use uptrans at uptrans.uplang.dev.",
+                body: "Need native ahead-of-time LLVM builds? Use [up](https://uplang.dev). Need JavaScript transpilation, `.upx` JSX compilation, or web bundling? Use [uptrans](https://uptrans.uplang.dev).",
                 externalLink: {
                     label: "Open uptrans.uplang.dev",
                     href: "https://uptrans.uplang.dev"
