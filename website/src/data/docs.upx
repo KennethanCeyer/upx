@@ -1,0 +1,196 @@
+// Rust-documentation-inspired chapters for upx.uplang.dev
+
+export const UPX_DOC_CHAPTERS = [
+    {
+        slug: "getting-started",
+        group: "Getting Started",
+        title: "Quick Start",
+        description: "Build or install the ~2.4 MB native upx binary, execute .up scripts on the Bytecode VM, and bundle .upx React apps.",
+        sections: [
+            {
+                id: "install",
+                heading: "Install or Build from Source",
+                body: "Build `upx` directly with `up` to produce a single ~2.4 MB standalone native executable with zero runtime dependencies.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `git clone https://github.com/KennethanCeyer/upx.git\ncd upx\nUP_PATH=src:plugins/dts:plugins/jsx:plugins/js_interop:plugins/web_assets:../src \\\n  up build -O3 -o ~/.local/bin/upx src/main.up\nupx version`
+            },
+            {
+                id: "first-run",
+                heading: "Run Isomorphic .up Anywhere",
+                body: "The same `.up` file executes identically on `up run` (LLVM native), `upx run` (Bytecode VM), and `upx web bundle` (browser and Node V8).",
+                codeTitle: "shared.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func int.cube() -> int => this * this * this
+
+func sumFloor(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += (i * 7) // 3
+    }
+    return acc
+}
+
+func main() {
+    print("cube(4) + sumFloor(10) =", (4).cube() + sumFloor(10))
+}`
+            }
+        ]
+    },
+    {
+        slug: "isomorphic-upx",
+        group: "Core Guide",
+        title: "Isomorphic .up & .upx JSX",
+        description: "Share .up domain logic across server and browser, and author React 19 components in .upx with zero external compilers.",
+        sections: [
+            {
+                id: "react-upx",
+                heading: "React 19 Components in .upx",
+                body: "Files ending in `.upx` opt into JSX/XML syntax transformed directly into `react/jsx-runtime` calls while keeping `up` keywords, strict static types, and Source Map v3 line attribution.",
+                codeTitle: "Counter.upx",
+                codeLang: "up",
+                code: `import { useState } from 'react'
+
+export func Counter({ initial }) {
+    const [count, setCount] = useState(initial)
+    return <section className="counter">
+        <h2>Count: {count}</h2>
+        <button onClick={() => setCount(count + 1)}>Increment</button>
+    </section>
+}`
+            },
+            {
+                id: "ui-dsl",
+                heading: "Pure .up Receiver UI DSL",
+                body: "Build escaped HTML trees in pure `.up` without any JSX extension using `ui_dsl.up`.",
+                codeTitle: "card.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func renderBadge(label: str, count: int) -> str {
+    return \`<div style="display:inline-flex;gap:10px;align-items:center;padding:8px 14px;border:1px solid currentColor;border-radius:6px;font-family:monospace"><strong>{label}</strong><span>{count} modules</span></div>\`
+}
+
+func main() {
+    print(renderBadge("upx web bundle", 27))
+}`
+            }
+        ]
+    },
+    {
+        slug: "bytecode-sandbox",
+        group: "Core Guide",
+        title: "Bytecode VM & Sandbox",
+        description: "Embed upx as a capability-restricted scripting engine inside games, plugins, and host applications.",
+        sections: [
+            {
+                id: "sandbox-cli",
+                heading: "Capability-Restricted Execution",
+                body: "Run untrusted scripts inside a strict sandbox with instruction-step limits (`--max-steps`) and blocked filesystem, network, and process access.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: "upx run --sandbox --max-steps 50000 mod_script.up"
+            },
+            {
+                id: "host-embedding",
+                heading: "Zero-Reparse Host Embedding",
+                body: "Compile scripts once into flat-register bytecode with `UpEngine` and invoke frame hooks directly from a host `up` loop with zero GC pauses.",
+                codeTitle: "embed.up",
+                codeLang: "up",
+                code: `import UpEngine from interp
+import sandboxStrict from sandbox
+
+func runGameLoop() {
+    pol = sandboxStrict()
+    pol.maxSteps = 50000
+    eng = UpEngine("""
+func onTick(dt: int) -> int {
+    return dt * 2
+}
+""", "ai.up", pol)
+    for frame in range(60) {
+        _ = eng.callInt("onTick", frame)
+    }
+}`
+            }
+        ]
+    },
+    {
+        slug: "web-bundler",
+        group: "Core Guide",
+        title: "Native Web Bundler",
+        description: "Bundle .up, .upx, npm CJS/ESM node_modules, CSS, SVG, fonts, and VLQ Source Map v3 without esbuild or Webpack.",
+        sections: [
+            {
+                id: "bundle-command",
+                heading: "Zero-Dependency Production Bundling",
+                body: "`upx web bundle` resolves `package.json` exports, scoped packages, CJS/ESM modules, CSS/font/SVG assets, HTML entry templates, and chained VLQ Source Map v3 natively in 17.1 ms.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: "upx web bundle src/main.upx -o dist --minify --sourcemap --html index.html --public-dir public"
+            },
+            {
+                id: "ssr-prerender",
+                heading: "SSR & Static SEO Pre-Rendering",
+                body: "Combine `upx web bundle` for the hydrated browser bundle with `upx emit-js src -o .ssr` to run `react-dom/server` `renderToString` at build time for static Vercel deployment with zero serverless runtime cost.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `upx web bundle src/main.upx -o dist --minify --sourcemap --html index.html --public-dir public\nupx emit-js src -o .ssr`
+            }
+        ]
+    },
+    {
+        slug: "type-checking",
+        group: "Reference",
+        title: "Static Types & .d.ts",
+        description: "Strict static checking across .up, .upx, .up.d.type, and TypeScript .d.ts declaration packages.",
+        sections: [
+            {
+                id: "strict-check",
+                heading: "Rejecting Untyped any",
+                body: "`upx check` validates local modules alongside `.up.d.type` and npm `.d.ts` files, rejecting untyped `any` annotations with `E_DYNAMIC_TYPE`.",
+                table: {
+                    headers: ["Layer", "Location", "Responsibility"],
+                    rows: [
+                        ["Core Engine", "src/", "Bytecode VM, sandbox, ES2022 emitter, npm linker, Source Map v3, LSP"],
+                        ["JSX Plugin", "plugins/jsx/", ".upx JSX/XML syntax and React 19 jsx-runtime transform"],
+                        ["d.ts Plugin", "plugins/dts/", "TypeScript .d.ts type declaration indexing for npm packages"],
+                        ["Asset Plugin", "plugins/web_assets/", "CSS minification, SVG optimization, font hashing, data-URI inlining"]
+                    ]
+                }
+            }
+        ]
+    },
+    {
+        slug: "cli",
+        group: "Reference",
+        title: "CLI & LSP Reference",
+        description: "Complete upx command line interface and Language Server capabilities.",
+        sections: [
+            {
+                id: "commands",
+                heading: "Commands",
+                body: "Every subcommand is built into the single native `upx` binary.",
+                table: {
+                    headers: ["Command", "Description"],
+                    rows: [
+                        ["upx run [--sandbox] [--max-steps N] <file.up>", "Type-check and execute on the Bytecode VM"],
+                        ["upx eval [--sandbox] \"<code>\"", "Evaluate an inline .up snippet directly"],
+                        ["upx check <file|dir>", "Strict static type check (.up.d.type + .d.ts)"],
+                        ["upx emit-js <in> -o <out> [--sourcemap]", "Emit ES2022 JS modules with VLQ Source Map v3"],
+                        ["upx web bundle <entry> -o <out> [flags]", "Bundle .up/.upx + npm + CSS/assets for browser"],
+                        ["upx test [paths...]", "Run test blocks in .up files"],
+                        ["upx lsp", "Start stdio Language Server for VS Code .upx support"]
+                    ]
+                }
+            }
+        ]
+    }
+]
+
+export func findUpxDocChapter(slug) {
+    for (let i = 0; i < UPX_DOC_CHAPTERS.length; i = i + 1) {
+        if UPX_DOC_CHAPTERS[i].slug === slug { return UPX_DOC_CHAPTERS[i] }
+    }
+    return UPX_DOC_CHAPTERS[0]
+}

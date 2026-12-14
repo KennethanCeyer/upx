@@ -1,0 +1,25 @@
+import { UpxBenchmarkChart } from '../components/UpxBenchmarkChart.upx'
+import { CodeBlock } from '../components/CodeBlock.upx'
+
+export func BenchmarksPage() {
+    return <div className="section">
+        <div className="container">
+            <p className="section-eyebrow">Performance</p>
+            <h1 className="section-title">upx Runtime &amp; Bundler Benchmarks</h1>
+            <p className="section-lead">
+                Same isomorphic `main.up` executed across `up` LLVM -O3, `upx` Bytecode VM, and `upx` web/V8, plus cold 50-module bundler comparisons.
+            </p>
+
+            <UpxBenchmarkChart />
+
+            <div style={{ marginTop: "48px" }}>
+                <h2 className="section-title" style={{ fontSize: "22px" }}>Reproduce Locally</h2>
+                <CodeBlock
+                    title="shell"
+                    lang="bash"
+                    code={`git clone https://github.com/KennethanCeyer/upx.git\ncd upx\npython3 benchmarks/run.py && python3 benchmarks/render_charts.py`}
+                />
+            </div>
+        </div>
+    </div>
+}

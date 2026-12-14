@@ -1,0 +1,133 @@
+import { useEffect, useState } from 'react'
+import { Header } from './components/Header.upx'
+import { Footer } from './components/Footer.upx'
+import { ScrollToTop } from './components/ScrollToTop.upx'
+import { HomePage } from './pages/HomePage.upx'
+import { DocsPage } from './pages/DocsPage.upx'
+import { BenchmarksPage } from './pages/BenchmarksPage.upx'
+import { PlaygroundPage } from './pages/PlaygroundPage.upx'
+import { InstallPage } from './pages/InstallPage.upx'
+import { UPX_DOC_CHAPTERS } from './data/docs.upx'
+
+func normalizePath(p) {
+    if !p || p === "" { return "/" }
+    const clean = p.split("?")[0].split("#")[0]
+    if clean.length > 1 && clean.endsWith("/") {
+        return clean.slice(0, clean.length - 1)
+    }
+    return clean
+}
+
+export func getRouteMeta(route) {
+    const p = normalizePath(route)
+    if p === "/install" {
+        return {
+            title: "Install — upx",
+            description: "Install or build the ~2.4 MB native upx Bytecode VM and zero-dependency .up/.upx web bundler."
+        }
+    }
+    if p === "/benchmarks" {
+        return {
+            title: "Benchmarks — upx",
+            description: "Runtime and 50-module bundler benchmarks comparing upx against Bun, Node.js, Deno, Webpack 5, and Vite 6."
+        }
+    }
+    if p === "/playground" {
+        return {
+            title: "Playground — upx",
+            description: "Run isomorphic .up scripts and UI HTML previews directly in your browser with emitted ES2022 JS."
+        }
+    }
+    if p === "/docs" || p.startsWith("/docs/") {
+        const slug = p === "/docs" ? "getting-started" : p.slice(6)
+        for (let i = 0; i < UPX_DOC_CHAPTERS.length; i = i + 1) {
+            if UPX_DOC_CHAPTERS[i].slug === slug {
+                return {
+                    title: UPX_DOC_CHAPTERS[i].title + " — upx Docs",
+                    description: UPX_DOC_CHAPTERS[i].description
+                }
+            }
+        }
+        return {
+            title: "Documentation — upx",
+            description: "Guide and CLI reference for upx Bytecode VM, sandbox host embedding, .upx JSX, and native web bundling."
+        }
+    }
+    return {
+        title: "upx — Isomorphic Bytecode VM & Native Web Bundler",
+        description: "Lightweight cross-platform Bytecode VM, capability-sandboxed scripting engine, ES2022 compiler, and pure native .up/.upx web bundler."
+    }
+}
+
+export func App({ initialPath }) {
+    const [route, setRoute] = useState(() => {
+        if initialPath { return normalizePath(initialPath) }
+        if typeof window !== "undefined" { return normalizePath(window.location.pathname) }
+        return "/"
+    })
+    const [theme, setTheme] = useState("light")
+    const [pgCode, setPgCode] = useState("")
+
+    useEffect(() => {
+        if typeof window === "undefined" { return }
+        const cur = document.documentElement.getAttribute("data-theme")
+        if cur === "dark" || cur === "light" {
+            setTheme(cur)
+        }
+        const onPop = () => {
+            setRoute(normalizePath(window.location.pathname))
+        }
+        window.addEventListener("popstate", onPop)
+        return () => window.removeEventListener("popstate", onPop)
+    }, [])
+
+    useEffect(() => {
+        if typeof document === "undefined" { return }
+        const meta = getRouteMeta(route)
+        document.title = meta.title
+    }, [route])
+
+    const toggleTheme = () => {
+        const next = theme === "dark" ? "light" : "dark"
+        setTheme(next)
+        if typeof document !== "undefined" {
+            document.documentElement.setAttribute("data-theme", next)
+        }
+        try {
+            localStorage.setItem("upx-theme", next)
+        } catch (e) {}
+    }
+
+    const navigate = (nextPath) => {
+        const target = normalizePath(nextPath)
+        if typeof window !== "undefined" && window.location.pathname !== target {
+            window.history.pushState({}, "", target)
+            window.scrollTo(0, 0)
+        }
+        setRoute(target)
+    }
+
+    const openPlaygroundWith = (snippet) => {
+        setPgCode(snippet)
+        navigate("/playground")
+    }
+
+    let page = <HomePage navigate={navigate} openPlaygroundWith={openPlaygroundWith} theme={theme} />
+    if route === "/install" {
+        page = <InstallPage navigate={navigate} />
+    } else if route === "/benchmarks" {
+        page = <BenchmarksPage />
+    } else if route === "/playground" {
+        page = <PlaygroundPage initialCode={pgCode} />
+    } else if route === "/docs" || route.startsWith("/docs/") {
+        const slug = route === "/docs" ? "getting-started" : route.slice(6)
+        page = <DocsPage slug={slug} navigate={navigate} openPlaygroundWith={openPlaygroundWith} />
+    }
+
+    return <div>
+        <Header route={route} navigate={navigate} theme={theme} toggleTheme={toggleTheme} />
+        <main>{page}</main>
+        <Footer navigate={navigate} />
+        <ScrollToTop />
+    </div>
+}

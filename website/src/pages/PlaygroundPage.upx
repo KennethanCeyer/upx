@@ -1,0 +1,126 @@
+import { useEffect, useState } from 'react'
+import { UPX_PRESETS } from '../data/presets.upx'
+import { runUpInBrowser } from '../lib/upRunner.upx'
+
+export func PlaygroundPage({ initialCode }) {
+    const [presetId, setPresetId] = useState(initialCode ? "custom" : UPX_PRESETS[0].id)
+    const [code, setCode] = useState(initialCode || UPX_PRESETS[0].code)
+    const [outTab, setOutTab] = useState("stdout")
+    const [result, setResult] = useState(() => runUpInBrowser(initialCode || UPX_PRESETS[0].code))
+
+    useEffect(() => {
+        if initialCode {
+            setPresetId("custom")
+            setCode(initialCode)
+            setResult(runUpInBrowser(initialCode))
+        }
+    }, [initialCode])
+
+    const handleRun = () => {
+        setResult(runUpInBrowser(code))
+    }
+
+    const selectPreset = (preset) => {
+        setPresetId(preset.id)
+        setCode(preset.code)
+        const r = runUpInBrowser(preset.code)
+        setResult(r)
+        setOutTab(preset.previewHtml ? "preview" : "stdout")
+    }
+
+    const onKeyDown = (e) => {
+        if (e.ctrlKey || e.metaKey) && e.key === "Enter" {
+            e.preventDefault()
+            handleRun()
+        }
+    }
+
+    const looksHtml = result.ok && result.output.trim().startsWith("<")
+
+    return <div className="section-tight">
+        <div className="container">
+            <p className="section-eyebrow">Zero-Server Client Explorer</p>
+            <h1 className="section-title">upx Playground</h1>
+            <p className="section-lead" style={{ marginBottom: "20px" }}>
+                Compile and execute isomorphic `.up` scripts and UI HTML builders directly in your browser. Inspect stdout, live HTML preview, or emitted ES2022 JS.
+            </p>
+
+            <div className="pg-presets" role="group" aria-label="upx presets">
+                {UPX_PRESETS.map((p) => <button
+                    key={p.id}
+                    type="button"
+                    className={presetId === p.id ? "preset-pill is-active" : "preset-pill"}
+                    onClick={() => selectPreset(p)}
+                >
+                    {p.label}
+                </button>)}
+            </div>
+
+            <div className="pg-shell">
+                <div className="pg-pane">
+                    <div className="pg-bar">
+                        <span className="code-title">
+                            <i className="ri-file-code-line" aria-hidden="true" />
+                            <span>script.up</span>
+                        </span>
+                        <div className="code-actions">
+                            <button type="button" className="btn-primary" style={{ minHeight: "32px", padding: "0 12px", fontSize: "13px" }} onClick={handleRun}>
+                                <i className="ri-play-fill" aria-hidden="true" />
+                                <span>Run</span>
+                            </button>
+                        </div>
+                    </div>
+                    <textarea
+                        className="pg-editor"
+                        value={code}
+                        onChange={(e) => setCode(e.target.value)}
+                        onKeyDown={onKeyDown}
+                        spellCheck={false}
+                        aria-label="upx source editor"
+                    />
+                </div>
+
+                <div className="pg-pane">
+                    <div className="pg-bar">
+                        <div className="tab-strip" style={{ padding: "2px" }}>
+                            <button
+                                type="button"
+                                className={outTab === "stdout" ? "tab-btn is-active" : "tab-btn"}
+                                style={{ minHeight: "28px", padding: "4px 10px", fontSize: "12px" }}
+                                onClick={() => setOutTab("stdout")}
+                            >
+                                Output
+                            </button>
+                            <button
+                                type="button"
+                                className={outTab === "preview" ? "tab-btn is-active" : "tab-btn"}
+                                style={{ minHeight: "28px", padding: "4px 10px", fontSize: "12px" }}
+                                onClick={() => setOutTab("preview")}
+                            >
+                                Live Preview
+                            </button>
+                            <button
+                                type="button"
+                                className={outTab === "js" ? "tab-btn is-active" : "tab-btn"}
+                                style={{ minHeight: "28px", padding: "4px 10px", fontSize: "12px" }}
+                                onClick={() => setOutTab("js")}
+                            >
+                                Emitted JS
+                            </button>
+                        </div>
+                        <span className="chart-unit tnum">
+                            {result.ok ? "ok " + result.elapsedMs + " ms" : "error " + result.elapsedMs + " ms"}
+                        </span>
+                    </div>
+
+                    {outTab === "preview" ? <div className="pg-output">
+                        {looksHtml ? <div dangerouslySetInnerHTML={{ __html: result.output }} /> : <span style={{ color: "var(--text-tertiary)" }}>Select the UI HTML Preview preset or print HTML markup to preview live output here.</span>}
+                    </div> : (outTab === "js" ? <pre className="pg-output">{result.js}</pre> : <pre className="pg-output">
+                        {result.output}
+                        {!result.ok && <div className="pg-error">{result.output ? "\n" : ""}Error: {result.error}</div>}
+                    </pre>)}
+                </div>
+            </div>
+        </div>
+    </div>
+}

@@ -1,0 +1,49 @@
+import { CodeBlock } from '../components/CodeBlock.upx'
+
+export func InstallPage({ navigate }) {
+    const go = (e, path) => {
+        e.preventDefault()
+        navigate(path)
+    }
+
+    return <div className="section">
+        <div className="container" style={{ maxWidth: "820px" }}>
+            <p className="section-eyebrow">Install</p>
+            <h1 className="section-title">Install upx</h1>
+            <p className="section-lead">
+                Download the prebuilt Linux x86_64 binary (~2.4 MB) or build directly from source with `up`.
+            </p>
+
+            <h2 style={{ fontSize: "20px", marginTop: "32px" }}>Prebuilt Binary (Linux x86_64)</h2>
+            <CodeBlock
+                title="shell"
+                lang="bash"
+                code={`curl -fsSL https://github.com/KennethanCeyer/upx/releases/download/v0.1.0/upx-linux-x86_64 -o ~/.local/bin/upx\nchmod +x ~/.local/bin/upx\nupx version`}
+            />
+
+            <h2 style={{ fontSize: "20px", marginTop: "32px" }}>Build from Source</h2>
+            <CodeBlock
+                title="shell"
+                lang="bash"
+                code={`git clone --recursive https://github.com/KennethanCeyer/up.git\ncd up/upx\nUP_PATH=src:plugins/dts:plugins/jsx:plugins/js_interop:plugins/web_assets:../src \\\n  up build -O3 -o ~/.local/bin/upx src/main.up`}
+            />
+
+            <h2 style={{ fontSize: "20px", marginTop: "32px" }}>Bundle a React .upx App</h2>
+            <CodeBlock
+                title="shell"
+                lang="bash"
+                code={`upx check src/\nupx web bundle src/main.upx -o dist --minify --sourcemap --html index.html --public-dir public`}
+            />
+
+            <div className="btn-row" style={{ marginTop: "32px" }}>
+                <a href="/docs/getting-started" className="btn-primary" onClick={(e) => go(e, "/docs/getting-started")}>
+                    <span>Continue to Quick Start</span>
+                    <i className="ri-arrow-right-line" aria-hidden="true" />
+                </a>
+                <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
+                    <span>Open Live Playground</span>
+                </a>
+            </div>
+        </div>
+    </div>
+}

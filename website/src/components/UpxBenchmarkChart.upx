@@ -1,0 +1,81 @@
+import { useState } from 'react'
+import { UPX_BENCH_ENV, UPX_BENCH_SUITES } from '../data/benchmarks.upx'
+
+export func UpxBenchmarkChart() {
+    const [activeId, setActiveId] = useState("bundler")
+    const [showEnv, setShowEnv] = useState(false)
+
+    let suite = UPX_BENCH_SUITES[0]
+    for (let i = 0; i < UPX_BENCH_SUITES.length; i = i + 1) {
+        if UPX_BENCH_SUITES[i].id === activeId {
+            suite = UPX_BENCH_SUITES[i]
+            break
+        }
+    }
+
+    const sorted = suite.rows.slice().sort((a, b) => a.val - b.val)
+    let maxVal = 1
+    let refVal = sorted[0].val
+    for (let i = 0; i < sorted.length; i = i + 1) {
+        if sorted[i].val > maxVal { maxVal = sorted[i].val }
+        if sorted[i].name.indexOf("upx") >= 0 && sorted[i].name.indexOf("web/V8") < 0 {
+            refVal = sorted[i].val
+        }
+    }
+
+    return <div>
+        <div className="chart-toolbar">
+            <div className="tab-strip" role="tablist" aria-label="upx benchmark suites">
+                {UPX_BENCH_SUITES.map((s) => <button
+                    key={s.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={s.id === suite.id}
+                    className={s.id === suite.id ? "tab-btn is-active" : "tab-btn"}
+                    onClick={() => setActiveId(s.id)}
+                >
+                    {s.label}
+                </button>)}
+            </div>
+        </div>
+
+        <div className="chart-panel">
+            <div className="chart-meta">
+                <h3 className="chart-heading">{suite.title}</h3>
+                <span className="chart-unit tnum">Lower is better ({suite.unit})</span>
+            </div>
+
+            <div className="chart-rows">
+                {sorted.map((row) => {
+                    const pct = Math.max(2, Math.round((row.val / maxVal) * 1000) / 10)
+                    const ratio = refVal > 0 && !row.highlight ? (row.val / refVal).toFixed(1) + "x" : ""
+                    return <div key={row.name} className={row.highlight ? "chart-row is-highlight" : "chart-row"}>
+                        <span className="chart-lang">{row.name}</span>
+                        <div className="chart-track" aria-hidden="true">
+                            <div className="chart-fill" style={{ width: pct + "%" }} />
+                        </div>
+                        <span className="chart-val tnum">
+                            {row.val.toFixed(2)} {suite.unit}{ratio !== "" ? " (" + ratio + ")" : ""}
+                        </span>
+                    </div>
+                })}
+            </div>
+
+            <div className="chart-note">
+                <span>{suite.note}</span>
+                <div>
+                    <button type="button" className="code-action-btn" onClick={() => setShowEnv(!showEnv)}>
+                        <i className={showEnv ? "ri-arrow-up-s-line" : "ri-arrow-down-s-line"} aria-hidden="true" />
+                        <span>{showEnv ? "Hide methodology & caveats" : "Methodology & fairness caveats"}</span>
+                    </button>
+                </div>
+                {showEnv && <div>
+                    <div>{UPX_BENCH_ENV.method}</div>
+                    <ul>
+                        {UPX_BENCH_ENV.rules.map((r, idx) => <li key={idx}>{r}</li>)}
+                    </ul>
+                </div>}
+            </div>
+        </div>
+    </div>
+}
