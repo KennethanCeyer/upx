@@ -2118,7 +2118,7 @@ class UsInterp {
                 }
                 return vListRef(outId)
             }
-            if mname == "reduce" && len(args) >= 1 {
+            if (mname == "reduce" || mname == "fold") && len(args) >= 1 {
                 # Support both up `.reduce(init) { acc, x => ... }` and JS `.reduce(fn, init)`
                 fnRef = -1
                 acc = vNil()
@@ -2140,6 +2140,27 @@ class UsInterp {
                     }
                 }
                 return acc
+            }
+            if (mname == "forEach" || mname == "for_each") && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+                for i in range(len(lb.items)) {
+                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    this.invokeFunc(args[0].refId, ca, vNil())
+                }
+                return vNil()
+            }
+            if mname == "any" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+                for i in range(len(lb.items)) {
+                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    if vIsTruthy(this.invokeFunc(args[0].refId, ca, vNil())) { return vBool(true) }
+                }
+                return vBool(false)
+            }
+            if mname == "all" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+                for i in range(len(lb.items)) {
+                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    if !vIsTruthy(this.invokeFunc(args[0].refId, ca, vNil())) { return vBool(false) }
+                }
+                return vBool(true)
             }
             if (mname == "includes" || mname == "contains") && len(args) >= 1 {
                 for i in range(len(lb.items)) {

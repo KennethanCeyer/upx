@@ -3,8 +3,8 @@ import UsVal, ValKind, vInt, vFloat, vStr, vBool, vNil, UsInterp, UpEngine from 
 
 test "interpreter runs up expressions, receivers, match, upquery, lambdas, and classes" {
     src = """
-func int.square() -> int => this * this
-func str.shout() -> str => this.toUpper() + "!"
+func int.square() -> int => it * it
+func str.shout() -> str => it.toUpper() + "!"
 
 class Counter {
     val: int

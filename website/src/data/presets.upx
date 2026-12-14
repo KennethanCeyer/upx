@@ -7,7 +7,7 @@ export const UPX_PRESETS = [
         defaultSandbox: true,
         defaultMaxSteps: 50000,
         code: `# Identical .up code runs on up (LLVM) and upx (Bytecode VM)
-func int.cube() -> int => this * this * this
+func int.cube() -> int => it * it * it
 
 func sumFloor(n: int) -> int {
     acc = 0
@@ -101,7 +101,7 @@ func main() {
         defaultSandbox: true,
         defaultMaxSteps: 50000,
         code: `# Runs assertions on upx run and test blocks on upx test
-func int.cube() -> int => this * this * this
+func int.cube() -> int => it * it * it
 
 func floorDiv(a: int, b: int) -> int => a // b
 

@@ -506,14 +506,14 @@ export func transpileUpToJs(source) {
             }
         }
 
-        // Receiver arrow method: func int.cube() -> int => this * this * this
+        // Receiver arrow method: func int.cube() -> int => it * it * it
         const recvArrow = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)\\.([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^=>]+)?\\s*=>\\s*(.+)$").exec(trimmed)
         if recvArrow && !inClass {
             const proto = protoTargetForType(recvArrow[1])
             const rName = recvArrow[2]
             const rParams = stripTypeAnn(recvArrow[3])
             const rBody = rewriteGenericCalls(recvArrow[4].trim(), classNames)
-            receivers.push("Object.defineProperty(" + proto + ", \"" + rName + "\", { value: function(" + rParams + ") { __upTick(); return (" + rBody + "); }, configurable: true, writable: true });")
+            receivers.push("Object.defineProperty(" + proto + ", \"" + rName + "\", { value: function(" + rParams + ") { const it = this; __upTick(); return (" + rBody + "); }, configurable: true, writable: true });")
             continue
         }
 
@@ -527,7 +527,7 @@ export func transpileUpToJs(source) {
             recvBraceDepth = 1
             braceDepth = braceDepth + 1
             pushScope(braceDepth, extractParamNames(recvBlock[3]))
-            recvHeader = "Object.defineProperty(" + proto + ", \"" + rName + "\", { value: function(" + rParams + ") { __upTick();"
+            recvHeader = "Object.defineProperty(" + proto + ", \"" + rName + "\", { value: function(" + rParams + ") { const it = this; __upTick();"
             recvLines = []
             continue
         }

@@ -84,7 +84,7 @@ upx run --sandbox --max-steps 50000 plugin.up`
                 codeTitle: "calc.up",
                 codeLang: "up",
                 runnable: true,
-                code: `func int.cube() -> int => this * this * this
+                code: `func int.cube() -> int => it * it * it
 
 func sumFloor(n: int) -> int {
     acc = 0
@@ -434,7 +434,7 @@ upx check scripts/ai.up`
                 codeTitle: "math_test.up",
                 codeLang: "up",
                 runnable: true,
-                code: `func int.cube() -> int => this * this * this
+                code: `func int.cube() -> int => it * it * it
 
 func floorAvg(a: int, b: int) -> int => (a + b) // 2
 

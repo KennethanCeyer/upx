@@ -13,7 +13,7 @@ const HERO_TABS = [
         file: "calc.up",
         sandbox: true,
         maxSteps: 50000,
-        code: `func int.cube() -> int => this * this * this
+        code: `func int.cube() -> int => it * it * it
 
 func sumFloor(n: int) -> int {
     acc = 0
