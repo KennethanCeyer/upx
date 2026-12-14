@@ -1,4 +1,4 @@
-# upx: Isomorphic `.up` / `.upx` statically-typed interpreter, embeddable VM, JS compiler, and web bundler.
+# upx: Pure Bytecode VM and capability-sandboxed interpreter engine for `.up`.
 # Shares core frontend/diagnostics layers directly with `up` (`../src/`).
 
 import os
@@ -6,28 +6,20 @@ import io
 import file
 import process
 import Diag, diagRender from diag
-import loaderDirOf from loader
 import UsParser, usParseSource from upx_parser
 import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
-import BundleOptions, bundleParseAny, bundleEmitSingleFile, bundleEmitDir, bundleWeb, bundleFindProjectRoot from bundler
-import interopLoadTypes from js_interop
-import UsNode from upx_ast
-import usLspRun from upx_lsp
 
 func upxUsage() -> str {
-    return """upx 0.1.0 (Isomorphic .up / .upx Interpreter & Web Bundler Engine)
+    return """upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine for up)
 
 Usage:
-  upx run [--sandbox] [--max-steps N] <file.up>   Type-check and run natively
-  upx eval [--sandbox] "<code>"                   Evaluate .up snippet
-  upx check <file.up|file.upx|dir>                Strict static type-check (.up.d.type + .d.ts)
-  upx emit-js <in.up|dir> -o <out.js|dir> [--sourcemap] [--no-check]
-  upx web bundle <entry.up|upx> -o <out> [--sourcemap] [--minify] [--compress] [--html f] [--public-dir d] [--no-check]
+  upx run [--sandbox] [--max-steps N] <file.up>   Type-check and run on Bytecode VM
+  upx eval [--sandbox] "<code>"                   Evaluate an inline .up snippet
+  upx check <file.up|dir>                         Strict static type-check
   upx test [paths...]                             Run `test "..."` blocks in .up files
-  upx lsp                                         Start upx Language Server (stdio)
   upx version                                     Print version"""
 }
 
@@ -118,18 +110,11 @@ func upxCheckOneFile(fp: str, reg: TypeRegistry) -> int {
         return 1
     }
     src = file.readAll(fp)
-    p = bundleParseAny(src, fp)
+    p = usParseSource(src, fp)
     srcs = Map<str, str>(); srcs[fp] = src
     if len(p.errs) > 0 {
         upxPrintDiags(p.diags, srcs)
         return 1
-    }
-    projRoot = bundleFindProjectRoot(loaderDirOf(fp))
-    for i in range(len(p.imports)) {
-        imp = p.nodes[p.imports[i]]
-        if imp.kind == UsNode.UsImportDecl {
-            interopLoadTypes(reg, fp, imp.s1, projRoot)
-        }
     }
     td = usCheckProgram(p, reg)
     if len(td) > 0 {
@@ -141,13 +126,13 @@ func upxCheckOneFile(fp: str, reg: TypeRegistry) -> int {
 
 func upxCmdCheck(args: list<str>) -> int {
     if len(args) < 3 {
-        io.eprintln("upx check: specify a .up/.upx file or directory")
+        io.eprintln("upx check: specify a .up file or directory")
         return 1
     }
     target = args[2]
     reg = TypeRegistry()
     if file.isDir(target) {
-        found = process.capture("find '" + target + "' \\( -name '*.up' -o -name '*.upx' -o -name '*.us' -o -name '*.usx' \\) -not -path '*/node_modules/*' | sort")
+        found = process.capture("find '" + target + "' \\( -name '*.up' -o -name '*.us' \\) -not -path '*/node_modules/*' | sort")
         lines = found.split("\n")
         checked = 0
         errs = 0
@@ -163,94 +148,6 @@ func upxCmdCheck(args: list<str>) -> int {
     }
     if upxCheckOneFile(target, reg) != 0 { return 1 }
     print("upx check: " + target + " OK")
-    return 0
-}
-
-func upxCmdEmitJs(args: list<str>) -> int {
-    inPath = ""
-    outPath = ""
-    emitMap = true
-    strictTypes = true
-    i = 2
-    while i < len(args) {
-        a = args[i]
-        if a == "-o" && i + 1 < len(args) { i += 1; outPath = args[i] }
-        else if a == "--sourcemap" { emitMap = true }
-        else if a == "--no-sourcemap" { emitMap = false }
-        else if a == "--no-check" { strictTypes = false }
-        else if !a.startsWith("-") { inPath = a }
-        i += 1
-    }
-    if inPath == "" {
-        io.eprintln("upx emit-js: missing input file or directory")
-        return 1
-    }
-    if file.isDir(inPath) {
-        if outPath == "" { outPath = "dist" }
-        r = bundleEmitDir(inPath, outPath, emitMap, strictTypes)
-        if !r.ok {
-            io.eprintln("upx emit-js failed: " + r.errMsg)
-            return 1
-        }
-        print("upx emit-js: emitted " + str(r.moduleCount) + " module(s) to " + outPath)
-        return 0
-    }
-    if outPath == "" { outPath = inPath + ".js" }
-    reg = TypeRegistry()
-    r = bundleEmitSingleFile(inPath, outPath, emitMap, strictTypes, reg)
-    if !r.ok {
-        io.eprintln("upx emit-js failed: " + r.errMsg)
-        return 1
-    }
-    print("upx emit-js: " + outPath)
-    return 0
-}
-
-func upxCmdWebBundle(args: list<str>) -> int {
-    entry = ""
-    outPath = "dist"
-    sourceMap = true
-    minify = false
-    compress = false
-    inlineLimit = 4096
-    htmlTpl = ""
-    pubDir = ""
-    strictTypes = true
-    i = 3
-    while i < len(args) {
-        a = args[i]
-        if a == "-o" && i + 1 < len(args) { i += 1; outPath = args[i] }
-        else if a == "--sourcemap" { sourceMap = true }
-        else if a == "--no-sourcemap" { sourceMap = false }
-        else if a == "--minify" { minify = true }
-        else if a == "--compress" { compress = true }
-        else if a == "--inline-limit" && i + 1 < len(args) { i += 1; inlineLimit = args[i].toInt() }
-        else if a == "--html" && i + 1 < len(args) { i += 1; htmlTpl = args[i] }
-        else if a == "--public-dir" && i + 1 < len(args) { i += 1; pubDir = args[i] }
-        else if a == "--no-check" { strictTypes = false }
-        else if !a.startsWith("-") { entry = a }
-        i += 1
-    }
-    if entry == "" {
-        io.eprintln("upx web bundle: missing entry .up/.upx file")
-        return 1
-    }
-    opts = BundleOptions(entry, outPath)
-    opts.sourceMap = sourceMap
-    opts.minify = minify
-    opts.compress = compress
-    opts.inlineLimit = inlineLimit
-    opts.htmlTemplate = htmlTpl
-    opts.publicDir = pubDir
-    opts.strictTypes = strictTypes
-    r = bundleWeb(opts)
-    if !r.ok {
-        io.eprintln("upx web bundle failed: " + r.errMsg)
-        return 1
-    }
-    print("upx web bundle: " + r.outJsPath + " (" + str(r.moduleCount) + " module(s))")
-    if r.outMapPath != "" { print("  sourcemap: " + r.outMapPath) }
-    if r.outCssPath != "" { print("  css:       " + r.outCssPath) }
     return 0
 }
 
@@ -305,7 +202,7 @@ func upxRunCli(args: list<str>) -> int {
     }
     cmd = args[1]
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
-        print("upx 0.1.0 (Isomorphic .up/.upx engine sharing up core)")
+        print("upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine)")
         return 0
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
@@ -315,10 +212,7 @@ func upxRunCli(args: list<str>) -> int {
     if cmd == "run" { return upxCmdRun(args) }
     if cmd == "eval" { return upxCmdEval(args) }
     if cmd == "check" { return upxCmdCheck(args) }
-    if cmd == "emit-js" { return upxCmdEmitJs(args) }
-    if cmd == "web" && len(args) >= 3 && args[2] == "bundle" { return upxCmdWebBundle(args) }
     if cmd == "test" { return upxCmdTest(args) }
-    if cmd == "lsp" { return usLspRun() }
     io.eprintln("upx: unknown command '" + cmd + "'")
     return 1
 }

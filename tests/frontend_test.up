@@ -3,8 +3,7 @@ import NodeKind from ast
 import UsTok, usKeywordKind, usIsIdentLike, usIsAssignOp, usTokName from upx_tok
 import UsNode, usIsExprNode, usIsStmtNode, usIsDeclNode from upx_ast
 import UsScanner from upx_lexer
-import UsParser, usParsePureUp, usParseSource from upx_parser
-import jsxParse from jsx_plugin
+import UsParser, usParsePureUp, usParseSource, usParseSourceWithOpts from upx_parser
 
 test "us_tok delegates up keywords and extends JS/TS keywords" {
     assertEq(usKeywordKind("func"), TokKind.KwFunc)
@@ -109,7 +108,7 @@ export func Card({ label, count = 0 }: Props) -> ReactNode {
     return <div className="card" data-n={n}>Don't panic: {label} ({m})</div>
 }
 """
-    p = jsxParse(src, "card.usx")
+    p = usParseSourceWithOpts(src, "card.up", true)
     if len(p.errs) > 0 { throw "errs: " + p.errs[0] }
     if len(p.diags) > 0 { throw "diags: " + p.diags[0].msg }
     if len(p.imports) != 2 { throw "imports=" + str(len(p.imports)) }

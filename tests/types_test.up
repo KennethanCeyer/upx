@@ -1,0 +1,92 @@
+import usParseSource from upx_parser
+import TypeRegistry, usLoadDTypeSource from upx_d_type
+import UsTypeChecker, usCheckProgram, usNormalizeType, usIsNumericType, usStripOpt, usListElemType, usTypeContainsAny from upx_types
+
+test "up.d.type native declaration loader populates TypeRegistry" {
+    reg = TypeRegistry()
+    dsrc = """
+module "game_math" {
+    func lerp(a: float, b: float, t: float) -> float
+    const GRAVITY: float
+    interface Vec2 {
+        x: float
+        y: float
+        len(): float
+    }
+    type Scalar = float | int
+    enum Axis { X = 0, Y = 1 }
+}
+"""
+    cnt = usLoadDTypeSource(reg, dsrc, "game_math.up.d.type", "game_math")
+    assertTrue(cnt >= 5)
+    assertTrue(reg.hasSymbol("game_math", "lerp"))
+    assertTrue(reg.hasSymbol("game_math", "GRAVITY"))
+    assertEq(reg.getSymbol("game_math", "lerp").typeStr, "float")
+    assertEq(reg.lookupMember("Vec2", "x"), "float")
+    assertEq(reg.lookupMember("Axis", "X"), "Axis")
+    assertTrue(reg.lookupGlobal("console") >= 0)
+    assertEq(reg.lookupMember("Math", "floor"), "(float) -> int")
+}
+
+test "strict static type checker rejects dynamic any and enforces static types" {
+    reg = TypeRegistry()
+    badSrc = """
+func bad(x: any) -> int {
+    return x
+}
+const n: int = "wrong"
+"""
+    p = usParseSource(badSrc, "bad.up")
+    assertEq(len(p.errs), 0)
+    diags = usCheckProgram(p, reg)
+    assertTrue(len(diags) >= 2)
+    hasDyn = false
+    hasMis = false
+    for i in range(len(diags)) {
+        if diags[i].code == "E_DYNAMIC_TYPE" { hasDyn = true }
+        if diags[i].code == "E_TYPE_MISMATCH" { hasMis = true }
+    }
+    assertTrue(hasDyn)
+    assertTrue(hasMis)
+}
+
+test "static type checker validates receivers, freeze, up/down flows, upquery, and arity" {
+    reg = TypeRegistry()
+    goodSrc = """
+func int.triple() -> int => this * 3
+
+func compute(n: int) -> int {
+    return n.triple()
+}
+
+func run() -> int {
+    f = up compute(7)
+    val = down f
+    xs = from x in [1, 2, 3] where x > 1 select x * 2
+    return val + len(xs)
+}
+"""
+    p = usParseSource(goodSrc, "good.up")
+    assertEq(len(p.errs), 0)
+    diags = usCheckProgram(p, reg)
+    assertEq(len(diags), 0)
+
+    badCall = """
+func add(a: int, b: int) -> int => a + b
+x = add(1)
+y = add("no", 2)
+z = 10
+freeze z
+z = 20
+"""
+    p2 = usParseSource(badCall, "badcall.up")
+    d2 = usCheckProgram(p2, reg)
+    hasArity = false
+    hasFrozen = false
+    for i in range(len(d2)) {
+        if d2[i].code == "E_ARITY_MISMATCH" { hasArity = true }
+        if d2[i].code == "E_FROZEN_MUT" { hasFrozen = true }
+    }
+    assertTrue(hasArity)
+    assertTrue(hasFrozen)
+}

@@ -2,7 +2,9 @@
 """Generate monochrome Light/Dark SVG benchmark charts matching up's exact visual design."""
 import json
 import math
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT.parent / "docs" / "assets"
@@ -28,26 +30,26 @@ def render_svg(title: str, subtitle: str, panels: list, dark: bool, out_path: Pa
 
     cols = 2 if len(panels) > 1 else 1
     rows = math.ceil(len(panels) / cols)
-    panel_w = 450
+    width = 972
+    panel_w = (width - 48 - (cols - 1) * 24) // cols
     max_items = max((len(it) for _, it in panels), default=5)
-    panel_h = max(140, 44 + max_items * 23)
-    width = 48 + cols * panel_w + (cols - 1) * 24
+    panel_h = max(130, 44 + max_items * 23)
     height = 84 + rows * panel_h
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
         "  <style>",
-        f"    .title {{ font: 700 18px 'Gilroy', 'Plus Jakarta Sans', -apple-system, sans-serif; fill: {fg}; }}",
-        f"    .sub {{ font: 400 12px 'Gilroy', 'Plus Jakarta Sans', -apple-system, sans-serif; fill: {muted}; }}",
-        f"    .panel {{ font: 700 13px 'Gilroy', 'Plus Jakarta Sans', -apple-system, sans-serif; fill: {fg}; }}",
-        f"    .lbl {{ font: 500 11px 'Roboto Mono', monospace; fill: {muted}; }}",
-        f"    .lbl-hi {{ font: 700 11px 'Roboto Mono', monospace; fill: {fg}; }}",
-        f"    .val {{ font: 500 11px 'Roboto Mono', monospace; fill: {muted}; }}",
-        f"    .val-hi {{ font: 700 11px 'Roboto Mono', monospace; fill: {fg}; }}",
+        f"    .title {{ font: 700 18px 'Gilroy', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: {fg}; }}",
+        f"    .sub {{ font: 400 12px 'Gilroy', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: {muted}; }}",
+        f"    .panel {{ font: 700 13px 'Gilroy', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: {fg}; }}",
+        f"    .lbl {{ font: 500 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: {muted}; }}",
+        f"    .lbl-hi {{ font: 700 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: {fg}; }}",
+        f"    .val {{ font: 500 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: {muted}; }}",
+        f"    .val-hi {{ font: 700 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: {fg}; }}",
         "  </style>",
         f'  <rect width="{width}" height="{height}" rx="12" fill="{bg}"/>',
-        f'  <text x="24" y="34" class="title">{title}</text>',
-        f'  <text x="24" y="54" class="sub">{subtitle}</text>',
+        f'  <text x="24" y="34" class="title">{xml_escape(title)}</text>',
+        f'  <text x="24" y="54" class="sub">{xml_escape(subtitle)}</text>',
     ]
 
     for idx, (ptitle, items) in enumerate(panels):
@@ -61,7 +63,7 @@ def render_svg(title: str, subtitle: str, panels: list, dark: bool, out_path: Pa
         y_end = 26 + len(items) * 23
 
         lines.append(f'  <g transform="translate({tx},{ty})">')
-        lines.append(f'    <text x="0" y="14" class="panel">{ptitle}</text>')
+        lines.append(f'    <text x="0" y="14" class="panel">{xml_escape(ptitle)}</text>')
         for g_frac in (0.25, 0.5, 0.75, 1.0):
             gx = axis_x + g_frac * bar_max
             lines.append(f'    <line x1="{gx:.1f}" y1="24" x2="{gx:.1f}" y2="{y_end}" stroke="{grid}" stroke-width="1"/>')
@@ -75,13 +77,15 @@ def render_svg(title: str, subtitle: str, panels: list, dark: bool, out_path: Pa
             vcls = "val-hi" if is_upx else "val"
             fill = bar_hi if is_upx else (bar_bg1 if bi % 2 == 0 else bar_bg2)
             stroke = bar_hi if is_upx else bar_stroke
-            lines.append(f'    <text x="{axis_x - 10}" y="{y + 10.5:.1f}" text-anchor="end" class="{lcls}">{name}</text>')
+            lines.append(f'    <text x="{axis_x - 10}" y="{y + 10.5:.1f}" text-anchor="end" class="{lcls}">{xml_escape(name)}</text>')
             lines.append(f'    <rect x="{axis_x}" y="{y}" width="{w:.1f}" height="13.5" rx="4.5" ry="4.5" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
-            lines.append(f'    <text x="{axis_x + w + 8:.1f}" y="{y + 10.5:.1f}" class="{vcls}">{fmt_ms(val)}</text>')
+            lines.append(f'    <text x="{axis_x + w + 8:.1f}" y="{y + 10.5:.1f}" class="{vcls}">{xml_escape(fmt_ms(val))}</text>')
         lines.append("  </g>")
 
     lines.append("</svg>")
-    out_path.write_text("\n".join(lines) + "\n")
+    svg_text = "\n".join(lines) + "\n"
+    ET.fromstring(svg_text)
+    out_path.write_text(svg_text, encoding="utf-8")
 
 
 def main():
@@ -93,39 +97,20 @@ def main():
         ("cold startup latency (lower is faster)", list(rt["startup"].items())),
     ]
     render_svg(
-        "up & upx Isomorphic Runtime Benchmarks",
-        "Identical .up source across up (LLVM -O3), upx (web/V8), upx (Bytecode VM) vs Bun, Node V8, Node-TS, Deno, Lua, LuaJIT, Python",
+        "up & upx Runtime Benchmarks",
+        "Identical .up source across up (LLVM -O3) and upx (Bytecode VM) vs Bun, Node.js, Node-TS, Deno, LuaJIT, Lua, Python",
         rt_panels,
         dark=True,
         out_path=ASSETS / "bench_runtime_dark.svg",
     )
     render_svg(
-        "up & upx Isomorphic Runtime Benchmarks",
-        "Identical .up source across up (LLVM -O3), upx (web/V8), upx (Bytecode VM) vs Bun, Node V8, Node-TS, Deno, Lua, LuaJIT, Python",
+        "up & upx Runtime Benchmarks",
+        "Identical .up source across up (LLVM -O3) and upx (Bytecode VM) vs Bun, Node.js, Node-TS, Deno, LuaJIT, Lua, Python",
         rt_panels,
         dark=False,
         out_path=ASSETS / "bench_runtime_light.svg",
     )
-
-    bd = data["bundler"]
-    bd_panels = [
-        ("50-module bundle + CSS + SVG + Source Map v3", [(k, v["time_ms"]) for k, v in bd.items()]),
-    ]
-    render_svg(
-        "upx Web Bundler vs Webpack & Vite",
-        "Cold bundle time on 50 interconnected modules with CSS, SVG asset processing, and Source Map v3",
-        bd_panels,
-        dark=True,
-        out_path=ASSETS / "bench_bundler_dark.svg",
-    )
-    render_svg(
-        "upx Web Bundler vs Webpack & Vite",
-        "Cold bundle time on 50 interconnected modules with CSS, SVG asset processing, and Source Map v3",
-        bd_panels,
-        dark=False,
-        out_path=ASSETS / "bench_bundler_light.svg",
-    )
-    print("Rendered monochrome Light/Dark SVG benchmark charts to", ASSETS)
+    print("Rendered monochrome Light/Dark SVG runtime benchmark charts to", ASSETS)
 
 
 if __name__ == "__main__":

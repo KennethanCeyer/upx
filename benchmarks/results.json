@@ -2,7 +2,6 @@
   "runtime": {
     "fib_loop": {
       "up (LLVM -O3)": 3.23,
-      "upx (web/V8)": 34.43,
       "upx (Bytecode VM)": 28.39,
       "Node.js (V8)": 64.42,
       "Node-TS": 81.06,
@@ -14,7 +13,6 @@
     },
     "data_pipeline": {
       "up (LLVM -O3)": 3.22,
-      "upx (web/V8)": 33.52,
       "upx (Bytecode VM)": 10.31,
       "Node.js (V8)": 67.02,
       "Node-TS": 87.03,
@@ -34,23 +32,6 @@
       "LuaJIT": 6.23,
       "Lua": 7.91,
       "Python 3.13": 19.28
-    }
-  },
-  "bundler": {
-    "upx web bundle": {
-      "time_ms": 17.1,
-      "bundle_bytes": 13135,
-      "output": "1285"
-    },
-    "Webpack 5": {
-      "time_ms": 864.5,
-      "bundle_bytes": 76,
-      "output": "1285"
-    },
-    "Vite 6": {
-      "time_ms": 1145.54,
-      "bundle_bytes": 1943,
-      "output": "1285"
     }
   }
 }

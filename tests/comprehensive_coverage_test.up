@@ -1,4 +1,4 @@
-# Comprehensive full-language coverage suite exercising every branch of upx core & 3rd-party plugins.
+# Comprehensive full-language coverage suite exercising every branch of upx core VM and frontend.
 
 import file
 import process
@@ -12,12 +12,6 @@ import TypeRegistry, usLoadDTypeSource, usLoadDTypeFile from upx_d_type
 import UsTypeChecker, usCheckProgram, usNormalizeType, usIsNumericType, usStripOpt, usListElemType, usTypeContainsAny from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsVal, ValKind, vNil, vBool, vInt, vFloat, vStr, vIsTruthy, vNum, UsInterp, UpEngine from interp
-import usEmitJs from js_emit
-import dtsLoadSource, dtsLoadFile, dtsResolvePackage, dtsLoadPackage from dts_provider
-import jsxIsJsxFile, jsxParse, jsxUsesJsx, jsxCleanText, jsxIsIntrinsicTag, jsxEscapeStr from jsx_plugin
-import interopResolveImport, interopLoadTypes, interopNormalizePath, interopStripJsExt, interopFindDeclForJs from js_interop
-import assetMimeType, assetMinifyCss, assetMinifySvg, assetProcessFile, assetProcessCss, assetBaseName, assetStripQuery, assetQuerySuffix from asset_pipeline
-import BundleOptions, bundleEmitSingleFile, bundleEmitDir, bundleWeb, bundleFindProjectRoot, bundleFindEsbuild from bundler
 import upxRunCli from cli
 
 test "cov: us_tok all keywords, operators, and token names + us_ast all flags" {
@@ -105,7 +99,7 @@ test "cov: us_lexer escapes, UTF-8 codepoints, floats, operators, and error diag
     scRx.restoreState(stSave)
 }
 
-test "cov: parser + typechecker + js_emit full language matrix (up + TS + JS + USX)" {
+test "cov: parser + typechecker full language matrix" {
     fullSrc = """
 import DefaultPkg from 'pkg-a'
 import DefaultPkg2, { a as aAlias, type TypeOnly } from 'pkg-b'
@@ -269,16 +263,12 @@ export { a1, a2 as a2Exp, type Cond } from './re3'
 export const CONST_VAL: int = 10
 export let LET_VAL = 20
 """
-    p = jsxParse(fullSrc, "full.usx")
+    p = usParseSourceWithOpts(fullSrc, "full.up", true)
     if len(p.errs) > 0 { throw "full parse err: " + p.errs[0] }
     reg = TypeRegistry()
     tc = UsTypeChecker(p, reg)
     tc.checkProgram()
-    em = usEmitJs(p, fullSrc, "full.usx", "full.js")
-    assertTrue(len(em.js) > 500)
-    assertTrue(em.usedJsx)
-    assertTrue(em.usedConcurrency)
-    assertTrue(em.sourceMapJson.contains("\"version\": 3"))
+    assertTrue(len(p.nodes) > 50)
 
     # Also check us_types helper edge cases
     assertEq(usNormalizeType("string"), "str")
@@ -487,73 +477,4 @@ console.log("OK", sum)
     vmIo.runProgram()
     assertFalse(vmIo.hasError)
     assertEq(file.readAll("/tmp/upx_interp_io2.txt"), "hello-io")
-}
-
-test "cov: bundler with npm React .usx app, HTML template, public dir, and error paths" {
-    # Test full web bundle pipeline with real React from milo/node_modules!
-    tmpApp = "/tmp/upx_react_web_test"
-    process.exec("rm -rf '" + tmpApp + "'")
-    file.mkdirAll(tmpApp + "/src")
-    file.mkdirAll(tmpApp + "/public")
-    file.writeAll(tmpApp + "/package.json", "{\"name\":\"demo\"}\n")
-    file.mkdirAll(tmpApp + "/node_modules/react")
-    file.mkdirAll(tmpApp + "/node_modules/react-dom")
-    file.mkdirAll(tmpApp + "/node_modules/@types/react")
-    file.writeAll(tmpApp + "/node_modules/react/package.json", "{\"name\":\"react\",\"main\":\"index.js\",\"exports\":{\".\":\"./index.js\",\"./jsx-runtime\":\"./jsx-runtime.js\"}}\n")
-    file.writeAll(tmpApp + "/node_modules/react/index.js", "exports.createElement = function(t, p, c) { return { t: t, p: p, c: c }; };\n")
-    file.writeAll(tmpApp + "/node_modules/react/jsx-runtime.js", "exports.jsx = function(t, p) { return { t: t, p: p }; }; exports.jsxs = exports.jsx; exports.Fragment = 'frag';\n")
-    file.writeAll(tmpApp + "/node_modules/react-dom/package.json", "{\"name\":\"react-dom\",\"exports\":{\"./client\":\"./client.js\"}}\n")
-    file.writeAll(tmpApp + "/node_modules/react-dom/client.js", "exports.createRoot = function(el) { return { render: function(v) { return v; } }; };\n")
-    file.writeAll(tmpApp + "/node_modules/@types/react/index.d.ts", "export function useState<T>(init: T): [T, (v: T) => void];\n")
-    file.writeAll(tmpApp + "/public/robots.txt", "User-agent: *\n")
-    file.writeAll(tmpApp + "/index.html", "<!doctype html><html><head><script type=\"module\" src=\"/src/main.usx\"></script></head><body><div id=\"root\"></div></body></html>")
-    file.writeAll(tmpApp + "/src/app.css", "body { color: #fff; }\n")
-    file.writeAll(tmpApp + "/src/App.usx", """export func App() {
-    return <main data-testid="ok">UpScript React</main>
-}
-""")
-    file.writeAll(tmpApp + "/src/main.usx", """import { createRoot } from 'react-dom/client'
-import './app.css'
-import { App } from './App'
-const root = document.getElementById('root')
-if root {
-    createRoot(root).render(<App />)
-}
-""")
-    opts = BundleOptions(tmpApp + "/src/main.usx", tmpApp + "/dist")
-    opts.htmlTemplate = tmpApp + "/index.html"
-    opts.publicDir = tmpApp + "/public"
-    opts.minify = true
-    opts.compress = true
-    opts.sourceMap = true
-    br = bundleWeb(opts)
-    if !br.ok { throw "react web bundle failed: " + br.errMsg }
-    assertTrue(file.exists(br.outJsPath))
-    assertTrue(file.exists(br.outMapPath))
-    assertTrue(file.exists(tmpApp + "/dist/index.html"))
-    assertTrue(file.exists(tmpApp + "/dist/robots.txt"))
-    # Verify chained source map points directly back to App.usx!
-    smJson = file.readAll(br.outMapPath)
-    assertTrue(smJson.contains("App.usx"))
-
-    # Error paths for bundler & plugins
-    badOpts = BundleOptions("/tmp/nonexistent_entry.us", "/tmp/out_none")
-    brBad = bundleWeb(badOpts)
-    assertFalse(brBad.ok)
-    reg = TypeRegistry()
-    rMiss = bundleEmitSingleFile("/tmp/nonexistent.us", "/tmp/x.js", false, false, reg)
-    assertFalse(rMiss.ok)
-    assertEq(assetMimeType("a.woff"), "font/woff")
-    assertEq(assetMimeType("a.ttf"), "font/ttf")
-    assertEq(assetMimeType("a.eot"), "application/vnd.ms-fontobject")
-    assertEq(assetMimeType("a.jpg"), "image/jpeg")
-    assertEq(assetMimeType("a.webp"), "image/webp")
-    assertEq(assetMimeType("a.ico"), "image/x-icon")
-    assertEq(assetMimeType("a.bin"), "application/octet-stream")
-    dtsLoadPackage(reg, tmpApp, "react")
-    assertTrue(reg.loadedMods.has("react"))
-    tMiss = interopResolveImport(tmpApp + "/src/main.usx", "./does_not_exist", tmpApp)
-    assertEq(tMiss.kind, "missing")
-    tJson = interopResolveImport(tmpApp + "/src/main.usx", "./data.json", tmpApp)
-    assertEq(tJson.kind, "json")
 }

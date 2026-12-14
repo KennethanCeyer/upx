@@ -1,0 +1,1443 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 701 406" width="701" height="406" role="img" aria-label="upx">
+<style>
+text { font-family: Roboto Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; white-space: pre; }
+.b { font-weight: 600; } .d { opacity: 0.58; } .i { font-style: italic; } .u { text-decoration: underline; }
+.fr { opacity: 0; }
+@keyframes k0 { 0%, 1.758% { opacity: 1; } 1.759%, 100% { opacity: 0; } }
+#f0 { animation: k0 10.232s linear infinite; }
+@keyframes k1 { 0%, 1.758% { opacity: 0; } 1.759%, 2.110% { opacity: 1; } 2.111%, 100% { opacity: 0; } }
+#f1 { animation: k1 10.232s linear infinite; }
+@keyframes k2 { 0%, 2.110% { opacity: 0; } 2.111%, 2.462% { opacity: 1; } 2.463%, 100% { opacity: 0; } }
+#f2 { animation: k2 10.232s linear infinite; }
+@keyframes k3 { 0%, 2.462% { opacity: 0; } 2.463%, 2.814% { opacity: 1; } 2.815%, 100% { opacity: 0; } }
+#f3 { animation: k3 10.232s linear infinite; }
+@keyframes k4 { 0%, 2.814% { opacity: 0; } 2.815%, 3.166% { opacity: 1; } 3.167%, 100% { opacity: 0; } }
+#f4 { animation: k4 10.232s linear infinite; }
+@keyframes k5 { 0%, 3.166% { opacity: 0; } 3.167%, 3.517% { opacity: 1; } 3.518%, 100% { opacity: 0; } }
+#f5 { animation: k5 10.232s linear infinite; }
+@keyframes k6 { 0%, 3.517% { opacity: 0; } 3.518%, 3.869% { opacity: 1; } 3.870%, 100% { opacity: 0; } }
+#f6 { animation: k6 10.232s linear infinite; }
+@keyframes k7 { 0%, 3.869% { opacity: 0; } 3.870%, 4.221% { opacity: 1; } 4.222%, 100% { opacity: 0; } }
+#f7 { animation: k7 10.232s linear infinite; }
+@keyframes k8 { 0%, 4.221% { opacity: 0; } 4.222%, 4.573% { opacity: 1; } 4.574%, 100% { opacity: 0; } }
+#f8 { animation: k8 10.232s linear infinite; }
+@keyframes k9 { 0%, 4.573% { opacity: 0; } 4.574%, 4.925% { opacity: 1; } 4.926%, 100% { opacity: 0; } }
+#f9 { animation: k9 10.232s linear infinite; }
+@keyframes k10 { 0%, 4.925% { opacity: 0; } 4.926%, 5.277% { opacity: 1; } 5.278%, 100% { opacity: 0; } }
+#f10 { animation: k10 10.232s linear infinite; }
+@keyframes k11 { 0%, 5.277% { opacity: 0; } 5.278%, 5.628% { opacity: 1; } 5.629%, 100% { opacity: 0; } }
+#f11 { animation: k11 10.232s linear infinite; }
+@keyframes k12 { 0%, 5.628% { opacity: 0; } 5.629%, 5.980% { opacity: 1; } 5.981%, 100% { opacity: 0; } }
+#f12 { animation: k12 10.232s linear infinite; }
+@keyframes k13 { 0%, 5.980% { opacity: 0; } 5.981%, 7.348% { opacity: 1; } 7.349%, 100% { opacity: 0; } }
+#f13 { animation: k13 10.232s linear infinite; }
+@keyframes k14 { 0%, 7.348% { opacity: 0; } 7.349%, 7.896% { opacity: 1; } 7.897%, 100% { opacity: 0; } }
+#f14 { animation: k14 10.232s linear infinite; }
+@keyframes k15 { 0%, 7.896% { opacity: 0; } 7.897%, 8.443% { opacity: 1; } 8.444%, 100% { opacity: 0; } }
+#f15 { animation: k15 10.232s linear infinite; }
+@keyframes k16 { 0%, 8.443% { opacity: 0; } 8.444%, 17.024% { opacity: 1; } 17.025%, 100% { opacity: 0; } }
+#f16 { animation: k16 10.232s linear infinite; }
+@keyframes k17 { 0%, 17.024% { opacity: 0; } 17.025%, 18.783% { opacity: 1; } 18.784%, 100% { opacity: 0; } }
+#f17 { animation: k17 10.232s linear infinite; }
+@keyframes k18 { 0%, 18.783% { opacity: 0; } 18.784%, 19.135% { opacity: 1; } 19.136%, 100% { opacity: 0; } }
+#f18 { animation: k18 10.232s linear infinite; }
+@keyframes k19 { 0%, 19.135% { opacity: 0; } 19.136%, 19.487% { opacity: 1; } 19.488%, 100% { opacity: 0; } }
+#f19 { animation: k19 10.232s linear infinite; }
+@keyframes k20 { 0%, 19.487% { opacity: 0; } 19.488%, 19.839% { opacity: 1; } 19.840%, 100% { opacity: 0; } }
+#f20 { animation: k20 10.232s linear infinite; }
+@keyframes k21 { 0%, 19.839% { opacity: 0; } 19.840%, 20.191% { opacity: 1; } 20.192%, 100% { opacity: 0; } }
+#f21 { animation: k21 10.232s linear infinite; }
+@keyframes k22 { 0%, 20.191% { opacity: 0; } 20.192%, 20.542% { opacity: 1; } 20.543%, 100% { opacity: 0; } }
+#f22 { animation: k22 10.232s linear infinite; }
+@keyframes k23 { 0%, 20.542% { opacity: 0; } 20.543%, 20.894% { opacity: 1; } 20.895%, 100% { opacity: 0; } }
+#f23 { animation: k23 10.232s linear infinite; }
+@keyframes k24 { 0%, 20.894% { opacity: 0; } 20.895%, 21.246% { opacity: 1; } 21.247%, 100% { opacity: 0; } }
+#f24 { animation: k24 10.232s linear infinite; }
+@keyframes k25 { 0%, 21.246% { opacity: 0; } 21.247%, 21.598% { opacity: 1; } 21.599%, 100% { opacity: 0; } }
+#f25 { animation: k25 10.232s linear infinite; }
+@keyframes k26 { 0%, 21.598% { opacity: 0; } 21.599%, 21.950% { opacity: 1; } 21.951%, 100% { opacity: 0; } }
+#f26 { animation: k26 10.232s linear infinite; }
+@keyframes k27 { 0%, 21.950% { opacity: 0; } 21.951%, 22.302% { opacity: 1; } 22.303%, 100% { opacity: 0; } }
+#f27 { animation: k27 10.232s linear infinite; }
+@keyframes k28 { 0%, 22.302% { opacity: 0; } 22.303%, 22.653% { opacity: 1; } 22.654%, 100% { opacity: 0; } }
+#f28 { animation: k28 10.232s linear infinite; }
+@keyframes k29 { 0%, 22.653% { opacity: 0; } 22.654%, 23.005% { opacity: 1; } 23.006%, 100% { opacity: 0; } }
+#f29 { animation: k29 10.232s linear infinite; }
+@keyframes k30 { 0%, 23.005% { opacity: 0; } 23.006%, 23.357% { opacity: 1; } 23.358%, 100% { opacity: 0; } }
+#f30 { animation: k30 10.232s linear infinite; }
+@keyframes k31 { 0%, 23.357% { opacity: 0; } 23.358%, 23.709% { opacity: 1; } 23.710%, 100% { opacity: 0; } }
+#f31 { animation: k31 10.232s linear infinite; }
+@keyframes k32 { 0%, 23.709% { opacity: 0; } 23.710%, 24.061% { opacity: 1; } 24.062%, 100% { opacity: 0; } }
+#f32 { animation: k32 10.232s linear infinite; }
+@keyframes k33 { 0%, 24.061% { opacity: 0; } 24.062%, 24.413% { opacity: 1; } 24.414%, 100% { opacity: 0; } }
+#f33 { animation: k33 10.232s linear infinite; }
+@keyframes k34 { 0%, 24.413% { opacity: 0; } 24.414%, 25.781% { opacity: 1; } 25.782%, 100% { opacity: 0; } }
+#f34 { animation: k34 10.232s linear infinite; }
+@keyframes k35 { 0%, 25.781% { opacity: 0; } 25.782%, 34.362% { opacity: 1; } 34.363%, 100% { opacity: 0; } }
+#f35 { animation: k35 10.232s linear infinite; }
+@keyframes k36 { 0%, 34.362% { opacity: 0; } 34.363%, 36.121% { opacity: 1; } 36.122%, 100% { opacity: 0; } }
+#f36 { animation: k36 10.232s linear infinite; }
+@keyframes k37 { 0%, 36.121% { opacity: 0; } 36.122%, 36.473% { opacity: 1; } 36.474%, 100% { opacity: 0; } }
+#f37 { animation: k37 10.232s linear infinite; }
+@keyframes k38 { 0%, 36.473% { opacity: 0; } 36.474%, 36.825% { opacity: 1; } 36.826%, 100% { opacity: 0; } }
+#f38 { animation: k38 10.232s linear infinite; }
+@keyframes k39 { 0%, 36.825% { opacity: 0; } 36.826%, 37.176% { opacity: 1; } 37.177%, 100% { opacity: 0; } }
+#f39 { animation: k39 10.232s linear infinite; }
+@keyframes k40 { 0%, 37.176% { opacity: 0; } 37.177%, 37.528% { opacity: 1; } 37.529%, 100% { opacity: 0; } }
+#f40 { animation: k40 10.232s linear infinite; }
+@keyframes k41 { 0%, 37.528% { opacity: 0; } 37.529%, 37.880% { opacity: 1; } 37.881%, 100% { opacity: 0; } }
+#f41 { animation: k41 10.232s linear infinite; }
+@keyframes k42 { 0%, 37.880% { opacity: 0; } 37.881%, 38.232% { opacity: 1; } 38.233%, 100% { opacity: 0; } }
+#f42 { animation: k42 10.232s linear infinite; }
+@keyframes k43 { 0%, 38.232% { opacity: 0; } 38.233%, 38.584% { opacity: 1; } 38.585%, 100% { opacity: 0; } }
+#f43 { animation: k43 10.232s linear infinite; }
+@keyframes k44 { 0%, 38.584% { opacity: 0; } 38.585%, 38.936% { opacity: 1; } 38.937%, 100% { opacity: 0; } }
+#f44 { animation: k44 10.232s linear infinite; }
+@keyframes k45 { 0%, 38.936% { opacity: 0; } 38.937%, 39.288% { opacity: 1; } 39.289%, 100% { opacity: 0; } }
+#f45 { animation: k45 10.232s linear infinite; }
+@keyframes k46 { 0%, 39.288% { opacity: 0; } 39.289%, 39.639% { opacity: 1; } 39.640%, 100% { opacity: 0; } }
+#f46 { animation: k46 10.232s linear infinite; }
+@keyframes k47 { 0%, 39.639% { opacity: 0; } 39.640%, 39.991% { opacity: 1; } 39.992%, 100% { opacity: 0; } }
+#f47 { animation: k47 10.232s linear infinite; }
+@keyframes k48 { 0%, 39.991% { opacity: 0; } 39.992%, 40.343% { opacity: 1; } 40.344%, 100% { opacity: 0; } }
+#f48 { animation: k48 10.232s linear infinite; }
+@keyframes k49 { 0%, 40.343% { opacity: 0; } 40.344%, 40.695% { opacity: 1; } 40.696%, 100% { opacity: 0; } }
+#f49 { animation: k49 10.232s linear infinite; }
+@keyframes k50 { 0%, 40.695% { opacity: 0; } 40.696%, 41.047% { opacity: 1; } 41.048%, 100% { opacity: 0; } }
+#f50 { animation: k50 10.232s linear infinite; }
+@keyframes k51 { 0%, 41.047% { opacity: 0; } 41.048%, 41.399% { opacity: 1; } 41.400%, 100% { opacity: 0; } }
+#f51 { animation: k51 10.232s linear infinite; }
+@keyframes k52 { 0%, 41.399% { opacity: 0; } 41.400%, 41.750% { opacity: 1; } 41.751%, 100% { opacity: 0; } }
+#f52 { animation: k52 10.232s linear infinite; }
+@keyframes k53 { 0%, 41.750% { opacity: 0; } 41.751%, 42.102% { opacity: 1; } 42.103%, 100% { opacity: 0; } }
+#f53 { animation: k53 10.232s linear infinite; }
+@keyframes k54 { 0%, 42.102% { opacity: 0; } 42.103%, 42.454% { opacity: 1; } 42.455%, 100% { opacity: 0; } }
+#f54 { animation: k54 10.232s linear infinite; }
+@keyframes k55 { 0%, 42.454% { opacity: 0; } 42.455%, 42.806% { opacity: 1; } 42.807%, 100% { opacity: 0; } }
+#f55 { animation: k55 10.232s linear infinite; }
+@keyframes k56 { 0%, 42.806% { opacity: 0; } 42.807%, 43.158% { opacity: 1; } 43.159%, 100% { opacity: 0; } }
+#f56 { animation: k56 10.232s linear infinite; }
+@keyframes k57 { 0%, 43.158% { opacity: 0; } 43.159%, 43.510% { opacity: 1; } 43.511%, 100% { opacity: 0; } }
+#f57 { animation: k57 10.232s linear infinite; }
+@keyframes k58 { 0%, 43.510% { opacity: 0; } 43.511%, 43.861% { opacity: 1; } 43.862%, 100% { opacity: 0; } }
+#f58 { animation: k58 10.232s linear infinite; }
+@keyframes k59 { 0%, 43.861% { opacity: 0; } 43.862%, 45.230% { opacity: 1; } 45.231%, 100% { opacity: 0; } }
+#f59 { animation: k59 10.232s linear infinite; }
+@keyframes k60 { 0%, 45.230% { opacity: 0; } 45.231%, 53.811% { opacity: 1; } 53.812%, 100% { opacity: 0; } }
+#f60 { animation: k60 10.232s linear infinite; }
+@keyframes k61 { 0%, 53.811% { opacity: 0; } 53.812%, 55.570% { opacity: 1; } 55.571%, 100% { opacity: 0; } }
+#f61 { animation: k61 10.232s linear infinite; }
+@keyframes k62 { 0%, 55.570% { opacity: 0; } 55.571%, 55.922% { opacity: 1; } 55.923%, 100% { opacity: 0; } }
+#f62 { animation: k62 10.232s linear infinite; }
+@keyframes k63 { 0%, 55.922% { opacity: 0; } 55.923%, 56.273% { opacity: 1; } 56.274%, 100% { opacity: 0; } }
+#f63 { animation: k63 10.232s linear infinite; }
+@keyframes k64 { 0%, 56.273% { opacity: 0; } 56.274%, 56.625% { opacity: 1; } 56.626%, 100% { opacity: 0; } }
+#f64 { animation: k64 10.232s linear infinite; }
+@keyframes k65 { 0%, 56.625% { opacity: 0; } 56.626%, 56.977% { opacity: 1; } 56.978%, 100% { opacity: 0; } }
+#f65 { animation: k65 10.232s linear infinite; }
+@keyframes k66 { 0%, 56.977% { opacity: 0; } 56.978%, 57.329% { opacity: 1; } 57.330%, 100% { opacity: 0; } }
+#f66 { animation: k66 10.232s linear infinite; }
+@keyframes k67 { 0%, 57.329% { opacity: 0; } 57.330%, 57.681% { opacity: 1; } 57.682%, 100% { opacity: 0; } }
+#f67 { animation: k67 10.232s linear infinite; }
+@keyframes k68 { 0%, 57.681% { opacity: 0; } 57.682%, 58.033% { opacity: 1; } 58.034%, 100% { opacity: 0; } }
+#f68 { animation: k68 10.232s linear infinite; }
+@keyframes k69 { 0%, 58.033% { opacity: 0; } 58.034%, 58.384% { opacity: 1; } 58.385%, 100% { opacity: 0; } }
+#f69 { animation: k69 10.232s linear infinite; }
+@keyframes k70 { 0%, 58.384% { opacity: 0; } 58.385%, 58.736% { opacity: 1; } 58.737%, 100% { opacity: 0; } }
+#f70 { animation: k70 10.232s linear infinite; }
+@keyframes k71 { 0%, 58.736% { opacity: 0; } 58.737%, 59.088% { opacity: 1; } 59.089%, 100% { opacity: 0; } }
+#f71 { animation: k71 10.232s linear infinite; }
+@keyframes k72 { 0%, 59.088% { opacity: 0; } 59.089%, 59.440% { opacity: 1; } 59.441%, 100% { opacity: 0; } }
+#f72 { animation: k72 10.232s linear infinite; }
+@keyframes k73 { 0%, 59.440% { opacity: 0; } 59.441%, 59.792% { opacity: 1; } 59.793%, 100% { opacity: 0; } }
+#f73 { animation: k73 10.232s linear infinite; }
+@keyframes k74 { 0%, 59.792% { opacity: 0; } 59.793%, 60.144% { opacity: 1; } 60.145%, 100% { opacity: 0; } }
+#f74 { animation: k74 10.232s linear infinite; }
+@keyframes k75 { 0%, 60.144% { opacity: 0; } 60.145%, 60.495% { opacity: 1; } 60.496%, 100% { opacity: 0; } }
+#f75 { animation: k75 10.232s linear infinite; }
+@keyframes k76 { 0%, 60.495% { opacity: 0; } 60.496%, 60.847% { opacity: 1; } 60.848%, 100% { opacity: 0; } }
+#f76 { animation: k76 10.232s linear infinite; }
+@keyframes k77 { 0%, 60.847% { opacity: 0; } 60.848%, 61.199% { opacity: 1; } 61.200%, 100% { opacity: 0; } }
+#f77 { animation: k77 10.232s linear infinite; }
+@keyframes k78 { 0%, 61.199% { opacity: 0; } 61.200%, 61.551% { opacity: 1; } 61.552%, 100% { opacity: 0; } }
+#f78 { animation: k78 10.232s linear infinite; }
+@keyframes k79 { 0%, 61.551% { opacity: 0; } 61.552%, 61.903% { opacity: 1; } 61.904%, 100% { opacity: 0; } }
+#f79 { animation: k79 10.232s linear infinite; }
+@keyframes k80 { 0%, 61.903% { opacity: 0; } 61.904%, 62.255% { opacity: 1; } 62.256%, 100% { opacity: 0; } }
+#f80 { animation: k80 10.232s linear infinite; }
+@keyframes k81 { 0%, 62.255% { opacity: 0; } 62.256%, 62.607% { opacity: 1; } 62.608%, 100% { opacity: 0; } }
+#f81 { animation: k81 10.232s linear infinite; }
+@keyframes k82 { 0%, 62.607% { opacity: 0; } 62.608%, 62.958% { opacity: 1; } 62.959%, 100% { opacity: 0; } }
+#f82 { animation: k82 10.232s linear infinite; }
+@keyframes k83 { 0%, 62.958% { opacity: 0; } 62.959%, 63.310% { opacity: 1; } 63.311%, 100% { opacity: 0; } }
+#f83 { animation: k83 10.232s linear infinite; }
+@keyframes k84 { 0%, 63.310% { opacity: 0; } 63.311%, 63.662% { opacity: 1; } 63.663%, 100% { opacity: 0; } }
+#f84 { animation: k84 10.232s linear infinite; }
+@keyframes k85 { 0%, 63.662% { opacity: 0; } 63.663%, 64.014% { opacity: 1; } 64.015%, 100% { opacity: 0; } }
+#f85 { animation: k85 10.232s linear infinite; }
+@keyframes k86 { 0%, 64.014% { opacity: 0; } 64.015%, 64.366% { opacity: 1; } 64.367%, 100% { opacity: 0; } }
+#f86 { animation: k86 10.232s linear infinite; }
+@keyframes k87 { 0%, 64.366% { opacity: 0; } 64.367%, 64.718% { opacity: 1; } 64.719%, 100% { opacity: 0; } }
+#f87 { animation: k87 10.232s linear infinite; }
+@keyframes k88 { 0%, 64.718% { opacity: 0; } 64.719%, 65.069% { opacity: 1; } 65.070%, 100% { opacity: 0; } }
+#f88 { animation: k88 10.232s linear infinite; }
+@keyframes k89 { 0%, 65.069% { opacity: 0; } 65.070%, 65.421% { opacity: 1; } 65.422%, 100% { opacity: 0; } }
+#f89 { animation: k89 10.232s linear infinite; }
+@keyframes k90 { 0%, 65.421% { opacity: 0; } 65.422%, 65.773% { opacity: 1; } 65.774%, 100% { opacity: 0; } }
+#f90 { animation: k90 10.232s linear infinite; }
+@keyframes k91 { 0%, 65.773% { opacity: 0; } 65.774%, 66.125% { opacity: 1; } 66.126%, 100% { opacity: 0; } }
+#f91 { animation: k91 10.232s linear infinite; }
+@keyframes k92 { 0%, 66.125% { opacity: 0; } 66.126%, 66.477% { opacity: 1; } 66.478%, 100% { opacity: 0; } }
+#f92 { animation: k92 10.232s linear infinite; }
+@keyframes k93 { 0%, 66.477% { opacity: 0; } 66.478%, 66.829% { opacity: 1; } 66.830%, 100% { opacity: 0; } }
+#f93 { animation: k93 10.232s linear infinite; }
+@keyframes k94 { 0%, 66.829% { opacity: 0; } 66.830%, 67.180% { opacity: 1; } 67.181%, 100% { opacity: 0; } }
+#f94 { animation: k94 10.232s linear infinite; }
+@keyframes k95 { 0%, 67.180% { opacity: 0; } 67.181%, 67.532% { opacity: 1; } 67.533%, 100% { opacity: 0; } }
+#f95 { animation: k95 10.232s linear infinite; }
+@keyframes k96 { 0%, 67.532% { opacity: 0; } 67.533%, 67.884% { opacity: 1; } 67.885%, 100% { opacity: 0; } }
+#f96 { animation: k96 10.232s linear infinite; }
+@keyframes k97 { 0%, 67.884% { opacity: 0; } 67.885%, 68.236% { opacity: 1; } 68.237%, 100% { opacity: 0; } }
+#f97 { animation: k97 10.232s linear infinite; }
+@keyframes k98 { 0%, 68.236% { opacity: 0; } 68.237%, 68.588% { opacity: 1; } 68.589%, 100% { opacity: 0; } }
+#f98 { animation: k98 10.232s linear infinite; }
+@keyframes k99 { 0%, 68.588% { opacity: 0; } 68.589%, 68.940% { opacity: 1; } 68.941%, 100% { opacity: 0; } }
+#f99 { animation: k99 10.232s linear infinite; }
+@keyframes k100 { 0%, 68.940% { opacity: 0; } 68.941%, 69.291% { opacity: 1; } 69.292%, 100% { opacity: 0; } }
+#f100 { animation: k100 10.232s linear infinite; }
+@keyframes k101 { 0%, 69.291% { opacity: 0; } 69.292%, 69.643% { opacity: 1; } 69.644%, 100% { opacity: 0; } }
+#f101 { animation: k101 10.232s linear infinite; }
+@keyframes k102 { 0%, 69.643% { opacity: 0; } 69.644%, 69.995% { opacity: 1; } 69.996%, 100% { opacity: 0; } }
+#f102 { animation: k102 10.232s linear infinite; }
+@keyframes k103 { 0%, 69.995% { opacity: 0; } 69.996%, 70.347% { opacity: 1; } 70.348%, 100% { opacity: 0; } }
+#f103 { animation: k103 10.232s linear infinite; }
+@keyframes k104 { 0%, 70.347% { opacity: 0; } 70.348%, 70.699% { opacity: 1; } 70.700%, 100% { opacity: 0; } }
+#f104 { animation: k104 10.232s linear infinite; }
+@keyframes k105 { 0%, 70.699% { opacity: 0; } 70.700%, 71.051% { opacity: 1; } 71.052%, 100% { opacity: 0; } }
+#f105 { animation: k105 10.232s linear infinite; }
+@keyframes k106 { 0%, 71.051% { opacity: 0; } 71.052%, 71.402% { opacity: 1; } 71.403%, 100% { opacity: 0; } }
+#f106 { animation: k106 10.232s linear infinite; }
+@keyframes k107 { 0%, 71.402% { opacity: 0; } 71.403%, 71.754% { opacity: 1; } 71.755%, 100% { opacity: 0; } }
+#f107 { animation: k107 10.232s linear infinite; }
+@keyframes k108 { 0%, 71.754% { opacity: 0; } 71.755%, 72.106% { opacity: 1; } 72.107%, 100% { opacity: 0; } }
+#f108 { animation: k108 10.232s linear infinite; }
+@keyframes k109 { 0%, 72.106% { opacity: 0; } 72.107%, 72.458% { opacity: 1; } 72.459%, 100% { opacity: 0; } }
+#f109 { animation: k109 10.232s linear infinite; }
+@keyframes k110 { 0%, 72.458% { opacity: 0; } 72.459%, 73.826% { opacity: 1; } 73.827%, 100% { opacity: 0; } }
+#f110 { animation: k110 10.232s linear infinite; }
+@keyframes k111 { 0%, 73.826% { opacity: 0; } 73.827%, 82.407% { opacity: 1; } 82.408%, 100% { opacity: 0; } }
+#f111 { animation: k111 10.232s linear infinite; }
+@keyframes k112 { 0%, 82.407% { opacity: 0; } 82.408%, 100% { opacity: 1; } }
+#f112 { animation: k112 10.232s linear infinite; }
+</style>
+<rect x="0.5" y="0.5" width="700" height="405" rx="10" fill="#ffffff" stroke="#eaeaea" stroke-width="1"/>
+<path d="M 1 10.5 Q 1 1 10.5 1 L 690 1 Q 700 1 700 10.5 L 700 38 L 1 38 Z" fill="#fafafa"/>
+<line x1="1" y1="38" x2="700" y2="38" stroke="#eaeaea" stroke-width="1"/>
+<circle cx="20" cy="19" r="4.5" fill="#101216" opacity="0.22"/>
+<circle cx="35" cy="19" r="4.5" fill="#101216" opacity="0.22"/>
+<circle cx="50" cy="19" r="4.5" fill="#101216" opacity="0.22"/>
+<text x="350" y="23" text-anchor="middle" fill="#101216" opacity="0.62" font-size="12">upx</text>
+<g id="f0" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$</text>
+<rect x="38.9" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f1" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">c</text>
+<rect x="47.3" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f2" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">ca</text>
+<rect x="55.7" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f3" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text>
+<rect x="64.1" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f4" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text>
+<rect x="72.6" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f5" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">h</text>
+<rect x="81.0" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f6" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">he</text>
+<rect x="89.4" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f7" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hel</text>
+<rect x="97.9" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f8" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hell</text>
+<rect x="106.3" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f9" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello</text>
+<rect x="114.7" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f10" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.</text>
+<rect x="123.1" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f11" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.u</text>
+<rect x="131.6" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f12" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<rect x="140.0" y="58.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f13" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<rect x="22.0" y="78.7" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f14" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<rect x="22.0" y="120.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f15" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<rect x="22.0" y="161.6" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f16" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<rect x="22.0" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f17" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$</text>
+<rect x="38.9" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f18" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">u</text>
+<rect x="47.3" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f19" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">up</text>
+<rect x="55.7" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f20" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text>
+<rect x="64.1" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f21" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text>
+<rect x="72.6" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f22" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">r</text>
+<rect x="81.0" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f23" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">ru</text>
+<rect x="89.4" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f24" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text>
+<rect x="97.9" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f25" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text>
+<rect x="106.3" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f26" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> h</text>
+<rect x="114.7" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f27" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> he</text>
+<rect x="123.1" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f28" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hel</text>
+<rect x="131.6" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f29" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hell</text>
+<rect x="140.0" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f30" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello</text>
+<rect x="148.4" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f31" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.</text>
+<rect x="156.8" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f32" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.u</text>
+<rect x="165.3" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f33" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<rect x="173.7" y="182.3" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f34" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<rect x="22.0" y="203.0" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f35" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<rect x="22.0" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f36" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$</text>
+<rect x="38.9" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f37" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">u</text>
+<rect x="47.3" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f38" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">up</text>
+<rect x="55.7" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f39" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text>
+<rect x="64.1" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f40" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text>
+<rect x="72.6" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f41" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">e</text>
+<rect x="81.0" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f42" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">ev</text>
+<rect x="89.4" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f43" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eva</text>
+<rect x="97.9" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f44" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text>
+<rect x="106.3" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f45" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text>
+<rect x="114.7" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f46" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;</text>
+<rect x="123.1" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f47" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;r</text>
+<rect x="131.6" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f48" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;ra</text>
+<rect x="140.0" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f49" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;ran</text>
+<rect x="148.4" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f50" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;rang</text>
+<rect x="156.8" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f51" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range</text>
+<rect x="165.3" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f52" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(</text>
+<rect x="173.7" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f53" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1</text>
+<rect x="182.1" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f54" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1,</text>
+<rect x="190.6" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f55" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1,</text>
+<rect x="199.0" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f56" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6</text>
+<rect x="207.4" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f57" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)</text>
+<rect x="215.8" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f58" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<rect x="224.3" y="223.8" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f59" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<rect x="22.0" y="244.5" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f60" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<rect x="22.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f61" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$</text>
+<rect x="38.9" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f62" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">u</text>
+<rect x="47.3" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f63" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">up</text>
+<rect x="55.7" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f64" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text>
+<rect x="64.1" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f65" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text>
+<rect x="72.6" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f66" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">e</text>
+<rect x="81.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f67" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">ev</text>
+<rect x="89.4" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f68" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eva</text>
+<rect x="97.9" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f69" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text>
+<rect x="106.3" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f70" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text>
+<rect x="114.7" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f71" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">-</text>
+<rect x="123.1" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f72" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--</text>
+<rect x="131.6" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f73" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--s</text>
+<rect x="140.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f74" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sa</text>
+<rect x="148.4" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f75" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--san</text>
+<rect x="156.8" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f76" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sand</text>
+<rect x="165.3" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f77" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandb</text>
+<rect x="173.7" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f78" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbo</text>
+<rect x="182.1" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f79" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text>
+<rect x="190.6" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f80" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text>
+<rect x="199.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f81" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;</text>
+<rect x="207.4" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f82" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;f</text>
+<rect x="215.8" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f83" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;fi</text>
+<rect x="224.3" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f84" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;fil</text>
+<rect x="232.7" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f85" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file</text>
+<rect x="241.1" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f86" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.</text>
+<rect x="249.6" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f87" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.r</text>
+<rect x="258.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f88" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.re</text>
+<rect x="266.4" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f89" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.rea</text>
+<rect x="274.8" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f90" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.read</text>
+<rect x="283.3" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f91" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readA</text>
+<rect x="291.7" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f92" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAl</text>
+<rect x="300.1" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f93" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll</text>
+<rect x="308.6" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f94" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(</text>
+<rect x="317.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f95" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;</text>
+<rect x="325.4" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f96" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/</text>
+<rect x="333.8" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f97" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/e</text>
+<rect x="342.3" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f98" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/et</text>
+<rect x="350.7" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f99" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc</text>
+<rect x="359.1" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f100" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/</text>
+<rect x="367.5" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f101" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/p</text>
+<rect x="376.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f102" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/pa</text>
+<rect x="384.4" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f103" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/pas</text>
+<rect x="392.8" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f104" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/pass</text>
+<rect x="401.3" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f105" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passw</text>
+<rect x="409.7" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f106" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passwd</text>
+<rect x="418.1" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f107" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passwd&#39;</text>
+<rect x="426.5" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f108" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passwd&#39;)</text>
+<rect x="435.0" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f109" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passwd&#39;)&quot;</text>
+<rect x="443.4" y="265.2" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f110" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passwd&#39;)&quot;</text>
+<rect x="22.0" y="285.9" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f111" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passwd&#39;)&quot;</text>
+<text x="22.0" y="297.9" fill="#101216">runtime error: E_SANDBOX: capability &#39;fs:readAll&#39; is blocked by SandboxPolicy</text>
+<rect x="22.0" y="306.6" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+<g id="f112" class="fr">
+<text x="22.0" y="70.0" fill="#101216">$ </text><text x="38.9" y="70.0" fill="#101216" class="b">cat</text><text x="64.1" y="70.0" fill="#101216"> </text><text x="72.6" y="70.0" fill="#0891b2">hello.up</text>
+<text x="22.0" y="90.7" fill="#101216">func int.cube() -&gt; int =&gt; this * this * this</text>
+<text x="22.0" y="132.2" fill="#101216">func main() {</text>
+<text x="22.0" y="152.9" fill="#101216">    print(&quot;4^3 =&quot;, (4).cube())</text>
+<text x="22.0" y="173.6" fill="#101216">}</text>
+<text x="22.0" y="194.3" fill="#101216">$ </text><text x="38.9" y="194.3" fill="#101216" class="b">upx</text><text x="64.1" y="194.3" fill="#101216"> </text><text x="72.6" y="194.3" fill="#0891b2">run</text><text x="97.9" y="194.3" fill="#101216"> hello.up</text>
+<text x="22.0" y="215.0" fill="#101216">4^3 = 64</text>
+<text x="22.0" y="235.8" fill="#101216">$ </text><text x="38.9" y="235.8" fill="#101216" class="b">upx</text><text x="64.1" y="235.8" fill="#101216"> </text><text x="72.6" y="235.8" fill="#0891b2">eval</text><text x="106.3" y="235.8" fill="#101216"> </text><text x="114.7" y="235.8" fill="#16a34a">&quot;range(1, 6)&quot;</text>
+<text x="22.0" y="256.5" fill="#101216">[1, 2, 3, 4, 5]</text>
+<text x="22.0" y="277.2" fill="#101216">$ </text><text x="38.9" y="277.2" fill="#101216" class="b">upx</text><text x="64.1" y="277.2" fill="#101216"> </text><text x="72.6" y="277.2" fill="#0891b2">eval</text><text x="106.3" y="277.2" fill="#101216"> </text><text x="114.7" y="277.2" fill="#ca8a04">--sandbox</text><text x="190.6" y="277.2" fill="#101216"> </text><text x="199.0" y="277.2" fill="#16a34a">&quot;file.readAll(&#39;/etc/passwd&#39;)&quot;</text>
+<text x="22.0" y="297.9" fill="#101216">runtime error: E_SANDBOX: capability &#39;fs:readAll&#39; is blocked by SandboxPolicy</text>
+<text x="22.0" y="318.6" fill="#101216">$</text>
+<rect x="38.9" y="306.6" width="8.4" height="16.7" fill="#101216" opacity="0.78"/>
+</g>
+</svg>

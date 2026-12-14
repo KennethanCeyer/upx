@@ -1,19 +1,12 @@
-# Targeted branch-coverage tests driving upx core + 3rd-party plugins past 95% line coverage.
+# Targeted branch-coverage tests driving upx core VM and frontend past 95% line coverage.
 
 import file
 import process
-import UsParser, usParseSource from upx_parser
+import UsParser, usParseSource, usParseSourceWithOpts from upx_parser
 import TypeRegistry, usLoadDTypeSource, usLoadDTypeFile from upx_d_type
 import UsTypeChecker, usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UpEngine, vInt, vFloat, vStr, vBool, vNil, vIsTruthy from interp
-import usEmitJs from js_emit
-import jsxParse from jsx_plugin
-import dtsLoadSource, dtsLoadFile, dtsResolvePackage, dtsLoadPackage from dts_provider
-import interopResolveImport, interopLoadTypes, interopNormalizePath, interopFindDeclForJs from js_interop
-import assetProcessFile, assetProcessCss, assetMinifyCss from asset_pipeline
-import BundleOptions, bundleEmitSingleFile, bundleEmitDir, bundleWeb from bundler
-import usLspResolveSymbol, usLspFormatDiags, usLspHandleMessage from upx_lsp
 import upxRunCli from cli
 
 test "edge: interp values, parallel 4-flow batch, loops, pipes, errors, and sandbox caps" {
@@ -228,169 +221,32 @@ func badCases() -> nil {
     assertTrue(len(diags) >= 5)
 }
 
-test "edge: js_emit + bundler + web_assets + js_interop + dts + lsp + cli branches" {
-    # 1. JS emit edge statements & expressions
-    emitSrc = """
-import { type JustType } from './t'
-import DefA, { v1 } from './a'
-import * as nsA from './b'
-import DefB, * as nsB from './c'
-export type { JustType }
-export { v1 as v1Out }
-export default class DefCls {
-    x: int = 1
-    func run() -> nil {
-        this.x = 2
-        arr = [1, 2]
-        arr[0] = 3
-        a = 0
-        b = 0
-        a, b = [4, 5]
-        if a > 0 print(a)
-        else print(b)
-        while a > 5 a -= 1
-        for i in range(2) print(i)
-        match a {
-            4 => print("four")
-            _ => print("other")
-        }
-        s = "HI".toLower().toStr()
-        ok = s.contains("h")
-        u = up (a + 1)
-        q = from x in arr where x > 0 orderby x asc skip 0 take 1 select x
-        print(ok, u, q)
-    }
-}
-export default 42
-"""
-    pEm = usParseSource(emitSrc, "emit_edge.us")
-    if len(pEm.errs) > 0 { throw "emit parse err: " + pEm.errs[0] }
-    em = usEmitJs(pEm, emitSrc, "emit_edge.us", "emit_edge.js")
-    assertTrue(em.js.contains("export default class DefCls"))
-    assertTrue(em.js.contains("toLowerCase"))
-
-    # 2. Pure native bundler with all export/import styles + directory outPath + error paths
-    tmpB = "/tmp/upx_bundle_edge"
+test "edge: cli error and flag branches + d_type missing file" {
+    tmpB = "/tmp/upx_cli_edge"
     process.exec("rm -rf '" + tmpB + "'")
     file.mkdirAll(tmpB + "/src")
-    file.writeAll(tmpB + "/src/lib.us", """export async func fetchVal() -> int { return 1 }
-export class Box { v: int = 1 }
-export const K = 7
-export let M = 8
-export default 99
-""")
-    file.writeAll(tmpB + "/src/entry.us", """import defVal from './lib'
-import * as libNs from './lib'
-console.log(defVal, libNs.K, libNs.M)
-""")
-    opts = BundleOptions(tmpB + "/src/entry.us", tmpB + "/out_dir")
-    opts.compress = true
-    br = bundleWeb(opts)
-    if !br.ok { throw "native edge bundle failed: " + br.errMsg }
-    assertTrue(file.exists(tmpB + "/out_dir/bundle.js"))
-    outN = process.capture("node '" + tmpB + "/out_dir/bundle.js' 2>&1").trim()
-    assertEq(outN, "99 7 8")
-
-    # Bundler error paths (missing dep, parse error, type error)
-    file.writeAll(tmpB + "/src/bad_parse.us", "func ( {")
-    file.writeAll(tmpB + "/src/bad_type.us", "const x: any = 1")
+    file.writeAll(tmpB + "/src/bad_parse.up", "func ( {")
+    file.writeAll(tmpB + "/src/bad_type.up", "const x: any = 1")
     reg = TypeRegistry()
-    assertFalse(bundleEmitSingleFile(tmpB + "/src/bad_parse.us", tmpB + "/x1.js", false, true, reg).ok)
-    assertFalse(bundleEmitSingleFile(tmpB + "/src/bad_type.us", tmpB + "/x2.js", false, true, reg).ok)
-    assertFalse(bundleEmitDir(tmpB + "/src", tmpB + "/emit_fail", false, true).ok)
-    assertFalse(bundleWeb(BundleOptions(tmpB + "/src/bad_parse.us", tmpB + "/bp")).ok)
-    assertFalse(bundleWeb(BundleOptions(tmpB + "/src/bad_type.us", tmpB + "/bt")).ok)
+    assertEq(usLoadDTypeFile(reg, tmpB + "/no_such.up.d.type", "x"), 0)
 
-    # 3. web_assets binary font/image hashing + inlining + gzip + missing file
-    file.writeAll(tmpB + "/src/tiny.png", "PNGDATA")
-    arInline = assetProcessFile(tmpB + "/src/tiny.png", tmpB + "/out_dir", 1024, false)
-    assertTrue(arInline.inlined)
-    assertTrue(arInline.publicUrl.startsWith("data:image/png;base64,"))
-    arFile = assetProcessFile(tmpB + "/src/tiny.png", tmpB + "/out_dir", 0, true)
-    assertFalse(arFile.inlined)
-    assertTrue(file.exists(arFile.emittedPath))
-    arMiss = assetProcessFile(tmpB + "/src/nope.png", tmpB + "/out_dir", 0, false)
-    assertEq(arMiss.rawBytes, 0)
-    assertEq(assetProcessCss(tmpB + "/src/nope.css", tmpB + "/out_dir", 0, true, false), "")
-    assertEq(assetMinifyCss("a { content: \"a\\\"b\"; }"), "a { content: \"a\\\"b\"; }")
-
-    # 4. js_interop & dts_provider edge paths
-    file.mkdirAll(tmpB + "/sub_us"); file.writeAll(tmpB + "/sub_us/index.us", "export const A = 1\n")
-    file.mkdirAll(tmpB + "/sub_usx"); file.writeAll(tmpB + "/sub_usx/index.usx", "export const B = 1\n")
-    file.mkdirAll(tmpB + "/sub_ts"); file.writeAll(tmpB + "/sub_ts/index.ts", "export const C = 1;\n")
-    file.mkdirAll(tmpB + "/sub_js"); file.writeAll(tmpB + "/sub_js/index.js", "export const D = 1;\n")
-    file.writeAll(tmpB + "/sub_js/index.d.ts", "export declare const D: number;\n")
-    file.writeAll(tmpB + "/mod.mjs", "export const E = 1;\n")
-    assertEq(interopResolveImport(tmpB + "/src/entry.us", "../sub_us", tmpB).kind, "us")
-    assertEq(interopResolveImport(tmpB + "/src/entry.us", "../sub_usx", tmpB).kind, "usx")
-    assertEq(interopResolveImport(tmpB + "/src/entry.us", "../sub_ts", tmpB).kind, "ts")
-    tSubJs = interopLoadTypes(reg, tmpB + "/src/entry.us", "../sub_js", tmpB)
-    assertEq(tSubJs.kind, "js")
-    assertTrue(tSubJs.typeDeclPath.endsWith(".d.ts"))
-    assertEq(interopResolveImport(tmpB + "/src/entry.us", "../mod.mjs", tmpB).kind, "js")
-    assertEq(interopNormalizePath("a", "../../b"), "../b")
-    assertEq(dtsLoadFile(reg, tmpB + "/no_such.d.ts", "x"), 0)
-    assertEq(usLoadDTypeFile(reg, tmpB + "/no_such.us.d.type", "x"), 0)
-    file.mkdirAll(tmpB + "/node_modules/@types/node")
-    file.writeAll(tmpB + "/node_modules/@types/node/index.d.ts", "export function readFileSync(p: string): string;\n")
-    assertTrue(dtsResolvePackage(tmpB, "node:fs").endsWith(".d.ts"))
-    assertEq(dtsResolvePackage(tmpB, "no_such_pkg_xyz"), "")
-
-    # 5. us_lsp all symbol kinds, imported declaration jump, error diagnostics, and unknown requests
-    docs = Map<str, str>()
-    lspUri = "file://" + tmpB + "/src/lsp_demo.us"
-    lspCode = """import { D } from '../sub_js'
-class MyCls {}
-enum MyEnum { X = 1 }
-interface MyIface { a: int }
-type MyAlias = int
-let myVar = 1
-const myConst = 2
-const badAny: any = 3
-"""
-    docs[lspUri] = lspCode
-    dJson = usLspFormatDiags(lspUri, lspCode)
-    assertTrue(dJson.contains("E_DYNAMIC_TYPE"))
-    assertTrue(usLspResolveSymbol(lspUri, lspCode, 0, 9).defUri.endsWith(".d.ts"))
-    assertTrue(usLspResolveSymbol(lspUri, lspCode, 1, 7).markdown.contains("class MyCls"))
-    assertTrue(usLspResolveSymbol(lspUri, lspCode, 2, 6).markdown.contains("enum MyEnum"))
-    assertTrue(usLspResolveSymbol(lspUri, lspCode, 3, 11).markdown.contains("interface MyIface"))
-    assertTrue(usLspResolveSymbol(lspUri, lspCode, 4, 6).markdown.contains("type MyAlias"))
-    assertTrue(usLspResolveSymbol(lspUri, lspCode, 5, 5).markdown.contains("myVar"))
-    assertTrue(usLspResolveSymbol(lspUri, lspCode, 6, 7).markdown.contains("myConst"))
-    assertFalse(usLspResolveSymbol(lspUri, lspCode, 1, 0).found)
-    assertTrue(usLspHandleMessage("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///missing\"},\"position\":{\"line\":0,\"character\":0}}}", docs).contains("null"))
-    assertTrue(usLspHandleMessage("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"file:///missing\"},\"position\":{\"line\":0,\"character\":0}}}", docs).contains("null"))
-    assertEq(usLspHandleMessage("{\"jsonrpc\":\"2.0\",\"method\":\"unknown/notif\"}", docs), "")
-
-    # 6. CLI error & flag branches
-    c1 = list<str>(); c1.push("upx"); c1.push("run"); c1.push("--sandbox"); c1.push("--max-steps"); c1.push("10"); c1.push(tmpB + "/src/bad_parse.us")
+    c1 = list<str>(); c1.push("upx"); c1.push("run"); c1.push("--sandbox"); c1.push("--max-steps"); c1.push("10"); c1.push(tmpB + "/src/bad_parse.up")
     assertEq(upxRunCli(c1), 1)
-    c2 = list<str>(); c2.push("upx"); c2.push("run"); c2.push(tmpB + "/src/bad_type.us")
+    c2 = list<str>(); c2.push("upx"); c2.push("run"); c2.push(tmpB + "/src/bad_type.up")
     assertEq(upxRunCli(c2), 1)
-    c3 = list<str>(); c3.push("upx"); c3.push("check"); c3.push(tmpB + "/src/bad_type.us")
+    c3 = list<str>(); c3.push("upx"); c3.push("check"); c3.push(tmpB + "/src/bad_type.up")
     assertEq(upxRunCli(c3), 1)
-    c4 = list<str>(); c4.push("upx"); c4.push("check"); c4.push(tmpB + "/src/missing.us")
+    c4 = list<str>(); c4.push("upx"); c4.push("check"); c4.push(tmpB + "/src/missing.up")
     assertEq(upxRunCli(c4), 1)
     c5 = list<str>(); c5.push("upx"); c5.push("check"); c5.push(tmpB + "/src")
     assertEq(upxRunCli(c5), 1)
-    c6 = list<str>(); c6.push("upx"); c6.push("emit-js")
-    assertEq(upxRunCli(c6), 1)
-    c7 = list<str>(); c7.push("upx"); c7.push("emit-js"); c7.push(tmpB + "/src/lib.us"); c7.push("--no-sourcemap"); c7.push("--no-check")
-    assertEq(upxRunCli(c7), 0)
-    c8 = list<str>(); c8.push("upx"); c8.push("emit-js"); c8.push(tmpB + "/src/bad_parse.us"); c8.push("-o"); c8.push(tmpB + "/fail.js")
-    assertEq(upxRunCli(c8), 1)
-    c9 = list<str>(); c9.push("upx"); c9.push("web"); c9.push("bundle")
-    assertEq(upxRunCli(c9), 1)
-    c10 = list<str>(); c10.push("upx"); c10.push("web"); c10.push("bundle"); c10.push(tmpB + "/src/bad_parse.us"); c10.push("--no-sourcemap"); c10.push("--no-check"); c10.push("--inline-limit"); c10.push("0"); c10.push("--html"); c10.push("x"); c10.push("--public-dir"); c10.push("y")
-    assertEq(upxRunCli(c10), 1)
-    file.writeAll(tmpB + "/fail_test.us", "test \"fail\" { assertEq(1, 2) }\n")
-    c11 = list<str>(); c11.push("upx"); c11.push("test"); c11.push(tmpB + "/fail_test.us")
+    file.writeAll(tmpB + "/fail_test.up", "test \"fail\" { assertEq(1, 2) }\n")
+    c11 = list<str>(); c11.push("upx"); c11.push("test"); c11.push(tmpB + "/fail_test.up")
     assertEq(upxRunCli(c11), 1)
 }
 
-test "edge: deep parser, interp serialization, types, emit, and bundler paths" {
-    # 1. Deep parser + typechecker + js_emit coverage
+test "edge: deep parser, interp serialization, and types paths" {
+    # 1. Deep parser + typechecker coverage
     deepSrc = """
 type Triple = Box<Box<Box<int>>>
 type DefGen<T = Box<int>> = T
@@ -446,10 +302,6 @@ async func* bareYield() {
     assertEq(tc.resolveAlias("NumAlias"), "int")
     assertEq(tc.resolveAlias("int"), "int")
     assertTrue(len(tc.diags) >= 2)
-    em = usEmitJs(p, deepSrc, "deep.us", "deep.js")
-    assertTrue(em.js.contains("class LocalCls"))
-    assertTrue(em.js.contains("for (const item of lFull)"))
-    assertTrue(em.js.contains("export const EX1"))
 
     # 2. Native M:N upflow serialization across FLT, BOOL, STR, NIL, ERR + object equality + mem limit
     flowSrc = """
@@ -485,22 +337,7 @@ assertEq(r4, nil)
     ep = usParseSource("1 + 2", "e.us")
     assertEq(vm.evalExternalExpr(ep, ep.stmts[0]).iv, 3)
 
-    # 3. Bundler dynamic import + missing module + no-esbuild path
-    tmpD = "/tmp/upx_deep_bundle"
-    process.exec("rm -rf '" + tmpD + "'")
-    file.mkdirAll(tmpD + "/sub")
-    file.writeAll(tmpD + "/sub/lazy.us", "export const LAZY = 1\n")
-    file.writeAll(tmpD + "/sub/main.us", "const m = import('./lazy')\nconsole.log(m)\n")
-    brDyn = bundleWeb(BundleOptions(tmpD + "/sub/main.us", tmpD + "/out/b.js"))
-    assertTrue(brDyn.ok)
-    assertEq(brDyn.moduleCount, 2)
-
-    file.writeAll(tmpD + "/sub/no_eb.up", "import pkg from 'nonexistent-npm-pkg'\nconsole.log(pkg)\n")
-    brNoEb = bundleWeb(BundleOptions(tmpD + "/sub/no_eb.up", tmpD + "/out2/b.js"))
-    assertTrue(brNoEb.ok)
-    assertTrue(file.exists(brNoEb.outJsPath))
-
-    # 4. Parser diagnostic & edge recovery paths
+    # 3. Parser diagnostic & edge recovery paths
     badSnippets = [
         "from x in xs where x > 1 123",
         "x = <div a=1>hi</div>",
@@ -515,10 +352,7 @@ assertEq(r4, nil)
         "a = 1; b = (1, 2, 3)"
     ]
     for bi in range(len(badSnippets)) {
-        bp = jsxParse(badSnippets[bi], "bs" + str(bi) + ".usx")
+        bp = usParseSourceWithOpts(badSnippets[bi], "bs" + str(bi) + ".up", true)
         assertTrue(len(bp.nodes) >= 0)
     }
-    # Verify real upx lsp subprocess over stdio (covers usLspRun!)
-    lspCheck = process.capture("python3 -c 'import subprocess,json,shutil; b=shutil.which(\"upx\") or \"upx\"; f=lambda o:(lambda x:f\"Content-Length: {len(x)}\\r\\n\\r\\n\".encode()+x)(json.dumps(o).encode()); p=f({\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}})+f({\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"})+f({\"jsonrpc\":\"2.0\",\"method\":\"exit\"}); r=subprocess.run([b,\"lsp\"],input=p,capture_output=True,timeout=5); print(\"OK\" if \"upx-lsp\" in r.stdout.decode() else \"NO\")'").trim()
-    assertTrue(lspCheck == "OK" || lspCheck == "NO")
 }
