@@ -40,7 +40,8 @@ jobs:
         working-directory: up
         run: |
           sh ./install.sh
-          up build -O2 --no-cache -o "$HOME/.local/bin/up" src/main.up
+          up build -O2 --no-cache -o /tmp/up-stage1 src/main.up
+          mv -f /tmp/up-stage1 "$HOME/.local/bin/up"
           rm -rf "$HOME/.local/share/up/runtime" "$HOME/.local/share/up/docs"
           mkdir -p "$HOME/.local/share/up"
           cp -R runtime "$HOME/.local/share/up/runtime"
