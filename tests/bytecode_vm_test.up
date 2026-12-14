@@ -142,5 +142,5 @@ func main() {
 
     # Fallback cases return ok=false cleanly
     assert(!bcCompileProgram(usParseSource("class C {}\nfunc main() {}", "fb1.up"), "fb1.up").ok)
-    assert(!bcCompileProgram(usParseSource("func int.m() -> int => this\nfunc main() {}", "fb2.up"), "fb2.up").ok)
+    assert(!bcCompileProgram(usParseSource("func int.m() -> int => it\nfunc main() {}", "fb2.up"), "fb2.up").ok)
 }

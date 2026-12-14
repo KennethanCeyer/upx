@@ -91,7 +91,7 @@ enum Color {
     Blue
 }
 
-func int.double() -> int => this * 2
+func int.double() -> int => it * 2
 
 @tag("demo")
 export func Card({ label, count = 0 }: Props) -> ReactNode {

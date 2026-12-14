@@ -172,7 +172,7 @@ class Child : Base {
 }
 enum Kind { A = 1, B = 2 }
 
-func int.addN(k: int) -> int => this + k
+func int.addN(k: int) -> int => it + k
 
 func testGood(b: Base, u: NumOrStr, th: Theme, opt: int?, ai: AliasInt) -> int {
     let ch: Base = new Child()

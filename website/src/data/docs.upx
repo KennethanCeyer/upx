@@ -204,9 +204,9 @@ func main() {
                 codeLang: "up",
                 runnable: true,
                 code: `func int.clamp(lo: int, hi: int) -> int {
-    if this < lo { return lo }
-    if this > hi { return hi }
-    return this
+    if it < lo { return lo }
+    if it > hi { return hi }
+    return it
 }
 
 class Box<T> {

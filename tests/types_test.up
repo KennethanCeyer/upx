@@ -53,7 +53,7 @@ const n: int = "wrong"
 test "static type checker validates receivers, freeze, up/down flows, upquery, and arity" {
     reg = TypeRegistry()
     goodSrc = """
-func int.triple() -> int => this * 3
+func int.triple() -> int => it * 3
 
 func compute(n: int) -> int {
     return n.triple()

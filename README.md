@@ -66,7 +66,7 @@ upx run --sandbox --max-steps 50000 mod_script.up
 Save the code below as `calc.up` and run it with `upx run calc.up` or compile it natively with `up run calc.up`:
 
 ```up
-func int.cube() -> int => this * this * this
+func int.cube() -> int => it * it * it
 
 func sumFloor(n: int) -> int {
     acc = 0

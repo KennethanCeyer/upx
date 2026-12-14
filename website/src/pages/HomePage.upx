@@ -33,7 +33,9 @@ func main() {
         file: "untrusted.up",
         sandbox: true,
         maxSteps: 50000,
-        code: `import file
+        flagLabel: "--sandbox",
+        code: `# Expected trap: --sandbox blocks host filesystem access (E_SANDBOX)
+import file
 
 func main() {
     print("reading /etc/hosts under --sandbox...")
@@ -47,7 +49,9 @@ func main() {
         file: "budget.up",
         sandbox: true,
         maxSteps: 500,
-        code: `func fib(n: int) -> int {
+        flagLabel: "--sandbox --max-steps 500",
+        code: `# Expected trap: --max-steps 500 halts deep recursion safely (E_STEP_LIMIT)
+func fib(n: int) -> int {
     if n <= 1 { return n }
     return fib(n - 1) + fib(n - 2)
 }
@@ -281,8 +285,14 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                                 {heroRunning
                                     ? "executing"
                                     : (heroResult
-                                        ? (heroResult.ok ? "ok" : (heroResult.blockedCapability ? "blocked" : "error")) + (heroResult.elapsedMs !== null ? ", " + heroResult.elapsedMs + " ms" : "")
-                                        : "--sandbox ON")}
+                                        ? (heroResult.ok
+                                            ? "ok"
+                                            : (heroResult.blockedCapability
+                                                ? "blocked (expected)"
+                                                : (heroResult.error && heroResult.error.indexOf("E_STEP_LIMIT") >= 0
+                                                    ? "halted (" + activeHero.maxSteps + "-step budget)"
+                                                    : "error"))) + (heroResult.elapsedMs !== null ? ", " + heroResult.elapsedMs + " ms" : "")
+                                        : (activeHero.flagLabel || "--sandbox ON"))}
                             </span>
                         </button>
 
