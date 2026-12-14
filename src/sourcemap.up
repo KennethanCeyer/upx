@@ -1,0 +1,153 @@
+# upx core: Source Map v3 generator with standard Base64 VLQ encoding & sourcesContent.
+# Maps generated JavaScript lines/columns directly back to original `.us` / `.usx` source locations
+# so Chrome DevTools and Node.js stack traces point straight to UpScript code.
+
+func smBase64Char(v: int) -> str {
+    alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    if v < 0 || v >= 64 { return "A" }
+    return alpha.readN(v, 1).toStr()
+}
+
+func smEncodeVlq(val: int) -> str {
+    vlq = 0
+    if val < 0 {
+        vlq = ((0 - val) << 1) | 1
+    } else {
+        vlq = val << 1
+    }
+    sb = StrBuf()
+    while true {
+        digit = vlq & 31
+        vlq = vlq >> 5
+        if vlq > 0 {
+            digit = digit | 32
+        }
+        sb.append(smBase64Char(digit))
+        if vlq == 0 { break }
+    }
+    return sb.str()
+}
+
+func smJsonEscape(s: str) -> str {
+    sb = StrBuf()
+    sb.append("\"")
+    for i in range(len(s)) {
+        b = s.byteAt(i)
+        if b == 34 { sb.append("\\\"") }
+        else if b == 92 { sb.append("\\\\") }
+        else if b == 10 { sb.append("\\n") }
+        else if b == 13 { sb.append("\\r") }
+        else if b == 9 { sb.append("\\t") }
+        else if b < 32 { sb.append(" ") }
+        else { sb.appendByte(byte(b)) }
+    }
+    sb.append("\"")
+    return sb.str()
+}
+
+class SmSegment {
+    genLine: int
+    genCol: int
+    srcIdx: int
+    srcLine: int
+    srcCol: int
+
+    func init(gl: int, gc: int, si: int, sl: int, sc: int) {
+        this.genLine = gl
+        this.genCol = gc
+        this.srcIdx = si
+        this.srcLine = sl
+        this.srcCol = sc
+    }
+}
+
+class SourceMapBuilder {
+    outFile: str
+    sources: list<str>
+    sourcesContent: list<str>
+    srcMap: Map<str, int>
+    segs: list<SmSegment>
+
+    func init(outFile: str) {
+        this.outFile = outFile
+        this.sources = list<str>()
+        this.sourcesContent = list<str>()
+        this.srcMap = Map<str, int>()
+        this.segs = list<SmSegment>()
+    }
+
+    func addSource(srcPath: str, content: str) -> int {
+        if this.srcMap.has(srcPath) {
+            return this.srcMap[srcPath]
+        }
+        idx = len(this.sources)
+        this.sources.push(srcPath)
+        this.sourcesContent.push(content)
+        this.srcMap[srcPath] = idx
+        return idx
+    }
+
+    # Record a 0-based generated (genLine, genCol) -> 0-based source (srcIdx, srcLine, srcCol) mapping.
+    func addMapping(genLine: int, genCol: int, srcIdx: int, srcLine: int, srcCol: int) -> nil {
+        if srcIdx < 0 || srcLine < 0 { return }
+        gc = genCol
+        if gc < 0 { gc = 0 }
+        sc = srcCol
+        if sc < 0 { sc = 0 }
+        this.segs.push(SmSegment(genLine, gc, srcIdx, srcLine, sc))
+    }
+
+    func buildMappings() -> str {
+        if len(this.segs) == 0 { return "" }
+        sb = StrBuf()
+        curGenLine = 0
+        prevGenCol = 0
+        prevSrcIdx = 0
+        prevSrcLine = 0
+        prevSrcCol = 0
+        firstOnLine = true
+
+        for i in range(len(this.segs)) {
+            seg = this.segs[i]
+            while curGenLine < seg.genLine {
+                sb.append(";")
+                curGenLine += 1
+                prevGenCol = 0
+                firstOnLine = true
+            }
+            if !firstOnLine {
+                sb.append(",")
+            }
+            firstOnLine = false
+            sb.append(smEncodeVlq(seg.genCol - prevGenCol))
+            sb.append(smEncodeVlq(seg.srcIdx - prevSrcIdx))
+            sb.append(smEncodeVlq(seg.srcLine - prevSrcLine))
+            sb.append(smEncodeVlq(seg.srcCol - prevSrcCol))
+            prevGenCol = seg.genCol
+            prevSrcIdx = seg.srcIdx
+            prevSrcLine = seg.srcLine
+            prevSrcCol = seg.srcCol
+        }
+        return sb.str()
+    }
+
+    func toJson() -> str {
+        sb = StrBuf()
+        sb.append("{\n  \"version\": 3,\n  \"file\": ")
+        sb.append(smJsonEscape(this.outFile))
+        sb.append(",\n  \"sources\": [")
+        for i in range(len(this.sources)) {
+            if i > 0 { sb.append(", ") }
+            sb.append(smJsonEscape(this.sources[i]))
+        }
+        sb.append("],\n  \"sourcesContent\": [")
+        for i in range(len(this.sourcesContent)) {
+            if i > 0 { sb.append(", ") }
+            sb.append(smJsonEscape(this.sourcesContent[i]))
+        }
+        sb.append("],\n  \"names\": [],\n  \"mappings\": ")
+        sb.append(smJsonEscape(this.buildMappings()))
+        sb.append("\n}\n")
+        return sb.str()
+    }
+}

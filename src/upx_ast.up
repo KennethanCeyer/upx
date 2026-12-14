@@ -1,0 +1,86 @@
+# upx frontend: Isomorphic .up / .upx AST extension layer built directly on up's shared ast.up
+
+import NodeKind, Node, astIsExpr, astIsStmt, astIsDecl from ast
+
+# Extension node kinds start at 500 to stay strictly disjoint from up's NodeKind (100..499)
+# so future up compiler AST additions never collide with UpScript nodes.
+enum UsNode {
+    # UpScript / JS / TS / JSX Expressions (500..599)
+    Ternary = 500
+    ArrowFunc
+    NewExpr
+    AwaitExpr
+    YieldExpr
+    RegexLit
+    TmplLit
+    SpreadExpr
+    ObjLit
+    ObjProp
+    OptField
+    OptIndex
+    OptCall
+    CallExpr
+    NonNull
+    SatisfiesExpr
+    PostfixOp
+    DynamicImport
+    ImportMeta
+    SuperExpr
+    JsxElem
+    JsxAttr
+    JsxTextNode
+    JsxExprNode
+    PipeExpr
+    RangeExpr
+    FuncExpr
+    AssignExpr
+    SeqExpr
+
+    # UpScript / JS / TS Statements & Declarations (600..699)
+    VarDecl = 600
+    DestructPat
+    SwitchStmt
+    SwitchCase
+    DoWhileStmt
+    ForCStyle
+    ForOfStmt
+    ForInStmt
+    ExportDecl
+    TypeAliasDecl
+    InterfaceDecl
+    LabeledStmt
+    ClassMethod
+    ClassField
+    UsImportDecl
+    UsClassDecl
+    UsFuncDecl
+    UsParam
+}
+
+func usIsExprNode(k: int) -> bool {
+    if astIsExpr(k) { return true }
+    return k >= UsNode.Ternary && k < UsNode.VarDecl
+}
+
+func usIsStmtNode(k: int) -> bool {
+    if astIsStmt(k) { return true }
+    return k >= UsNode.VarDecl && k <= UsNode.LabeledStmt
+}
+
+func usIsDeclNode(k: int) -> bool {
+    if k >= NodeKind.FuncDecl && k < 500 { return true }
+    return k >= UsNode.ClassMethod
+}
+
+# Bit flags for ClassMethod / UsFuncDecl / ClassField
+func usFlagStatic() -> int { return 1 }
+func usFlagAsync() -> int { return 2 }
+func usFlagGen() -> int { return 4 }
+func usFlagGet() -> int { return 8 }
+func usFlagSet() -> int { return 16 }
+func usFlagPrivate() -> int { return 32 }
+func usFlagReadonly() -> int { return 64 }
+func usFlagOptional() -> int { return 128 }
+func usFlagExport() -> int { return 256 }
+func usFlagSide() -> int { return 512 }
+func usFlagRecv() -> int { return 1024 }

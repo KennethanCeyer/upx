@@ -1,0 +1,955 @@
+# upx core: Lightweight Flat-Register Bytecode Compiler & Bytecode VM.
+# Compiles pure/typed `.up` functions and loops into compact 4-int register instructions
+# executed over pre-allocated flat register windows (zero heap allocations per op or call),
+# delivering an order-of-magnitude speedup over AST walking while honoring SandboxPolicy limits.
+
+import TokKind from token
+import NodeKind, Node from ast
+import UsTok from upx_tok
+import UsNode, usFlagRecv, usFlagAsync, usFlagSide, usFlagGen from upx_ast
+import UsParser from upx_parser
+import SandboxPolicy from sandbox
+
+enum BcOp {
+    Halt = 0
+    LoadInt = 1      # r[a] = b (int64)
+    LoadFloat = 2    # r[a] = fconsts[b]
+    LoadStr = 3      # r[a] = sconsts[b]
+    LoadBool = 4     # r[a] = bool(b)
+    LoadNil = 5      # r[a] = nil
+    Mov = 6          # r[a] = r[b]
+    Add = 7          # r[a] = r[b] + r[c] (int/float/str)
+    Sub = 8          # r[a] = r[b] - r[c]
+    Mul = 9          # r[a] = r[b] * r[c]
+    Div = 10         # r[a] = r[b] / r[c]
+    FloorDiv = 11    # r[a] = r[b] // r[c]
+    Mod = 12         # r[a] = r[b] % r[c]
+    Neg = 13         # r[a] = -r[b]
+    Not = 14         # r[a] = !r[b]
+    Lt = 15          # r[a] = r[b] < r[c]
+    Le = 16          # r[a] = r[b] <= r[c]
+    Gt = 17          # r[a] = r[b] > r[c]
+    Ge = 18          # r[a] = r[b] >= r[c]
+    Eq = 19          # r[a] = r[b] == r[c]
+    Ne = 20          # r[a] = r[b] != r[c]
+    BitAnd = 21      # r[a] = r[b] & r[c]
+    BitOr = 22       # r[a] = r[b] | r[c]
+    BitXor = 23      # r[a] = r[b] ^ r[c]
+    Shl = 24         # r[a] = r[b] << r[c]
+    Shr = 25         # r[a] = r[b] >> r[c]
+    Jmp = 26         # pc = a
+    JmpFalse = 27    # if !truthy(r[a]) pc = b
+    ForStep = 28     # r[a] += 1; if r[a] < r[b] pc = c
+    Call = 29        # r[a] = call fn[b] with args at fp+c.. (argc in fnArity[b])
+    Ret = 30         # return r[a]
+    Print = 31       # print args at fp+a .. fp+a+b-1
+    ToStr = 32       # r[a] = str(r[b])
+    ToInt = 33       # r[a] = int(r[b])
+    Abs = 34         # r[a] = abs(r[b])
+    StrLen = 35      # r[a] = len(r[b])
+    AddImm = 36      # r[a] = r[b] + c (int64 fast path)
+    SubImm = 37      # r[a] = r[b] - c (int64 fast path)
+    Nullish = 38     # r[a] = r[b] ?? r[c]
+}
+
+class BcChunk {
+    ok: bool
+    ops: list<int>
+    ra: list<int>
+    rb: list<int>
+    rc: list<int>
+    fconsts: list<float>
+    sconsts: list<str>
+    fnEntry: list<int>
+    fnFrame: list<int>
+    fnArity: list<int>
+    fnIds: Map<str, int>
+    entryPc: int
+    entryFrame: int
+
+    func init() {
+        this.ok = false
+        this.ops = list<int>()
+        this.ra = list<int>()
+        this.rb = list<int>()
+        this.rc = list<int>()
+        this.fconsts = list<float>()
+        this.sconsts = list<str>()
+        this.fnEntry = list<int>()
+        this.fnFrame = list<int>()
+        this.fnArity = list<int>()
+        this.fnIds = Map<str, int>()
+        this.entryPc = 0
+        this.entryFrame = 16
+    }
+
+    func emit(op: int, a: int, b: int, c: int) -> int {
+        idx = len(this.ops)
+        this.ops.push(op)
+        this.ra.push(a)
+        this.rb.push(b)
+        this.rc.push(c)
+        return idx
+    }
+
+    func addFloat(v: float) -> int {
+        idx = len(this.fconsts)
+        this.fconsts.push(v)
+        return idx
+    }
+
+    func addStr(v: str) -> int {
+        idx = len(this.sconsts)
+        this.sconsts.push(v)
+        return idx
+    }
+}
+
+class BcCompiler {
+    p: UsParser
+    chunk: BcChunk
+    locals: Map<str, int>
+    nextReg: int
+    maxReg: int
+    failed: bool
+    brkPatches: list<list<int>>
+    contTargets: list<int>
+
+    func init(p: UsParser) {
+        this.p = p
+        this.chunk = BcChunk()
+        this.locals = Map<str, int>()
+        this.nextReg = 0
+        this.maxReg = 0
+        this.failed = false
+        this.brkPatches = list<list<int>>()
+        this.contTargets = list<int>()
+    }
+
+    func allocReg() -> int {
+        r = this.nextReg
+        this.nextReg += 1
+        if this.nextReg > this.maxReg { this.maxReg = this.nextReg }
+        return r
+    }
+
+    func ensureLocal(name: str) -> int {
+        if this.locals.has(name) { return this.locals[name] }
+        r = this.allocReg()
+        this.locals[name] = r
+        return r
+    }
+
+    func compileExpr(nid: int, dst: int) -> bool {
+        if this.failed || nid < 0 || nid >= len(this.p.nodes) { this.failed = true; return false }
+        n = this.p.nodes[nid]
+        k = n.kind
+        if k == NodeKind.IntLit {
+            this.chunk.emit(BcOp.LoadInt, dst, n.s1.toInt(), 0)
+            return true
+        }
+        if k == NodeKind.FloatLit {
+            ci = this.chunk.addFloat(n.s1.toFloat())
+            this.chunk.emit(BcOp.LoadFloat, dst, ci, 0)
+            return true
+        }
+        if k == NodeKind.StrLit {
+            ci = this.chunk.addStr(n.s1)
+            this.chunk.emit(BcOp.LoadStr, dst, ci, 0)
+            return true
+        }
+        if k == NodeKind.BoolLit {
+            this.chunk.emit(BcOp.LoadBool, dst, n.i1, 0)
+            return true
+        }
+        if k == NodeKind.NilLit {
+            this.chunk.emit(BcOp.LoadNil, dst, 0, 0)
+            return true
+        }
+        if k == NodeKind.Ident {
+            if !this.locals.has(n.s1) { this.failed = true; return false }
+            lr = this.locals[n.s1]
+            if lr != dst { this.chunk.emit(BcOp.Mov, dst, lr, 0) }
+            return true
+        }
+        if k == NodeKind.Unary {
+            if !this.compileExpr(n.a, dst) { return false }
+            if n.i1 == TokKind.Minus { this.chunk.emit(BcOp.Neg, dst, dst, 0); return true }
+            if n.i1 == TokKind.Bang { this.chunk.emit(BcOp.Not, dst, dst, 0); return true }
+            this.failed = true
+            return false
+        }
+        if k == NodeKind.Binary {
+            # Short-circuit && and ||
+            if n.i1 == TokKind.And {
+                if !this.compileExpr(n.a, dst) { return false }
+                jEnd = this.chunk.emit(BcOp.JmpFalse, dst, 0, 0)
+                if !this.compileExpr(n.b, dst) { return false }
+                this.chunk.rb[jEnd] = len(this.chunk.ops)
+                return true
+            }
+            if n.i1 == TokKind.Or {
+                if !this.compileExpr(n.a, dst) { return false }
+                jRhs = this.chunk.emit(BcOp.JmpFalse, dst, 0, 0)
+                jEnd = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+                this.chunk.rb[jRhs] = len(this.chunk.ops)
+                if !this.compileExpr(n.b, dst) { return false }
+                this.chunk.ra[jEnd] = len(this.chunk.ops)
+                return true
+            }
+            # Immediate fast-path for `x + imm` / `x - imm`
+            if (n.i1 == TokKind.Plus || n.i1 == TokKind.Minus) && n.a >= 0 && n.b >= 0 {
+                an = this.p.nodes[n.a]
+                bn = this.p.nodes[n.b]
+                if an.kind == NodeKind.Ident && this.locals.has(an.s1) && bn.kind == NodeKind.IntLit {
+                    op = BcOp.AddImm
+                    if n.i1 == TokKind.Minus { op = BcOp.SubImm }
+                    this.chunk.emit(op, dst, this.locals[an.s1], bn.s1.toInt())
+                    return true
+                }
+            }
+            saved = this.nextReg
+            rL = dst
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.a].s1) {
+                rL = this.locals[this.p.nodes[n.a].s1]
+            } else {
+                rL = this.allocReg()
+                if !this.compileExpr(n.a, rL) { return false }
+            }
+            rR = dst
+            if n.b >= 0 && this.p.nodes[n.b].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.b].s1) {
+                rR = this.locals[this.p.nodes[n.b].s1]
+            } else {
+                rR = this.allocReg()
+                if !this.compileExpr(n.b, rR) { return false }
+            }
+            this.nextReg = saved
+            op = -1
+            if n.i1 == TokKind.Plus { op = BcOp.Add }
+            else if n.i1 == TokKind.Minus { op = BcOp.Sub }
+            else if n.i1 == TokKind.Star { op = BcOp.Mul }
+            else if n.i1 == TokKind.Slash { op = BcOp.Div }
+            else if n.i1 == TokKind.FloorDiv { op = BcOp.FloorDiv }
+            else if n.i1 == TokKind.Percent { op = BcOp.Mod }
+            else if n.i1 == TokKind.Lt { op = BcOp.Lt }
+            else if n.i1 == TokKind.Le { op = BcOp.Le }
+            else if n.i1 == TokKind.Gt { op = BcOp.Gt }
+            else if n.i1 == TokKind.Ge { op = BcOp.Ge }
+            else if n.i1 == TokKind.Eq || n.i1 == UsTok.StrictEq { op = BcOp.Eq }
+            else if n.i1 == TokKind.Ne || n.i1 == UsTok.StrictNe { op = BcOp.Ne }
+            else if n.i1 == TokKind.Amp { op = BcOp.BitAnd }
+            else if n.i1 == TokKind.Pipe { op = BcOp.BitOr }
+            else if n.i1 == TokKind.Caret { op = BcOp.BitXor }
+            else if n.i1 == TokKind.Shl { op = BcOp.Shl }
+            else if n.i1 == TokKind.Shr { op = BcOp.Shr }
+            else if n.i1 == UsTok.Nullish { op = BcOp.Nullish }
+            if op < 0 { this.failed = true; return false }
+            this.chunk.emit(op, dst, rL, rR)
+            return true
+        }
+        if k == UsNode.Ternary {
+            saved = this.nextReg
+            rc = this.allocReg()
+            if !this.compileExpr(n.a, rc) { return false }
+            jElse = this.chunk.emit(BcOp.JmpFalse, rc, 0, 0)
+            this.nextReg = saved
+            if !this.compileExpr(n.b, dst) { return false }
+            jEnd = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+            this.chunk.rb[jElse] = len(this.chunk.ops)
+            if !this.compileExpr(n.c, dst) { return false }
+            this.chunk.ra[jEnd] = len(this.chunk.ops)
+            return true
+        }
+        if k == NodeKind.Call {
+            fname = n.s1
+            if fname == "print" || fname == "println" {
+                saved = this.nextReg
+                base = this.nextReg
+                for ai in range(len(n.kids)) {
+                    ar = this.allocReg()
+                    if !this.compileExpr(n.kids[ai], ar) { return false }
+                }
+                this.chunk.emit(BcOp.Print, base, len(n.kids), 0)
+                this.chunk.emit(BcOp.LoadNil, dst, 0, 0)
+                this.nextReg = saved
+                return true
+            }
+            if fname == "str" && len(n.kids) == 1 {
+                if !this.compileExpr(n.kids[0], dst) { return false }
+                this.chunk.emit(BcOp.ToStr, dst, dst, 0)
+                return true
+            }
+            if fname == "int" && len(n.kids) == 1 {
+                if !this.compileExpr(n.kids[0], dst) { return false }
+                this.chunk.emit(BcOp.ToInt, dst, dst, 0)
+                return true
+            }
+            if fname == "abs" && len(n.kids) == 1 {
+                if !this.compileExpr(n.kids[0], dst) { return false }
+                this.chunk.emit(BcOp.Abs, dst, dst, 0)
+                return true
+            }
+            if fname == "len" && len(n.kids) == 1 {
+                if !this.compileExpr(n.kids[0], dst) { return false }
+                this.chunk.emit(BcOp.StrLen, dst, dst, 0)
+                return true
+            }
+            if this.chunk.fnIds.has(fname) {
+                fid = this.chunk.fnIds[fname]
+                if len(n.kids) != this.chunk.fnArity[fid] { this.failed = true; return false }
+                saved = this.nextReg
+                argBase = this.nextReg
+                for ai in range(len(n.kids)) {
+                    ar = this.allocReg()
+                    if !this.compileExpr(n.kids[ai], ar) { return false }
+                }
+                this.chunk.emit(BcOp.Call, dst, fid, argBase)
+                this.nextReg = saved
+                return true
+            }
+            this.failed = true
+            return false
+        }
+        this.failed = true
+        return false
+    }
+
+    func compileStmt(nid: int) -> bool {
+        if this.failed || nid < 0 || nid >= len(this.p.nodes) { this.failed = true; return false }
+        n = this.p.nodes[nid]
+        k = n.kind
+        if k == NodeKind.Block {
+            for i in range(len(n.kids)) {
+                if !this.compileStmt(n.kids[i]) { return false }
+            }
+            return true
+        }
+        if k == NodeKind.VarAssign {
+            r = this.ensureLocal(n.s1)
+            if n.i1 == TokKind.Assign {
+                return this.compileExpr(n.a, r)
+            }
+            saved = this.nextReg
+            tmp = this.allocReg()
+            if !this.compileExpr(n.a, tmp) { return false }
+            this.nextReg = saved
+            op = -1
+            if n.i1 == TokKind.AddAssign { op = BcOp.Add }
+            else if n.i1 == TokKind.SubAssign { op = BcOp.Sub }
+            else if n.i1 == TokKind.MulAssign { op = BcOp.Mul }
+            else if n.i1 == TokKind.DivAssign { op = BcOp.Div }
+            else if n.i1 == TokKind.ModAssign { op = BcOp.Mod }
+            if op < 0 { this.failed = true; return false }
+            this.chunk.emit(op, r, r, tmp)
+            return true
+        }
+        if k == NodeKind.IfStmt {
+            saved = this.nextReg
+            rc = this.allocReg()
+            if !this.compileExpr(n.a, rc) { return false }
+            jElse = this.chunk.emit(BcOp.JmpFalse, rc, 0, 0)
+            this.nextReg = saved
+            if !this.compileStmt(n.b) { return false }
+            if n.c >= 0 {
+                jEnd = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+                this.chunk.rb[jElse] = len(this.chunk.ops)
+                if !this.compileStmt(n.c) { return false }
+                this.chunk.ra[jEnd] = len(this.chunk.ops)
+            } else {
+                this.chunk.rb[jElse] = len(this.chunk.ops)
+            }
+            return true
+        }
+        if k == NodeKind.WhileStmt {
+            loopTop = len(this.chunk.ops)
+            saved = this.nextReg
+            rc = this.allocReg()
+            if !this.compileExpr(n.a, rc) { return false }
+            jOut = this.chunk.emit(BcOp.JmpFalse, rc, 0, 0)
+            this.nextReg = saved
+            this.brkPatches.push(list<int>())
+            this.contTargets.push(loopTop)
+            if !this.compileStmt(n.b) { return false }
+            this.chunk.emit(BcOp.Jmp, loopTop, 0, 0)
+            afterLoop = len(this.chunk.ops)
+            this.chunk.rb[jOut] = afterLoop
+            bps = this.brkPatches.pop()
+            this.contTargets.pop()
+            for bi in range(len(bps)) { this.chunk.ra[bps[bi]] = afterLoop }
+            return true
+        }
+        if k == NodeKind.ForStmt {
+            # `for i in range(end)` or `for i in range(start, end)`
+            if n.i1 != 0 || n.s2 != "" { this.failed = true; return false }
+            rIdx = this.ensureLocal(n.s1)
+            rLim = this.allocReg()
+            if n.a >= 0 {
+                if !this.compileExpr(n.a, rIdx) { return false }
+                if !this.compileExpr(n.b, rLim) { return false }
+            } else {
+                this.chunk.emit(BcOp.LoadInt, rIdx, 0, 0)
+                if !this.compileExpr(n.b, rLim) { return false }
+            }
+            rCond = this.allocReg()
+            this.chunk.emit(BcOp.Lt, rCond, rIdx, rLim)
+            jSkip = this.chunk.emit(BcOp.JmpFalse, rCond, 0, 0)
+            bodyPc = len(this.chunk.ops)
+            this.brkPatches.push(list<int>())
+            # continue target patched to step instruction
+            stepSlot = len(this.contTargets)
+            this.contTargets.push(-1)
+            if !this.compileStmt(n.c) { return false }
+            stepPc = len(this.chunk.ops)
+            this.chunk.emit(BcOp.ForStep, rIdx, rLim, bodyPc)
+            afterFor = len(this.chunk.ops)
+            this.chunk.rb[jSkip] = afterFor
+            bps = this.brkPatches.pop()
+            this.contTargets.pop()
+            for bi in range(len(bps)) {
+                if bps[bi] < 0 { this.chunk.ra[-bps[bi] - 1] = stepPc }
+                else { this.chunk.ra[bps[bi]] = afterFor }
+            }
+            return true
+        }
+        if k == NodeKind.BreakStmt {
+            if len(this.brkPatches) == 0 { this.failed = true; return false }
+            jp = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+            this.brkPatches[len(this.brkPatches) - 1].push(jp)
+            return true
+        }
+        if k == NodeKind.ContinueStmt {
+            if len(this.contTargets) == 0 { this.failed = true; return false }
+            ct = this.contTargets[len(this.contTargets) - 1]
+            if ct >= 0 {
+                this.chunk.emit(BcOp.Jmp, ct, 0, 0)
+            } else {
+                jp = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+                this.brkPatches[len(this.brkPatches) - 1].push(-jp - 1)
+            }
+            return true
+        }
+        if k == NodeKind.ReturnStmt {
+            if n.a >= 0 {
+                saved = this.nextReg
+                rv = this.allocReg()
+                if !this.compileExpr(n.a, rv) { return false }
+                this.chunk.emit(BcOp.Ret, rv, 0, 0)
+                this.nextReg = saved
+            } else {
+                saved = this.nextReg
+                rv = this.allocReg()
+                this.chunk.emit(BcOp.LoadNil, rv, 0, 0)
+                this.chunk.emit(BcOp.Ret, rv, 0, 0)
+                this.nextReg = saved
+            }
+            return true
+        }
+        if k == NodeKind.ExprStmt {
+            saved = this.nextReg
+            tmp = this.allocReg()
+            ok = this.compileExpr(n.a, tmp)
+            this.nextReg = saved
+            return ok
+        }
+        if k == NodeKind.PassStmt || k == UsNode.TypeAliasDecl || k == UsNode.InterfaceDecl {
+            return true
+        }
+        this.failed = true
+        return false
+    }
+
+    func compileProgram(fileName: str) -> BcChunk {
+        # Reject if program contains classes, imports, exports, receivers, or tests (handled by full AST engine)
+        if len(this.p.imports) > 0 || len(this.p.tests) > 0 { return this.chunk }
+        fnNodes = list<int>()
+        topStmts = list<int>()
+        hasMain = false
+        for i in range(len(this.p.stmts)) {
+            sid = this.p.stmts[i]
+            sn = this.p.nodes[sid]
+            if sn.kind == UsNode.UsFuncDecl {
+                if (sn.i1 & (usFlagRecv() | usFlagAsync() | usFlagSide() | usFlagGen())) != 0 {
+                    return this.chunk
+                }
+                fid = len(fnNodes)
+                this.chunk.fnIds[sn.s1] = fid
+                this.chunk.fnEntry.push(0)
+                this.chunk.fnFrame.push(0)
+                this.chunk.fnArity.push(len(sn.kids))
+                fnNodes.push(sid)
+                if sn.s1 == "main" { hasMain = true }
+            } else if sn.kind == UsNode.TypeAliasDecl || sn.kind == UsNode.InterfaceDecl || sn.kind == NodeKind.PassStmt {
+                continue
+            } else {
+                topStmts.push(sid)
+            }
+        }
+
+        # Jump over function bodies to program entry
+        jEntry = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+
+        for fi in range(len(fnNodes)) {
+            fn = this.p.nodes[fnNodes[fi]]
+            this.chunk.fnEntry[fi] = len(this.chunk.ops)
+            this.locals = Map<str, int>()
+            this.nextReg = 0
+            this.maxReg = 0
+            for pi in range(len(fn.kids)) {
+                pn = this.p.nodes[fn.kids[pi]]
+                if pn.a >= 0 || pn.b >= 0 || pn.s1.startsWith("...") { return this.chunk }
+                this.ensureLocal(pn.s1)
+            }
+            if fn.a >= 0 {
+                if this.p.nodes[fn.a].kind == NodeKind.Block {
+                    if !this.compileStmt(fn.a) { return this.chunk }
+                } else {
+                    rv = this.allocReg()
+                    if !this.compileExpr(fn.a, rv) { return this.chunk }
+                    this.chunk.emit(BcOp.Ret, rv, 0, 0)
+                }
+            }
+            rn = this.allocReg()
+            this.chunk.emit(BcOp.LoadNil, rn, 0, 0)
+            this.chunk.emit(BcOp.Ret, rn, 0, 0)
+            fr = this.maxReg + 2
+            if fr < 4 { fr = 4 }
+            this.chunk.fnFrame[fi] = fr
+        }
+
+        # Entry point: top-level statements + auto-main() for `.up` files
+        this.chunk.entryPc = len(this.chunk.ops)
+        this.chunk.ra[jEntry] = this.chunk.entryPc
+        this.locals = Map<str, int>()
+        this.nextReg = 0
+        this.maxReg = 0
+        for ti in range(len(topStmts)) {
+            if !this.compileStmt(topStmts[ti]) { return this.chunk }
+        }
+        if fileName.endsWith(".up") && hasMain && len(topStmts) == 0 {
+            mainId = this.chunk.fnIds["main"]
+            if this.chunk.fnArity[mainId] == 0 {
+                rRes = this.allocReg()
+                this.chunk.emit(BcOp.Call, rRes, mainId, this.nextReg)
+            }
+        }
+        this.chunk.emit(BcOp.Halt, 0, 0, 0)
+        efr = this.maxReg + 4
+        if efr < 8 { efr = 8 }
+        this.chunk.entryFrame = efr
+        this.chunk.ok = true
+        return this.chunk
+    }
+}
+
+func bcCompileProgram(p: UsParser, fileName: str) -> BcChunk {
+    comp = BcCompiler(p)
+    return comp.compileProgram(fileName)
+}
+
+func bcValStr(k: int, iv: int, fv: float, sv: str) -> str {
+    if k == 1 { return str(iv) }
+    if k == 2 { return str(fv) }
+    if k == 3 { return sv }
+    if k == 4 {
+        if iv != 0 { return "true" }
+        return "false"
+    }
+    return "nil"
+}
+
+func bcFloorDiv(a: int, b: int) -> int {
+    q = a / b
+    r = a % b
+    if r != 0 && ((r < 0) != (b < 0)) { q -= 1 }
+    return q
+}
+
+# Flat-register Bytecode VM execution loop!
+# Value kinds: 0=nil, 1=int, 2=float, 3=str, 4=bool.
+func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
+    ops = ch.ops
+    ra = ch.ra
+    rb = ch.rb
+    rc = ch.rc
+    fconsts = ch.fconsts
+    sconsts = ch.sconsts
+    fnEntry = ch.fnEntry
+    fnFrame = ch.fnFrame
+    fnArity = ch.fnArity
+
+    regCap = 4096
+    regsK = listFill(regCap, 0)
+    regsI = listFill(regCap, 0)
+    regsF = listFill(regCap, 0.0)
+    regsS = listFill(regCap, "")
+
+    maxDepth = pol.maxCallDepth
+    if maxDepth <= 0 { maxDepth = 512 }
+    maxSteps = pol.maxSteps
+
+    retPc = listFill(maxDepth + 4, 0)
+    retFp = listFill(maxDepth + 4, 0)
+    retDst = listFill(maxDepth + 4, 0)
+    retFrame = listFill(maxDepth + 4, 0)
+
+    pc = ch.entryPc
+    fp = 0
+    curFrame = ch.entryFrame
+    depth = 0
+    steps = 0
+
+    while true {
+        op = ops[pc]
+        a = ra[pc]
+        b = rb[pc]
+        c = rc[pc]
+        pc += 1
+
+        if op == BcOp.Halt { return "" }
+
+        if op == BcOp.LoadInt {
+            ia = fp + a
+            regsK[ia] = 1
+            regsI[ia] = b
+            continue
+        }
+        if op == BcOp.AddImm {
+            ia = fp + a
+            ib = fp + b
+            regsK[ia] = 1
+            regsI[ia] = regsI[ib] + c
+            continue
+        }
+        if op == BcOp.SubImm {
+            ia = fp + a
+            ib = fp + b
+            regsK[ia] = 1
+            regsI[ia] = regsI[ib] - c
+            continue
+        }
+        if op == BcOp.ForStep {
+            ia = fp + a
+            nv = regsI[ia] + 1
+            regsI[ia] = nv
+            if nv < regsI[fp + b] {
+                if maxSteps > 0 {
+                    steps += 1
+                    if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+                }
+                pc = c
+            }
+            continue
+        }
+        if op == BcOp.Add {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            if kb == 1 && kc == 1 {
+                regsK[ia] = 1
+                regsI[ia] = regsI[ib] + regsI[ic]
+            } else if kb == 3 || kc == 3 {
+                regsK[ia] = 3
+                regsS[ia] = bcValStr(kb, regsI[ib], regsF[ib], regsS[ib]) + bcValStr(kc, regsI[ic], regsF[ic], regsS[ic])
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                regsK[ia] = 2
+                regsF[ia] = fb + fc
+            }
+            continue
+        }
+        if op == BcOp.Sub {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            if kb == 1 && kc == 1 {
+                regsK[ia] = 1; regsI[ia] = regsI[ib] - regsI[ic]
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                regsK[ia] = 2; regsF[ia] = fb - fc
+            }
+            continue
+        }
+        if op == BcOp.Mul {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            if kb == 1 && kc == 1 {
+                regsK[ia] = 1; regsI[ia] = regsI[ib] * regsI[ic]
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                regsK[ia] = 2; regsF[ia] = fb * fc
+            }
+            continue
+        }
+        if op == BcOp.Mod {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            dv = regsI[ic]
+            if dv == 0 { return "E_DIV_ZERO: modulo by zero" }
+            regsK[ia] = 1; regsI[ia] = regsI[ib] % dv
+            continue
+        }
+        if op == BcOp.Le {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            regsK[ia] = 4
+            if kb == 1 && kc == 1 {
+                if regsI[ib] <= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                if fb <= fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            }
+            continue
+        }
+        if op == BcOp.Lt {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            regsK[ia] = 4
+            if kb == 1 && kc == 1 {
+                if regsI[ib] < regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                if fb < fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            }
+            continue
+        }
+        if op == BcOp.Gt {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            regsK[ia] = 4
+            if kb == 1 && kc == 1 {
+                if regsI[ib] > regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                if fb > fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            }
+            continue
+        }
+        if op == BcOp.Ge {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            regsK[ia] = 4
+            if kb == 1 && kc == 1 {
+                if regsI[ib] >= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                if fb >= fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            }
+            continue
+        }
+        if op == BcOp.Eq || op == BcOp.Ne {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            eq = false
+            if kb == 1 && kc == 1 { eq = regsI[ib] == regsI[ic] }
+            else if kb == 3 && kc == 3 { eq = regsS[ib] == regsS[ic] }
+            else if kb == 4 && kc == 4 { eq = regsI[ib] == regsI[ic] }
+            else if kb == 0 && kc == 0 { eq = true }
+            else if (kb == 1 || kb == 2) && (kc == 1 || kc == 2) {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                eq = fb == fc
+            }
+            if op == BcOp.Ne { eq = !eq }
+            regsK[ia] = 4
+            if eq { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            continue
+        }
+        if op == BcOp.JmpFalse {
+            ia = fp + a
+            ka = regsK[ia]
+            truthy = false
+            if ka == 1 || ka == 4 { truthy = regsI[ia] != 0 }
+            else if ka == 2 { truthy = regsF[ia] != 0.0 }
+            else if ka == 3 { truthy = regsS[ia] != "" }
+            if !truthy { pc = b }
+            continue
+        }
+        if op == BcOp.Jmp {
+            if a < pc && maxSteps > 0 {
+                steps += 1
+                if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+            }
+            pc = a
+            continue
+        }
+        if op == BcOp.Call {
+            if depth >= maxDepth { return "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")" }
+            if maxSteps > 0 {
+                steps += 1
+                if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+            }
+            newFp = fp + curFrame
+            calleeFrame = fnFrame[b]
+            if newFp + calleeFrame >= regCap {
+                # Grow flat register arrays dynamically
+                addN = regCap
+                for gi in range(addN) {
+                    regsK.push(0); regsI.push(0); regsF.push(0.0); regsS.push("")
+                }
+                regCap += addN
+            }
+            argc = fnArity[b]
+            argSrcBase = fp + c
+            for ai in range(argc) {
+                srcI = argSrcBase + ai
+                dstI = newFp + ai
+                sk = regsK[srcI]
+                regsK[dstI] = sk
+                regsI[dstI] = regsI[srcI]
+                if sk == 2 { regsF[dstI] = regsF[srcI] }
+                else if sk == 3 { regsS[dstI] = regsS[srcI] }
+            }
+            retPc[depth] = pc
+            retFp[depth] = fp
+            retDst[depth] = fp + a
+            retFrame[depth] = curFrame
+            depth += 1
+            fp = newFp
+            curFrame = calleeFrame
+            pc = fnEntry[b]
+            continue
+        }
+        if op == BcOp.Ret {
+            ia = fp + a
+            if depth <= 0 { return "" }
+            depth -= 1
+            dstI = retDst[depth]
+            rk = regsK[ia]
+            regsK[dstI] = rk
+            regsI[dstI] = regsI[ia]
+            if rk == 2 { regsF[dstI] = regsF[ia] }
+            else if rk == 3 { regsS[dstI] = regsS[ia] }
+            pc = retPc[depth]
+            fp = retFp[depth]
+            curFrame = retFrame[depth]
+            continue
+        }
+        if op == BcOp.Mov {
+            ia = fp + a; ib = fp + b
+            kb = regsK[ib]
+            regsK[ia] = kb; regsI[ia] = regsI[ib]
+            if kb == 2 { regsF[ia] = regsF[ib] }
+            else if kb == 3 { regsS[ia] = regsS[ib] }
+            continue
+        }
+        if op == BcOp.LoadFloat {
+            ia = fp + a; regsK[ia] = 2; regsF[ia] = fconsts[b]
+            continue
+        }
+        if op == BcOp.LoadStr {
+            ia = fp + a; regsK[ia] = 3; regsS[ia] = sconsts[b]
+            continue
+        }
+        if op == BcOp.LoadBool {
+            ia = fp + a; regsK[ia] = 4; regsI[ia] = b
+            continue
+        }
+        if op == BcOp.LoadNil {
+            regsK[fp + a] = 0
+            continue
+        }
+        if op == BcOp.Div {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            fb = regsF[ib]; if regsK[ib] == 1 { fb = float(regsI[ib]) }
+            fc = regsF[ic]; if regsK[ic] == 1 { fc = float(regsI[ic]) }
+            if fc == 0.0 { return "E_DIV_ZERO: division by zero" }
+            regsK[ia] = 2; regsF[ia] = fb / fc
+            continue
+        }
+        if op == BcOp.FloorDiv {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            dv = regsI[ic]
+            if dv == 0 { return "E_DIV_ZERO: division by zero" }
+            regsK[ia] = 1; regsI[ia] = bcFloorDiv(regsI[ib], dv)
+            continue
+        }
+        if op == BcOp.Neg {
+            ia = fp + a; ib = fp + b
+            if regsK[ib] == 1 { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
+            else { regsK[ia] = 2; regsF[ia] = -regsF[ib] }
+            continue
+        }
+        if op == BcOp.Not {
+            ia = fp + a; ib = fp + b
+            kb = regsK[ib]
+            tr = false
+            if kb == 1 || kb == 4 { tr = regsI[ib] != 0 }
+            else if kb == 2 { tr = regsF[ib] != 0.0 }
+            else if kb == 3 { tr = regsS[ib] != "" }
+            regsK[ia] = 4
+            if tr { regsI[ia] = 0 } else { regsI[ia] = 1 }
+            continue
+        }
+        if op == BcOp.BitAnd {
+            ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] & regsI[fp + c]; continue
+        }
+        if op == BcOp.BitOr {
+            ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] | regsI[fp + c]; continue
+        }
+        if op == BcOp.BitXor {
+            ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] ^ regsI[fp + c]; continue
+        }
+        if op == BcOp.Shl {
+            ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] << regsI[fp + c]; continue
+        }
+        if op == BcOp.Shr {
+            ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] >> regsI[fp + c]; continue
+        }
+        if op == BcOp.Nullish {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            if regsK[ib] != 0 {
+                regsK[ia] = regsK[ib]; regsI[ia] = regsI[ib]; regsF[ia] = regsF[ib]; regsS[ia] = regsS[ib]
+            } else {
+                regsK[ia] = regsK[ic]; regsI[ia] = regsI[ic]; regsF[ia] = regsF[ic]; regsS[ia] = regsS[ic]
+            }
+            continue
+        }
+        if op == BcOp.Print {
+            sb = StrBuf()
+            for pi in range(b) {
+                if pi > 0 { sb.append(" ") }
+                idx = fp + a + pi
+                sb.append(bcValStr(regsK[idx], regsI[idx], regsF[idx], regsS[idx]))
+            }
+            outputs.push(sb.str())
+            continue
+        }
+        if op == BcOp.ToStr {
+            ia = fp + a; ib = fp + b
+            regsS[ia] = bcValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib])
+            regsK[ia] = 3
+            continue
+        }
+        if op == BcOp.ToInt {
+            ia = fp + a; ib = fp + b
+            kb = regsK[ib]
+            regsK[ia] = 1
+            if kb == 1 || kb == 4 { regsI[ia] = regsI[ib] }
+            else if kb == 2 { regsI[ia] = int(regsF[ib]) }
+            else if kb == 3 { regsI[ia] = regsS[ib].toInt() }
+            else { regsI[ia] = 0 }
+            continue
+        }
+        if op == BcOp.Abs {
+            ia = fp + a; ib = fp + b
+            if regsK[ib] == 1 {
+                v = regsI[ib]; if v < 0 { v = -v }
+                regsK[ia] = 1; regsI[ia] = v
+            } else {
+                v = regsF[ib]; if v < 0.0 { v = -v }
+                regsK[ia] = 2; regsF[ia] = v
+            }
+            continue
+        }
+        if op == BcOp.StrLen {
+            ia = fp + a; ib = fp + b
+            regsK[ia] = 1; regsI[ia] = len(regsS[ib])
+            continue
+        }
+    }
+    return ""
+}

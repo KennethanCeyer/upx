@@ -1,0 +1,8 @@
+# upx CLI thin entrypoint delegating to testable `cli.up`
+import os
+import upxRunCli from cli
+
+func main() {
+    rc = upxRunCli(os.args())
+    if rc != 0 { os.exit(rc) }
+}

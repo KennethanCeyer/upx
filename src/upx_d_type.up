@@ -1,0 +1,384 @@
+# upx core: Native UpScript declaration format (`.us.d.type`) & dependency-inverted TypeRegistry.
+# Core `upx` depends ONLY on this neutral TypeRegistry and `.us.d.type`.
+# External declaration formats (such as TypeScript `.d.ts`) live in `plugins/dts/` and populate
+# this registry via its public API, keeping upx core decoupled from third-party TS spec churn.
+
+import file
+import TokKind from token
+import Diag from diag
+import UsTok, usIsIdentLike from upx_tok
+import UsParser from upx_parser
+
+class TypeSymbol {
+    name: str
+    kind: str       # "func" | "var" | "class" | "interface" | "type" | "enum" | "namespace"
+    typeStr: str    # return type for func, value type for var, alias target for type
+    params: list<str>
+    paramTypes: list<str>
+    sourceFile: str
+
+    func init(name: str, kind: str, typeStr: str, sourceFile: str) {
+        this.name = name
+        this.kind = kind
+        this.typeStr = typeStr
+        this.params = list<str>()
+        this.paramTypes = list<str>()
+        this.sourceFile = sourceFile
+    }
+}
+
+class TypeRegistry {
+    # moduleSpec -> (symbolName -> index into symbols)
+    # Global ambient declarations use moduleSpec = "__global__"
+    symbols: list<TypeSymbol>
+    modIndex: Map<str, int>
+    # memberKey ("TypeName.memberName") -> typeStr
+    members: Map<str, str>
+    # moduleLoaded tracking
+    loadedMods: Map<str, int>
+    # Loaded declaration file paths for diagnostics/inspection
+    loadedFiles: list<str>
+
+    func init() {
+        this.symbols = list<TypeSymbol>()
+        this.modIndex = Map<str, int>()
+        this.members = Map<str, str>()
+        this.loadedMods = Map<str, int>()
+        this.loadedFiles = list<str>()
+        this.registerCoreBuiltins()
+    }
+
+    func regKey(modSpec: str, symName: str) -> str {
+        return modSpec + "::" + symName
+    }
+
+    func registerSymbol(modSpec: str, sym: TypeSymbol) -> int {
+        idx = len(this.symbols)
+        this.symbols.push(sym)
+        this.modIndex[this.regKey(modSpec, sym.name)] = idx
+        return idx
+    }
+
+    func registerFunc(modSpec: str, name: str, paramNames: list<str>, paramTypes: list<str>, retType: str, srcFile: str) -> int {
+        sym = TypeSymbol(name, "func", retType, srcFile)
+        for i in range(len(paramNames)) { sym.params.push(paramNames[i]) }
+        for i in range(len(paramTypes)) { sym.paramTypes.push(paramTypes[i]) }
+        return this.registerSymbol(modSpec, sym)
+    }
+
+    func registerVar(modSpec: str, name: str, typeStr: str, srcFile: str) -> int {
+        return this.registerSymbol(modSpec, TypeSymbol(name, "var", typeStr, srcFile))
+    }
+
+    func registerType(modSpec: str, name: str, kind: str, targetType: str, srcFile: str) -> int {
+        return this.registerSymbol(modSpec, TypeSymbol(name, kind, targetType, srcFile))
+    }
+
+    func registerMember(ownerType: str, memberName: str, memberType: str) -> nil {
+        this.members[ownerType + "." + memberName] = memberType
+    }
+
+    func hasSymbol(modSpec: str, symName: str) -> bool {
+        return this.modIndex.has(this.regKey(modSpec, symName))
+    }
+
+    func getSymbol(modSpec: str, symName: str) -> TypeSymbol {
+        idx = this.modIndex[this.regKey(modSpec, symName)]
+        return this.symbols[idx]
+    }
+
+    func lookupGlobal(symName: str) -> int {
+        k = this.regKey("__global__", symName)
+        if this.modIndex.has(k) { return this.modIndex[k] }
+        return -1
+    }
+
+    func lookupModuleSymbol(modSpec: str, symName: str) -> int {
+        k = this.regKey(modSpec, symName)
+        if this.modIndex.has(k) { return this.modIndex[k] }
+        return -1
+    }
+
+    func lookupMember(ownerType: str, memberName: str) -> str {
+        k = ownerType + "." + memberName
+        if this.members.has(k) { return this.members[k] }
+        return ""
+    }
+
+    func registerCoreBuiltins() -> nil {
+        # UpScript + up core ambient functions & constructors
+        p1 = list<str>(); p1.push("x")
+        t1 = list<str>(); t1.push("unknown")
+        this.registerFunc("__global__", "print", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "println", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "len", p1, t1, "int", "<builtin>")
+        this.registerFunc("__global__", "str", p1, t1, "str", "<builtin>")
+        this.registerFunc("__global__", "int", p1, t1, "int", "<builtin>")
+        this.registerFunc("__global__", "float", p1, t1, "float", "<builtin>")
+        this.registerFunc("__global__", "bool", p1, t1, "bool", "<builtin>")
+        this.registerFunc("__global__", "range", p1, t1, "list<int>", "<builtin>")
+        this.registerFunc("__global__", "clockMs", list<str>(), list<str>(), "int", "<builtin>")
+        this.registerFunc("__global__", "typeof", p1, t1, "str", "<builtin>")
+        this.registerFunc("__global__", "hash", p1, t1, "int", "<builtin>")
+        this.registerFunc("__global__", "isFrozen", p1, t1, "bool", "<builtin>")
+        this.registerFunc("__global__", "freeze", p1, t1, "unknown", "<builtin>")
+        this.registerFunc("__global__", "assertEq", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "assertNe", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "assertTrue", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "assertFalse", p1, t1, "nil", "<builtin>")
+        # Concurrency & JS/Web ambient globals
+        this.registerVar("__global__", "console", "Console", "<builtin>")
+        this.registerVar("__global__", "Math", "Math", "<builtin>")
+        this.registerVar("__global__", "JSON", "JSON", "<builtin>")
+        this.registerVar("__global__", "Object", "ObjectConstructor", "<builtin>")
+        this.registerVar("__global__", "Array", "ArrayConstructor", "<builtin>")
+        this.registerVar("__global__", "Number", "NumberConstructor", "<builtin>")
+        this.registerVar("__global__", "String", "StringConstructor", "<builtin>")
+        this.registerVar("__global__", "Boolean", "BooleanConstructor", "<builtin>")
+        this.registerVar("__global__", "Promise", "PromiseConstructor", "<builtin>")
+        this.registerVar("__global__", "Date", "DateConstructor", "<builtin>")
+        this.registerVar("__global__", "RegExp", "RegExpConstructor", "<builtin>")
+        this.registerVar("__global__", "Error", "ErrorConstructor", "<builtin>")
+        this.registerVar("__global__", "Map", "MapConstructor", "<builtin>")
+        this.registerVar("__global__", "Set", "SetConstructor", "<builtin>")
+        this.registerVar("__global__", "Uint8Array", "Uint8ArrayConstructor", "<builtin>")
+        this.registerVar("__global__", "Buffer", "BufferConstructor", "<builtin>")
+        this.registerVar("__global__", "URL", "URLConstructor", "<builtin>")
+        this.registerVar("__global__", "URLSearchParams", "URLSearchParamsConstructor", "<builtin>")
+        this.registerVar("__global__", "TextEncoder", "TextEncoderConstructor", "<builtin>")
+        this.registerVar("__global__", "TextDecoder", "TextDecoderConstructor", "<builtin>")
+        this.registerVar("__global__", "AbortController", "AbortControllerConstructor", "<builtin>")
+        this.registerVar("__global__", "FormData", "FormDataConstructor", "<builtin>")
+        this.registerVar("__global__", "Headers", "HeadersConstructor", "<builtin>")
+        this.registerVar("__global__", "Event", "EventConstructor", "<builtin>")
+        this.registerVar("__global__", "window", "Window", "<builtin>")
+        this.registerVar("__global__", "document", "Document", "<builtin>")
+        this.registerVar("__global__", "navigator", "Navigator", "<builtin>")
+        this.registerVar("__global__", "localStorage", "Storage", "<builtin>")
+        this.registerVar("__global__", "sessionStorage", "Storage", "<builtin>")
+        this.registerVar("__global__", "location", "Location", "<builtin>")
+        this.registerVar("__global__", "history", "History", "<builtin>")
+        this.registerVar("__global__", "process", "NodeProcess", "<builtin>")
+        this.registerVar("__global__", "globalThis", "GlobalThis", "<builtin>")
+        this.registerVar("__global__", "Pipe", "PipeConstructor", "<builtin>")
+        this.registerVar("__global__", "FlowGroup", "FlowGroupConstructor", "<builtin>")
+        this.registerFunc("__global__", "fetch", p1, t1, "Promise<Response>", "<builtin>")
+        this.registerFunc("__global__", "setTimeout", p1, t1, "int", "<builtin>")
+        this.registerFunc("__global__", "clearTimeout", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "setInterval", p1, t1, "int", "<builtin>")
+        this.registerFunc("__global__", "clearInterval", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "requestAnimationFrame", p1, t1, "int", "<builtin>")
+        this.registerFunc("__global__", "cancelAnimationFrame", p1, t1, "nil", "<builtin>")
+        this.registerFunc("__global__", "encodeURIComponent", p1, t1, "str", "<builtin>")
+        this.registerFunc("__global__", "decodeURIComponent", p1, t1, "str", "<builtin>")
+        this.registerFunc("__global__", "parseInt", p1, t1, "int", "<builtin>")
+        this.registerFunc("__global__", "parseFloat", p1, t1, "float", "<builtin>")
+        this.registerFunc("__global__", "isNaN", p1, t1, "bool", "<builtin>")
+        this.registerFunc("__global__", "isFinite", p1, t1, "bool", "<builtin>")
+        this.registerFunc("__global__", "atob", p1, t1, "str", "<builtin>")
+        this.registerFunc("__global__", "btoa", p1, t1, "str", "<builtin>")
+        this.registerFunc("__global__", "queueMicrotask", p1, t1, "nil", "<builtin>")
+        this.registerMember("Console", "log", "(unknown) -> nil")
+        this.registerMember("Console", "warn", "(unknown) -> nil")
+        this.registerMember("Console", "error", "(unknown) -> nil")
+        this.registerMember("Console", "info", "(unknown) -> nil")
+        this.registerMember("Console", "debug", "(unknown) -> nil")
+        this.registerMember("Math", "floor", "(float) -> int")
+        this.registerMember("Math", "ceil", "(float) -> int")
+        this.registerMember("Math", "round", "(float) -> int")
+        this.registerMember("Math", "abs", "(float) -> float")
+        this.registerMember("Math", "sqrt", "(float) -> float")
+        this.registerMember("Math", "min", "(float) -> float")
+        this.registerMember("Math", "max", "(float) -> float")
+        this.registerMember("Math", "random", "() -> float")
+        this.registerMember("Math", "pow", "(float) -> float")
+        this.registerMember("Math", "PI", "float")
+        this.registerMember("JSON", "parse", "(str) -> unknown")
+        this.registerMember("JSON", "stringify", "(unknown) -> str")
+        this.registerMember("Storage", "getItem", "(str) -> str?")
+        this.registerMember("Storage", "setItem", "(str, str) -> nil")
+        this.registerMember("Storage", "removeItem", "(str) -> nil")
+        this.registerMember("Storage", "clear", "() -> nil")
+        this.registerMember("Document", "getElementById", "(str) -> HTMLElement?")
+        this.registerMember("Document", "querySelector", "(str) -> Element?")
+        this.registerMember("Document", "querySelectorAll", "(str) -> list<Element>")
+        this.registerMember("Document", "createElement", "(str) -> HTMLElement")
+        this.registerMember("Document", "documentElement", "HTMLElement")
+        this.registerMember("Document", "body", "HTMLElement")
+        this.registerMember("Window", "location", "Location")
+        this.registerMember("Window", "history", "History")
+        this.registerMember("Window", "localStorage", "Storage")
+        this.registerMember("Window", "innerWidth", "int")
+        this.registerMember("Window", "innerHeight", "int")
+        this.registerMember("Window", "matchMedia", "(str) -> MediaQueryList")
+        this.registerMember("Window", "addEventListener", "(str, unknown) -> nil")
+        this.registerMember("Window", "removeEventListener", "(str, unknown) -> nil")
+    }
+}
+
+# Native UpScript `.us.d.type` declaration parser (pure upx syntax, zero TS dependency).
+# Example `.us.d.type`:
+#   module "legacy_math" {
+#       func lerp(a: float, b: float, t: float) -> float
+#       const PI: float
+#       interface Vec2 { x: float; y: float }
+#       type Scalar = float | int
+#   }
+func usLoadDTypeSource(reg: TypeRegistry, src: str, filePath: str, defaultMod: str) -> int {
+    p = UsParser(src, filePath)
+    count = 0
+    reg.loadedFiles.push(filePath)
+    while p.cur().kind != TokKind.EOF {
+        p.skipSemi()
+        if p.cur().kind == TokKind.EOF { break }
+        if p.cur().kind == UsTok.KwExport { p.adv() }
+        if p.cur().kind == UsTok.KwDeclare { p.adv() }
+        if p.cur().kind == TokKind.Ident && p.cur().val == "module" {
+            p.adv()
+            modName = p.parseModuleSpec()
+            p.expect(TokKind.LBrace)
+            while p.cur().kind != TokKind.RBrace && p.cur().kind != TokKind.EOF {
+                p.skipSemi()
+                if p.cur().kind == TokKind.RBrace { break }
+                count += usParseDTypeDecl(reg, p, modName, filePath)
+            }
+            p.expect(TokKind.RBrace)
+            reg.loadedMods[modName] = 1
+            continue
+        }
+        count += usParseDTypeDecl(reg, p, defaultMod, filePath)
+    }
+    if defaultMod != "" {
+        reg.loadedMods[defaultMod] = 1
+    }
+    return count
+}
+
+func usParseDTypeDecl(reg: TypeRegistry, p: UsParser, modSpec: str, filePath: str) -> int {
+    if p.cur().kind == UsTok.KwExport { p.adv() }
+    if p.cur().kind == UsTok.KwDeclare { p.adv() }
+    t = p.cur()
+    if t.kind == TokKind.KwFunc || t.kind == UsTok.KwFunction {
+        p.adv()
+        fname = p.expectIdentName().val
+        p.parseTypeParamDecls()
+        p.expect(TokKind.LParen)
+        pnames = list<str>()
+        ptypes = list<str>()
+        while p.cur().kind != TokKind.RParen && p.cur().kind != TokKind.EOF {
+            if p.cur().kind == TokKind.Ellipsis { p.adv() }
+            pn = p.expectIdentName().val
+            if p.cur().kind == TokKind.Question { p.adv() }
+            pt = "unknown"
+            if p.cur().kind == TokKind.Colon {
+                p.adv()
+                pt = p.parseTypeExpr()
+            }
+            pnames.push(pn)
+            ptypes.push(pt)
+            if p.cur().kind == TokKind.Comma { p.adv() } else { break }
+        }
+        p.expect(TokKind.RParen)
+        ret = "nil"
+        if p.cur().kind == TokKind.Arrow || p.cur().kind == TokKind.Colon {
+            p.adv()
+            ret = p.parseTypeExpr()
+        }
+        reg.registerFunc(modSpec, fname, pnames, ptypes, ret, filePath)
+        p.skipSemi()
+        return 1
+    }
+    if t.kind == TokKind.KwConst || t.kind == UsTok.KwLet || t.kind == UsTok.KwVar {
+        p.adv()
+        vname = p.expectIdentName().val
+        vt = "unknown"
+        if p.cur().kind == TokKind.Colon {
+            p.adv()
+            vt = p.parseTypeExpr()
+        }
+        reg.registerVar(modSpec, vname, vt, filePath)
+        p.skipSemi()
+        return 1
+    }
+    if t.kind == TokKind.KwType {
+        p.adv()
+        tname = p.expectIdentName().val
+        p.parseTypeParamDecls()
+        p.expect(TokKind.Assign)
+        rhs = p.parseTypeExpr()
+        reg.registerType(modSpec, tname, "type", rhs, filePath)
+        p.skipSemi()
+        return 1
+    }
+    if t.kind == TokKind.KwInterface || t.kind == TokKind.KwClass {
+        kind = "interface"
+        if t.kind == TokKind.KwClass { kind = "class" }
+        p.adv()
+        cname = p.expectIdentName().val
+        p.parseTypeParamDecls()
+        parent = ""
+        if p.cur().kind == TokKind.KwExtends || p.cur().kind == TokKind.Colon {
+            p.adv()
+            parent = p.parseTypeExpr()
+        }
+        reg.registerType(modSpec, cname, kind, parent, filePath)
+        if p.cur().kind == TokKind.LBrace {
+            p.adv()
+            while p.cur().kind != TokKind.RBrace && p.cur().kind != TokKind.EOF {
+                p.skipSemi()
+                if p.cur().kind == TokKind.RBrace { break }
+                mb = p.cur().startByte
+                if p.cur().kind == UsTok.KwReadonly || p.cur().kind == UsTok.KwStatic || p.cur().kind == UsTok.KwPublic || p.cur().kind == UsTok.KwNew || p.cur().kind == TokKind.KwFunc {
+                    p.adv()
+                    continue
+                }
+                if p.cur().kind == TokKind.LParen || p.cur().kind == TokKind.Lt {
+                    if p.cur().kind == TokKind.Lt { p.parseTypeParamDecls() }
+                    p.parseFnSigType(TokKind.Colon)
+                    if p.cur().kind == TokKind.Comma || p.cur().kind == TokKind.Semicolon { p.adv() }
+                    if p.cur().startByte == mb && p.cur().kind != TokKind.EOF { p.adv() }
+                    continue
+                }
+                if p.cur().kind == TokKind.LBracket {
+                    p.adv()
+                    while p.cur().kind != TokKind.RBracket && p.cur().kind != TokKind.EOF { p.adv() }
+                    if p.cur().kind == TokKind.RBracket { p.adv() }
+                    if p.cur().kind == TokKind.Colon { p.adv(); p.parseTypeExpr() }
+                    if p.cur().startByte == mb && p.cur().kind != TokKind.EOF { p.adv() }
+                    continue
+                }
+                mn = p.expectIdentName().val
+                if p.cur().kind == TokKind.Question { p.adv() }
+                if p.cur().kind == TokKind.LParen || p.cur().kind == TokKind.Lt {
+                    if p.cur().kind == TokKind.Lt { p.parseTypeParamDecls() }
+                    sig = p.parseFnSigType(TokKind.Colon)
+                    reg.registerMember(cname, mn, sig)
+                } else if p.cur().kind == TokKind.Colon {
+                    p.adv()
+                    mt = p.parseTypeExpr()
+                    reg.registerMember(cname, mn, mt)
+                }
+                if p.cur().kind == TokKind.Comma || p.cur().kind == TokKind.Semicolon { p.adv() }
+                if p.cur().startByte == mb && p.cur().kind != TokKind.EOF { p.adv() }
+            }
+            p.expect(TokKind.RBrace)
+        }
+        return 1
+    }
+    if t.kind == TokKind.KwEnum {
+        eid = p.parseEnum()
+        en = p.nodes[eid]
+        reg.registerType(modSpec, en.s1, "enum", en.s1, filePath)
+        for i in range(len(en.slist)) {
+            reg.registerMember(en.s1, en.slist[i], en.s1)
+        }
+        return 1
+    }
+    p.adv()
+    return 0
+}
+
+func usLoadDTypeFile(reg: TypeRegistry, filePath: str, defaultMod: str) -> int {
+    if !file.exists(filePath) { return 0 }
+    return usLoadDTypeSource(reg, file.readAll(filePath), filePath, defaultMod)
+}

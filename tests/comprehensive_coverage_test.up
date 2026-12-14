@@ -1,0 +1,559 @@
+# Comprehensive full-language coverage suite exercising every branch of upx core & 3rd-party plugins.
+
+import file
+import process
+import TokKind from token
+import NodeKind from ast
+import UsTok, usKeywordKind, usIsIdentLike, usIsAssignOp, usTokName from upx_tok
+import UsNode, usIsExprNode, usIsStmtNode, usIsDeclNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
+import UsScanner from upx_lexer
+import UsParser, usParseSource, usParseSourceWithOpts from upx_parser
+import TypeRegistry, usLoadDTypeSource, usLoadDTypeFile from upx_d_type
+import UsTypeChecker, usCheckProgram, usNormalizeType, usIsNumericType, usStripOpt, usListElemType, usTypeContainsAny from upx_types
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import UsVal, ValKind, vNil, vBool, vInt, vFloat, vStr, vIsTruthy, vNum, UsInterp, UpEngine from interp
+import usEmitJs from js_emit
+import dtsLoadSource, dtsLoadFile, dtsResolvePackage, dtsLoadPackage from dts_provider
+import jsxIsJsxFile, jsxParse, jsxUsesJsx, jsxCleanText, jsxIsIntrinsicTag, jsxEscapeStr from jsx_plugin
+import interopResolveImport, interopLoadTypes, interopNormalizePath, interopStripJsExt, interopFindDeclForJs from js_interop
+import assetMimeType, assetMinifyCss, assetMinifySvg, assetProcessFile, assetProcessCss, assetBaseName, assetStripQuery, assetQuerySuffix from asset_pipeline
+import BundleOptions, bundleEmitSingleFile, bundleEmitDir, bundleWeb, bundleFindProjectRoot, bundleFindEsbuild from bundler
+import upxRunCli from cli
+
+test "cov: us_tok all keywords, operators, and token names + us_ast all flags" {
+    kws = ["export", "default", "let", "var", "async", "await", "yield", "new", "delete", "typeof", "instanceof", "void", "of", "switch", "case", "do", "static", "public", "private", "protected", "readonly", "implements", "declare", "namespace", "satisfies", "keyof", "infer", "override", "super", "null", "undefined", "debugger", "function", "get", "set"]
+    for i in range(len(kws)) {
+        k = usKeywordKind(kws[i])
+        assertTrue(k >= UsTok.KwExport)
+        assertTrue(usIsIdentLike(k))
+        assertEq(usTokName(k), "US_KEYWORD")
+    }
+    assertEq(usTokName(UsTok.TmplFull), "TEMPLATE")
+    assertEq(usTokName(UsTok.TmplHead), "TEMPLATE")
+    assertEq(usTokName(UsTok.TmplMid), "TEMPLATE")
+    assertEq(usTokName(UsTok.TmplTail), "TEMPLATE")
+    assertEq(usTokName(UsTok.JsxText), "JSX_TEXT")
+    assertEq(usTokName(UsTok.StrictEq), "US_SYM")
+    assertEq(usTokName(TokKind.Plus), "SYM")
+    assertTrue(usIsAssignOp(TokKind.AddAssign))
+    assertTrue(usIsAssignOp(TokKind.AndAssign))
+    assertTrue(usIsAssignOp(TokKind.ShlAssign))
+    assertTrue(usIsAssignOp(TokKind.ShrAssign))
+    assertTrue(usIsAssignOp(UsTok.UShrAssign))
+    assertTrue(usIsAssignOp(UsTok.PowAssign))
+    assertTrue(usIsAssignOp(UsTok.FloorDivAssign))
+    assertTrue(usIsAssignOp(UsTok.AndLogAssign))
+    assertTrue(usIsAssignOp(UsTok.OrLogAssign))
+
+    assertTrue(usIsExprNode(UsNode.Ternary))
+    assertFalse(usIsExprNode(UsNode.VarDecl))
+    assertTrue(usIsStmtNode(UsNode.SwitchStmt))
+    assertFalse(usIsStmtNode(UsNode.Ternary))
+    assertTrue(usIsDeclNode(UsNode.ClassField))
+    assertFalse(usIsDeclNode(UsNode.Ternary))
+    flags = usFlagStatic() | usFlagAsync() | usFlagGen() | usFlagGet() | usFlagSet() | usFlagPrivate() | usFlagReadonly() | usFlagOptional() | usFlagExport() | usFlagSide() | usFlagRecv()
+    assertTrue(flags > 0)
+}
+
+test "cov: us_lexer escapes, UTF-8 codepoints, floats, operators, and error diagnostics" {
+    # All escape sequences including 1/2/3/4-byte UTF-8 \u escapes and line continuations
+    s1 = "\"\\r\\0\\\\\\'\\\"\\`\\$\\x41\\u00e9\\uac00\\u{1f600}\\z\" .5 1e-2 1e+2 \"\"\"multi\\nline\"\"\""
+    sc1 = UsScanner(s1, "esc.us")
+    t1 = sc1.nextTok()
+    assertEq(t1.kind, TokKind.Str)
+    t2 = sc1.nextTok()
+    assertEq(t2.kind, TokKind.Float)
+    t3 = sc1.nextTok()
+    assertEq(t3.kind, TokKind.Float)
+    t4 = sc1.nextTok()
+    assertEq(t4.kind, TokKind.Float)
+    t5 = sc1.nextTok()
+    assertEq(t5.kind, TokKind.Str)
+    assertEq(len(sc1.diags), 0)
+
+    # All 2/3/4 char operators
+    ops = ">>>= === !== ... >>> <<= >>= **= ??= &&= ||= ~/= == != <= >= && || => -> ++ -- += -= *= /= %= &= |= ^= ** ~/ << >> |> <| ?? ?. .. ( ) { } [ ] , . : ; + - * / % = ! < > & | ^ ? ~ @"
+    sc2 = UsScanner(ops, "ops.us")
+    cnt = 0
+    while sc2.nextTok().kind != TokKind.EOF { cnt += 1 }
+    assertTrue(cnt > 50)
+
+    # Error diagnostics: unterminated block comment, unterminated triple str, unterminated str, unterminated tmpl, unterminated regex, unexpected char
+    scErr1 = UsScanner("/* unterminated", "e1.us")
+    scErr1.nextTok()
+    assertTrue(len(scErr1.diags) > 0)
+    scErr2 = UsScanner("\"\"\"unterminated", "e2.us")
+    scErr2.nextTok()
+    assertTrue(len(scErr2.diags) > 0)
+    scErr3 = UsScanner("\"unterm\n", "e3.us")
+    scErr3.nextTok()
+    assertTrue(len(scErr3.diags) > 0)
+    scErr4 = UsScanner("`unterm", "e4.us")
+    scErr4.nextTok()
+    assertTrue(len(scErr4.diags) > 0)
+    scErr5 = UsScanner("/unterm\n", "e5.us")
+    scErr5.scanRegexFrom(0, 1, 1)
+    assertTrue(len(scErr5.diags) > 0)
+    scErr6 = UsScanner("\\", "e6.us")
+    scErr6.nextTok()
+    assertTrue(len(scErr6.diags) > 0)
+    # Regex with char class `[/]` and escape `\/`
+    scRx = UsScanner("/a[\\/b]c/gm", "rx.us")
+    rxt = scRx.scanRegexFrom(0, 1, 1)
+    assertEq(rxt.val, "/a[\\/b]c/gm")
+    stSave = scRx.saveState()
+    scRx.restoreState(stSave)
+}
+
+test "cov: parser + typechecker + js_emit full language matrix (up + TS + JS + USX)" {
+    fullSrc = """
+import DefaultPkg from 'pkg-a'
+import DefaultPkg2, { a as aAlias, type TypeOnly } from 'pkg-b'
+import DefaultPkg3, * as nsB from 'pkg-c'
+import * as allC from 'pkg-d'
+import type { PureType } from 'pkg-e'
+import './app.css'
+import helperMod as hmod
+import x1, x2 as x2a from sub.mod
+
+export type Cond<T> = T extends str ? int : bool
+export type Inter = { readonly id: str; [k: str]: unknown; (x: int): str; m?(a: int): bool } & { extra: [int, str] }
+export type MapT<T> = { [K in keyof T]?: T[K] }
+export type PrimT = typeof DefaultPkg | keyof Inter | readonly int[] | array[int|4] | (int, str) | ((a: int, ...r: str[]) => bool) | import('./x').Y<int> | -1 | true | false | nil | "lit" | () | []
+export interface BaseI<T = int> extends Record<str, T> {
+    readonly code: int
+    [idx: str]: unknown
+    "quoted-key"?: str
+    run<U>(v: U): T
+}
+
+@meta(k = "v", -5, -1.5, true, false, nil, a.b)
+export enum Status {
+    Neg = -1,
+    Ok = 0,
+    Done = "done"
+}
+
+export abstract class Animal<T> extends BaseObj implements BaseI<T> {
+    static count: int = 0
+    private readonly id?: str = "a"
+    constructor(public name: str, ...tags: str[]) {
+        super(name)
+        this.name = name
+    }
+    static async *genItems(n: int = 2) {
+        yield n
+        yield* [1, 2]
+    }
+    get label(): str { return this.name }
+    set label(v: str) { this.name = v }
+    func speak() -> str => this.name
+    side func steps() -> int { down 1 }
+}
+
+export default func mainEntry<T>(
+    { a, b: b2 = 1, ...rest }: { a: int; b?: int },
+    [h, , ...tail]: list<int>
+) -> int where T: Numeric {
+    debugger
+    pass
+    no NetErr, true
+    drop h
+    scope {
+        let p = 1, q: int = 2
+        p += 1; p -= 1; p *= 2; p /= 1; p %= 3; p &= 7; p |= 1; p ^= 2; p <<= 1; p >>= 1; p >>>= 1; p **= 2; p ??= 5; p &&= 6; p ||= 7
+        p++
+        --p
+        out { print(p) }
+        out print(q)
+    }
+    a1, a2 = 1, 2
+    t: int = (1, 2)[0]
+    arr = [1, ...[2, 3]]
+    obj = {
+        a,
+        "str-k": 1,
+        42: 2,
+        [a]: 3,
+        ...rest,
+        async *iter() { yield 1 },
+        get val() { return 1 },
+        set val(v) {},
+        ["cm"]() { return 2 }
+    }
+    fn1 = async (x: int): x is int => true
+    fn2 = <U,>(u: U) => ({ u })
+    fn3 = func(z: int) -> int { return z + 1 }
+    fn4 = x => x * 2
+    clsExpr = class { x: int = 1 }
+    v1 = a > 0 ? a : 0
+    v2 = a |> fn4
+    v3 = obj?.a ?? 0
+    v4 = arr?.[0]
+    v5 = fn4?.(2)
+    v6 = (fn4)(3)
+    v7 = typeof v1 == "int" && obj instanceof Object && "a" in obj
+    v8 = +1 + -1 + ~1 + !false
+    v9 = void 0
+    v10 = delete obj.a
+    v11 = (1, 2)
+    v12 = (a as int) satisfies int
+    v13 = v3!
+    v14 = 10 ~/ 3
+    v15 = new Animal<int>("dog", "t1")
+    v16 = import.meta
+    v17 = await import('./lazy')
+    v18 = tag`hello ${a} world ${b2}`
+    v19 = `plain ${a}`
+    v20 = list<int>()
+    v21 = Map<str, int>()
+    v22 = freeze([1, 2])
+    v23 = side v15.steps()
+    v24 = down v23
+    v25 = up fn3(5)
+
+    outer: for (let i = 0; i < 3; i++) {
+        if i == 1 => continue outer
+        else if i == 2 => break outer
+        else => pass
+    }
+    for (const item of arr) { print(item) }
+    for await (const ch of arr) { print(ch) }
+    for (const k in obj) { print(k) }
+    for idx, val in arr { print(idx, val) }
+    for r in range(1, 3) { print(r) }
+    do { a1 += 1 } while (a1 < 2)
+    while (a1 < 3) { a1 += 1 }
+
+    switch (a1) {
+        case 1:
+            print("one")
+            break
+        default:
+            print("other")
+    }
+
+    match a1 {
+        1, 2 => print("small")
+        n if n > 2 => print(n)
+        _ => print("rest")
+    }
+
+    with obj as res {
+        print(res)
+    }
+
+    try {
+        assert a1 > 0, "positive"
+        throw "err"
+    } catch (e: unknown) {
+        print(e)
+    } finally {
+        print("fin")
+    }
+
+    ui = <>
+        <App.Header key="k1" title="Hi" disabled data-x={1} {...obj}>
+            Hello
+            world
+            {a1}
+            <br />
+        </App.Header>
+    </>
+    return a1
+}
+
+export * from './re1'
+export * as nsRe from './re2'
+export { a1, a2 as a2Exp, type Cond } from './re3'
+export const CONST_VAL: int = 10
+export let LET_VAL = 20
+"""
+    p = jsxParse(fullSrc, "full.usx")
+    if len(p.errs) > 0 { throw "full parse err: " + p.errs[0] }
+    reg = TypeRegistry()
+    tc = UsTypeChecker(p, reg)
+    tc.checkProgram()
+    em = usEmitJs(p, fullSrc, "full.usx", "full.js")
+    assertTrue(len(em.js) > 500)
+    assertTrue(em.usedJsx)
+    assertTrue(em.usedConcurrency)
+    assertTrue(em.sourceMapJson.contains("\"version\": 3"))
+
+    # Also check us_types helper edge cases
+    assertEq(usNormalizeType("string"), "str")
+    assertEq(usNormalizeType("number"), "float")
+    assertEq(usNormalizeType("boolean"), "bool")
+    assertEq(usNormalizeType("void"), "nil")
+    assertTrue(usIsNumericType("int"))
+    assertFalse(usIsNumericType("str"))
+    assertEq(usStripOpt("int?"), "int")
+    assertEq(usListElemType("Array<str>"), "str")
+    assertEq(usListElemType("array[int|4]"), "int")
+    assertEq(usListElemType("int"), "unknown")
+    assertTrue(usTypeContainsAny("list<any>"))
+    assertFalse(usTypeContainsAny("list<int>"))
+}
+
+test "cov: interpreter all operators, builtins, stdlib, inheritance, and sandbox limits" {
+    src = """
+class Base {
+    x: int = 5
+    func getX() -> int => this.x
+}
+class Sub : Base {
+    y: int = 3
+    func init(v: int) {
+        this.y = v
+    }
+    func sum() -> int => this.getX() + this.y
+}
+s = new Sub(7)
+assertEq(s.sum(), 12)
+
+# All arithmetic, bitwise, shift, compound, logical, unary, ternary, pipe, nullish, opt-chain
+a = 10
+a += 5; a -= 3; a *= 2; a /= 4; a %= 5
+n = nil
+n ??= 9
+b = (10 + 3) - 2 * 4 / 2 + (17 ~/ 5) + (2 ** 3) + (15 & 7) + (1 | 2) + (5 ^ 3) + (1 << 2) + (8 >> 1) + (8 >>> 1)
+assertTrue(b > 0)
+assertEq(-5, 0 - 5)
+assertEq(+5, 5.0)
+assertEq(~0, -1)
+assertTrue(!false)
+assertEq(typeof 1, "int")
+assertEq(typeof 1.5, "float")
+assertEq(typeof "a", "str")
+assertEq(typeof true, "bool")
+assertEq(typeof nil, "nil")
+assertEq(typeof [1], "list")
+assertEq(typeof { a: 1 }, "object")
+assertEq(typeof (x => x), "func")
+assertEq(void 1, nil)
+assertEq("a" < "b", true)
+assertEq("a" <= "a", true)
+assertEq("b" > "a", true)
+assertEq("b" >= "b", true)
+assertEq("ab" * 3, "ababab")
+assertEq(nil ?? 42, 42)
+assertEq(true ? 1 : 2, 1)
+assertEq(false ? 1 : 2, 2)
+inc = 0
+inc++
+++inc
+inc--
+--inc
+assertEq(inc, 0)
+fnPipe = x => x + 10
+assertEq(5 |> fnPipe, 15)
+assertEq(nil?.foo, nil)
+assertEq(nil?.[0], nil)
+assertEq(nil?.(), nil)
+assertEq(1 && 2, 2)
+assertEq(0 && 2, 0)
+assertEq(0 || 3, 3)
+assertEq(1 || 3, 1)
+assertEq("x" in { x: 1 }, true)
+
+# Builtin functions & methods
+assertEq(len("abc"), 3)
+assertEq(len([1, 2]), 2)
+assertEq(len({ a: 1 }), 1)
+assertEq(int("42"), 42)
+assertEq(float("3.5"), 3.5)
+assertEq(bool(1), true)
+assertEq(bool(""), false)
+assertTrue(clockMs() > 0)
+assertEq(isFrozen(freeze([1])), true)
+assertEq(Math.floor(3.9), 3)
+assertEq(Math.ceil(3.1), 4)
+assertEq(Math.abs(-7), 7)
+assertEq(Math.abs(-2.5), 2.5)
+assertEq(Math.sqrt(9.0), 3.0)
+assertEq(Math.pow(2.0, 3.0), 8.0)
+assertEq(Math.min(3, 5), 3)
+assertEq(Math.max(3, 5), 5)
+assertEq("  hi  ".trim(), "hi")
+assertEq("hi".toUpper(), "HI")
+assertEq("HI".toLower(), "hi")
+assertEq("hello".startsWith("he"), true)
+assertEq("hello".endsWith("lo"), true)
+assertEq("hello".contains("ell"), true)
+assertEq("hello".indexOf("l"), 2)
+assertEq("hello".replace("l", "x"), "hexxo")
+assertEq("a,b,c".split(",").join("-"), "a-b-c")
+assertEq("abcdef".slice(1, 4), "bcd")
+assertEq("123".toInt(), 123)
+assertEq("1.5".toFloat(), 1.5)
+assertEq((12).toStr(), "12")
+assertEq((3.14159).toFloat(2), "3.14")
+assertEq((3.9).toInt(), 3)
+assertEq("abc"[1], "b")
+
+# List, Map, Object, Loops, Switch, With, Destructuring
+xs = [1, 2, 3]
+xs.push(4)
+assertEq(xs.pop(), 4)
+assertEq(xs.includes(2), true)
+assertEq(xs.slice(0, 2).length, 2)
+xs[0] = 10
+xs[0] += 5
+assertEq(xs[0], 15)
+assertEq([1, ...xs].length, 4)
+
+m = new Map()
+m.set("k", 10)
+assertEq(m.get("k"), 10)
+assertEq(m.has("k"), true)
+assertEq(m.keys().length, 1)
+m["k"] += 5
+assertEq(m["k"], 15)
+
+o = { a: 1, b: 2, m(x) { return x + this.a } }
+o2 = { ...o, ["c"]: 3 }
+assertEq(o2.c, 3)
+assertEq(o.m(4), 5)
+const { a: oa, ...orest } = o
+assertEq(oa, 1)
+assertEq(orest.b, 2)
+p1, p2 = [7, 8]
+assertEq(p1 + p2, 15)
+
+sum = 0
+for (let i = 0; i < 4; i++) {
+    if i == 1 { continue }
+    if i == 3 { break }
+    sum += i
+}
+for (const v of [1, 2]) { sum += v }
+for k, v in { a: 1, b: 2 } { sum += v }
+for i, v in [10, 20] { sum += i }
+j = 0
+do { j += 1 } while (j < 2)
+switch (j) {
+    case 1: sum += 100; break
+    case 2: sum += 10; break
+    default: sum += 0
+}
+resObj = { closed: false, close() { this.closed = true } }
+with resObj as r {
+    sum += 1
+}
+assertTrue(resObj.closed)
+assertTrue(time.nowMs() > 0)
+assertTrue(os.cwd() != "")
+console.log("OK", sum)
+"""
+    vm = UsInterp(src, "all_ops.us", sandboxTrusted())
+    vm.runProgram()
+    if vm.hasError { throw "interp err: " + vm.errMsg }
+    assertEq(vm.outputs[0], "OK 20")
+
+    # Sandbox & runtime error paths: div by zero, call depth, maxObjects, os/env blocked, undefined call
+    vmDiv = UsInterp("x = 1 / 0", "d.us", sandboxStrict())
+    vmDiv.runProgram()
+    assertTrue(vmDiv.hasError)
+
+    polD = sandboxStrict()
+    polD.maxCallDepth = 5
+    vmDep = UsInterp("func rec(n: int) -> int => rec(n + 1)\nrec(0)", "dep.us", polD)
+    vmDep.runProgram()
+    assertTrue(vmDep.hasError)
+    assertTrue(vmDep.errMsg.contains("E_SANDBOX_DEPTH"))
+
+    polM = sandboxStrict()
+    polM.maxObjects = 20
+    vmMem = UsInterp("for i in range(30) { a = [1, 2] }", "mem.us", polM)
+    vmMem.runProgram()
+    assertTrue(vmMem.hasError)
+    assertTrue(vmMem.errMsg.contains("E_SANDBOX_MEM"))
+
+    vmEnv = UsInterp("os.env('HOME')", "env.us", sandboxStrict())
+    vmEnv.runProgram()
+    assertTrue(vmEnv.hasError)
+
+    vmCwd = UsInterp("os.cwd()", "cwd.us", sandboxStrict())
+    vmCwd.runProgram()
+    assertTrue(vmCwd.hasError)
+
+    vmUndef = UsInterp("noSuchFn(1)", "u.us", sandboxStrict())
+    vmUndef.runProgram()
+    assertTrue(vmUndef.hasError)
+
+    # Trusted file I/O in interpreter
+    file.writeAll("/tmp/upx_interp_io.txt", "hello-io")
+    vmIo = UsInterp("assertTrue(file.exists('/tmp/upx_interp_io.txt'))\nfile.writeAll('/tmp/upx_interp_io2.txt', file.readAll('/tmp/upx_interp_io.txt'))", "io.us", sandboxTrusted())
+    vmIo.runProgram()
+    assertFalse(vmIo.hasError)
+    assertEq(file.readAll("/tmp/upx_interp_io2.txt"), "hello-io")
+}
+
+test "cov: bundler with npm React .usx app, HTML template, public dir, and error paths" {
+    # Test full web bundle pipeline with real React from milo/node_modules!
+    tmpApp = "/tmp/upx_react_web_test"
+    process.exec("rm -rf '" + tmpApp + "'")
+    file.mkdirAll(tmpApp + "/src")
+    file.mkdirAll(tmpApp + "/public")
+    file.writeAll(tmpApp + "/package.json", "{\"name\":\"demo\"}\n")
+    file.mkdirAll(tmpApp + "/node_modules/react")
+    file.mkdirAll(tmpApp + "/node_modules/react-dom")
+    file.mkdirAll(tmpApp + "/node_modules/@types/react")
+    file.writeAll(tmpApp + "/node_modules/react/package.json", "{\"name\":\"react\",\"main\":\"index.js\",\"exports\":{\".\":\"./index.js\",\"./jsx-runtime\":\"./jsx-runtime.js\"}}\n")
+    file.writeAll(tmpApp + "/node_modules/react/index.js", "exports.createElement = function(t, p, c) { return { t: t, p: p, c: c }; };\n")
+    file.writeAll(tmpApp + "/node_modules/react/jsx-runtime.js", "exports.jsx = function(t, p) { return { t: t, p: p }; }; exports.jsxs = exports.jsx; exports.Fragment = 'frag';\n")
+    file.writeAll(tmpApp + "/node_modules/react-dom/package.json", "{\"name\":\"react-dom\",\"exports\":{\"./client\":\"./client.js\"}}\n")
+    file.writeAll(tmpApp + "/node_modules/react-dom/client.js", "exports.createRoot = function(el) { return { render: function(v) { return v; } }; };\n")
+    file.writeAll(tmpApp + "/node_modules/@types/react/index.d.ts", "export function useState<T>(init: T): [T, (v: T) => void];\n")
+    file.writeAll(tmpApp + "/public/robots.txt", "User-agent: *\n")
+    file.writeAll(tmpApp + "/index.html", "<!doctype html><html><head><script type=\"module\" src=\"/src/main.usx\"></script></head><body><div id=\"root\"></div></body></html>")
+    file.writeAll(tmpApp + "/src/app.css", "body { color: #fff; }\n")
+    file.writeAll(tmpApp + "/src/App.usx", """export func App() {
+    return <main data-testid="ok">UpScript React</main>
+}
+""")
+    file.writeAll(tmpApp + "/src/main.usx", """import { createRoot } from 'react-dom/client'
+import './app.css'
+import { App } from './App'
+const root = document.getElementById('root')
+if root {
+    createRoot(root).render(<App />)
+}
+""")
+    opts = BundleOptions(tmpApp + "/src/main.usx", tmpApp + "/dist")
+    opts.htmlTemplate = tmpApp + "/index.html"
+    opts.publicDir = tmpApp + "/public"
+    opts.minify = true
+    opts.compress = true
+    opts.sourceMap = true
+    br = bundleWeb(opts)
+    if !br.ok { throw "react web bundle failed: " + br.errMsg }
+    assertTrue(file.exists(br.outJsPath))
+    assertTrue(file.exists(br.outMapPath))
+    assertTrue(file.exists(tmpApp + "/dist/index.html"))
+    assertTrue(file.exists(tmpApp + "/dist/robots.txt"))
+    # Verify chained source map points directly back to App.usx!
+    smJson = file.readAll(br.outMapPath)
+    assertTrue(smJson.contains("App.usx"))
+
+    # Error paths for bundler & plugins
+    badOpts = BundleOptions("/tmp/nonexistent_entry.us", "/tmp/out_none")
+    brBad = bundleWeb(badOpts)
+    assertFalse(brBad.ok)
+    reg = TypeRegistry()
+    rMiss = bundleEmitSingleFile("/tmp/nonexistent.us", "/tmp/x.js", false, false, reg)
+    assertFalse(rMiss.ok)
+    assertEq(assetMimeType("a.woff"), "font/woff")
+    assertEq(assetMimeType("a.ttf"), "font/ttf")
+    assertEq(assetMimeType("a.eot"), "application/vnd.ms-fontobject")
+    assertEq(assetMimeType("a.jpg"), "image/jpeg")
+    assertEq(assetMimeType("a.webp"), "image/webp")
+    assertEq(assetMimeType("a.ico"), "image/x-icon")
+    assertEq(assetMimeType("a.bin"), "application/octet-stream")
+    dtsLoadPackage(reg, tmpApp, "react")
+    assertTrue(reg.loadedMods.has("react"))
+    tMiss = interopResolveImport(tmpApp + "/src/main.usx", "./does_not_exist", tmpApp)
+    assertEq(tMiss.kind, "missing")
+    tJson = interopResolveImport(tmpApp + "/src/main.usx", "./data.json", tmpApp)
+    assertEq(tJson.kind, "json")
+}

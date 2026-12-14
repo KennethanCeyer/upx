@@ -1,0 +1,132 @@
+import TokKind from token
+import NodeKind from ast
+import UsTok, usKeywordKind, usIsIdentLike, usIsAssignOp, usTokName from upx_tok
+import UsNode, usIsExprNode, usIsStmtNode, usIsDeclNode from upx_ast
+import UsScanner from upx_lexer
+import UsParser, usParsePureUp, usParseSource from upx_parser
+import jsxParse from jsx_plugin
+
+test "us_tok delegates up keywords and extends JS/TS keywords" {
+    assertEq(usKeywordKind("func"), TokKind.KwFunc)
+    assertEq(usKeywordKind("up"), TokKind.KwUp)
+    assertEq(usKeywordKind("down"), TokKind.KwDown)
+    assertEq(usKeywordKind("match"), TokKind.KwMatch)
+    assertEq(usKeywordKind("export"), UsTok.KwExport)
+    assertEq(usKeywordKind("async"), UsTok.KwAsync)
+    assertEq(usKeywordKind("await"), UsTok.KwAwait)
+    assertEq(usKeywordKind("hello"), TokKind.Ident)
+    assertTrue(usIsIdentLike(TokKind.Ident))
+    assertTrue(usIsIdentLike(TokKind.KwFunc))
+    assertTrue(usIsIdentLike(UsTok.KwAsync))
+    assertFalse(usIsIdentLike(TokKind.Plus))
+    assertTrue(usIsAssignOp(TokKind.Assign))
+    assertTrue(usIsAssignOp(UsTok.NullishAssign))
+    assertFalse(usIsAssignOp(TokKind.Eq))
+    assertEq(usTokName(TokKind.Ident), "IDENT")
+    assertEq(usTokName(UsTok.Regex), "REGEX")
+    assertEq(usTokName(UsTok.KwExport), "US_KEYWORD")
+}
+
+test "us_ast reuses up NodeKind and classifies extension nodes" {
+    assertTrue(usIsExprNode(NodeKind.IntLit))
+    assertTrue(usIsExprNode(UsNode.JsxElem))
+    assertTrue(usIsStmtNode(NodeKind.IfStmt))
+    assertTrue(usIsStmtNode(UsNode.VarDecl))
+    assertTrue(usIsDeclNode(NodeKind.FuncDecl))
+    assertTrue(usIsDeclNode(UsNode.UsFuncDecl))
+}
+
+test "us_lexer scans up and JS tokens, escapes, templates, regex, and JSX text" {
+    src = """# up comment
+// js comment
+/* block */
+0xff 0b1010 0o17 1_000 3.14e2
+'single\\n\\t\\x41\\u0042\\u{43}' "double" \"\"\"triple\"\"\"
+`plain template`
+=== !== >>> >>>= **= ?? ??= ?. &&= ||= ++ -- .. |> <| ~/ ~/=
+"""
+    sc = UsScanner(src, "lex.us")
+    toks = list<int>()
+    while true {
+        tk = sc.nextTok()
+        if tk.kind == TokKind.EOF { break }
+        toks.push(tk.kind)
+    }
+    assertEq(len(sc.diags), 0)
+    assertTrue(len(toks) > 20)
+    # Test template chunk scanning + regex + JSX text directly
+    sc2 = UsScanner("`hi ${x}!`", "t.us")
+    t1 = sc2.nextTok()
+    assertEq(t1.kind, UsTok.TmplHead)
+    assertEq(t1.val, "hi ")
+    tx = sc2.nextTok()
+    assertEq(tx.val, "x")
+    trb = sc2.nextTok()
+    assertEq(trb.kind, TokKind.RBrace)
+    t2 = sc2.scanTemplateChunk(false)
+    assertEq(t2.kind, UsTok.TmplTail)
+    assertEq(t2.val, "!")
+    sc3 = UsScanner("/abc\\d+/gi", "r.us")
+    rx = sc3.scanRegexFrom(0, 1, 1)
+    assertEq(rx.kind, UsTok.Regex)
+    assertEq(rx.val, "/abc\\d+/gi")
+    sc4 = UsScanner("Don't panic <b/>", "j.us")
+    jt = sc4.scanJsxText()
+    assertEq(jt.kind, UsTok.JsxText)
+    assertEq(jt.val, "Don't panic ")
+}
+
+test "us_parser parses up expressions, receivers, upquery, and JS/TS/JSX" {
+    src = """
+import { useState, type ReactNode } from 'react'
+import math
+
+type Mode = 'light' | 'dark'
+interface Props {
+    label: str
+    count?: int
+}
+
+enum Color {
+    Red = 1,
+    Blue
+}
+
+func int.double() -> int => this * 2
+
+@tag("demo")
+export func Card({ label, count = 0 }: Props) -> ReactNode {
+    const [n, setN] = useState<int>(count)
+    f = up compute(n)
+    res = down f
+    xs = from x in [1, 2, 3, 4] where x > 1 orderby x desc skip 0 take 2 select x * 10
+    rx = /^hello\\s+([a-z]+)$/i
+    m = match res {
+        0 => "zero"
+        1..10 => "small"
+        _ => "big"
+    }
+    return <div className="card" data-n={n}>Don't panic: {label} ({m})</div>
+}
+"""
+    p = jsxParse(src, "card.usx")
+    if len(p.errs) > 0 { throw "errs: " + p.errs[0] }
+    if len(p.diags) > 0 { throw "diags: " + p.diags[0].msg }
+    if len(p.imports) != 2 { throw "imports=" + str(len(p.imports)) }
+    if len(p.typeAliases) != 1 { throw "types=" + str(len(p.typeAliases)) }
+    if len(p.interfaces) != 1 { throw "ifaces=" + str(len(p.interfaces)) }
+    if len(p.enums) != 1 { throw "enums=" + str(len(p.enums)) }
+    if len(p.funcs) != 2 { throw "funcs=" + str(len(p.funcs)) }
+    if len(p.exports) != 1 { throw "exports=" + str(len(p.exports)) }
+}
+
+test "usParsePureUp delegates directly to up shared parser" {
+    upSrc = """
+func add(a: int, b: int) -> int {
+    return a + b
+}
+"""
+    p = usParsePureUp(upSrc, "pure.up")
+    assertEq(len(p.errs), 0)
+    assertEq(len(p.funcs), 1)
+}

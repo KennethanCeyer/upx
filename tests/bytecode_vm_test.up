@@ -1,0 +1,146 @@
+# Flat-register Bytecode Compiler & Bytecode VM tests (covering all opcodes, loops, recursion, and sandbox limits).
+
+import usParseSource from upx_parser
+import BcChunk, bcCompileProgram, bcRun from bytecode
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import UsInterp from interp
+
+test "bytecode VM executes recursion, loops, arithmetic, bitwise, floats, strings, elvis, and ternary" {
+    src = """# Bytecode VM full opcode matrix
+func fib(n: int) -> int {
+    if n <= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func compute() -> int {
+    a = 10 + 5
+    a += 3
+    a -= 2
+    a *= 2
+    a %= 25
+    b = 17 // 3
+    c = (a & 7) | (1 << 3)
+    d = (c ^ 2) >> 1
+    f = 3.5 + 1.5 - 0.5 * 2.0 / 2.0
+    neg = -a
+    nf = -f
+    ok = (a < 20 && b <= 5 && d > 0 && d >= 1 && a == 7 && a != 8) || false
+    ok2 = !ok || (true && true)
+    n1 = nil ?? 42
+    n2 = 9 ?: 99
+    t = ok2 ? n1 + n2 : 0
+    s = "hi:" + str(int(f)) + ":" + str(abs(neg)) + ":" + str(len("abc")) + ":" + str(true) + ":" + str(false) + ":" + str(nil)
+    acc = 0
+    for i in range(1, 10) {
+        if i == 2 { continue }
+        if i == 8 { break }
+        acc += i
+    }
+    w = 0
+    while w < 5 {
+        w += 1
+        if w == 3 { break }
+    }
+    fcmp = (1.5 < 2.5) && (2.5 <= 2.5) && (3.0 > 2.0) && (3.0 >= 3.0) && (2.0 == 2.0) && (2.0 != 3.0)
+    print(s, fcmp, acc, w, t, fib(10))
+    return acc + t + fib(10)
+}
+
+func main() {
+    print(compute())
+}
+"""
+    p = usParseSource(src, "bc_full.up")
+    assert(len(p.errs) == 0)
+    ch = bcCompileProgram(p, "bc_full.up")
+    assert(ch.ok)
+    outs = list<str>()
+    err = bcRun(ch, sandboxTrusted(), outs)
+    assert(err == "")
+    assert(len(outs) == 2)
+    assert(outs[0].startsWith("hi:4:7:3:true:false:nil true 26 3 51 55"))
+    assert(outs[1] == "132")
+
+    # Also verify via UsInterp automatic Bytecode VM dispatch
+    vm = UsInterp(src, "bc_full.up", sandboxTrusted())
+    vm.runProgram()
+    assert(!vm.hasError)
+    assert(len(vm.outputs) == 2 && vm.outputs[1] == "132")
+}
+
+test "bytecode VM enforces SandboxPolicy step budget, call depth, and div-by-zero" {
+    pInf = usParseSource("func main() { while true { x = 1 } }", "inf.up")
+    cInf = bcCompileProgram(pInf, "inf.up")
+    assert(cInf.ok)
+    pol = sandboxStrict()
+    pol.maxSteps = 50
+    e1 = bcRun(cInf, pol, list<str>())
+    assert(e1.contains("E_SANDBOX"))
+
+    pRec = usParseSource("func rec(n: int) -> int => rec(n + 1)\nfunc main() { rec(0) }", "rec.up")
+    cRec = bcCompileProgram(pRec, "rec.up")
+    assert(cRec.ok)
+    polD = sandboxStrict()
+    polD.maxCallDepth = 16
+    e2 = bcRun(cRec, polD, list<str>())
+    assert(e2.contains("E_SANDBOX"))
+
+    pDiv = usParseSource("func main() { x = 1 / 0 }", "div.up")
+    e3 = bcRun(bcCompileProgram(pDiv, "div.up"), sandboxTrusted(), list<str>())
+    assert(e3.contains("E_DIV_ZERO"))
+
+    pMod = usParseSource("func main() { x = 1 % 0 }", "mod.up")
+    e4 = bcRun(bcCompileProgram(pMod, "mod.up"), sandboxTrusted(), list<str>())
+    assert(e4.contains("E_DIV_ZERO"))
+
+    pFdiv = usParseSource("func main() { x = 1 // 0 }", "fdiv.up")
+    e5 = bcRun(bcCompileProgram(pFdiv, "fdiv.up"), sandboxTrusted(), list<str>())
+    assert(e5.contains("E_DIV_ZERO"))
+}
+
+test "bytecode VM covers float ops, range(n), continue/break, void return, stack growth, and AST fallback" {
+    src = """
+func voidFn() {
+    x = 1
+    return
+}
+func sumDeep(n: int) -> int {
+    if n <= 0 { return 0 }
+    return 1 + sumDeep(n - 1)
+}
+func main() {
+    voidFn()
+    a = 1.5 + 2
+    b = 5 - 1.5
+    c = 2 * 1.5
+    d = abs(-3.5)
+    e = int("42") + int(3.9) + int(true) + int(nil)
+    s = "x" + 1
+    f1 = (1.5 < 2) && (2 <= 2.5) && (3.0 > 2) && (3 >= 2.5) && (2 == 2.0) && (2 != 2.5)
+    f2 = !"" && !0 && !0.0 && !nil
+    acc = 0
+    for i in range(6) {
+        acc += i
+    }
+    w = 0
+    while w < 4 {
+        w += 1
+        if w == 2 { continue }
+    }
+    print(a, b, c, d, e, s, f1, f2, acc, w, sumDeep(600))
+}
+"""
+    p = usParseSource(src, "bc_extra.up")
+    ch = bcCompileProgram(p, "bc_extra.up")
+    assert(ch.ok)
+    outs = list<str>()
+    pol = sandboxTrusted()
+    pol.maxCallDepth = 800
+    err = bcRun(ch, pol, outs)
+    assert(err == "")
+    assert(len(outs) == 1 && outs[0].endsWith("15 4 600"))
+
+    # Fallback cases return ok=false cleanly
+    assert(!bcCompileProgram(usParseSource("class C {}\nfunc main() {}", "fb1.up"), "fb1.up").ok)
+    assert(!bcCompileProgram(usParseSource("func int.m() -> int => this\nfunc main() {}", "fb2.up"), "fb2.up").ok)
+}

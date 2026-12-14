@@ -1,0 +1,71 @@
+# upx core: Capability-based SandboxPolicy for safe embedded game/app scripting.
+# Allows host `up` applications (e.g. game engines) to run untrusted `.us` scripts
+# with file I/O, network, process/syscalls, and env blocked plus deterministic step/depth budgets.
+
+class SandboxPolicy {
+    allowFs: bool
+    allowNet: bool
+    allowProcess: bool
+    allowEnv: bool
+    allowThreads: bool
+    maxSteps: int
+    maxCallDepth: int
+    maxObjects: int
+    allowedModules: list<str>
+
+    func init(allowFs: bool, allowNet: bool, allowProcess: bool, allowEnv: bool, allowThreads: bool, maxSteps: int, maxCallDepth: int, maxObjects: int) {
+        this.allowFs = allowFs
+        this.allowNet = allowNet
+        this.allowProcess = allowProcess
+        this.allowEnv = allowEnv
+        this.allowThreads = allowThreads
+        this.maxSteps = maxSteps
+        this.maxCallDepth = maxCallDepth
+        this.maxObjects = maxObjects
+        this.allowedModules = list<str>()
+        this.allowedModules.push("math")
+        this.allowedModules.push("strings")
+        this.allowedModules.push("json")
+        this.allowedModules.push("time")
+    }
+
+    func canImport(modName: str) -> bool {
+        if modName == "file" || modName == "fs" || modName == "node:fs" { return this.allowFs }
+        if modName == "net" || modName == "http" || modName == "https" || modName == "tcp" || modName == "udp" || modName == "node:http" || modName == "node:https" {
+            return this.allowNet
+        }
+        if modName == "process" || modName == "os" || modName == "dynlib" || modName == "node:child_process" {
+            return this.allowProcess
+        }
+        if modName == "env" { return this.allowEnv }
+        for i in range(len(this.allowedModules)) {
+            if this.allowedModules[i] == modName { return true }
+        }
+        return false
+    }
+
+    func allowModule(modName: str) -> nil {
+        this.allowedModules.push(modName)
+    }
+
+    func describeViolation(cap: str) -> str {
+        return "E_SANDBOX: capability '" + cap + "' is blocked by SandboxPolicy"
+    }
+}
+
+# Strict sandbox for untrusted game mods / plugins (zero FS, zero net, zero syscalls, bounded fuel).
+func sandboxStrict() -> SandboxPolicy {
+    return SandboxPolicy(false, false, false, false, false, 500000, 128, 32768)
+}
+
+# Trusted policy for standalone CLI UpScript execution (`upx run`, Lua/Python replacement).
+func sandboxTrusted() -> SandboxPolicy {
+    p = SandboxPolicy(true, true, true, true, true, 0, 512, 0)
+    p.allowModule("file")
+    p.allowModule("os")
+    p.allowModule("process")
+    p.allowModule("crypto")
+    p.allowModule("net")
+    p.allowModule("http")
+    return p
+}

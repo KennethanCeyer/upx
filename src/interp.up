@@ -1,0 +1,2190 @@
+# upx core: Native statically-typed Isomorphic .up / .upx Interpreter & Embeddable Engine.
+# Uses a flat arena value/heap model (0 cycles, 0-byte leaks), executes full `up` + `.us`
+# expressions (receivers, classes, closures, match, upquery, freeze, try/catch/finally,
+# side coroutines, Pipe, FlowGroup), enforces SandboxPolicy capabilities & fuel budgets,
+# and backs `up`/`down` lightweight threads with `up`'s native M:N work-stealing pool.
+
+import file
+import os
+import time
+import TokKind from token
+import NodeKind, Node from ast
+import Diag from diag
+import upCanonBuiltin from types
+import UsTok from upx_tok
+import UsNode, usFlagRecv, usFlagSide, usFlagStatic from upx_ast
+import UsParser, usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import BcChunk, bcCompileProgram, bcRun from bytecode
+
+enum ValKind {
+    VNil = 0
+    VBool
+    VInt
+    VFloat
+    VStr
+    VList
+    VObj
+    VFunc
+    VFlow
+    VSide
+    VPipe
+    VFlowGroup
+}
+
+class UsVal {
+    kind: int
+    iv: int
+    fv: float
+    sv: str
+    bv: bool
+    refId: int      # index into lists / objs / funcs / flows / sides / pipes / groups
+    frozen: bool
+
+    func init(k: int, iv: int, fv: float, sv: str, bv: bool, refId: int) {
+        this.kind = k
+        this.iv = iv
+        this.fv = fv
+        this.sv = sv
+        this.bv = bv
+        this.refId = refId
+        this.frozen = false
+    }
+}
+
+func vNil() -> UsVal { return UsVal(ValKind.VNil, 0, 0.0, "", false, -1) }
+func vBool(b: bool) -> UsVal { return UsVal(ValKind.VBool, 0, 0.0, "", b, -1) }
+func vInt(n: int) -> UsVal { return UsVal(ValKind.VInt, n, float(n), "", n != 0, -1) }
+func vFloat(f: float) -> UsVal { return UsVal(ValKind.VFloat, int(f), f, "", f != 0.0, -1) }
+func vStr(s: str) -> UsVal { return UsVal(ValKind.VStr, 0, 0.0, s, len(s) > 0, -1) }
+func vListRef(id: int) -> UsVal { return UsVal(ValKind.VList, 0, 0.0, "", true, id) }
+func vObjRef(id: int, typeTag: str) -> UsVal { return UsVal(ValKind.VObj, 0, 0.0, typeTag, true, id) }
+func vFuncRef(id: int, name: str) -> UsVal { return UsVal(ValKind.VFunc, 0, 0.0, name, true, id) }
+func vFlowRef(id: int) -> UsVal { return UsVal(ValKind.VFlow, 0, 0.0, "", true, id) }
+func vSideRef(id: int) -> UsVal { return UsVal(ValKind.VSide, 0, 0.0, "", true, id) }
+func vPipeRef(id: int) -> UsVal { return UsVal(ValKind.VPipe, 0, 0.0, "", true, id) }
+func vGroupRef(id: int) -> UsVal { return UsVal(ValKind.VFlowGroup, 0, 0.0, "", true, id) }
+
+func vClone(v: UsVal) -> UsVal {
+    c = UsVal(v.kind, v.iv, v.fv, v.sv, v.bv, v.refId)
+    c.frozen = v.frozen
+    return c
+}
+
+func vIsTruthy(v: UsVal) -> bool {
+    if v.kind == ValKind.VNil { return false }
+    if v.kind == ValKind.VBool { return v.bv }
+    if v.kind == ValKind.VInt { return v.iv != 0 }
+    if v.kind == ValKind.VFloat { return v.fv != 0.0 }
+    if v.kind == ValKind.VStr { return len(v.sv) > 0 }
+    return true
+}
+
+func usStrCmp(a: str, b: str) -> int {
+    na = len(a)
+    nb = len(b)
+    lim = na
+    if nb < lim { lim = nb }
+    for i in range(lim) {
+        ba = a.byteAt(i)
+        bb = b.byteAt(i)
+        if ba < bb { return -1 }
+        if ba > bb { return 1 }
+    }
+    if na < nb { return -1 }
+    if na > nb { return 1 }
+    return 0
+}
+
+func usFloorInt(x: float) -> int {
+    n = int(x)
+    if float(n) > x { return n - 1 }
+    return n
+}
+
+func usCeilInt(x: float) -> int {
+    n = int(x)
+    if float(n) < x { return n + 1 }
+    return n
+}
+
+func vNum(v: UsVal) -> float {
+    if v.kind == ValKind.VInt { return float(v.iv) }
+    if v.kind == ValKind.VFloat { return v.fv }
+    if v.kind == ValKind.VBool { if v.bv { return 1.0 }; return 0.0 }
+    return 0.0
+}
+
+class UsListBox {
+    items: list<UsVal>
+    frozen: bool
+
+    func init() {
+        this.items = list<UsVal>()
+        this.frozen = false
+    }
+}
+
+class UsObjBox {
+    clsName: str
+    keys: list<str>
+    vals: Map<str, UsVal>
+    frozen: bool
+
+    func init(clsName: str) {
+        this.clsName = clsName
+        this.keys = list<str>()
+        this.vals = Map<str, UsVal>()
+        this.frozen = false
+    }
+
+    func setKey(k: str, v: UsVal) -> nil {
+        if !this.vals.has(k) { this.keys.push(k) }
+        this.vals[k] = vClone(v)
+    }
+}
+
+class UsFuncBox {
+    nodeId: int
+    envId: int
+    name: str
+    ownerCls: str
+    isHost: bool
+    hostId: int
+
+    func init(nodeId: int, envId: int, name: str, ownerCls: str) {
+        this.nodeId = nodeId
+        this.envId = envId
+        this.name = name
+        this.ownerCls = ownerCls
+        this.isHost = false
+        this.hostId = -1
+    }
+}
+
+class UsEnv {
+    parent: int
+    vars: Map<str, UsVal>
+    frozen: Map<str, int>
+
+    func init(parent: int) {
+        this.parent = parent
+        this.vars = Map<str, UsVal>()
+        this.frozen = Map<str, int>()
+    }
+}
+
+class UsFlowBox {
+    done: bool
+    hasNative: bool
+    pendingFn: str
+    pendingArgs: str
+    nativeRes: str
+    val: UsVal
+    err: str
+    cancelled: bool
+
+    func init() {
+        this.done = false
+        this.hasNative = false
+        this.pendingFn = ""
+        this.pendingArgs = ""
+        this.nativeRes = ""
+        this.val = vNil()
+        this.err = ""
+        this.cancelled = false
+    }
+}
+
+class UsSideBox {
+    yields: list<UsVal>
+    cursor: int
+
+    func init() {
+        this.yields = list<UsVal>()
+        this.cursor = 0
+    }
+}
+
+class UsPipeBox {
+    cap: int
+    buf: list<UsVal>
+    closed: bool
+
+    func init(cap: int) {
+        this.cap = cap
+        this.buf = list<UsVal>()
+        this.closed = false
+    }
+}
+
+class UsGroupBox {
+    flowIds: list<int>
+    cancelled: bool
+
+    func init() {
+        this.flowIds = list<int>()
+        this.cancelled = false
+    }
+}
+
+# Isolated native worker entry point executed on `up`'s M:N work-stealing thread pool!
+# Takes Sendable `str` arguments (source, function name, encoded primitive args) so `up`'s
+# borrow checker verifies zero data races and 0-byte leaks across native threads.
+func usNativeFlowWorker(src: str, fnName: str, encodedArgs: str) -> str {
+    vm = UsInterp(src, "<flow>", sandboxStrict())
+    vm.policy.allowThreads = false
+    if len(vm.p.errs) > 0 { return "ERR:" + vm.p.errs[0] }
+    for i in range(len(vm.p.stmts)) {
+        vm.hoistDecl(vm.p.stmts[i], 0)
+    }
+    args = list<UsVal>()
+    if encodedArgs != "" {
+        parts = encodedArgs.split("\n")
+        for i in range(len(parts)) {
+            if parts[i] != "" {
+                args.push(vm.deserializeVal(parts[i]))
+            }
+        }
+    }
+    res = vm.callByName(fnName, args)
+    if vm.hasError { return "ERR:" + vm.errMsg }
+    return vm.serializeVal(res)
+}
+
+class UsInterp {
+    src: str
+    file: str
+    p: UsParser
+    policy: SandboxPolicy
+    envs: list<UsEnv>
+    lists: list<UsListBox>
+    objs: list<UsObjBox>
+    funcs: list<UsFuncBox>
+    flows: list<UsFlowBox>
+    sides: list<UsSideBox>
+    pipes: list<UsPipeBox>
+    groups: list<UsGroupBox>
+    # Receiver methods: "TypeName.methodName" -> funcId
+    recvFuncs: Map<str, int>
+    # Class declarations: clsName -> nodeId
+    clsDecls: Map<str, int>
+    # Host callbacks for game engine embedding: name -> hostId
+    hostFns: Map<str, int>
+    hostLog: list<str>
+    # Captured stdout for embedding & tests
+    outputs: list<str>
+    # Execution state & control-flow signals
+    steps: int
+    callDepth: int
+    sigKind: int    # 0=none, 1=return, 2=break, 3=continue, 4=throw
+    sigVal: UsVal
+    hasError: bool
+    errMsg: str
+    # Active `side` coroutine yield collector (-1 if not inside side func)
+    activeSideId: int
+
+    func init(src: str, file: str, policy: SandboxPolicy) {
+        this.src = src
+        this.file = file
+        this.p = usParseSource(src, file)
+        this.policy = policy
+        this.envs = list<UsEnv>()
+        this.lists = list<UsListBox>()
+        this.objs = list<UsObjBox>()
+        this.funcs = list<UsFuncBox>()
+        this.flows = list<UsFlowBox>()
+        this.sides = list<UsSideBox>()
+        this.pipes = list<UsPipeBox>()
+        this.groups = list<UsGroupBox>()
+        this.recvFuncs = Map<str, int>()
+        this.clsDecls = Map<str, int>()
+        this.hostFns = Map<str, int>()
+        this.hostLog = list<str>()
+        this.outputs = list<str>()
+        this.steps = 0
+        this.callDepth = 0
+        this.sigKind = 0
+        this.sigVal = vNil()
+        this.hasError = false
+        this.errMsg = ""
+        this.activeSideId = -1
+        # Root global environment (id = 0)
+        this.envs.push(UsEnv(-1))
+        this.initGlobals()
+    }
+
+    func initGlobals() -> nil {
+        # Register built-in module objects (`Math`, `JSON`, `console`, `file`, `os`, `time`)
+        mathId = this.newObj("Math")
+        this.objs[mathId].setKey("PI", vFloat(3.141592653589793))
+        this.objs[mathId].setKey("E", vFloat(2.718281828459045))
+        this.envDefine(0, "Math", vObjRef(mathId, "Math"))
+        this.envDefine(0, "math", vObjRef(mathId, "Math"))
+        this.envDefine(0, "console", vObjRef(this.newObj("Console"), "Console"))
+        this.envDefine(0, "JSON", vObjRef(this.newObj("JSON"), "JSON"))
+        this.envDefine(0, "Object", vObjRef(this.newObj("Object"), "Object"))
+        this.envDefine(0, "Array", vObjRef(this.newObj("Array"), "Array"))
+        this.envDefine(0, "file", vObjRef(this.newObj("FileMod"), "FileMod"))
+        this.envDefine(0, "os", vObjRef(this.newObj("OsMod"), "OsMod"))
+        this.envDefine(0, "time", vObjRef(this.newObj("TimeMod"), "TimeMod"))
+    }
+
+    func registerHostFn(name: str, hostId: int) -> nil {
+        this.hostFns[name] = hostId
+        fid = len(this.funcs)
+        fb = UsFuncBox(-1, 0, name, "")
+        fb.isHost = true
+        fb.hostId = hostId
+        this.funcs.push(fb)
+        this.envDefine(0, name, vFuncRef(fid, name))
+    }
+
+    func newEnv(parent: int) -> int {
+        id = len(this.envs)
+        this.envs.push(UsEnv(parent))
+        return id
+    }
+
+    func newList() -> int {
+        if this.policy.maxObjects > 0 && len(this.lists) + len(this.objs) >= this.policy.maxObjects {
+            this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
+            return 0
+        }
+        id = len(this.lists)
+        this.lists.push(UsListBox())
+        return id
+    }
+
+    func newObj(clsName: str) -> int {
+        if this.policy.maxObjects > 0 && len(this.lists) + len(this.objs) >= this.policy.maxObjects {
+            this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
+            return 0
+        }
+        id = len(this.objs)
+        this.objs.push(UsObjBox(clsName))
+        return id
+    }
+
+    func envDefine(envId: int, name: str, val: UsVal) -> nil {
+        this.envs[envId].vars[name] = vClone(val)
+    }
+
+    func envGet(envId: int, name: str) -> UsVal {
+        cur = envId
+        while cur >= 0 {
+            if this.envs[cur].vars.has(name) {
+                return vClone(this.envs[cur].vars[name])
+            }
+            cur = this.envs[cur].parent
+        }
+        return vNil()
+    }
+
+    func envHas(envId: int, name: str) -> bool {
+        cur = envId
+        while cur >= 0 {
+            if this.envs[cur].vars.has(name) { return true }
+            cur = this.envs[cur].parent
+        }
+        return false
+    }
+
+    func envSet(envId: int, name: str, val: UsVal) -> nil {
+        cur = envId
+        while cur >= 0 {
+            if this.envs[cur].vars.has(name) {
+                if this.envs[cur].frozen.has(name) {
+                    this.raiseError("E_FROZEN_MUT: cannot reassign frozen variable '" + name + "'")
+                    return
+                }
+                this.envs[cur].vars[name] = vClone(val)
+                return
+            }
+            cur = this.envs[cur].parent
+        }
+        this.envs[envId].vars[name] = vClone(val)
+    }
+
+    func envFreeze(envId: int, name: str) -> nil {
+        cur = envId
+        while cur >= 0 {
+            if this.envs[cur].vars.has(name) {
+                this.envs[cur].frozen[name] = 1
+                v = this.envs[cur].vars[name]
+                v.frozen = true
+                if v.kind == ValKind.VList && v.refId >= 0 { this.lists[v.refId].frozen = true }
+                if v.kind == ValKind.VObj && v.refId >= 0 { this.objs[v.refId].frozen = true }
+                return
+            }
+            cur = this.envs[cur].parent
+        }
+    }
+
+    func raiseError(msg: str) -> nil {
+        this.sigKind = 4
+        this.sigVal = vStr(msg)
+        this.hasError = true
+        this.errMsg = msg
+    }
+
+    func tickStep() -> bool {
+        this.steps += 1
+        if this.policy.maxSteps > 0 && this.steps > this.policy.maxSteps {
+            this.raiseError("E_SANDBOX_FUEL: script exceeded maxSteps (" + str(this.policy.maxSteps) + ")")
+            return false
+        }
+        return true
+    }
+
+    func valToStr(v: UsVal) -> str {
+        if v.kind == ValKind.VNil { return "nil" }
+        if v.kind == ValKind.VBool { if v.bv { return "true" }; return "false" }
+        if v.kind == ValKind.VInt { return str(v.iv) }
+        if v.kind == ValKind.VFloat { return str(v.fv) }
+        if v.kind == ValKind.VStr { return v.sv }
+        if v.kind == ValKind.VList && v.refId >= 0 {
+            box = this.lists[v.refId]
+            sb = StrBuf()
+            sb.append("[")
+            for i in range(len(box.items)) {
+                if i > 0 { sb.append(", ") }
+                sb.append(this.valToStr(box.items[i]))
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if v.kind == ValKind.VObj && v.refId >= 0 {
+            obj = this.objs[v.refId]
+            sb = StrBuf()
+            sb.append("{")
+            for i in range(len(obj.keys)) {
+                if i > 0 { sb.append(", ") }
+                k = obj.keys[i]
+                sb.append(k + ": " + this.valToStr(obj.vals[k]))
+            }
+            sb.append("}")
+            return sb.str()
+        }
+        if v.kind == ValKind.VFunc { return "<func " + v.sv + ">" }
+        if v.kind == ValKind.VFlow { return "<upflow>" }
+        if v.kind == ValKind.VSide { return "<side>" }
+        if v.kind == ValKind.VPipe { return "<Pipe>" }
+        if v.kind == ValKind.VFlowGroup { return "<FlowGroup>" }
+        return "nil"
+    }
+
+    func valTypeName(v: UsVal) -> str {
+        if v.kind == ValKind.VNil { return "nil" }
+        if v.kind == ValKind.VBool { return "bool" }
+        if v.kind == ValKind.VInt { return "int" }
+        if v.kind == ValKind.VFloat { return "float" }
+        if v.kind == ValKind.VStr { return "str" }
+        if v.kind == ValKind.VList { return "list" }
+        if v.kind == ValKind.VObj {
+            if v.sv != "" { return v.sv }
+            return "object"
+        }
+        if v.kind == ValKind.VFunc { return "func" }
+        if v.kind == ValKind.VFlow { return "upflow" }
+        if v.kind == ValKind.VSide { return "side" }
+        if v.kind == ValKind.VPipe { return "Pipe" }
+        if v.kind == ValKind.VFlowGroup { return "FlowGroup" }
+        return "unknown"
+    }
+
+    func serializeVal(v: UsVal) -> str {
+        if v.kind == ValKind.VInt { return "INT:" + str(v.iv) }
+        if v.kind == ValKind.VFloat { return "FLT:" + str(v.fv) }
+        if v.kind == ValKind.VBool { if v.bv { return "BOOL:1" }; return "BOOL:0" }
+        if v.kind == ValKind.VStr { return "STR:" + v.sv }
+        return "NIL:"
+    }
+
+    func deserializeVal(s: str) -> UsVal {
+        if s.startsWith("INT:") { return vInt(s.readN(4, len(s) - 4).toStr().toInt()) }
+        if s.startsWith("FLT:") { return vFloat(s.readN(4, len(s) - 4).toStr().toFloat()) }
+        if s.startsWith("BOOL:") { return vBool(s.readN(5, len(s) - 5).toStr() == "1") }
+        if s.startsWith("STR:") { return vStr(s.readN(4, len(s) - 4).toStr()) }
+        if s.startsWith("ERR:") {
+            this.raiseError(s.readN(4, len(s) - 4).toStr())
+            return vNil()
+        }
+        return vNil()
+    }
+
+    func valEq(a: UsVal, b: UsVal) -> bool {
+        if a.kind == ValKind.VInt && b.kind == ValKind.VInt { return a.iv == b.iv }
+        if (a.kind == ValKind.VInt || a.kind == ValKind.VFloat) && (b.kind == ValKind.VInt || b.kind == ValKind.VFloat) {
+            return vNum(a) == vNum(b)
+        }
+        if a.kind != b.kind { return false }
+        if a.kind == ValKind.VNil { return true }
+        if a.kind == ValKind.VBool { return a.bv == b.bv }
+        if a.kind == ValKind.VStr { return a.sv == b.sv }
+        if a.kind == ValKind.VList && a.refId >= 0 && b.refId >= 0 {
+            la = this.lists[a.refId].items
+            lb = this.lists[b.refId].items
+            if len(la) != len(lb) { return false }
+            for i in range(len(la)) {
+                if !this.valEq(la[i], lb[i]) { return false }
+            }
+            return true
+        }
+        return a.refId == b.refId
+    }
+
+    # --- Program Execution & Embedded Entry Points ---
+
+    func runProgram() -> UsVal {
+        if len(this.p.errs) > 0 {
+            this.raiseError(this.p.errs[0])
+            return vNil()
+        }
+        # Hoist top-level functions, receivers, classes, and enums first
+        for i in range(len(this.p.stmts)) {
+            this.hoistDecl(this.p.stmts[i], 0)
+        }
+        # Fast path: execute eligible `.up` programs on the flat-register Bytecode VM!
+        if this.file.endsWith(".up") {
+            bc = bcCompileProgram(this.p, this.file)
+            if bc.ok {
+                bcErr = bcRun(bc, this.policy, this.outputs)
+                if bcErr != "" { this.raiseError(bcErr) }
+                return vNil()
+            }
+        }
+        last = vNil()
+        for i in range(len(this.p.stmts)) {
+            if this.sigKind != 0 { break }
+            last = this.execStmt(this.p.stmts[i], 0)
+        }
+        # In isomorphic `.up` mode, automatically invoke `func main()` if defined!
+        if !this.hasError && this.file.endsWith(".up") && this.envHas(0, "main") {
+            mv = this.envGet(0, "main")
+            if mv.kind == ValKind.VFunc {
+                last = this.invokeFunc(mv.refId, list<UsVal>(), vNil())
+            }
+        }
+        return last
+    }
+
+    func callByName(fnName: str, args: list<UsVal>) -> UsVal {
+        this.sigKind = 0
+        this.hasError = false
+        this.errMsg = ""
+        fv = this.envGet(0, fnName)
+        if fv.kind != ValKind.VFunc {
+            this.raiseError("E_UNDEFINED_FUNC: function '" + fnName + "' is not defined")
+            return vNil()
+        }
+        return this.invokeFunc(fv.refId, args, vNil())
+    }
+
+    func evalExternalExpr(ep: UsParser, stmtId: int) -> UsVal {
+        savedP = this.p
+        this.p = ep
+        res = this.execStmt(stmtId, 0)
+        this.p = savedP
+        return res
+    }
+
+    func hoistDecl(nid: int, envId: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        n = this.p.nodes[nid]
+        if n.kind == UsNode.ExportDecl {
+            if n.a >= 0 { this.hoistDecl(n.a, envId) }
+            return
+        }
+        if n.kind == UsNode.UsFuncDecl || n.kind == NodeKind.FuncDecl {
+            fid = len(this.funcs)
+            this.funcs.push(UsFuncBox(nid, envId, n.s1, ""))
+            if (n.i1 & usFlagRecv()) != 0 && n.b >= 0 {
+                rn = this.p.nodes[n.b]
+                rt = rn.s1
+                if rt == "string" { rt = "str" }
+                if rt == "number" { rt = "float" }
+                if rt == "boolean" { rt = "bool" }
+                if rt.startsWith("list<") || rt.startsWith("[") { rt = "list" }
+                this.recvFuncs[rt + "." + rn.s2] = fid
+            } else {
+                this.envDefine(envId, n.s1, vFuncRef(fid, n.s1))
+            }
+            return
+        }
+        if n.kind == UsNode.UsClassDecl {
+            this.clsDecls[n.s1] = nid
+            fid = len(this.funcs)
+            this.funcs.push(UsFuncBox(nid, envId, n.s1, n.s1))
+            this.envDefine(envId, n.s1, vFuncRef(fid, n.s1))
+            return
+        }
+        if n.kind == NodeKind.EnumDecl {
+            oid = this.newObj("enum:" + n.s1)
+            for i in range(len(n.slist)) {
+                if n.i1 == 1 {
+                    this.objs[oid].setKey(n.slist[i], vStr(n.tlist[i]))
+                } else {
+                    this.objs[oid].setKey(n.slist[i], vInt(n.tlist[i].toInt()))
+                }
+            }
+            this.envDefine(envId, n.s1, vObjRef(oid, "enum:" + n.s1))
+            return
+        }
+    }
+
+    # --- Statement Execution ---
+
+    func execStmt(nid: int, envId: int) -> UsVal {
+        if nid < 0 || nid >= len(this.p.nodes) { return vNil() }
+        if !this.tickStep() { return vNil() }
+        n = this.p.nodes[nid]
+        k = n.kind
+
+        if k == UsNode.ExportDecl {
+            if n.a >= 0 { return this.execStmt(n.a, envId) }
+            return vNil()
+        }
+        if k == NodeKind.ImportDecl || k == UsNode.UsImportDecl {
+            mod = n.s1
+            if !this.policy.canImport(mod) {
+                this.raiseError(this.policy.describeViolation("import:" + mod))
+            }
+            return vNil()
+        }
+        if k == UsNode.TypeAliasDecl || k == UsNode.InterfaceDecl || k == NodeKind.PassStmt || k == NodeKind.NoErrStmt || k == UsNode.UsFuncDecl || k == NodeKind.FuncDecl || k == UsNode.UsClassDecl || k == NodeKind.EnumDecl {
+            if envId > 0 && (k == UsNode.UsFuncDecl || k == NodeKind.EnumDecl || k == UsNode.UsClassDecl) {
+                this.hoistDecl(nid, envId)
+            }
+            return vNil()
+        }
+        if k == NodeKind.Block {
+            childEnv = this.newEnv(envId)
+            outNodes = list<int>()
+            last = vNil()
+            for i in range(len(n.kids)) {
+                if this.sigKind != 0 { break }
+                kn = this.p.nodes[n.kids[i]]
+                if kn.kind == NodeKind.OutStmt {
+                    outNodes.push(n.kids[i])
+                    continue
+                }
+                last = this.execStmt(n.kids[i], childEnv)
+            }
+            # Deterministic LIFO `out` cleanup on scope exit!
+            oi = len(outNodes) - 1
+            while oi >= 0 {
+                savedSig = this.sigKind
+                savedVal = vClone(this.sigVal)
+                this.sigKind = 0
+                on = this.p.nodes[outNodes[oi]]
+                if on.i1 == 1 { this.execStmt(on.a, childEnv) }
+                else { this.evalExpr(on.a, childEnv) }
+                if this.sigKind == 0 {
+                    this.sigKind = savedSig
+                    this.sigVal = savedVal
+                }
+                oi -= 1
+            }
+            return last
+        }
+        if k == UsNode.VarDecl {
+            val = vNil()
+            if n.b >= 0 { val = this.evalExpr(n.b, envId) }
+            if this.sigKind != 0 { return vNil() }
+            this.assignPattern(n.a, val, envId, true)
+            if n.s1 == "const" && n.a >= 0 && this.p.nodes[n.a].kind == UsNode.DestructPat && this.p.nodes[n.a].s1 == "ident" {
+                this.envs[envId].frozen[this.p.nodes[n.a].s2] = 1
+            }
+            return val
+        }
+        if k == NodeKind.VarAssign {
+            rhs = this.evalExpr(n.a, envId)
+            if this.sigKind != 0 { return vNil() }
+            if n.i1 == TokKind.Assign {
+                this.envSet(envId, n.s1, rhs)
+                return rhs
+            }
+            cur = this.envGet(envId, n.s1)
+            nv = this.applyCompoundOp(n.i1, cur, rhs)
+            this.envSet(envId, n.s1, nv)
+            return nv
+        }
+        if k == NodeKind.FieldAssign {
+            obj = this.evalExpr(n.a, envId)
+            rhs = this.evalExpr(n.b, envId)
+            if this.sigKind != 0 { return vNil() }
+            if obj.kind == ValKind.VObj && obj.refId >= 0 {
+                box = this.objs[obj.refId]
+                if box.frozen || obj.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot mutate field '" + n.s1 + "' on frozen object")
+                    return vNil()
+                }
+                if n.i1 == TokKind.Assign {
+                    box.setKey(n.s1, rhs)
+                } else {
+                    cur = vNil()
+                    if box.vals.has(n.s1) { cur = box.vals[n.s1] }
+                    box.setKey(n.s1, this.applyCompoundOp(n.i1, cur, rhs))
+                }
+            }
+            return rhs
+        }
+        if k == NodeKind.IndexAssign {
+            cont = this.evalExpr(n.a, envId)
+            idx = this.evalExpr(n.b, envId)
+            rhs = this.evalExpr(n.c, envId)
+            if this.sigKind != 0 { return vNil() }
+            if cont.kind == ValKind.VList && cont.refId >= 0 {
+                lb = this.lists[cont.refId]
+                if lb.frozen || cont.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot mutate frozen list")
+                    return vNil()
+                }
+                ix = idx.iv
+                if ix >= 0 && ix < len(lb.items) {
+                    if n.i1 == TokKind.Assign { lb.items[ix] = vClone(rhs) }
+                    else { lb.items[ix] = this.applyCompoundOp(n.i1, lb.items[ix], rhs) }
+                }
+            } else if cont.kind == ValKind.VObj && cont.refId >= 0 {
+                ob = this.objs[cont.refId]
+                if ob.frozen || cont.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot mutate frozen map")
+                    return vNil()
+                }
+                ks = this.valToStr(idx)
+                if n.i1 == TokKind.Assign { ob.setKey(ks, rhs) }
+                else {
+                    cur = vNil()
+                    if ob.vals.has(ks) { cur = ob.vals[ks] }
+                    ob.setKey(ks, this.applyCompoundOp(n.i1, cur, rhs))
+                }
+            }
+            return rhs
+        }
+        if k == NodeKind.MultiAssign {
+            rhs = this.evalExpr(n.a, envId)
+            if this.sigKind != 0 { return vNil() }
+            if rhs.kind == ValKind.VList && rhs.refId >= 0 {
+                its = this.lists[rhs.refId].items
+                for i in range(len(n.slist)) {
+                    if n.slist[i] != "_" && i < len(its) {
+                        this.envSet(envId, n.slist[i], its[i])
+                    }
+                }
+            }
+            return rhs
+        }
+        if k == NodeKind.ReturnStmt {
+            rv = vNil()
+            if n.a >= 0 { rv = this.evalExpr(n.a, envId) }
+            if this.sigKind == 0 {
+                this.sigKind = 1
+                this.sigVal = rv
+            }
+            return rv
+        }
+        if k == NodeKind.BreakStmt {
+            this.sigKind = 2
+            return vNil()
+        }
+        if k == NodeKind.ContinueStmt {
+            this.sigKind = 3
+            return vNil()
+        }
+        if k == NodeKind.ThrowStmt {
+            ev = this.evalExpr(n.a, envId)
+            this.sigKind = 4
+            this.sigVal = ev
+            this.hasError = true
+            this.errMsg = this.valToStr(ev)
+            return vNil()
+        }
+        if k == NodeKind.AssertStmt {
+            cv = this.evalExpr(n.a, envId)
+            if !vIsTruthy(cv) {
+                msg = "assertion failed at " + n.file + ":" + str(n.line)
+                if n.b >= 0 { msg = this.valToStr(this.evalExpr(n.b, envId)) }
+                this.raiseError(msg)
+            }
+            return vNil()
+        }
+        if k == NodeKind.IfStmt {
+            cv = this.evalExpr(n.a, envId)
+            if this.sigKind != 0 { return vNil() }
+            if vIsTruthy(cv) { return this.execStmt(n.b, envId) }
+            if n.c >= 0 { return this.execStmt(n.c, envId) }
+            return vNil()
+        }
+        if k == NodeKind.WhileStmt {
+            while true {
+                if !this.tickStep() { break }
+                cv = this.evalExpr(n.a, envId)
+                if this.sigKind != 0 || !vIsTruthy(cv) { break }
+                this.execStmt(n.b, envId)
+                if this.sigKind == 2 { this.sigKind = 0; break }
+                if this.sigKind == 3 { this.sigKind = 0; continue }
+                if this.sigKind != 0 { break }
+            }
+            return vNil()
+        }
+        if k == UsNode.DoWhileStmt {
+            while true {
+                if !this.tickStep() { break }
+                this.execStmt(n.a, envId)
+                if this.sigKind == 2 { this.sigKind = 0; break }
+                if this.sigKind == 3 { this.sigKind = 0 }
+                if this.sigKind != 0 { break }
+                cv = this.evalExpr(n.b, envId)
+                if this.sigKind != 0 || !vIsTruthy(cv) { break }
+            }
+            return vNil()
+        }
+        if k == NodeKind.ForStmt {
+            loopEnv = this.newEnv(envId)
+            if n.i1 == 0 {
+                st = 0
+                if n.a >= 0 { st = this.evalExpr(n.a, envId).iv }
+                ed = this.evalExpr(n.b, envId).iv
+                i = st
+                while i < ed {
+                    if !this.tickStep() { break }
+                    this.envDefine(loopEnv, n.s1, vInt(i))
+                    this.execStmt(n.c, loopEnv)
+                    if this.sigKind == 2 { this.sigKind = 0; break }
+                    if this.sigKind == 3 { this.sigKind = 0 }
+                    if this.sigKind != 0 { break }
+                    i += 1
+                }
+            } else {
+                it = this.evalExpr(n.a, envId)
+                if it.kind == ValKind.VList && it.refId >= 0 {
+                    its = this.lists[it.refId].items
+                    for i in range(len(its)) {
+                        if !this.tickStep() { break }
+                        if n.s2 != "" { this.envDefine(loopEnv, n.s2, vInt(i)) }
+                        this.envDefine(loopEnv, n.s1, its[i])
+                        this.execStmt(n.c, loopEnv)
+                        if this.sigKind == 2 { this.sigKind = 0; break }
+                        if this.sigKind == 3 { this.sigKind = 0 }
+                        if this.sigKind != 0 { break }
+                    }
+                } else if it.kind == ValKind.VObj && it.refId >= 0 {
+                    ob = this.objs[it.refId]
+                    for i in range(len(ob.keys)) {
+                        if !this.tickStep() { break }
+                        key = ob.keys[i]
+                        if n.s2 != "" {
+                            this.envDefine(loopEnv, n.s2, vStr(key))
+                            this.envDefine(loopEnv, n.s1, ob.vals[key])
+                        } else {
+                            this.envDefine(loopEnv, n.s1, vStr(key))
+                        }
+                        this.execStmt(n.c, loopEnv)
+                        if this.sigKind == 2 { this.sigKind = 0; break }
+                        if this.sigKind == 3 { this.sigKind = 0 }
+                        if this.sigKind != 0 { break }
+                    }
+                }
+            }
+            return vNil()
+        }
+        if k == UsNode.ForOfStmt {
+            loopEnv = this.newEnv(envId)
+            it = this.evalExpr(n.b, envId)
+            if it.kind == ValKind.VList && it.refId >= 0 {
+                its = this.lists[it.refId].items
+                for i in range(len(its)) {
+                    if !this.tickStep() { break }
+                    this.assignPattern(n.a, its[i], loopEnv, true)
+                    this.execStmt(n.c, loopEnv)
+                    if this.sigKind == 2 { this.sigKind = 0; break }
+                    if this.sigKind == 3 { this.sigKind = 0 }
+                    if this.sigKind != 0 { break }
+                }
+            }
+            return vNil()
+        }
+        if k == UsNode.ForCStyle {
+            loopEnv = this.newEnv(envId)
+            if n.a >= 0 { this.execStmt(n.a, loopEnv) }
+            while true {
+                if !this.tickStep() { break }
+                if n.b >= 0 {
+                    cv = this.evalExpr(n.b, loopEnv)
+                    if this.sigKind != 0 || !vIsTruthy(cv) { break }
+                }
+                if len(n.kids) > 0 { this.execStmt(n.kids[0], loopEnv) }
+                if this.sigKind == 2 { this.sigKind = 0; break }
+                if this.sigKind == 3 { this.sigKind = 0 }
+                if this.sigKind != 0 { break }
+                if n.c >= 0 { this.evalExpr(n.c, loopEnv) }
+            }
+            return vNil()
+        }
+        if k == NodeKind.MatchStmt {
+            return this.evalMatch(n, envId)
+        }
+        if k == UsNode.SwitchStmt {
+            disc = this.evalExpr(n.a, envId)
+            matched = false
+            for i in range(len(n.kids)) {
+                cs = this.p.nodes[n.kids[i]]
+                if !matched {
+                    if cs.a < 0 { matched = true }
+                    else if this.valEq(disc, this.evalExpr(cs.a, envId)) { matched = true }
+                }
+                if matched {
+                    for si in range(len(cs.kids)) {
+                        this.execStmt(cs.kids[si], envId)
+                        if this.sigKind == 2 { this.sigKind = 0; return vNil() }
+                        if this.sigKind != 0 { return vNil() }
+                    }
+                }
+            }
+            return vNil()
+        }
+        if k == NodeKind.TryCatch {
+            this.execStmt(n.a, envId)
+            if this.sigKind == 4 && n.b >= 0 {
+                thrown = vClone(this.sigVal)
+                this.sigKind = 0
+                this.hasError = false
+                this.errMsg = ""
+                cenv = this.newEnv(envId)
+                if n.s1 != "" { this.envDefine(cenv, n.s1, thrown) }
+                this.execStmt(n.b, cenv)
+            }
+            if n.c >= 0 {
+                savedSig = this.sigKind
+                savedVal = vClone(this.sigVal)
+                this.sigKind = 0
+                this.execStmt(n.c, envId)
+                if this.sigKind == 0 {
+                    this.sigKind = savedSig
+                    this.sigVal = savedVal
+                }
+            }
+            return vNil()
+        }
+        if k == NodeKind.WithStmt {
+            res = this.evalExpr(n.a, envId)
+            wenv = this.newEnv(envId)
+            if n.s1 != "" { this.envDefine(wenv, n.s1, res) }
+            out = this.execStmt(n.b, wenv)
+            # Call `.close()` on resource if present
+            if res.kind == ValKind.VObj && res.refId >= 0 {
+                ob = this.objs[res.refId]
+                if ob.vals.has("close") && ob.vals["close"].kind == ValKind.VFunc {
+                    this.invokeFunc(ob.vals["close"].refId, list<UsVal>(), res)
+                }
+            }
+            return out
+        }
+        if k == UsNode.LabeledStmt {
+            return this.execStmt(n.a, envId)
+        }
+        if k == NodeKind.ExprStmt {
+            return this.evalExpr(n.a, envId)
+        }
+        return vNil()
+    }
+
+    func assignPattern(pid: int, val: UsVal, envId: int, defineNew: bool) -> nil {
+        if pid < 0 || pid >= len(this.p.nodes) { return }
+        pn = this.p.nodes[pid]
+        if pn.kind == NodeKind.Ident {
+            if defineNew { this.envDefine(envId, pn.s1, val) } else { this.envSet(envId, pn.s1, val) }
+            return
+        }
+        if pn.kind != UsNode.DestructPat { return }
+        if pn.s1 == "ident" {
+            v = val
+            if v.kind == ValKind.VNil && pn.a >= 0 { v = this.evalExpr(pn.a, envId) }
+            if defineNew { this.envDefine(envId, pn.s2, v) } else { this.envSet(envId, pn.s2, v) }
+            return
+        }
+        if pn.s1 == "obj" && val.kind == ValKind.VObj && val.refId >= 0 {
+            ob = this.objs[val.refId]
+            for i in range(len(pn.kids)) {
+                kn = pn.slist[i]
+                sub = this.p.nodes[pn.kids[i]]
+                if kn == "..." {
+                    restId = this.newObj("")
+                    for oi in range(len(ob.keys)) {
+                        ok = ob.keys[oi]
+                        used = false
+                        for ui in range(len(pn.slist)) {
+                            if pn.slist[ui] == ok { used = true; break }
+                        }
+                        if !used { this.objs[restId].setKey(ok, ob.vals[ok]) }
+                    }
+                    this.envDefine(envId, sub.s2, vObjRef(restId, ""))
+                } else {
+                    fv = vNil()
+                    if ob.vals.has(kn) { fv = ob.vals[kn] }
+                    this.assignPattern(pn.kids[i], fv, envId, defineNew)
+                }
+            }
+            return
+        }
+        if pn.s1 == "arr" && val.kind == ValKind.VList && val.refId >= 0 {
+            its = this.lists[val.refId].items
+            for i in range(len(pn.kids)) {
+                sub = this.p.nodes[pn.kids[i]]
+                if sub.s1 == "hole" { continue }
+                if sub.s1 == "rest" {
+                    rid = this.newList()
+                    j = i
+                    while j < len(its) {
+                        this.lists[rid].items.push(vClone(its[j]))
+                        j += 1
+                    }
+                    this.envDefine(envId, sub.s2, vListRef(rid))
+                    break
+                }
+                ev = vNil()
+                if i < len(its) { ev = its[i] }
+                this.assignPattern(pn.kids[i], ev, envId, defineNew)
+            }
+        }
+    }
+
+    func evalMatch(n: Node, envId: int) -> UsVal {
+        subj = this.evalExpr(n.a, envId)
+        for i in range(len(n.kids)) {
+            arm = this.p.nodes[n.kids[i]]
+            matched = false
+            armEnv = this.newEnv(envId)
+            if arm.i1 == 1 {
+                matched = true
+            } else {
+                for pi in range(len(arm.kids)) {
+                    pn = this.p.nodes[arm.kids[pi]]
+                    if pn.kind == UsNode.RangeExpr {
+                        lo = this.evalExpr(pn.a, envId)
+                        hi = this.evalExpr(pn.b, envId)
+                        if vNum(subj) >= vNum(lo) && vNum(subj) <= vNum(hi) {
+                            matched = true
+                            break
+                        }
+                    } else if pn.kind == NodeKind.Ident && !this.envHas(envId, pn.s1) {
+                        # Variable binding pattern with optional guard `n if n > 10`
+                        this.envDefine(armEnv, pn.s1, subj)
+                        matched = true
+                        break
+                    } else {
+                        pv = this.evalExpr(arm.kids[pi], envId)
+                        if this.valEq(subj, pv) {
+                            matched = true
+                            break
+                        }
+                    }
+                }
+            }
+            if matched && arm.b >= 0 {
+                if !vIsTruthy(this.evalExpr(arm.b, armEnv)) { matched = false }
+            }
+            if matched {
+                return this.execStmt(arm.a, armEnv)
+            }
+        }
+        return vNil()
+    }
+
+    # --- Expression Evaluation ---
+
+    func evalExpr(nid: int, envId: int) -> UsVal {
+        if nid < 0 || nid >= len(this.p.nodes) { return vNil() }
+        if !this.tickStep() { return vNil() }
+        n = this.p.nodes[nid]
+        k = n.kind
+
+        if k == NodeKind.IntLit { return vInt(n.s1.toInt()) }
+        if k == NodeKind.FloatLit { return vFloat(n.s1.toFloat()) }
+        if k == NodeKind.StrLit { return vStr(n.s1) }
+        if k == NodeKind.BoolLit { return vBool(n.i1 == 1) }
+        if k == NodeKind.NilLit { return vNil() }
+        if k == UsNode.RegexLit { return vStr(n.s1) }
+        if k == NodeKind.Ident { return this.envGet(envId, n.s1) }
+        if k == NodeKind.CastExpr || k == UsNode.SatisfiesExpr || k == UsNode.NonNull || k == UsNode.AwaitExpr {
+            return this.evalExpr(n.a, envId)
+        }
+        if k == NodeKind.FreezeExpr {
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident {
+                this.envFreeze(envId, this.p.nodes[n.a].s1)
+                return this.envGet(envId, this.p.nodes[n.a].s1)
+            }
+            v = this.evalExpr(n.a, envId)
+            v.frozen = true
+            if v.kind == ValKind.VList && v.refId >= 0 { this.lists[v.refId].frozen = true }
+            if v.kind == ValKind.VObj && v.refId >= 0 { this.objs[v.refId].frozen = true }
+            return v
+        }
+        if k == UsNode.TmplLit {
+            sb = StrBuf()
+            for i in range(len(n.slist)) {
+                sb.append(n.slist[i])
+                if i < len(n.kids) {
+                    sb.append(this.valToStr(this.evalExpr(n.kids[i], envId)))
+                }
+            }
+            return vStr(sb.str())
+        }
+        if k == NodeKind.ListLit || k == NodeKind.TupleLit {
+            lid = this.newList()
+            for i in range(len(n.kids)) {
+                kn = this.p.nodes[n.kids[i]]
+                if kn.kind == UsNode.SpreadExpr {
+                    sv = this.evalExpr(kn.a, envId)
+                    if sv.kind == ValKind.VList && sv.refId >= 0 {
+                        its = this.lists[sv.refId].items
+                        for si in range(len(its)) { this.lists[lid].items.push(vClone(its[si])) }
+                    }
+                } else {
+                    this.lists[lid].items.push(this.evalExpr(n.kids[i], envId))
+                }
+            }
+            return vListRef(lid)
+        }
+        if k == UsNode.ObjLit {
+            oid = this.newObj("")
+            for i in range(len(n.kids)) {
+                pr = this.p.nodes[n.kids[i]]
+                if pr.s2 == "spread" {
+                    sv = this.evalExpr(pr.b, envId)
+                    if sv.kind == ValKind.VObj && sv.refId >= 0 {
+                        so = this.objs[sv.refId]
+                        for oi in range(len(so.keys)) {
+                            this.objs[oid].setKey(so.keys[oi], so.vals[so.keys[oi]])
+                        }
+                    }
+                } else if pr.s2 == "computed" {
+                    ks = this.valToStr(this.evalExpr(pr.a, envId))
+                    this.objs[oid].setKey(ks, this.evalExpr(pr.b, envId))
+                } else if pr.s2 == "method" {
+                    fid = len(this.funcs)
+                    this.funcs.push(UsFuncBox(pr.b, envId, pr.s1, ""))
+                    this.objs[oid].setKey(pr.s1, vFuncRef(fid, pr.s1))
+                } else {
+                    this.objs[oid].setKey(pr.s1, this.evalExpr(pr.b, envId))
+                }
+            }
+            return vObjRef(oid, "")
+        }
+        if k == NodeKind.NewGen {
+            if n.s1 == "list" { return vListRef(this.newList()) }
+            return vObjRef(this.newObj(n.s1), n.s1)
+        }
+        if k == UsNode.ArrowFunc || k == UsNode.FuncExpr {
+            fid = len(this.funcs)
+            this.funcs.push(UsFuncBox(nid, envId, "<lambda>", ""))
+            return vFuncRef(fid, "<lambda>")
+        }
+        if k == NodeKind.Unary {
+            if n.i1 == UsTok.Inc || n.i1 == UsTok.Dec {
+                return this.evalIncDec(n.a, n.i1 == UsTok.Inc, true, envId)
+            }
+            sub = this.evalExpr(n.a, envId)
+            if n.i1 == TokKind.Minus {
+                if sub.kind == ValKind.VInt { return vInt(0 - sub.iv) }
+                return vFloat(0.0 - vNum(sub))
+            }
+            if n.i1 == TokKind.Plus { return vFloat(vNum(sub)) }
+            if n.i1 == TokKind.Bang { return vBool(!vIsTruthy(sub)) }
+            if n.i1 == TokKind.Tilde { return vInt(~sub.iv) }
+            if n.i1 == UsTok.KwTypeof { return vStr(this.valTypeName(sub)) }
+            if n.i1 == UsTok.KwVoid { return vNil() }
+            return sub
+        }
+        if k == UsNode.PostfixOp {
+            return this.evalIncDec(n.a, n.i1 == UsTok.Inc, false, envId)
+        }
+        if k == NodeKind.Binary {
+            return this.evalBinary(n, envId)
+        }
+        if k == UsNode.Ternary {
+            if vIsTruthy(this.evalExpr(n.a, envId)) { return this.evalExpr(n.b, envId) }
+            return this.evalExpr(n.c, envId)
+        }
+        if k == UsNode.PipeExpr {
+            lv = this.evalExpr(n.a, envId)
+            rv = this.evalExpr(n.b, envId)
+            if rv.kind == ValKind.VFunc {
+                args = list<UsVal>()
+                args.push(lv)
+                return this.invokeFunc(rv.refId, args, vNil())
+            }
+            return rv
+        }
+        if k == UsNode.AssignExpr {
+            rhs = this.evalExpr(n.b, envId)
+            ln = this.p.nodes[n.a]
+            if ln.kind == NodeKind.Ident {
+                if n.i1 == TokKind.Assign { this.envSet(envId, ln.s1, rhs); return rhs }
+                nv = this.applyCompoundOp(n.i1, this.envGet(envId, ln.s1), rhs)
+                this.envSet(envId, ln.s1, nv)
+                return nv
+            }
+            return rhs
+        }
+        if k == UsNode.SeqExpr {
+            res = vNil()
+            for i in range(len(n.kids)) { res = this.evalExpr(n.kids[i], envId) }
+            return res
+        }
+        if k == NodeKind.Field || k == UsNode.OptField {
+            obj = this.evalExpr(n.a, envId)
+            if k == UsNode.OptField && obj.kind == ValKind.VNil { return vNil() }
+            return this.getField(obj, n.s1)
+        }
+        if k == NodeKind.Index || k == UsNode.OptIndex {
+            cont = this.evalExpr(n.a, envId)
+            if k == UsNode.OptIndex && cont.kind == ValKind.VNil { return vNil() }
+            idx = this.evalExpr(n.b, envId)
+            if cont.kind == ValKind.VList && cont.refId >= 0 {
+                its = this.lists[cont.refId].items
+                if idx.iv >= 0 && idx.iv < len(its) { return vClone(its[idx.iv]) }
+                return vNil()
+            }
+            if cont.kind == ValKind.VStr {
+                if idx.iv >= 0 && idx.iv < len(cont.sv) {
+                    return vStr(cont.sv.readN(idx.iv, 1).toStr())
+                }
+                return vNil()
+            }
+            if cont.kind == ValKind.VObj && cont.refId >= 0 {
+                ks = this.valToStr(idx)
+                if this.objs[cont.refId].vals.has(ks) {
+                    return vClone(this.objs[cont.refId].vals[ks])
+                }
+            }
+            return vNil()
+        }
+        if k == UsNode.NewExpr {
+            return this.evalNew(n, envId)
+        }
+        if k == NodeKind.Call {
+            args = this.evalArgs(n.kids, envId)
+            return this.callNamed(n.s1, args, envId)
+        }
+        if k == UsNode.CallExpr || k == UsNode.OptCall {
+            fv = this.evalExpr(n.a, envId)
+            if k == UsNode.OptCall && fv.kind == ValKind.VNil { return vNil() }
+            args = this.evalArgs(n.kids, envId)
+            if fv.kind == ValKind.VFunc { return this.invokeFunc(fv.refId, args, vNil()) }
+            return vNil()
+        }
+        if k == NodeKind.MethodCall {
+            recv = this.evalExpr(n.a, envId)
+            args = this.evalArgs(n.kids, envId)
+            return this.callMethod(recv, n.s1, args)
+        }
+        if k == NodeKind.UpFlow {
+            return this.evalUpFlow(n.a, envId)
+        }
+        if k == NodeKind.DownFlow {
+            # Inside a `side func`, `down val` yields a value to the coroutine buffer!
+            if this.activeSideId >= 0 {
+                yv = this.evalExpr(n.a, envId)
+                this.sides[this.activeSideId].yields.push(vClone(yv))
+                return yv
+            }
+            fv = this.evalExpr(n.a, envId)
+            if fv.kind == ValKind.VFlow && fv.refId >= 0 {
+                return this.joinFlow(fv.refId)
+            }
+            if fv.kind == ValKind.VSide && fv.refId >= 0 {
+                return this.nextSide(fv.refId)
+            }
+            return fv
+        }
+        if k == NodeKind.SideCall {
+            return this.evalSideCall(n.a, envId)
+        }
+        if k == NodeKind.UpQuery {
+            return this.evalUpQuery(n, envId)
+        }
+        if k == NodeKind.MatchStmt {
+            return this.evalMatch(n, envId)
+        }
+        return vNil()
+    }
+
+    func evalIncDec(targetId: int, isInc: bool, isPrefix: bool, envId: int) -> UsVal {
+        tn = this.p.nodes[targetId]
+        if tn.kind == NodeKind.Ident {
+            cur = this.envGet(envId, tn.s1)
+            delta = 1
+            if !isInc { delta = -1 }
+            nv = vInt(cur.iv + delta)
+            if cur.kind == ValKind.VFloat { nv = vFloat(cur.fv + float(delta)) }
+            this.envSet(envId, tn.s1, nv)
+            if isPrefix { return nv }
+            return cur
+        }
+        return vNil()
+    }
+
+    func evalBinary(n: Node, envId: int) -> UsVal {
+        op = n.i1
+        if op == TokKind.And {
+            lv = this.evalExpr(n.a, envId)
+            if !vIsTruthy(lv) { return lv }
+            return this.evalExpr(n.b, envId)
+        }
+        if op == TokKind.Or {
+            lv = this.evalExpr(n.a, envId)
+            if vIsTruthy(lv) { return lv }
+            return this.evalExpr(n.b, envId)
+        }
+        if op == UsTok.Nullish {
+            lv = this.evalExpr(n.a, envId)
+            if lv.kind != ValKind.VNil { return lv }
+            return this.evalExpr(n.b, envId)
+        }
+        lv = this.evalExpr(n.a, envId)
+        rv = this.evalExpr(n.b, envId)
+        if op == TokKind.Eq || op == UsTok.StrictEq { return vBool(this.valEq(lv, rv)) }
+        if op == TokKind.Ne || op == UsTok.StrictNe { return vBool(!this.valEq(lv, rv)) }
+        if op == TokKind.Plus {
+            if lv.kind == ValKind.VStr || rv.kind == ValKind.VStr {
+                return vStr(this.valToStr(lv) + this.valToStr(rv))
+            }
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv + rv.iv) }
+            return vFloat(vNum(lv) + vNum(rv))
+        }
+        if op == TokKind.Minus {
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv - rv.iv) }
+            return vFloat(vNum(lv) - vNum(rv))
+        }
+        if op == TokKind.Star {
+            if lv.kind == ValKind.VStr && rv.kind == ValKind.VInt {
+                return vStr(lv.sv.repeat(rv.iv))
+            }
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv * rv.iv) }
+            return vFloat(vNum(lv) * vNum(rv))
+        }
+        if op == TokKind.Slash {
+            d = vNum(rv)
+            if d == 0.0 { this.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && (lv.iv % rv.iv) == 0 {
+                return vInt(lv.iv / rv.iv)
+            }
+            return vFloat(vNum(lv) / d)
+        }
+        if op == TokKind.FloorDiv {
+            d = vNum(rv)
+            if d == 0.0 { this.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+            return vInt(usFloorInt(vNum(lv) / d))
+        }
+        if op == TokKind.Percent {
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv % rv.iv) }
+            return vFloat(vNum(lv) - float(usFloorInt(vNum(lv) / vNum(rv))) * vNum(rv))
+        }
+        if op == TokKind.Pow {
+            res = pow(vNum(lv), vNum(rv))
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 { return vInt(int(res)) }
+            return vFloat(res)
+        }
+        if op == TokKind.Lt {
+            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) < 0) }
+            return vBool(vNum(lv) < vNum(rv))
+        }
+        if op == TokKind.Le {
+            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) <= 0) }
+            return vBool(vNum(lv) <= vNum(rv))
+        }
+        if op == TokKind.Gt {
+            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) > 0) }
+            return vBool(vNum(lv) > vNum(rv))
+        }
+        if op == TokKind.Ge {
+            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) >= 0) }
+            return vBool(vNum(lv) >= vNum(rv))
+        }
+        if op == TokKind.Amp { return vInt(lv.iv & rv.iv) }
+        if op == TokKind.Pipe { return vInt(lv.iv | rv.iv) }
+        if op == TokKind.Caret { return vInt(lv.iv ^ rv.iv) }
+        if op == TokKind.Shl { return vInt(lv.iv << rv.iv) }
+        if op == TokKind.Shr || op == UsTok.UShr { return vInt(lv.iv >> rv.iv) }
+        if op == TokKind.KwIn && rv.kind == ValKind.VObj && rv.refId >= 0 {
+            return vBool(this.objs[rv.refId].vals.has(this.valToStr(lv)))
+        }
+        return vNil()
+    }
+
+    func applyCompoundOp(op: int, cur: UsVal, rhs: UsVal) -> UsVal {
+        if op == TokKind.AddAssign {
+            if cur.kind == ValKind.VStr || rhs.kind == ValKind.VStr { return vStr(this.valToStr(cur) + this.valToStr(rhs)) }
+            if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt { return vInt(cur.iv + rhs.iv) }
+            return vFloat(vNum(cur) + vNum(rhs))
+        }
+        if op == TokKind.SubAssign {
+            if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt { return vInt(cur.iv - rhs.iv) }
+            return vFloat(vNum(cur) - vNum(rhs))
+        }
+        if op == TokKind.MulAssign {
+            if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt { return vInt(cur.iv * rhs.iv) }
+            return vFloat(vNum(cur) * vNum(rhs))
+        }
+        if op == TokKind.DivAssign { return vFloat(vNum(cur) / vNum(rhs)) }
+        if op == TokKind.ModAssign { return vInt(cur.iv % rhs.iv) }
+        if op == UsTok.NullishAssign { if cur.kind != ValKind.VNil { return cur }; return rhs }
+        return rhs
+    }
+
+    func evalArgs(kids: list<int>, envId: int) -> list<UsVal> {
+        res = list<UsVal>()
+        for i in range(len(kids)) {
+            kn = this.p.nodes[kids[i]]
+            if kn.kind == UsNode.SpreadExpr {
+                sv = this.evalExpr(kn.a, envId)
+                if sv.kind == ValKind.VList && sv.refId >= 0 {
+                    its = this.lists[sv.refId].items
+                    for si in range(len(its)) { res.push(vClone(its[si])) }
+                }
+            } else {
+                res.push(this.evalExpr(kids[i], envId))
+            }
+        }
+        return res
+    }
+
+    # --- Concurrency: Native M:N `up`/`down`, `side`, `Pipe`, `FlowGroup` ---
+
+    func evalUpFlow(exprId: int, envId: int) -> UsVal {
+        en = this.p.nodes[exprId]
+        # Support Kotlin/up fluent chain `up work(10).then { it + 5 }.down()`
+        if en.kind == NodeKind.MethodCall && (en.s1 == "then" || en.s1 == "down" || en.s1 == "wait" || en.s1 == "recover") {
+            baseFlow = this.evalUpFlow(en.a, envId)
+            args = this.evalArgs(en.kids, envId)
+            return this.callMethod(baseFlow, en.s1, args)
+        }
+        fid = len(this.flows)
+        fbox = UsFlowBox()
+        this.flows.push(fbox)
+        # Spawn on real native `up` M:N thread pool when allowed & call args are Sendable primitives!
+        if this.policy.allowThreads && en.kind == NodeKind.Call && this.envHas(0, en.s1) {
+            args = this.evalArgs(en.kids, envId)
+            allPrim = true
+            argSb = StrBuf()
+            for i in range(len(args)) {
+                if i > 0 { argSb.append("\n") }
+                a = args[i]
+                if a.kind == ValKind.VInt || a.kind == ValKind.VFloat || a.kind == ValKind.VBool || a.kind == ValKind.VStr || a.kind == ValKind.VNil {
+                    argSb.append(this.serializeVal(a))
+                } else {
+                    allPrim = false
+                    break
+                }
+            }
+            if allPrim {
+                this.flows[fid].hasNative = true
+                this.flows[fid].pendingFn = en.s1
+                this.flows[fid].pendingArgs = argSb.str()
+                return vFlowRef(fid)
+            }
+        }
+        # Cooperative execution fallback (e.g. strict sandbox or closure capturing local state)
+        val = this.evalExpr(exprId, envId)
+        this.flows[fid].done = true
+        this.flows[fid].val = vClone(val)
+        return vFlowRef(fid)
+    }
+
+    func joinFlow(flowId: int) -> UsVal {
+        fb = this.flows[flowId]
+        if fb.hasNative && !fb.done {
+            nf = up usNativeFlowWorker(this.src, fb.pendingFn, fb.pendingArgs)
+            raw = down nf
+            fb.nativeRes = raw
+            fb.val = this.deserializeVal(raw)
+            fb.done = true
+        }
+        return vClone(fb.val)
+    }
+
+    # Structured multi-core M:N parallel batch join for FlowGroup.waitAll()
+    func joinFlowsParallel(flowIds: list<int>) -> list<UsVal> {
+        res = list<UsVal>()
+        n = len(flowIds)
+        i = 0
+        while i < n {
+            if i + 3 < n && this.flows[flowIds[i]].hasNative && !this.flows[flowIds[i]].done && this.flows[flowIds[i + 1]].hasNative && !this.flows[flowIds[i + 1]].done && this.flows[flowIds[i + 2]].hasNative && !this.flows[flowIds[i + 2]].done && this.flows[flowIds[i + 3]].hasNative && !this.flows[flowIds[i + 3]].done {
+                nf1 = up usNativeFlowWorker(this.src, this.flows[flowIds[i]].pendingFn, this.flows[flowIds[i]].pendingArgs)
+                nf2 = up usNativeFlowWorker(this.src, this.flows[flowIds[i + 1]].pendingFn, this.flows[flowIds[i + 1]].pendingArgs)
+                nf3 = up usNativeFlowWorker(this.src, this.flows[flowIds[i + 2]].pendingFn, this.flows[flowIds[i + 2]].pendingArgs)
+                nf4 = up usNativeFlowWorker(this.src, this.flows[flowIds[i + 3]].pendingFn, this.flows[flowIds[i + 3]].pendingArgs)
+                r1 = down nf1
+                r2 = down nf2
+                r3 = down nf3
+                r4 = down nf4
+                this.flows[flowIds[i]].val = this.deserializeVal(r1); this.flows[flowIds[i]].done = true
+                this.flows[flowIds[i + 1]].val = this.deserializeVal(r2); this.flows[flowIds[i + 1]].done = true
+                this.flows[flowIds[i + 2]].val = this.deserializeVal(r3); this.flows[flowIds[i + 2]].done = true
+                this.flows[flowIds[i + 3]].val = this.deserializeVal(r4); this.flows[flowIds[i + 3]].done = true
+                res.push(vClone(this.flows[flowIds[i]].val))
+                res.push(vClone(this.flows[flowIds[i + 1]].val))
+                res.push(vClone(this.flows[flowIds[i + 2]].val))
+                res.push(vClone(this.flows[flowIds[i + 3]].val))
+                i += 4
+            } else if i + 1 < n && this.flows[flowIds[i]].hasNative && !this.flows[flowIds[i]].done && this.flows[flowIds[i + 1]].hasNative && !this.flows[flowIds[i + 1]].done {
+                nf1 = up usNativeFlowWorker(this.src, this.flows[flowIds[i]].pendingFn, this.flows[flowIds[i]].pendingArgs)
+                nf2 = up usNativeFlowWorker(this.src, this.flows[flowIds[i + 1]].pendingFn, this.flows[flowIds[i + 1]].pendingArgs)
+                r1 = down nf1
+                r2 = down nf2
+                this.flows[flowIds[i]].val = this.deserializeVal(r1); this.flows[flowIds[i]].done = true
+                this.flows[flowIds[i + 1]].val = this.deserializeVal(r2); this.flows[flowIds[i + 1]].done = true
+                res.push(vClone(this.flows[flowIds[i]].val))
+                res.push(vClone(this.flows[flowIds[i + 1]].val))
+                i += 2
+            } else {
+                res.push(this.joinFlow(flowIds[i]))
+                i += 1
+            }
+        }
+        return res
+    }
+
+    func evalSideCall(exprId: int, envId: int) -> UsVal {
+        sid = len(this.sides)
+        this.sides.push(UsSideBox())
+        prevSide = this.activeSideId
+        this.activeSideId = sid
+        this.evalExpr(exprId, envId)
+        this.activeSideId = prevSide
+        return vSideRef(sid)
+    }
+
+    func nextSide(sideId: int) -> UsVal {
+        sb = this.sides[sideId]
+        if sb.cursor < len(sb.yields) {
+            v = vClone(sb.yields[sb.cursor])
+            sb.cursor += 1
+            return v
+        }
+        return vNil()
+    }
+
+    # --- Declarative `upquery` Execution ---
+
+    func evalUpQuery(n: Node, envId: int) -> UsVal {
+        srcV = this.evalExpr(n.a, envId)
+        outId = this.newList()
+        if srcV.kind != ValKind.VList || srcV.refId < 0 { return vListRef(outId) }
+        srcItems = this.lists[srcV.refId].items
+        filtered = list<UsVal>()
+        keys = list<float>()
+        orderE = -1
+        skipE = -1
+        takeE = -1
+        if len(n.kids) >= 3 {
+            orderE = n.kids[0]
+            skipE = n.kids[1]
+            takeE = n.kids[2]
+        }
+        qenv = this.newEnv(envId)
+        for i in range(len(srcItems)) {
+            this.envDefine(qenv, n.s1, srcItems[i])
+            if n.b >= 0 {
+                if !vIsTruthy(this.evalExpr(n.b, qenv)) { continue }
+            }
+            filtered.push(vClone(srcItems[i]))
+            if orderE >= 0 {
+                keys.push(vNum(this.evalExpr(orderE, qenv)))
+            }
+        }
+        if orderE >= 0 {
+            desc = n.s2 == "desc"
+            # Stable insertion sort by computed key
+            fi = 1
+            while fi < len(filtered) {
+                curItem = filtered[fi]
+                curKey = keys[fi]
+                j = fi - 1
+                while j >= 0 && ((desc && keys[j] < curKey) || (!desc && keys[j] > curKey)) {
+                    filtered[j + 1] = filtered[j]
+                    keys[j + 1] = keys[j]
+                    j -= 1
+                }
+                filtered[j + 1] = curItem
+                keys[j + 1] = curKey
+                fi += 1
+            }
+        }
+        skipN = 0
+        if skipE >= 0 { skipN = this.evalExpr(skipE, envId).iv }
+        takeN = len(filtered)
+        if takeE >= 0 { takeN = this.evalExpr(takeE, envId).iv }
+        emitted = 0
+        idx = skipN
+        while idx < len(filtered) && emitted < takeN {
+            this.envDefine(qenv, n.s1, filtered[idx])
+            this.lists[outId].items.push(this.evalExpr(n.c, qenv))
+            emitted += 1
+            idx += 1
+        }
+        return vListRef(outId)
+    }
+
+    # --- Functions, Classes, Receivers, Built-in Methods ---
+
+    func instantiateClass(clsName: str, args: list<UsVal>) -> UsVal {
+        oid = this.newObj(clsName)
+        inst = vObjRef(oid, clsName)
+        this.initClassHierarchy(clsName, oid)
+        # Call `init` or `constructor`
+        ctor = this.findClassMethod(clsName, "init")
+        if ctor < 0 { ctor = this.findClassMethod(clsName, "constructor") }
+        if ctor >= 0 {
+            fid = len(this.funcs)
+            this.funcs.push(UsFuncBox(ctor, 0, "init", clsName))
+            this.invokeFunc(fid, args, inst)
+        }
+        return inst
+    }
+
+    func initClassHierarchy(clsName: str, oid: int) -> nil {
+        if !this.clsDecls.has(clsName) { return }
+        cn = this.p.nodes[this.clsDecls[clsName]]
+        if cn.s2 != "" && this.clsDecls.has(cn.s2) {
+            this.initClassHierarchy(cn.s2, oid)
+        }
+        for i in range(len(cn.kids)) {
+            m = this.p.nodes[cn.kids[i]]
+            if m.kind == UsNode.ClassField && (m.i1 & usFlagStatic()) == 0 {
+                fv = vNil()
+                if m.a >= 0 { fv = this.evalExpr(m.a, 0) }
+                this.objs[oid].setKey(m.s1, fv)
+            }
+        }
+    }
+
+    func findClassMethod(clsName: str, methodName: str) -> int {
+        cur = clsName
+        steps = 0
+        while cur != "" && this.clsDecls.has(cur) && steps < 16 {
+            cn = this.p.nodes[this.clsDecls[cur]]
+            for i in range(len(cn.kids)) {
+                m = this.p.nodes[cn.kids[i]]
+                if m.kind == UsNode.ClassMethod && m.s1 == methodName {
+                    return cn.kids[i]
+                }
+            }
+            cur = cn.s2
+            steps += 1
+        }
+        return -1
+    }
+
+    func evalNew(n: Node, envId: int) -> UsVal {
+        args = this.evalArgs(n.kids, envId)
+        cn = this.p.nodes[n.a]
+        if cn.kind == NodeKind.Ident {
+            if cn.s1 == "Pipe" {
+                cap = 16
+                if len(args) > 0 { cap = args[0].iv }
+                pid = len(this.pipes)
+                this.pipes.push(UsPipeBox(cap))
+                return vPipeRef(pid)
+            }
+            if cn.s1 == "FlowGroup" {
+                gid = len(this.groups)
+                this.groups.push(UsGroupBox())
+                return vGroupRef(gid)
+            }
+            if cn.s1 == "Map" || cn.s1 == "Set" {
+                return vObjRef(this.newObj(cn.s1), cn.s1)
+            }
+            if cn.s1 == "Error" {
+                msg = ""
+                if len(args) > 0 { msg = this.valToStr(args[0]) }
+                oid = this.newObj("Error")
+                this.objs[oid].setKey("message", vStr(msg))
+                return vObjRef(oid, "Error")
+            }
+            if this.clsDecls.has(cn.s1) {
+                return this.instantiateClass(cn.s1, args)
+            }
+        }
+        return vNil()
+    }
+
+    func callNamed(name: str, args: list<UsVal>, envId: int) -> UsVal {
+        canon = upCanonBuiltin(name)
+        if name == "print" || name == "println" {
+            sb = StrBuf()
+            for i in range(len(args)) {
+                if i > 0 { sb.append(" ") }
+                sb.append(this.valToStr(args[i]))
+            }
+            this.outputs.push(sb.str())
+            return vNil()
+        }
+        if name == "len" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VStr { return vInt(len(a.sv)) }
+            if a.kind == ValKind.VList && a.refId >= 0 { return vInt(len(this.lists[a.refId].items)) }
+            if a.kind == ValKind.VObj && a.refId >= 0 { return vInt(len(this.objs[a.refId].keys)) }
+            return vInt(0)
+        }
+        if name == "str" && len(args) >= 1 { return vStr(this.valToStr(args[0])) }
+        if name == "int" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VStr { return vInt(a.sv.toInt()) }
+            return vInt(int(vNum(a)))
+        }
+        if name == "float" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VStr { return vFloat(a.sv.toFloat()) }
+            return vFloat(vNum(a))
+        }
+        if name == "bool" && len(args) >= 1 { return vBool(vIsTruthy(args[0])) }
+        if name == "range" {
+            lid = this.newList()
+            st = 0
+            ed = 0
+            if len(args) == 1 { ed = args[0].iv }
+            else if len(args) >= 2 { st = args[0].iv; ed = args[1].iv }
+            i = st
+            while i < ed {
+                this.lists[lid].items.push(vInt(i))
+                i += 1
+            }
+            return vListRef(lid)
+        }
+        if canon == "clock_ms" { return vInt(time.nowMs()) }
+        if name == "typeof" && len(args) >= 1 { return vStr(this.valTypeName(args[0])) }
+        if canon == "is_frozen" && len(args) >= 1 {
+            a = args[0]
+            if a.frozen { return vBool(true) }
+            if a.kind == ValKind.VList && a.refId >= 0 { return vBool(this.lists[a.refId].frozen) }
+            if a.kind == ValKind.VObj && a.refId >= 0 { return vBool(this.objs[a.refId].frozen) }
+            return vBool(false)
+        }
+        if canon == "assert_eq" && len(args) >= 2 {
+            if !this.valEq(args[0], args[1]) {
+                this.raiseError("assertEq failed: " + this.valToStr(args[0]) + " != " + this.valToStr(args[1]))
+            }
+            return vNil()
+        }
+        if canon == "assert_true" && len(args) >= 1 {
+            if !vIsTruthy(args[0]) { this.raiseError("assertTrue failed") }
+            return vNil()
+        }
+        if canon == "assert_false" && len(args) >= 1 {
+            if vIsTruthy(args[0]) { this.raiseError("assertFalse failed") }
+            return vNil()
+        }
+        if name == "Pipe" {
+            cap = 16
+            if len(args) > 0 { cap = args[0].iv }
+            pid = len(this.pipes)
+            this.pipes.push(UsPipeBox(cap))
+            return vPipeRef(pid)
+        }
+        if name == "FlowGroup" {
+            gid = len(this.groups)
+            this.groups.push(UsGroupBox())
+            return vGroupRef(gid)
+        }
+        if this.clsDecls.has(name) {
+            return this.instantiateClass(name, args)
+        }
+        fv = this.envGet(envId, name)
+        if fv.kind == ValKind.VFunc {
+            return this.invokeFunc(fv.refId, args, vNil())
+        }
+        this.raiseError("E_UNDEFINED_CALL: '" + name + "' is not a callable function")
+        return vNil()
+    }
+
+    func invokeFunc(funcId: int, args: list<UsVal>, thisVal: UsVal) -> UsVal {
+        fb = this.funcs[funcId]
+        if fb.isHost {
+            sb = StrBuf()
+            sb.append(fb.name + "(")
+            for i in range(len(args)) {
+                if i > 0 { sb.append(",") }
+                sb.append(this.valToStr(args[i]))
+            }
+            sb.append(")")
+            this.hostLog.push(sb.str())
+            return vInt(fb.hostId)
+        }
+        if this.callDepth >= this.policy.maxCallDepth {
+            this.raiseError("E_SANDBOX_DEPTH: call stack depth exceeded (" + str(this.policy.maxCallDepth) + ")")
+            return vNil()
+        }
+        this.callDepth += 1
+        fn = this.p.nodes[fb.nodeId]
+        fenv = this.newEnv(fb.envId)
+        if thisVal.kind != ValKind.VNil {
+            this.envDefine(fenv, "this", thisVal)
+        }
+        for pi in range(len(fn.kids)) {
+            pn = this.p.nodes[fn.kids[pi]]
+            if pn.s1.startsWith("...") {
+                rname = pn.s1.readN(3, len(pn.s1) - 3).toStr()
+                rid = this.newList()
+                j = pi
+                while j < len(args) {
+                    this.lists[rid].items.push(vClone(args[j]))
+                    j += 1
+                }
+                this.envDefine(fenv, rname, vListRef(rid))
+                break
+            }
+            av = vNil()
+            if pi < len(args) { av = args[pi] }
+            else if pn.b >= 0 { av = this.evalExpr(pn.b, fenv) }
+            if pn.a >= 0 {
+                this.assignPattern(pn.a, av, fenv, true)
+            } else {
+                this.envDefine(fenv, pn.s1, av)
+            }
+        }
+        res = vNil()
+        if fn.kind == UsNode.ArrowFunc && fn.i1 == 1 {
+            res = this.evalExpr(fn.a, fenv)
+        } else {
+            this.execStmt(fn.a, fenv)
+            if this.sigKind == 1 {
+                res = vClone(this.sigVal)
+                this.sigKind = 0
+                this.sigVal = vNil()
+            }
+        }
+        this.callDepth -= 1
+        return res
+    }
+
+    func getField(obj: UsVal, field: str) -> UsVal {
+        if field == "length" {
+            if obj.kind == ValKind.VStr { return vInt(len(obj.sv)) }
+            if obj.kind == ValKind.VList && obj.refId >= 0 { return vInt(len(this.lists[obj.refId].items)) }
+        }
+        if obj.kind == ValKind.VObj && obj.refId >= 0 {
+            ob = this.objs[obj.refId]
+            if ob.vals.has(field) { return vClone(ob.vals[field]) }
+        }
+        return vNil()
+    }
+
+    func callMethod(recv: UsVal, mname: str, args: list<UsVal>) -> UsVal {
+        canon = upCanonBuiltin(mname)
+        # 1. Check user-defined `up` receiver methods `Type.method`!
+        rkey = this.valTypeName(recv) + "." + mname
+        if this.recvFuncs.has(rkey) {
+            return this.invokeFunc(this.recvFuncs[rkey], args, recv)
+        }
+        # 2. Check class methods or object properties holding functions
+        if recv.kind == ValKind.VObj && recv.refId >= 0 {
+            ob = this.objs[recv.refId]
+            if ob.clsName != "" {
+                # Builtin module namespaces (`Console`, `Math`, `FileMod`, `OsMod`, `TimeMod`)
+                if ob.clsName == "Console" {
+                    if mname == "log" || mname == "info" || mname == "warn" || mname == "error" {
+                        return this.callNamed("print", args, 0)
+                    }
+                }
+                if ob.clsName == "Math" {
+                    if mname == "floor" && len(args) >= 1 { return vInt(usFloorInt(vNum(args[0]))) }
+                    if mname == "ceil" && len(args) >= 1 { return vInt(usCeilInt(vNum(args[0]))) }
+                    if mname == "abs" && len(args) >= 1 {
+                        if args[0].kind == ValKind.VInt {
+                            if args[0].iv < 0 { return vInt(0 - args[0].iv) }
+                            return args[0]
+                        }
+                        xv = vNum(args[0])
+                        if xv < 0.0 { return vFloat(0.0 - xv) }
+                        return vFloat(xv)
+                    }
+                    if mname == "sqrt" && len(args) >= 1 { return vFloat(sqrt(vNum(args[0]))) }
+                    if mname == "pow" && len(args) >= 2 { return vFloat(pow(vNum(args[0]), vNum(args[1]))) }
+                    if mname == "min" && len(args) >= 2 {
+                        if vNum(args[0]) <= vNum(args[1]) { return args[0] }
+                        return args[1]
+                    }
+                    if mname == "max" && len(args) >= 2 {
+                        if vNum(args[0]) >= vNum(args[1]) { return args[0] }
+                        return args[1]
+                    }
+                }
+                if ob.clsName == "FileMod" {
+                    if !this.policy.allowFs {
+                        this.raiseError(this.policy.describeViolation("fs:" + mname))
+                        return vNil()
+                    }
+                    if (canon == "read_all" || mname == "readFileSync") && len(args) >= 1 {
+                        return vStr(file.readAll(this.valToStr(args[0])))
+                    }
+                    if mname == "exists" && len(args) >= 1 {
+                        return vBool(file.exists(this.valToStr(args[0])))
+                    }
+                    if (canon == "write_all" || mname == "writeFileSync") && len(args) >= 2 {
+                        file.writeAll(this.valToStr(args[0]), this.valToStr(args[1]))
+                        return vNil()
+                    }
+                }
+                if ob.clsName == "OsMod" {
+                    if !this.policy.allowEnv && mname == "env" {
+                        this.raiseError(this.policy.describeViolation("env"))
+                        return vNil()
+                    }
+                    if !this.policy.allowProcess && mname != "env" {
+                        this.raiseError(this.policy.describeViolation("os:" + mname))
+                        return vNil()
+                    }
+                    if mname == "env" && len(args) >= 1 { return vStr(os.env(this.valToStr(args[0]))) }
+                    if mname == "cwd" { return vStr(os.cwd()) }
+                }
+                if ob.clsName == "TimeMod" {
+                    if canon == "now_ms" { return vInt(time.nowMs()) }
+                }
+                if ob.clsName == "Map" || ob.clsName == "" {
+                    if mname == "set" && len(args) >= 2 { ob.setKey(this.valToStr(args[0]), args[1]); return recv }
+                    if mname == "get" && len(args) >= 1 {
+                        k = this.valToStr(args[0])
+                        if ob.vals.has(k) { return vClone(ob.vals[k]) }
+                        return vNil()
+                    }
+                    if mname == "has" && len(args) >= 1 { return vBool(ob.vals.has(this.valToStr(args[0]))) }
+                    if mname == "keys" {
+                        lid = this.newList()
+                        for ki in range(len(ob.keys)) { this.lists[lid].items.push(vStr(ob.keys[ki])) }
+                        return vListRef(lid)
+                    }
+                }
+                mid = this.findClassMethod(ob.clsName, mname)
+                if mid >= 0 {
+                    fid = len(this.funcs)
+                    this.funcs.push(UsFuncBox(mid, 0, mname, ob.clsName))
+                    return this.invokeFunc(fid, args, recv)
+                }
+            }
+            if ob.vals.has(mname) && ob.vals[mname].kind == ValKind.VFunc {
+                return this.invokeFunc(ob.vals[mname].refId, args, recv)
+            }
+        }
+        # 3. Concurrency object methods (`upflow`, `side`, `Pipe`, `FlowGroup`)
+        if recv.kind == ValKind.VFlow && recv.refId >= 0 {
+            if mname == "down" || mname == "wait" { return this.joinFlow(recv.refId) }
+            if canon == "is_done" { return vBool(this.flows[recv.refId].done) }
+            if mname == "then" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+                v = this.joinFlow(recv.refId)
+                ca = list<UsVal>(); ca.push(v)
+                nv = this.invokeFunc(args[0].refId, ca, vNil())
+                nf = len(this.flows)
+                fb = UsFlowBox(); fb.done = true; fb.val = nv
+                this.flows.push(fb)
+                return vFlowRef(nf)
+            }
+        }
+        if recv.kind == ValKind.VSide && recv.refId >= 0 {
+            if mname == "next" { return this.nextSide(recv.refId) }
+            if mname == "done" { return vBool(this.sides[recv.refId].cursor >= len(this.sides[recv.refId].yields)) }
+        }
+        if recv.kind == ValKind.VPipe && recv.refId >= 0 {
+            pb = this.pipes[recv.refId]
+            if mname == "send" && len(args) >= 1 {
+                pb.buf.push(vClone(args[0]))
+                return vBool(true)
+            }
+            if mname == "recv" {
+                if len(pb.buf) == 0 { return vNil() }
+                v = vClone(pb.buf[0])
+                # Shift front element
+                rest = list<UsVal>()
+                i = 1
+                while i < len(pb.buf) { rest.push(pb.buf[i]); i += 1 }
+                pb.buf = rest
+                return v
+            }
+            if mname == "close" { pb.closed = true; return vNil() }
+            if canon == "is_closed" { return vBool(pb.closed) }
+        }
+        if recv.kind == ValKind.VFlowGroup && recv.refId >= 0 {
+            gb = this.groups[recv.refId]
+            if mname == "add" && len(args) >= 1 && args[0].kind == ValKind.VFlow {
+                gb.flowIds.push(args[0].refId)
+                return recv
+            }
+            if mname == "waitAll" || mname == "wait_all" {
+                lid = this.newList()
+                vals = this.joinFlowsParallel(gb.flowIds)
+                for i in range(len(vals)) {
+                    this.lists[lid].items.push(vals[i])
+                }
+                return vListRef(lid)
+            }
+            if mname == "count" { return vInt(len(gb.flowIds)) }
+            if mname == "cancel" { gb.cancelled = true; return recv }
+        }
+        # 4. String & Numeric core methods (up + JS compatible)
+        if recv.kind == ValKind.VStr {
+            s = recv.sv
+            if mname == "trim" { return vStr(s.trim()) }
+            if canon == "to_upper" || mname == "toUpperCase" { return vStr(s.toUpper()) }
+            if canon == "to_lower" || mname == "toLowerCase" { return vStr(s.toLower()) }
+            if canon == "starts_with" && len(args) >= 1 { return vBool(s.startsWith(this.valToStr(args[0]))) }
+            if canon == "ends_with" && len(args) >= 1 { return vBool(s.endsWith(this.valToStr(args[0]))) }
+            if (mname == "contains" || mname == "includes") && len(args) >= 1 { return vBool(s.contains(this.valToStr(args[0]))) }
+            if canon == "index_of" && len(args) >= 1 { return vInt(s.indexOf(this.valToStr(args[0]))) }
+            if mname == "replace" && len(args) >= 2 { return vStr(s.replace(this.valToStr(args[0]), this.valToStr(args[1]))) }
+            if mname == "split" && len(args) >= 1 {
+                parts = s.split(this.valToStr(args[0]))
+                lid = this.newList()
+                for i in range(len(parts)) { this.lists[lid].items.push(vStr(parts[i])) }
+                return vListRef(lid)
+            }
+            if mname == "slice" && len(args) >= 1 {
+                st = args[0].iv
+                ed = len(s)
+                if len(args) >= 2 { ed = args[1].iv }
+                if st < 0 { st = 0 }
+                if ed > len(s) { ed = len(s) }
+                if ed <= st { return vStr("") }
+                return vStr(s.readN(st, ed - st).toStr())
+            }
+            if canon == "to_int" { return vInt(s.toInt()) }
+            if canon == "to_float" { return vFloat(s.toFloat()) }
+            if canon == "to_str" { return recv }
+        }
+        if recv.kind == ValKind.VInt || recv.kind == ValKind.VFloat {
+            if canon == "to_str" || mname == "toString" { return vStr(this.valToStr(recv)) }
+            if canon == "to_float" {
+                if len(args) >= 1 { return vStr(vNum(recv).toFloat(args[0].iv)) }
+                return vFloat(vNum(recv))
+            }
+            if canon == "to_int" { return vInt(int(vNum(recv))) }
+        }
+        # 5. List / Array methods (up + JS functional chains!)
+        if recv.kind == ValKind.VList && recv.refId >= 0 {
+            lb = this.lists[recv.refId]
+            if mname == "push" {
+                if lb.frozen || recv.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot push to frozen list")
+                    return vNil()
+                }
+                for i in range(len(args)) { lb.items.push(vClone(args[i])) }
+                return vInt(len(lb.items))
+            }
+            if mname == "pop" {
+                if lb.frozen || recv.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot pop from frozen list")
+                    return vNil()
+                }
+                if len(lb.items) == 0 { return vNil() }
+                return lb.items.pop()
+            }
+            if mname == "join" {
+                sep = ","
+                if len(args) >= 1 { sep = this.valToStr(args[0]) }
+                sb = StrBuf()
+                for i in range(len(lb.items)) {
+                    if i > 0 { sb.append(sep) }
+                    sb.append(this.valToStr(lb.items[i]))
+                }
+                return vStr(sb.str())
+            }
+            if mname == "map" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+                outId = this.newList()
+                for i in range(len(lb.items)) {
+                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    this.lists[outId].items.push(this.invokeFunc(args[0].refId, ca, vNil()))
+                }
+                return vListRef(outId)
+            }
+            if mname == "filter" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+                outId = this.newList()
+                for i in range(len(lb.items)) {
+                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    if vIsTruthy(this.invokeFunc(args[0].refId, ca, vNil())) {
+                        this.lists[outId].items.push(vClone(lb.items[i]))
+                    }
+                }
+                return vListRef(outId)
+            }
+            if mname == "reduce" && len(args) >= 1 {
+                # Support both up `.reduce(init) { acc, x => ... }` and JS `.reduce(fn, init)`
+                fnRef = -1
+                acc = vNil()
+                startIdx = 0
+                if args[0].kind == ValKind.VFunc {
+                    fnRef = args[0].refId
+                    if len(args) >= 2 { acc = args[1] }
+                    else if len(lb.items) > 0 { acc = lb.items[0]; startIdx = 1 }
+                } else if len(args) >= 2 && args[1].kind == ValKind.VFunc {
+                    acc = args[0]
+                    fnRef = args[1].refId
+                }
+                if fnRef >= 0 {
+                    i = startIdx
+                    while i < len(lb.items) {
+                        ca = list<UsVal>(); ca.push(acc); ca.push(lb.items[i])
+                        acc = this.invokeFunc(fnRef, ca, vNil())
+                        i += 1
+                    }
+                }
+                return acc
+            }
+            if (mname == "includes" || mname == "contains") && len(args) >= 1 {
+                for i in range(len(lb.items)) {
+                    if this.valEq(lb.items[i], args[0]) { return vBool(true) }
+                }
+                return vBool(false)
+            }
+            if mname == "slice" {
+                st = 0
+                ed = len(lb.items)
+                if len(args) >= 1 { st = args[0].iv }
+                if len(args) >= 2 { ed = args[1].iv }
+                outId = this.newList()
+                i = st
+                while i < ed && i < len(lb.items) {
+                    if i >= 0 { this.lists[outId].items.push(vClone(lb.items[i])) }
+                    i += 1
+                }
+                return vListRef(outId)
+            }
+        }
+        return vNil()
+    }
+}
+
+# --- High-level Embeddable Game/App Script Engine API (`UpEngine`) ---
+# Allows host `up` applications to parse & type-check `.us` once and invoke
+# per-frame hooks (`call`) inside a strict capability-sandboxed VM with zero re-parsing.
+
+class UpEngine {
+    vm: UsInterp
+    reg: TypeRegistry
+    checkDiags: list<Diag>
+
+    func init(src: str, file: str, policy: SandboxPolicy) {
+        this.reg = TypeRegistry()
+        this.vm = UsInterp(src, file, policy)
+        this.checkDiags = usCheckProgram(this.vm.p, this.reg)
+    }
+
+    func registerHostFn(name: str, hostId: int) -> nil {
+        this.vm.registerHostFn(name, hostId)
+    }
+
+    func run() -> UsVal {
+        if len(this.checkDiags) > 0 {
+            this.vm.raiseError(this.checkDiags[0].code + ": " + this.checkDiags[0].msg)
+            return vNil()
+        }
+        return this.vm.runProgram()
+    }
+
+    func call(fnName: str, args: list<UsVal>) -> UsVal {
+        this.vm.steps = 0
+        return this.vm.callByName(fnName, args)
+    }
+}

@@ -1,0 +1,1526 @@
+# upx core: UpScript (.us / .usx) -> clean, zero-bloat ES2022 JavaScript emitter
+# with exact Source Map v3 line/column tracking and on-demand runtime helper emission.
+
+import TokKind from token
+import NodeKind, Node from ast
+import upCanonBuiltin from types
+import UsTok from upx_tok
+import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagReadonly, usFlagExport, usFlagSide, usFlagRecv from upx_ast
+import UsParser from upx_parser
+import SourceMapBuilder from sourcemap
+import webConcurrencyRuntimeJs, webHelpersRuntimeJs from web_runtime
+import jsxUsesJsx, jsxCleanText, jsxIsIntrinsicTag, jsxEscapeStr from jsx_plugin
+
+class JsEmitResult {
+    js: str
+    sourceMapJson: str
+    usedConcurrency: bool
+    usedHelpers: bool
+    usedJsx: bool
+
+    func init(js: str, sm: str, uc: bool, uh: bool, uj: bool) {
+        this.js = js
+        this.sourceMapJson = sm
+        this.usedConcurrency = uc
+        this.usedHelpers = uh
+        this.usedJsx = uj
+    }
+}
+
+class JsEmitter {
+    p: UsParser
+    srcText: str
+    srcFile: str
+    outFile: str
+    sb: StrBuf
+    sm: SourceMapBuilder
+    srcIdx: int
+    genLine: int
+    genCol: int
+    indent: int
+    # Track declared variables per lexical scope so implicit `up` `x = 1` emits `let x = 1` once!
+    scopes: list<Map<str, int>>
+    # Receiver registry for this module: "methodName" -> list of "Type|__recv_Type__method"
+    recvMethods: Map<str, list<str>>
+    hasReceivers: bool
+    usedConcurrency: bool
+    usedHelpers: bool
+    usedJsx: bool
+    rewriteUsExt: bool
+
+    func init(p: UsParser, srcText: str, srcFile: str, outFile: str) {
+        this.p = p
+        this.srcText = srcText
+        this.srcFile = srcFile
+        this.outFile = outFile
+        this.sb = StrBuf()
+        this.sm = SourceMapBuilder(outFile)
+        this.srcIdx = this.sm.addSource(srcFile, srcText)
+        this.genLine = 0
+        this.genCol = 0
+        this.indent = 0
+        this.scopes = list<Map<str, int>>()
+        this.recvMethods = Map<str, list<str>>()
+        this.hasReceivers = false
+        this.usedConcurrency = false
+        this.usedHelpers = false
+        this.usedJsx = false
+        this.rewriteUsExt = true
+        this.pushScope()
+    }
+
+    func pushScope() -> nil { this.scopes.push(Map<str, int>()) }
+    func popScope() -> nil { if len(this.scopes) > 1 { this.scopes.pop() } }
+    func markDeclared(name: str) -> nil { this.scopes[len(this.scopes) - 1][name] = 1 }
+
+    func isDeclared(name: str) -> bool {
+        i = len(this.scopes) - 1
+        while i >= 0 {
+            if this.scopes[i].has(name) { return true }
+            i -= 1
+        }
+        return false
+    }
+
+    func w(s: str) -> nil {
+        this.sb.append(s)
+        for i in range(len(s)) {
+            if s.byteAt(i) == 10 {
+                this.genLine += 1
+                this.genCol = 0
+            } else {
+                this.genCol += 1
+            }
+        }
+    }
+
+    func wLn(s: str) -> nil {
+        this.w(s)
+        this.w("\n")
+    }
+
+    func wIndent() -> nil {
+        for i in range(this.indent) { this.w("  ") }
+    }
+
+    func mapNode(n: Node) -> nil {
+        if n.line > 0 {
+            sc = n.col - 1
+            if sc < 0 { sc = 0 }
+            this.sm.addMapping(this.genLine, this.genCol, this.srcIdx, n.line - 1, sc)
+        }
+    }
+
+    func rewriteModSpec(spec: str) -> str {
+        if !this.rewriteUsExt { return spec }
+        if spec.endsWith(".up") { return spec.readN(0, len(spec) - 3).toStr() + ".js" }
+        if spec.endsWith(".upx") { return spec.readN(0, len(spec) - 4).toStr() + ".js" }
+        if spec.endsWith(".us") { return spec.readN(0, len(spec) - 3).toStr() + ".js" }
+        if spec.endsWith(".usx") { return spec.readN(0, len(spec) - 4).toStr() + ".js" }
+        return spec
+    }
+
+    func scanFeatures() -> nil {
+        this.usedJsx = jsxUsesJsx(this.p)
+        for i in range(len(this.p.nodes)) {
+            nd = this.p.nodes[i]
+            if nd.kind == NodeKind.UpFlow || nd.kind == NodeKind.DownFlow || nd.kind == NodeKind.SideCall {
+                this.usedConcurrency = true
+            }
+            if nd.kind == NodeKind.Call && (nd.s1 == "Pipe" || nd.s1 == "FlowGroup") {
+                this.usedConcurrency = true
+            }
+            if nd.kind == NodeKind.Call && (nd.s1 == "len" || nd.s1 == "range" || nd.s1 == "print" || nd.s1 == "println") {
+                this.usedHelpers = true
+            }
+            if nd.kind == UsNode.UsFuncDecl && (nd.i1 & usFlagRecv()) != 0 && nd.b >= 0 {
+                this.hasReceivers = true
+                rn = this.p.nodes[nd.b]
+                mname = rn.s2
+                if !this.recvMethods.has(mname) {
+                    this.recvMethods[mname] = list<str>()
+                }
+                this.recvMethods[mname].push(rn.s1 + "|" + nd.s1)
+            }
+        }
+    }
+
+    func emitProgram() -> JsEmitResult {
+        this.scanFeatures()
+        if this.usedJsx {
+            this.wLn("import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from \"react/jsx-runtime\";")
+        }
+        # Pre-declare hoisted top-level names
+        for i in range(len(this.p.stmts)) {
+            this.preDeclare(this.p.stmts[i])
+        }
+        # Emit imports first, then optional runtime helpers, then body statements
+        for i in range(len(this.p.stmts)) {
+            st = this.p.nodes[this.p.stmts[i]]
+            if st.kind == UsNode.UsImportDecl || st.kind == NodeKind.ImportDecl {
+                this.emitStmt(this.p.stmts[i])
+            }
+        }
+        if this.usedConcurrency {
+            this.w(webConcurrencyRuntimeJs())
+        }
+        if this.usedHelpers {
+            this.w(webHelpersRuntimeJs())
+        }
+        if this.hasReceivers {
+            this.wLn("function __upxRecv(r, fn, ...a) { return fn(r, ...a); }")
+        }
+        hasMainDecl = false
+        hasTopExecOrExport = false
+        for i in range(len(this.p.stmts)) {
+            st = this.p.nodes[this.p.stmts[i]]
+            if st.kind == UsNode.UsImportDecl || st.kind == NodeKind.ImportDecl { continue }
+            if st.kind == UsNode.UsFuncDecl && st.s1 == "main" {
+                hasMainDecl = true
+            } else if st.kind != UsNode.UsFuncDecl && st.kind != UsNode.UsClassDecl && st.kind != NodeKind.EnumDecl && st.kind != UsNode.InterfaceDecl && st.kind != UsNode.TypeAliasDecl {
+                hasTopExecOrExport = true
+            }
+            this.emitStmt(this.p.stmts[i])
+        }
+        if this.srcFile.endsWith(".up") && hasMainDecl && !hasTopExecOrExport {
+            this.wLn("main();")
+        }
+        return JsEmitResult(this.sb.str(), this.sm.toJson(), this.usedConcurrency, this.usedHelpers, this.usedJsx)
+    }
+
+    func preDeclare(nid: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        n = this.p.nodes[nid]
+        if n.kind == UsNode.ExportDecl && n.a >= 0 { this.preDeclare(n.a); return }
+        if n.kind == UsNode.UsFuncDecl || n.kind == UsNode.UsClassDecl || n.kind == NodeKind.EnumDecl {
+            this.markDeclared(n.s1)
+            return
+        }
+        if n.kind == UsNode.UsImportDecl {
+            if n.s2.startsWith("*:") { this.markDeclared(n.s2.readN(2, len(n.s2) - 2).toStr()) }
+            else if n.s2.startsWith("def:") { this.markDeclared(n.s2.readN(4, len(n.s2) - 4).toStr()) }
+            for i in range(len(n.tlist)) { this.markDeclared(n.tlist[i]) }
+        }
+    }
+
+    func emitStmt(nid: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        n = this.p.nodes[nid]
+        k = n.kind
+        # Pure compile-time type declarations emit nothing!
+        if k == UsNode.TypeAliasDecl || k == UsNode.InterfaceDecl || k == NodeKind.NoErrStmt || k == NodeKind.DropStmt {
+            return
+        }
+        if k == NodeKind.PassStmt {
+            if n.s1 == "debugger" { this.wIndent(); this.wLn("debugger;") }
+            return
+        }
+        if k == UsNode.UsImportDecl {
+            if n.i1 == 1 { return }
+            this.wIndent()
+            this.mapNode(n)
+            spec = jsxEscapeStr(this.rewriteModSpec(n.s1))
+            if n.s2 == "side" {
+                this.wLn("import " + spec + ";")
+                return
+            }
+            if n.s2.startsWith("*:") {
+                ns = n.s2.readN(2, len(n.s2) - 2).toStr()
+                this.wLn("import * as " + ns + " from " + spec + ";")
+                return
+            }
+            if n.s2.startsWith("defns:") {
+                rest = n.s2.readN(6, len(n.s2) - 6).toStr()
+                sep = rest.indexOf(":")
+                df = rest.readN(0, sep).toStr()
+                ns = rest.readN(sep + 1, len(rest) - sep - 1).toStr()
+                this.wLn("import " + df + ", * as " + ns + " from " + spec + ";")
+                return
+            }
+            # Filter out `type:` items from named imports
+            valNames = list<str>()
+            valLocs = list<str>()
+            for i in range(len(n.slist)) {
+                if !n.slist[i].startsWith("type:") {
+                    valNames.push(n.slist[i])
+                    valLocs.push(n.tlist[i])
+                }
+            }
+            hasDef = n.s2.startsWith("def:")
+            if !hasDef && len(valNames) == 0 {
+                # All imported items were `type` imports -> erase completely!
+                return
+            }
+            this.w("import ")
+            if hasDef {
+                this.w(n.s2.readN(4, len(n.s2) - 4).toStr())
+                if len(valNames) > 0 { this.w(", ") }
+            }
+            if len(valNames) > 0 {
+                this.w("{ ")
+                for i in range(len(valNames)) {
+                    if i > 0 { this.w(", ") }
+                    if valNames[i] == valLocs[i] { this.w(valNames[i]) }
+                    else { this.w(valNames[i] + " as " + valLocs[i]) }
+                }
+                this.w(" }")
+            }
+            this.wLn(" from " + spec + ";")
+            return
+        }
+        if k == NodeKind.ImportDecl {
+            alias = n.s2
+            if alias == "" { alias = n.s1 }
+            this.wIndent()
+            this.mapNode(n)
+            this.wLn("import * as " + alias + " from " + jsxEscapeStr("./" + n.s1 + ".js") + ";")
+            return
+        }
+        if k == UsNode.ExportDecl {
+            if n.s1 == "type" { return }
+            if n.s1 == "default" {
+                this.wIndent()
+                this.mapNode(n)
+                this.w("export default ")
+                dn = this.p.nodes[n.a]
+                if dn.kind == UsNode.UsFuncDecl {
+                    this.emitFuncDeclInner(dn, false)
+                    this.w("\n")
+                } else if dn.kind == UsNode.UsClassDecl {
+                    this.emitClassDeclInner(dn, false)
+                    this.w("\n")
+                } else {
+                    this.emitExpr(n.a)
+                    this.wLn(";")
+                }
+                return
+            }
+            if n.s1 == "all" {
+                this.wIndent()
+                this.mapNode(n)
+                if len(n.slist) > 0 {
+                    this.wLn("export * as " + n.slist[0] + " from " + jsxEscapeStr(this.rewriteModSpec(n.s2)) + ";")
+                } else {
+                    this.wLn("export * from " + jsxEscapeStr(this.rewriteModSpec(n.s2)) + ";")
+                }
+                return
+            }
+            if n.s1 == "named" {
+                valLocs = list<str>()
+                valExps = list<str>()
+                for i in range(len(n.slist)) {
+                    if !n.slist[i].startsWith("type:") {
+                        valLocs.push(n.slist[i])
+                        valExps.push(n.tlist[i])
+                    }
+                }
+                if len(valLocs) == 0 { return }
+                this.wIndent()
+                this.mapNode(n)
+                this.w("export { ")
+                for i in range(len(valLocs)) {
+                    if i > 0 { this.w(", ") }
+                    if valLocs[i] == valExps[i] { this.w(valLocs[i]) }
+                    else { this.w(valLocs[i] + " as " + valExps[i]) }
+                }
+                this.w(" }")
+                if n.s2 != "" { this.w(" from " + jsxEscapeStr(this.rewriteModSpec(n.s2))) }
+                this.wLn(";")
+                return
+            }
+            if n.a >= 0 {
+                dn = this.p.nodes[n.a]
+                if dn.kind == UsNode.TypeAliasDecl || dn.kind == UsNode.InterfaceDecl { return }
+                this.wIndent()
+                this.mapNode(n)
+                this.w("export ")
+                if dn.kind == UsNode.UsFuncDecl { this.emitFuncDeclInner(dn, false); this.w("\n"); return }
+                if dn.kind == UsNode.UsClassDecl { this.emitClassDeclInner(dn, false); this.w("\n"); return }
+                if dn.kind == NodeKind.EnumDecl { this.emitEnumInner(dn); return }
+                if dn.kind == UsNode.VarDecl { this.emitVarDeclInner(dn); this.wLn(";"); return }
+                if dn.kind == NodeKind.Block && dn.s1 == "vardecls" {
+                    for vi in range(len(dn.kids)) {
+                        if vi > 0 { this.wIndent(); this.w("export ") }
+                        this.emitVarDeclInner(this.p.nodes[dn.kids[vi]])
+                        this.wLn(";")
+                    }
+                    return
+                }
+                this.emitStmt(n.a)
+            }
+            return
+        }
+        if k == NodeKind.EnumDecl {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitEnumInner(n)
+            return
+        }
+        if k == UsNode.UsFuncDecl || k == NodeKind.FuncDecl {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitFuncDeclInner(n, false)
+            this.w("\n")
+            return
+        }
+        if k == UsNode.UsClassDecl {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitClassDeclInner(n, false)
+            this.w("\n")
+            return
+        }
+        if k == NodeKind.Block {
+            if n.s1 == "vardecls" {
+                for i in range(len(n.kids)) { this.emitStmt(n.kids[i]) }
+                return
+            }
+            this.wIndent()
+            this.emitBlockBody(n)
+            this.w("\n")
+            return
+        }
+        if k == UsNode.VarDecl {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitVarDeclInner(n)
+            this.wLn(";")
+            return
+        }
+        if k == NodeKind.VarAssign {
+            this.wIndent()
+            this.mapNode(n)
+            if n.i1 == TokKind.Assign && !this.isDeclared(n.s1) {
+                this.markDeclared(n.s1)
+                this.w("let " + n.s1 + " = ")
+            } else {
+                this.w(n.s1 + " " + this.assignOpStr(n.i1) + " ")
+            }
+            this.emitExpr(n.a)
+            this.wLn(";")
+            return
+        }
+        if k == NodeKind.FieldAssign {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitExpr(n.a)
+            this.w("." + n.s1 + " " + this.assignOpStr(n.i1) + " ")
+            this.emitExpr(n.b)
+            this.wLn(";")
+            return
+        }
+        if k == NodeKind.IndexAssign {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitExpr(n.a)
+            this.w("[")
+            this.emitExpr(n.b)
+            this.w("] " + this.assignOpStr(n.i1) + " ")
+            this.emitExpr(n.c)
+            this.wLn(";")
+            return
+        }
+        if k == NodeKind.MultiAssign {
+            this.wIndent()
+            this.mapNode(n)
+            allNew = true
+            for i in range(len(n.slist)) {
+                if n.slist[i] != "_" && this.isDeclared(n.slist[i]) { allNew = false }
+            }
+            if allNew { this.w("let ") }
+            this.w("[")
+            for i in range(len(n.slist)) {
+                if i > 0 { this.w(", ") }
+                if n.slist[i] != "_" {
+                    this.markDeclared(n.slist[i])
+                    this.w(n.slist[i])
+                }
+            }
+            this.w("] = ")
+            this.emitExpr(n.a)
+            this.wLn(";")
+            return
+        }
+        if k == NodeKind.ReturnStmt {
+            this.wIndent()
+            this.mapNode(n)
+            if n.a >= 0 {
+                this.w("return ")
+                this.emitExpr(n.a)
+                this.wLn(";")
+            } else {
+                this.wLn("return;")
+            }
+            return
+        }
+        if k == NodeKind.BreakStmt {
+            this.wIndent()
+            if n.s1 != "" { this.wLn("break " + n.s1 + ";") } else { this.wLn("break;") }
+            return
+        }
+        if k == NodeKind.ContinueStmt {
+            this.wIndent()
+            if n.s1 != "" { this.wLn("continue " + n.s1 + ";") } else { this.wLn("continue;") }
+            return
+        }
+        if k == NodeKind.ThrowStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.w("throw ")
+            this.emitExpr(n.a)
+            this.wLn(";")
+            return
+        }
+        if k == NodeKind.AssertStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.w("if (!(")
+            this.emitExpr(n.a)
+            this.w(")) throw new Error(")
+            if n.b >= 0 { this.emitExpr(n.b) } else { this.w("\"assertion failed at " + n.file + ":" + str(n.line) + "\"") }
+            this.wLn(");")
+            return
+        }
+        if k == NodeKind.IfStmt {
+            this.wIndent()
+            this.emitIfInner(n)
+            return
+        }
+        if k == NodeKind.WhileStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.w("while (")
+            this.emitExpr(n.a)
+            this.w(") ")
+            this.emitSubStmt(n.b)
+            return
+        }
+        if k == UsNode.DoWhileStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.w("do ")
+            this.emitSubStmtInline(n.a)
+            this.w(" while (")
+            this.emitExpr(n.b)
+            this.wLn(");")
+            return
+        }
+        if k == NodeKind.ForStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.pushScope()
+            if n.i1 == 0 {
+                this.markDeclared(n.s1)
+                this.w("for (let " + n.s1 + " = ")
+                if n.a >= 0 { this.emitExpr(n.a) } else { this.w("0") }
+                this.w("; " + n.s1 + " < ")
+                this.emitExpr(n.b)
+                this.w("; " + n.s1 + "++) ")
+                this.emitSubStmt(n.c)
+            } else if n.s2 != "" {
+                this.markDeclared(n.s1)
+                this.markDeclared(n.s2)
+                this.w("for (const [" + n.s2 + ", " + n.s1 + "] of (")
+                this.emitExpr(n.a)
+                this.w(").entries()) ")
+                this.emitSubStmt(n.c)
+            } else {
+                this.markDeclared(n.s1)
+                this.w("for (const " + n.s1 + " of ")
+                this.emitExpr(n.a)
+                this.w(") ")
+                this.emitSubStmt(n.c)
+            }
+            this.popScope()
+            return
+        }
+        if k == UsNode.ForOfStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.pushScope()
+            if n.i1 == 1 { this.w("for await (") } else { this.w("for (") }
+            if n.s1 != "" { this.w(n.s1 + " ") }
+            this.emitPattern(n.a)
+            this.w(" of ")
+            this.emitExpr(n.b)
+            this.w(") ")
+            this.emitSubStmt(n.c)
+            this.popScope()
+            return
+        }
+        if k == UsNode.ForInStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.pushScope()
+            this.w("for (")
+            if n.s1 != "" { this.w(n.s1 + " ") }
+            this.emitPattern(n.a)
+            this.w(" in ")
+            this.emitExpr(n.b)
+            this.w(") ")
+            this.emitSubStmt(n.c)
+            this.popScope()
+            return
+        }
+        if k == UsNode.ForCStyle {
+            this.wIndent()
+            this.mapNode(n)
+            this.pushScope()
+            this.w("for (")
+            if n.a >= 0 {
+                inN = this.p.nodes[n.a]
+                if inN.kind == UsNode.VarDecl { this.emitVarDeclInner(inN) }
+                else if inN.kind == NodeKind.ExprStmt { this.emitExpr(inN.a) }
+                else { this.emitExpr(n.a) }
+            }
+            this.w("; ")
+            if n.b >= 0 { this.emitExpr(n.b) }
+            this.w("; ")
+            if n.c >= 0 { this.emitExpr(n.c) }
+            this.w(") ")
+            if len(n.kids) > 0 { this.emitSubStmt(n.kids[0]) }
+            else { this.wLn("{}") }
+            this.popScope()
+            return
+        }
+        if k == NodeKind.MatchStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitMatchJs(n, false)
+            this.w("\n")
+            return
+        }
+        if k == UsNode.SwitchStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.w("switch (")
+            this.emitExpr(n.a)
+            this.wLn(") {")
+            this.indent += 1
+            for i in range(len(n.kids)) {
+                cs = this.p.nodes[n.kids[i]]
+                this.wIndent()
+                if cs.a >= 0 {
+                    this.w("case ")
+                    this.emitExpr(cs.a)
+                    this.wLn(":")
+                } else {
+                    this.wLn("default:")
+                }
+                this.indent += 1
+                for si in range(len(cs.kids)) { this.emitStmt(cs.kids[si]) }
+                this.indent -= 1
+            }
+            this.indent -= 1
+            this.wIndent()
+            this.wLn("}")
+            return
+        }
+        if k == NodeKind.TryCatch {
+            this.wIndent()
+            this.mapNode(n)
+            this.w("try ")
+            this.emitBlockBody(this.p.nodes[n.a])
+            if n.b >= 0 {
+                if n.s1 != "" { this.w(" catch (" + n.s1 + ") ") }
+                else { this.w(" catch ") }
+                this.emitBlockBody(this.p.nodes[n.b])
+            }
+            if n.c >= 0 {
+                this.w(" finally ")
+                this.emitBlockBody(this.p.nodes[n.c])
+            }
+            this.w("\n")
+            return
+        }
+        if k == NodeKind.WithStmt {
+            this.wIndent()
+            this.mapNode(n)
+            vn = n.s1
+            if vn == "" { vn = "__res" }
+            this.w("const " + vn + " = ")
+            this.emitExpr(n.a)
+            this.wLn(";")
+            this.wIndent()
+            this.w("try ")
+            this.emitBlockBody(this.p.nodes[n.b])
+            this.wLn(" finally { " + vn + "?.close?.(); }")
+            return
+        }
+        if k == UsNode.LabeledStmt {
+            this.wIndent()
+            this.wLn(n.s1 + ":")
+            this.emitStmt(n.a)
+            return
+        }
+        if k == NodeKind.ExprStmt {
+            this.wIndent()
+            this.mapNode(n)
+            this.emitExpr(n.a)
+            this.wLn(";")
+            return
+        }
+    }
+
+    func emitEnumInner(n: Node) -> nil {
+        this.w("const " + n.s1 + " = Object.freeze({ ")
+        for i in range(len(n.slist)) {
+            if i > 0 { this.w(", ") }
+            if n.i1 == 1 { this.w(n.slist[i] + ": " + jsxEscapeStr(n.tlist[i])) }
+            else { this.w(n.slist[i] + ": " + n.tlist[i]) }
+        }
+        this.wLn(" });")
+    }
+
+    func emitVarDeclInner(n: Node) -> nil {
+        this.w(n.s1 + " ")
+        this.emitPattern(n.a)
+        if n.b >= 0 {
+            this.w(" = ")
+            this.emitExpr(n.b)
+        }
+    }
+
+    func emitIfInner(n: Node) -> nil {
+        this.mapNode(n)
+        this.w("if (")
+        this.emitExpr(n.a)
+        this.w(") ")
+        if n.c >= 0 {
+            this.emitSubStmtInline(n.b)
+            this.w(" else ")
+            en = this.p.nodes[n.c]
+            if en.kind == NodeKind.IfStmt {
+                this.emitIfInner(en)
+            } else {
+                this.emitSubStmt(n.c)
+            }
+        } else {
+            this.emitSubStmt(n.b)
+        }
+    }
+
+    func emitSubStmt(nid: int) -> nil {
+        n = this.p.nodes[nid]
+        if n.kind == NodeKind.Block {
+            this.emitBlockBody(n)
+            this.w("\n")
+        } else {
+            this.w("\n")
+            this.indent += 1
+            this.emitStmt(nid)
+            this.indent -= 1
+        }
+    }
+
+    func emitSubStmtInline(nid: int) -> nil {
+        n = this.p.nodes[nid]
+        if n.kind == NodeKind.Block {
+            this.emitBlockBody(n)
+        } else {
+            this.wLn("{")
+            this.indent += 1
+            this.emitStmt(nid)
+            this.indent -= 1
+            this.wIndent()
+            this.w("}")
+        }
+    }
+
+    func emitBlockBody(n: Node) -> nil {
+        this.pushScope()
+        # Check if block contains any `out` cleanup statements
+        outNodes = list<int>()
+        for i in range(len(n.kids)) {
+            if this.p.nodes[n.kids[i]].kind == NodeKind.OutStmt {
+                outNodes.push(n.kids[i])
+            }
+        }
+        this.wLn("{")
+        this.indent += 1
+        if len(outNodes) > 0 {
+            this.wIndent()
+            this.wLn("try {")
+            this.indent += 1
+        }
+        for i in range(len(n.kids)) {
+            if this.p.nodes[n.kids[i]].kind == NodeKind.OutStmt { continue }
+            this.emitStmt(n.kids[i])
+        }
+        if len(outNodes) > 0 {
+            this.indent -= 1
+            this.wIndent()
+            this.wLn("} finally {")
+            this.indent += 1
+            oi = len(outNodes) - 1
+            while oi >= 0 {
+                on = this.p.nodes[outNodes[oi]]
+                if on.i1 == 1 {
+                    ob = this.p.nodes[on.a]
+                    for j in range(len(ob.kids)) { this.emitStmt(ob.kids[j]) }
+                } else {
+                    this.wIndent()
+                    this.emitExpr(on.a)
+                    this.wLn(";")
+                }
+                oi -= 1
+            }
+            this.indent -= 1
+            this.wIndent()
+            this.wLn("}")
+        }
+        this.indent -= 1
+        this.wIndent()
+        this.w("}")
+        this.popScope()
+    }
+
+    func emitFuncDeclInner(n: Node, isMethod: bool) -> nil {
+        this.pushScope()
+        isRecv = (n.i1 & usFlagRecv()) != 0
+        isSide = (n.i1 & usFlagSide()) != 0
+        if !isMethod {
+            if (n.i1 & usFlagAsync()) != 0 { this.w("async ") }
+            this.w("function")
+            if (n.i1 & usFlagGen()) != 0 || isSide { this.w("*") }
+            if n.s1 != "" { this.w(" " + n.s1) }
+        } else {
+            if (n.i1 & usFlagStatic()) != 0 { this.w("static ") }
+            if (n.i1 & usFlagAsync()) != 0 { this.w("async ") }
+            if (n.i1 & usFlagGen()) != 0 || isSide { this.w("*") }
+            if (n.i1 & usFlagGet()) != 0 { this.w("get ") }
+            if (n.i1 & usFlagSet()) != 0 { this.w("set ") }
+            mn = n.s1
+            if mn == "init" { mn = "constructor" }
+            this.w(mn)
+        }
+        this.w("(")
+        pPropAssigns = list<str>()
+        pIdx = 0
+        if isRecv {
+            this.w("__this")
+            this.markDeclared("__this")
+            pIdx = 1
+        }
+        for i in range(len(n.kids)) {
+            if pIdx > 0 { this.w(", ") }
+            pIdx += 1
+            pn = this.p.nodes[n.kids[i]]
+            if (pn.i1 & 2048) != 0 && !pn.s1.startsWith("...") {
+                pPropAssigns.push(pn.s1)
+            }
+            if pn.a >= 0 {
+                this.emitPattern(pn.a)
+            } else {
+                this.w(pn.s1)
+                rawN = pn.s1
+                if rawN.startsWith("...") { rawN = rawN.readN(3, len(rawN) - 3).toStr() }
+                this.markDeclared(rawN)
+            }
+            if pn.b >= 0 {
+                this.w(" = ")
+                this.emitExpr(pn.b)
+            }
+        }
+        this.w(") ")
+        if n.a >= 0 {
+            if len(pPropAssigns) > 0 || isRecv {
+                this.wLn("{")
+                this.indent += 1
+                if isRecv {
+                    this.wIndent()
+                    this.wLn("const _self = __this;")
+                }
+                for ai in range(len(pPropAssigns)) {
+                    this.wIndent()
+                    this.wLn("this." + pPropAssigns[ai] + " = " + pPropAssigns[ai] + ";")
+                }
+                bn = this.p.nodes[n.a]
+                if bn.kind == NodeKind.Block {
+                    for bi in range(len(bn.kids)) { this.emitStmt(bn.kids[bi]) }
+                } else {
+                    this.emitStmt(n.a)
+                }
+                this.indent -= 1
+                this.wIndent()
+                this.w("}")
+            } else {
+                this.emitBlockBody(this.p.nodes[n.a])
+            }
+        } else {
+            this.w("{}")
+        }
+        this.popScope()
+    }
+
+    func emitClassDeclInner(n: Node, isExpr: bool) -> nil {
+        this.w("class")
+        if n.s1 != "" { this.w(" " + n.s1) }
+        if n.s2 != "" { this.w(" extends " + n.s2) }
+        this.wLn(" {")
+        this.indent += 1
+        for i in range(len(n.kids)) {
+            m = this.p.nodes[n.kids[i]]
+            if m.kind == UsNode.ClassField {
+                this.wIndent()
+                this.mapNode(m)
+                if (m.i1 & usFlagStatic()) != 0 { this.w("static ") }
+                this.w(m.s1)
+                if m.a >= 0 {
+                    this.w(" = ")
+                    this.emitExpr(m.a)
+                }
+                this.wLn(";")
+            } else if m.kind == UsNode.ClassMethod {
+                if m.a < 0 { continue }
+                this.wIndent()
+                this.mapNode(m)
+                this.emitFuncDeclInner(m, true)
+                this.w("\n")
+            }
+        }
+        this.indent -= 1
+        this.wIndent()
+        this.w("}")
+    }
+
+    func emitPattern(pid: int) -> nil {
+        if pid < 0 || pid >= len(this.p.nodes) { return }
+        pn = this.p.nodes[pid]
+        if pn.kind == NodeKind.Ident {
+            this.markDeclared(pn.s1)
+            this.w(pn.s1)
+            return
+        }
+        if pn.kind != UsNode.DestructPat {
+            this.emitExpr(pid)
+            return
+        }
+        if pn.s1 == "hole" { return }
+        if pn.s1 == "ident" {
+            this.markDeclared(pn.s2)
+            this.w(pn.s2)
+            if pn.a >= 0 { this.w(" = "); this.emitExpr(pn.a) }
+            return
+        }
+        if pn.s1 == "rest" {
+            this.markDeclared(pn.s2)
+            this.w("..." + pn.s2)
+            return
+        }
+        if pn.s1 == "obj" {
+            this.w("{ ")
+            for i in range(len(pn.kids)) {
+                if i > 0 { this.w(", ") }
+                kn = pn.slist[i]
+                sub = this.p.nodes[pn.kids[i]]
+                if kn == "..." {
+                    this.emitPattern(pn.kids[i])
+                } else if sub.s1 == "ident" && sub.s2 == kn {
+                    this.emitPattern(pn.kids[i])
+                } else {
+                    this.w(kn + ": ")
+                    this.emitPattern(pn.kids[i])
+                }
+            }
+            this.w(" }")
+            return
+        }
+        if pn.s1 == "arr" {
+            this.w("[")
+            for i in range(len(pn.kids)) {
+                if i > 0 { this.w(", ") }
+                this.emitPattern(pn.kids[i])
+            }
+            this.w("]")
+            return
+        }
+    }
+
+    func emitMatchJs(n: Node, asExpr: bool) -> nil {
+        if asExpr { this.w("((__m) => { ") }
+        else { this.w("{ const __m = "); this.emitExpr(n.a); this.w("; ") }
+        for i in range(len(n.kids)) {
+            arm = this.p.nodes[n.kids[i]]
+            if i > 0 { this.w(" else ") }
+            if arm.i1 == 1 {
+                this.w("{ ")
+            } else {
+                this.w("if (")
+                for pi in range(len(arm.kids)) {
+                    if pi > 0 { this.w(" || ") }
+                    pat = this.p.nodes[arm.kids[pi]]
+                    if pat.kind == UsNode.RangeExpr {
+                        this.w("(__m >= ")
+                        this.emitExpr(pat.a)
+                        this.w(" && __m <= ")
+                        this.emitExpr(pat.b)
+                        this.w(")")
+                    } else {
+                        this.w("(__m === ")
+                        this.emitExpr(arm.kids[pi])
+                        this.w(")")
+                    }
+                }
+                if arm.b >= 0 {
+                    this.w(" && (")
+                    this.emitExpr(arm.b)
+                    this.w(")")
+                }
+                this.w(") { ")
+            }
+            if arm.a >= 0 {
+                blk = this.p.nodes[arm.a]
+                if asExpr && blk.kind == NodeKind.Block && len(blk.kids) == 1 && this.p.nodes[blk.kids[0]].kind == NodeKind.ExprStmt {
+                    this.w("return ")
+                    this.emitExpr(this.p.nodes[blk.kids[0]].a)
+                    this.w("; ")
+                } else {
+                    for bi in range(len(blk.kids)) { this.emitStmt(blk.kids[bi]) }
+                }
+            }
+            this.w("}")
+        }
+        if asExpr {
+            this.w(" })(")
+            this.emitExpr(n.a)
+            this.w(")")
+        } else {
+            this.w(" }")
+        }
+    }
+
+    # --- Expressions ---
+
+    func emitExpr(nid: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        n = this.p.nodes[nid]
+        k = n.kind
+
+        if k == NodeKind.IntLit || k == NodeKind.FloatLit { this.w(n.s1); return }
+        if k == NodeKind.StrLit { this.w(jsxEscapeStr(n.s1)); return }
+        if k == NodeKind.BoolLit { if n.i1 == 1 { this.w("true") } else { this.w("false") }; return }
+        if k == NodeKind.NilLit {
+            if n.i1 == 1 { this.w("undefined") } else { this.w("null") }
+            return
+        }
+        if k == UsNode.RegexLit { this.w(n.s1); return }
+        if k == UsNode.ImportMeta { this.w("import.meta"); return }
+        if k == UsNode.SuperExpr { this.w("super"); return }
+        if k == UsNode.DynamicImport {
+            this.w("import(")
+            this.emitExpr(n.a)
+            this.w(")")
+            return
+        }
+        if k == NodeKind.Ident {
+            this.mapNode(n)
+            if n.s1 == "this" && this.isDeclared("__this") { this.w("__this"); return }
+            this.w(n.s1)
+            return
+        }
+        if k == NodeKind.CastExpr || k == UsNode.SatisfiesExpr || k == UsNode.NonNull {
+            this.emitExpr(n.a)
+            return
+        }
+        if k == NodeKind.FreezeExpr {
+            this.w("Object.freeze(")
+            this.emitExpr(n.a)
+            this.w(")")
+            return
+        }
+        if k == UsNode.AwaitExpr {
+            this.w("(await ")
+            this.emitExpr(n.a)
+            this.w(")")
+            return
+        }
+        if k == UsNode.YieldExpr {
+            if n.i1 == 1 { this.w("yield* ") } else { this.w("yield") }
+            if n.a >= 0 {
+                if n.i1 == 0 { this.w(" ") }
+                this.emitExpr(n.a)
+            }
+            return
+        }
+        if k == NodeKind.UpFlow {
+            en = this.p.nodes[n.a]
+            if en.kind == NodeKind.Call {
+                this.w("__upxUp(" + en.s1)
+                for i in range(len(en.kids)) { this.w(", "); this.emitExpr(en.kids[i]) }
+                this.w(")")
+            } else {
+                this.w("__upxUp(() => (")
+                this.emitExpr(n.a)
+                this.w("))")
+            }
+            return
+        }
+        if k == NodeKind.DownFlow {
+            this.w("__upxDown(")
+            this.emitExpr(n.a)
+            this.w(")")
+            return
+        }
+        if k == NodeKind.SideCall {
+            this.emitExpr(n.a)
+            return
+        }
+        if k == UsNode.TmplLit {
+            if n.a >= 0 { this.emitExpr(n.a) }
+            this.w("`")
+            for i in range(len(n.slist)) {
+                this.w(this.escapeTmplChunk(n.slist[i]))
+                if i < len(n.kids) {
+                    this.w("${")
+                    this.emitExpr(n.kids[i])
+                    this.w("}")
+                }
+            }
+            this.w("`")
+            return
+        }
+        if k == NodeKind.ListLit || k == NodeKind.TupleLit {
+            this.w("[")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                this.emitExpr(n.kids[i])
+            }
+            this.w("]")
+            return
+        }
+        if k == UsNode.SpreadExpr {
+            this.w("...")
+            this.emitExpr(n.a)
+            return
+        }
+        if k == NodeKind.NewGen {
+            if n.s1 == "list" { this.w("[]") }
+            else { this.w("new " + n.s1 + "()") }
+            return
+        }
+        if k == UsNode.ObjLit {
+            this.w("{")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                pr = this.p.nodes[n.kids[i]]
+                if pr.s2 == "spread" {
+                    this.w("...")
+                    this.emitExpr(pr.b)
+                } else if pr.s2 == "computed" {
+                    this.w("[")
+                    this.emitExpr(pr.a)
+                    this.w("]: ")
+                    this.emitExpr(pr.b)
+                } else if pr.s2 == "comp_method" {
+                    this.w("[")
+                    this.emitExpr(pr.a)
+                    this.w("]")
+                    this.emitFuncDeclInner(this.p.nodes[pr.b], true)
+                } else if pr.s2 == "method" {
+                    this.emitFuncDeclInner(this.p.nodes[pr.b], true)
+                } else if pr.s2 == "shorthand" {
+                    this.w(pr.s1)
+                } else if pr.s2 == "str_kv" {
+                    this.w(jsxEscapeStr(pr.s1) + ": ")
+                    this.emitExpr(pr.b)
+                } else {
+                    this.w(pr.s1 + ": ")
+                    this.emitExpr(pr.b)
+                }
+            }
+            this.w("}")
+            return
+        }
+        if k == UsNode.ArrowFunc {
+            this.pushScope()
+            if n.s1 == "async" { this.w("async ") }
+            this.w("(")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                pn = this.p.nodes[n.kids[i]]
+                if pn.a >= 0 { this.emitPattern(pn.a) }
+                else {
+                    this.w(pn.s1)
+                    rawN = pn.s1
+                    if rawN.startsWith("...") { rawN = rawN.readN(3, len(rawN) - 3).toStr() }
+                    this.markDeclared(rawN)
+                }
+                if pn.b >= 0 { this.w(" = "); this.emitExpr(pn.b) }
+            }
+            this.w(") => ")
+            if n.i1 == 1 {
+                bodyN = this.p.nodes[n.a]
+                if bodyN.kind == UsNode.ObjLit {
+                    this.w("(")
+                    this.emitExpr(n.a)
+                    this.w(")")
+                } else {
+                    this.emitExpr(n.a)
+                }
+            } else {
+                this.emitBlockBody(this.p.nodes[n.a])
+            }
+            this.popScope()
+            return
+        }
+        if k == UsNode.FuncExpr {
+            this.emitFuncDeclInner(n, false)
+            return
+        }
+        if k == UsNode.UsClassDecl {
+            this.emitClassDeclInner(n, true)
+            return
+        }
+        if k == NodeKind.Unary {
+            op = n.s1
+            if op == "typeof" || op == "delete" || op == "void" {
+                this.w("(" + op + " ")
+                this.emitExpr(n.a)
+                this.w(")")
+            } else {
+                this.w("(" + op)
+                this.emitExpr(n.a)
+                this.w(")")
+            }
+            return
+        }
+        if k == UsNode.PostfixOp {
+            this.w("(")
+            this.emitExpr(n.a)
+            this.w(n.s1 + ")")
+            return
+        }
+        if k == NodeKind.Binary {
+            if n.i1 == TokKind.FloorDiv {
+                this.w("Math.floor((")
+                this.emitExpr(n.a)
+                this.w(") / (")
+                this.emitExpr(n.b)
+                this.w("))")
+                return
+            }
+            this.w("(")
+            this.emitExpr(n.a)
+            this.w(" " + n.s1 + " ")
+            this.emitExpr(n.b)
+            this.w(")")
+            return
+        }
+        if k == UsNode.Ternary {
+            this.w("(")
+            this.emitExpr(n.a)
+            this.w(" ? ")
+            this.emitExpr(n.b)
+            this.w(" : ")
+            this.emitExpr(n.c)
+            this.w(")")
+            return
+        }
+        if k == UsNode.PipeExpr {
+            this.emitExpr(n.b)
+            this.w("(")
+            this.emitExpr(n.a)
+            this.w(")")
+            return
+        }
+        if k == UsNode.AssignExpr {
+            this.w("(")
+            this.emitExpr(n.a)
+            this.w(" " + n.s1 + " ")
+            this.emitExpr(n.b)
+            this.w(")")
+            return
+        }
+        if k == UsNode.SeqExpr {
+            this.w("(")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                this.emitExpr(n.kids[i])
+            }
+            this.w(")")
+            return
+        }
+        if k == NodeKind.Field {
+            this.emitExpr(n.a)
+            this.w("." + n.s1)
+            return
+        }
+        if k == UsNode.OptField {
+            this.emitExpr(n.a)
+            this.w("?." + n.s1)
+            return
+        }
+        if k == NodeKind.Index {
+            this.emitExpr(n.a)
+            this.w("[")
+            this.emitExpr(n.b)
+            this.w("]")
+            return
+        }
+        if k == UsNode.OptIndex {
+            this.emitExpr(n.a)
+            this.w("?.[")
+            this.emitExpr(n.b)
+            this.w("]")
+            return
+        }
+        if k == UsNode.NewExpr {
+            this.w("new ")
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.NewGen {
+                this.w(this.p.nodes[n.a].s1)
+            } else {
+                this.emitExpr(n.a)
+            }
+            this.w("(")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                this.emitExpr(n.kids[i])
+            }
+            this.w(")")
+            return
+        }
+        if k == NodeKind.Call {
+            this.mapNode(n)
+            fn = n.s1
+            if fn == "len" { fn = "__upxLen" }
+            else if fn == "range" { fn = "__upxRange" }
+            else if fn == "print" || fn == "println" { fn = "__upxPrint" }
+            else if fn == "str" { fn = "String" }
+            else if fn == "int" { fn = "Math.trunc" }
+            else if fn == "float" { fn = "Number" }
+            else if fn == "bool" { fn = "Boolean" }
+            this.w(fn + "(")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                this.emitExpr(n.kids[i])
+            }
+            this.w(")")
+            return
+        }
+        if k == UsNode.CallExpr {
+            ck = this.p.nodes[n.a].kind
+            needParen = ck == UsNode.ArrowFunc || ck == UsNode.FuncExpr || ck == UsNode.Ternary || ck == NodeKind.Binary
+            if needParen { this.w("(") }
+            this.emitExpr(n.a)
+            if needParen { this.w(")") }
+            this.w("(")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                this.emitExpr(n.kids[i])
+            }
+            this.w(")")
+            return
+        }
+        if k == UsNode.OptCall {
+            this.emitExpr(n.a)
+            this.w("?.(")
+            for i in range(len(n.kids)) {
+                if i > 0 { this.w(", ") }
+                this.emitExpr(n.kids[i])
+            }
+            this.w(")")
+            return
+        }
+        if k == NodeKind.MethodCall {
+            this.mapNode(n)
+            # Check module-defined `up` receiver dispatch first!
+            if this.recvMethods.has(n.s1) {
+                rlist = this.recvMethods[n.s1]
+                entry = rlist[0]
+                bar = entry.indexOf("|")
+                rfn = entry.readN(bar + 1, len(entry) - bar - 1).toStr()
+                this.w("__upxRecv(")
+                this.emitExpr(n.a)
+                this.w(", " + rfn)
+                for i in range(len(n.kids)) {
+                    this.w(", ")
+                    this.emitExpr(n.kids[i])
+                }
+                this.w(")")
+                return
+            }
+            # Translate up-only method aliases cleanly to native JS methods
+            mn = n.s1
+            if mn == "toUpper" { mn = "toUpperCase" }
+            else if mn == "toLower" { mn = "toLowerCase" }
+            else if mn == "toStr" { mn = "toString" }
+            else if mn == "contains" { mn = "includes" }
+            this.emitExpr(n.a)
+            this.w("." + mn + "(")
+            # Handle up `.reduce(init) { acc, x => ... }` argument order flip to JS `.reduce(fn, init)`
+            if mn == "reduce" && len(n.kids) == 2 && this.p.nodes[n.kids[1]].kind == UsNode.ArrowFunc && this.p.nodes[n.kids[0]].kind != UsNode.ArrowFunc {
+                this.emitExpr(n.kids[1])
+                this.w(", ")
+                this.emitExpr(n.kids[0])
+            } else {
+                for i in range(len(n.kids)) {
+                    if i > 0 { this.w(", ") }
+                    this.emitExpr(n.kids[i])
+                }
+            }
+            this.w(")")
+            return
+        }
+        if k == NodeKind.UpQuery {
+            v = n.s1
+            this.w("((__q) => { let __r = [...__q]")
+            if n.b >= 0 {
+                this.w(".filter((" + v + ") => (")
+                this.emitExpr(n.b)
+                this.w("))")
+            }
+            if len(n.kids) >= 3 && n.kids[0] >= 0 {
+                this.w(".sort((__a, __b) => { const __ka = ((" + v + ") => (")
+                this.emitExpr(n.kids[0])
+                this.w("))(__a), __kb = ((" + v + ") => (")
+                this.emitExpr(n.kids[0])
+                this.w("))(__b); return ")
+                if n.s2 == "desc" { this.w("__kb - __ka") } else { this.w("__ka - __kb") }
+                this.w("; })")
+            }
+            if len(n.kids) >= 3 && (n.kids[1] >= 0 || n.kids[2] >= 0) {
+                this.w(".slice(")
+                if n.kids[1] >= 0 { this.emitExpr(n.kids[1]) } else { this.w("0") }
+                if n.kids[2] >= 0 {
+                    this.w(", (")
+                    if n.kids[1] >= 0 { this.emitExpr(n.kids[1]); this.w(") + (") }
+                    this.emitExpr(n.kids[2])
+                    this.w(")")
+                }
+                this.w(")")
+            }
+            this.w(".map((" + v + ") => (")
+            this.emitExpr(n.c)
+            this.w(")); return __r; })(")
+            this.emitExpr(n.a)
+            this.w(")")
+            return
+        }
+        if k == NodeKind.MatchStmt {
+            this.emitMatchJs(n, true)
+            return
+        }
+        if k == UsNode.JsxElem {
+            this.emitJsx(n)
+            return
+        }
+    }
+
+    func emitJsx(n: Node) -> nil {
+        this.mapNode(n)
+        attrCnt = n.a
+        childNodes = list<int>()
+        ci = attrCnt
+        while ci < len(n.kids) {
+            cn = this.p.nodes[n.kids[ci]]
+            if cn.kind == UsNode.JsxTextNode {
+                cleaned = jsxCleanText(cn.s1)
+                if cleaned != "" { childNodes.push(n.kids[ci]) }
+            } else {
+                childNodes.push(n.kids[ci])
+            }
+            ci += 1
+        }
+        fnName = "_jsx"
+        if len(childNodes) > 1 { fnName = "_jsxs" }
+        this.w(fnName + "(")
+        if n.s1 == "" { this.w("_Fragment") }
+        else if jsxIsIntrinsicTag(n.s1) { this.w(jsxEscapeStr(n.s1)) }
+        else { this.w(n.s1) }
+        this.w(", {")
+        keyExpr = -1
+        firstProp = true
+        for ai in range(attrCnt) {
+            at = this.p.nodes[n.kids[ai]]
+            if at.i1 == 1 {
+                if !firstProp { this.w(", ") }
+                firstProp = false
+                this.w("...")
+                this.emitExpr(at.a)
+                continue
+            }
+            if at.s1 == "key" && at.a >= 0 {
+                keyExpr = at.a
+                continue
+            }
+            if !firstProp { this.w(", ") }
+            firstProp = false
+            if at.s1.contains("-") || at.s1.contains(":") {
+                this.w(jsxEscapeStr(at.s1) + ": ")
+            } else {
+                this.w(at.s1 + ": ")
+            }
+            if at.a >= 0 { this.emitExpr(at.a) } else { this.w("true") }
+        }
+        if len(childNodes) == 1 {
+            if !firstProp { this.w(", ") }
+            this.w("children: ")
+            this.emitJsxChild(childNodes[0])
+        } else if len(childNodes) > 1 {
+            if !firstProp { this.w(", ") }
+            this.w("children: [")
+            for k in range(len(childNodes)) {
+                if k > 0 { this.w(", ") }
+                this.emitJsxChild(childNodes[k])
+            }
+            this.w("]")
+        }
+        this.w("}")
+        if keyExpr >= 0 {
+            this.w(", ")
+            this.emitExpr(keyExpr)
+        }
+        this.w(")")
+    }
+
+    func emitJsxChild(cid: int) -> nil {
+        ch = this.p.nodes[cid]
+        if ch.kind == UsNode.JsxTextNode {
+            this.w(jsxEscapeStr(jsxCleanText(ch.s1)))
+            return
+        }
+        if ch.kind == UsNode.JsxExprNode {
+            this.emitExpr(ch.a)
+            return
+        }
+        this.emitExpr(cid)
+    }
+
+    func escapeTmplChunk(s: str) -> str {
+        sb = StrBuf()
+        for i in range(len(s)) {
+            b = s.byteAt(i)
+            if b == 92 { sb.append("\\\\") }
+            else if b == 96 { sb.append("\\`") }
+            else if b == 36 && i + 1 < len(s) && s.byteAt(i + 1) == 123 { sb.append("\\$") }
+            else { sb.appendByte(byte(b)) }
+        }
+        return sb.str()
+    }
+
+    func assignOpStr(op: int) -> str {
+        if op == TokKind.Assign { return "=" }
+        if op == TokKind.AddAssign { return "+=" }
+        if op == TokKind.SubAssign { return "-=" }
+        if op == TokKind.MulAssign { return "*=" }
+        if op == TokKind.DivAssign { return "/=" }
+        if op == TokKind.ModAssign { return "%=" }
+        if op == TokKind.AndAssign { return "&=" }
+        if op == TokKind.OrAssign { return "|=" }
+        if op == TokKind.XorAssign { return "^=" }
+        if op == TokKind.ShlAssign { return "<<=" }
+        if op == TokKind.ShrAssign { return ">>=" }
+        if op == UsTok.UShrAssign { return ">>>=" }
+        if op == UsTok.PowAssign { return "**=" }
+        if op == UsTok.NullishAssign { return "??=" }
+        if op == UsTok.AndLogAssign { return "&&=" }
+        if op == UsTok.OrLogAssign { return "||=" }
+        return "="
+    }
+}
+
+func usEmitJs(p: UsParser, srcText: str, srcFile: str, outFile: str) -> JsEmitResult {
+    em = JsEmitter(p, srcText, srcFile, outFile)
+    return em.emitProgram()
+}

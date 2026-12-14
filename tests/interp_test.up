@@ -1,0 +1,169 @@
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import UsVal, ValKind, vInt, vFloat, vStr, vBool, vNil, UsInterp, UpEngine from interp
+
+test "interpreter runs up expressions, receivers, match, upquery, lambdas, and classes" {
+    src = """
+func int.square() -> int => this * this
+func str.shout() -> str => this.toUpper() + "!"
+
+class Counter {
+    val: int
+    func init(start: int) {
+        this.val = start
+    }
+    func inc(by: int) -> int {
+        this.val += by
+        return this.val
+    }
+}
+
+c = Counter(10)
+a = c.inc(5)
+b = (7).square()
+s = "hello".shout()
+xs = [1, 2, 3, 4, 5]
+ys = xs.filter { it > 2 }.map { it * 10 }
+total = ys.reduce(0) { acc, x => acc + x }
+q = from x in [5, 1, 4, 2, 3] where x >= 2 orderby x desc skip 1 take 2 select x * 2
+grade = match total {
+    0 => "zero"
+    1..100 => "low"
+    101..200 => "high"
+    _ => "other"
+}
+print(a, b, s, total, grade, q.join(","))
+"""
+    vm = UsInterp(src, "core.us", sandboxTrusted())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 1)
+    assertEq(vm.outputs[0], "15 49 HELLO! 120 high 8,6")
+}
+
+test "interpreter executes real native M:N up/down lightweight threads, FlowGroup, Pipe, and side coroutines" {
+    src = """
+func work(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += i
+    }
+    return acc
+}
+
+side func counter3() -> int {
+    down 10
+    down 20
+    down 30
+}
+
+f1 = up work(100)
+f2 = up work(200)
+g = FlowGroup()
+g.add(f1).add(f2)
+res = g.waitAll()
+
+p = Pipe(4)
+p.send(42)
+p.send(99)
+v1 = p.recv()
+v2 = p.recv()
+p.close()
+
+s = side counter3()
+c1 = down s
+c2 = s.next()
+c3 = down s
+doneFlag = s.done()
+
+f3 = up work(10).then { it + 5 }
+r3 = f3.down()
+
+print(res[0], res[1], v1, v2, p.isClosed(), c1, c2, c3, doneFlag, r3)
+"""
+    vm = UsInterp(src, "conc.us", sandboxTrusted())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    if len(vm.outputs) == 0 { throw "err=" + vm.errMsg }
+    if vm.outputs[0] != "4950 19900 42 99 true 10 20 30 true 50" {
+        throw "got: " + vm.outputs[0]
+    }
+}
+
+test "interpreter enforces try/catch/finally, out cleanup, with resource, freeze, destructuring" {
+    src = """
+log = []
+{
+    out { log.push("cleanup2") }
+    out { log.push("cleanup1") }
+    log.push("body")
+}
+try {
+    throw "boom"
+} catch e {
+    log.push("caught:" + e)
+} finally {
+    log.push("finally")
+}
+const { x, y = 9 } = { x: 4 }
+const [h, ...rest] = [1, 2, 3]
+print(log.join("|"), x, y, h, rest.join(","))
+"""
+    vm = UsInterp(src, "ctrl.us", sandboxTrusted())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "body|cleanup1|cleanup2|caught:boom|finally 4 9 1 2,3")
+
+    # Freeze runtime check
+    fsrc = """
+xs = [1, 2]
+freeze xs
+xs.push(3)
+"""
+    vm2 = UsInterp(fsrc, "freeze.us", sandboxTrusted())
+    vm2.runProgram()
+    assertTrue(vm2.hasError)
+    assertTrue(vm2.errMsg.contains("E_FROZEN_MUT"))
+}
+
+test "game-engine SandboxPolicy blocks FS, net, OS syscalls, infinite loops, and runs hot ticks via UpEngine" {
+    # 1. File I/O blocked in strict sandbox
+    vmFs = UsInterp("file.readAll('/etc/passwd')", "mod_fs.us", sandboxStrict())
+    vmFs.runProgram()
+    assertTrue(vmFs.hasError)
+    assertTrue(vmFs.errMsg.contains("E_SANDBOX"))
+
+    # 2. Network import blocked in strict sandbox
+    vmNet = UsInterp("import http", "mod_net.us", sandboxStrict())
+    vmNet.runProgram()
+    assertTrue(vmNet.hasError)
+    assertTrue(vmNet.errMsg.contains("E_SANDBOX"))
+
+    # 3. Infinite loop stopped deterministically by fuel limit
+    pol = sandboxStrict()
+    pol.maxSteps = 200
+    vmLoop = UsInterp("i = 0\nwhile true { i += 1 }", "mod_loop.us", pol)
+    vmLoop.runProgram()
+    assertTrue(vmLoop.hasError)
+    assertTrue(vmLoop.errMsg.contains("E_SANDBOX_FUEL"))
+
+    # 4. Hot per-frame UpEngine embedding with whitelisted host callback and zero re-parsing!
+    gameScript = """
+posX = 0.0
+func onTick(dt: float) -> float {
+    posX += 10.0 * dt
+    spawnParticle("spark", posX)
+    return posX
+}
+"""
+    eng = UpEngine(gameScript, "player_ai.us", sandboxStrict())
+    eng.registerHostFn("spawnParticle", 7)
+    eng.run()
+    assertFalse(eng.vm.hasError)
+    a1 = list<UsVal>(); a1.push(vFloat(0.5))
+    r1 = eng.call("onTick", a1)
+    assertEq(r1.fv, 5.0)
+    r2 = eng.call("onTick", a1)
+    assertEq(r2.fv, 10.0)
+    assertEq(len(eng.vm.hostLog), 2)
+    assertEq(eng.vm.hostLog[0], "spawnParticle(spark,5)")
+}

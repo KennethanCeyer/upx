@@ -1,0 +1,106 @@
+# Isomorphic `.up` 3-engine parity + Pure `.up` Receiver UI DSL + `.up`/`.upx`/`.up.d.type` tests.
+
+import file
+import process
+import UiElement, uiRoot, uiEscapeHtml from ui_dsl
+import UsInterp from interp
+import sandboxTrusted from sandbox
+import BundleOptions, bundleWeb from bundler
+import interopStripJsExt, interopResolveImport, interopLoadTypes from js_interop
+import TypeRegistry from upx_d_type
+
+test "pure .up Receiver UI DSL renders escaped HTML tree without JSX" {
+    root = uiRoot("section", "card")
+    root.attr("id", "hero").attr("data-q", "a&b<c>\"d\"")
+    hdr = root.div("card-header")
+    hdr.span("title", "Hello <up> & upx")
+    hdr.button("btn-primary", "Run").attr("type", "button")
+    txt = hdr.text("plain & safe")
+    extra = UiElement("footer", "", "v1")
+    root.child(extra)
+    assert(txt.tag == "#text")
+    assert(uiEscapeHtml("a&b<c>\"d\"") == "a&amp;b&lt;c&gt;&quot;d&quot;")
+    html = root.renderHtml()
+    assert(html.contains("<section class=\"card\" id=\"hero\" data-q=\"a&amp;b&lt;c&gt;&quot;d&quot;\">"))
+    assert(html.contains("<span class=\"title\">Hello &lt;up&gt; &amp; upx</span>"))
+    assert(html.contains("<button class=\"btn-primary\" type=\"button\">Run</button>"))
+    assert(html.contains("plain &amp; safe"))
+    assert(html.contains("<footer>v1</footer></section>"))
+}
+
+test "isomorphic .up runs identically on up (LLVM), upx (interp), and upx web bundle (Node/V8)" {
+    dir = "/tmp/upx_iso_parity"
+    process.exec("rm -rf '" + dir + "'")
+    file.mkdirAll(dir)
+    isoPath = dir + "/shared_lib.up"
+    isoSrc = """# Identical .up file shared across native up, upx interp, and web JS bundle!
+func int.cube() -> int {
+    return this * this * this
+}
+
+func sumFloor(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += (i * 7) // 3
+    }
+    return acc
+}
+
+func main() {
+    a = 4.cube()
+    b = sumFloor(10)
+    print(a + b)
+}
+"""
+    file.writeAll(isoPath, isoSrc)
+
+    # 1. Native `up` compiler (LLVM)
+    upOut = process.capture("up run '" + isoPath + "'").trim()
+    assert(upOut == "166")
+
+    # 2. Native `upx` interpreter
+    vm = UsInterp(isoSrc, isoPath, sandboxTrusted())
+    vm.runProgram()
+    assert(!vm.hasError)
+    assert(len(vm.outputs) == 1)
+    assert(vm.outputs[0] == upOut)
+
+    # 3. `upx web bundle` -> Node/V8 JS execution
+    opts = BundleOptions(isoPath, dir + "/bundle.js")
+    opts.strictTypes = true
+    res = bundleWeb(opts)
+    assert(res.ok)
+    assert(file.exists(res.outJsPath))
+    assert(file.exists(res.outMapPath))
+    jsOut = process.capture("node '" + res.outJsPath + "'").trim()
+    assert(jsOut == upOut)
+}
+
+test ".up, .upx, and .up.d.type interop resolution" {
+    dir = "/tmp/upx_iso_interop"
+    process.exec("rm -rf '" + dir + "'")
+    file.mkdirAll(dir + "/sub")
+    file.writeAll(dir + "/entry.up", "import { add } from './math'\n")
+    file.writeAll(dir + "/math.up", "export func add(a: int, b: int) -> int { return a + b }\n")
+    file.writeAll(dir + "/view.upx", "export func View() { return <div /> }\n")
+    file.writeAll(dir + "/sub/index.up", "export const V = 1\n")
+    file.writeAll(dir + "/ext.js", "export function mul(a, b) { return a * b; }\n")
+    file.writeAll(dir + "/ext.up.d.type", "declare function mul(a: int, b: int) -> int\n")
+
+    assert(interopStripJsExt("foo.up") == "foo")
+    assert(interopStripJsExt("bar.upx") == "bar")
+
+    t1 = interopResolveImport(dir + "/entry.up", "./math", dir)
+    assert(t1.kind == "up" && t1.resolvedPath.endsWith("/math.up"))
+
+    t2 = interopResolveImport(dir + "/entry.up", "./view", dir)
+    assert(t2.kind == "upx" && t2.resolvedPath.endsWith("/view.upx"))
+
+    t3 = interopResolveImport(dir + "/entry.up", "./sub", dir)
+    assert(t3.kind == "up" && t3.resolvedPath.endsWith("/sub/index.up"))
+
+    reg = TypeRegistry()
+    t4 = interopLoadTypes(reg, dir + "/entry.up", "./ext", dir)
+    assert(t4.kind == "js" && t4.typeDeclPath.endsWith(".up.d.type"))
+    assert(reg.lookupModuleSymbol("./ext", "mul") >= 0)
+}

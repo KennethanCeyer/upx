@@ -1,0 +1,7 @@
+[package]
+name = "upx"
+version = "0.1.0"
+description = "Isomorphic .up / .upx statically-typed interpreter, JS transpiler, and web bundler sharing core layers with up"
+
+[dependencies]
+up = ".."

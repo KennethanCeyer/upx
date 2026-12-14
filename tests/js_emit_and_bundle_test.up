@@ -1,0 +1,159 @@
+import file
+import process
+import smEncodeVlq, smJsonEscape, SourceMapBuilder from sourcemap
+import webConcurrencyRuntimeJs, webHelpersRuntimeJs from web_runtime
+import usParseSource from upx_parser
+import usEmitJs from js_emit
+import jsxParse from jsx_plugin
+import assetMimeType, assetMinifyCss, assetMinifySvg, assetProcessFile, assetProcessCss, assetBaseName, assetStripQuery, assetQuerySuffix from asset_pipeline
+import BundleOptions, bundleEmitSingleFile, bundleEmitDir, bundleWeb, bundleFindProjectRoot from bundler
+import TypeRegistry from upx_d_type
+
+test "SourceMapBuilder encodes standard VLQ Base64 and generates valid Source Map v3" {
+    assertEq(smEncodeVlq(0), "A")
+    assertEq(smEncodeVlq(1), "C")
+    assertEq(smEncodeVlq(-1), "D")
+    assertEq(smEncodeVlq(16), "gB")
+    assertEq(smJsonEscape("a\"b\nc"), "\"a\\\"b\\nc\"")
+
+    sm = SourceMapBuilder("out.js")
+    s0 = sm.addSource("src/app.us", "x = 1\nthrow new Error('boom')\n")
+    assertEq(s0, 0)
+    assertEq(sm.addSource("src/app.us", "dup"), 0)
+    sm.addMapping(0, 0, s0, 0, 0)
+    sm.addMapping(1, 2, s0, 1, 0)
+    j = sm.toJson()
+    assertTrue(j.contains("\"version\": 3"))
+    assertTrue(j.contains("\"sources\": [\"src/app.us\"]"))
+    assertTrue(j.contains("\"sourcesContent\""))
+    assertTrue(j.contains("\"mappings\": \"AAAA;EACA\""))
+}
+
+test "js_emit transpiles up expressions, receivers, upquery, match, up/down, and executes identically in Node V8" {
+    src = """
+func int.double() -> int => this * 2
+
+enum Mode {
+    Fast = 1,
+    Safe = 2
+}
+
+func compute(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += i
+    }
+    return acc
+}
+
+async func main() -> nil {
+    f1 = up compute(10)
+    f2 = up compute(20)
+    g = FlowGroup()
+    g.add(f1).add(f2)
+    vals = await g.waitAll()
+    xs = from x in [4, 1, 3, 2] where x >= 2 orderby x desc skip 0 take 2 select x * 10
+    d = (21).double()
+    m = match Mode.Fast {
+        1 => "fast"
+        _ => "safe"
+    }
+    p = Pipe(4)
+    p.send(7)
+    pv = p.recv()
+    print(vals[0], vals[1], xs.join(","), d, m, pv)
+}
+main()
+"""
+    p = usParseSource(src, "v8_check.us")
+    assertEq(len(p.errs), 0)
+    em = usEmitJs(p, src, "v8_check.us", "v8_check.mjs")
+    assertTrue(em.usedConcurrency)
+    assertTrue(em.usedHelpers)
+    file.writeAll("/tmp/upx_v8_check.mjs", em.js)
+    out = process.capture("node /tmp/upx_v8_check.mjs 2>&1").trim()
+    if out != "45 190 40,30 42 fast 7" {
+        throw "node output mismatch: " + out
+    }
+}
+
+test "js_emit transforms .usx JSX elements and fragments into React 19 jsx-runtime" {
+    src = """
+export func Badge({ label }: { label: str }) {
+    return <>
+        <span className="badge" data-id="1">{label}</span>
+        <br />
+    </>
+}
+"""
+    p = jsxParse(src, "Badge.usx")
+    assertEq(len(p.errs), 0)
+    em = usEmitJs(p, src, "Badge.usx", "Badge.js")
+    assertTrue(em.usedJsx)
+    assertTrue(em.js.contains("react/jsx-runtime"))
+    assertTrue(em.js.contains("_Fragment"))
+    assertTrue(em.js.contains("\"data-id\": \"1\""))
+}
+
+test "web_assets plugin processes CSS, fonts, SVG minification, and data-URI inlining" {
+    assertEq(assetMimeType("font.woff2"), "font/woff2")
+    assertEq(assetMimeType("pic.png"), "image/png")
+    assertEq(assetMimeType("logo.svg"), "image/svg+xml")
+    assertEq(assetBaseName("/a/b/c.woff2"), "c.woff2")
+    assertEq(assetStripQuery("icon.svg?v=1#top"), "icon.svg")
+    assertEq(assetQuerySuffix("icon.svg?v=1#top"), "?v=1#top")
+    assertEq(assetMinifyCss("/* c */ body {  color: red; \n }"), "body { color: red; }")
+    assertEq(assetMinifySvg("<!-- x --><svg>  <rect/> </svg>"), "<svg> <rect/> </svg>")
+
+    tmpDir = "/tmp/upx_asset_test"
+    file.mkdirAll(tmpDir + "/src")
+    file.mkdirAll(tmpDir + "/dist")
+    file.writeAll(tmpDir + "/src/tiny.svg", "<!-- comment --><svg><circle r='5'/></svg>")
+    file.writeAll(tmpDir + "/src/app.css", "/* app */\n.icon { background: url('./tiny.svg'); }\n")
+    cssOut = assetProcessCss(tmpDir + "/src/app.css", tmpDir + "/dist", 4096, true, false)
+    assertTrue(cssOut.contains("data:image/svg+xml;base64,"))
+    assertFalse(cssOut.contains("/* app */"))
+    # Also test emitting as hashed file when inlineLimit=0
+    ar = assetProcessFile(tmpDir + "/src/tiny.svg", tmpDir + "/dist", 0, false)
+    assertFalse(ar.inlined)
+    assertTrue(ar.publicUrl.startsWith("/assets/tiny-"))
+    assertTrue(file.exists(ar.emittedPath))
+}
+
+test "upx web bundle natively bundles multi-module .us + .css and maps runtime errors back to .us via Source Map v3" {
+    tmpDir = "/tmp/upx_native_bundle_test"
+    process.exec("rm -rf '" + tmpDir + "'")
+    file.mkdirAll(tmpDir + "/src")
+    file.writeAll(tmpDir + "/src/math.us", """export func add(a: int, b: int) -> int {
+    return a + b
+}
+export func failHere() -> nil {
+    throw new Error("upscript_boom")
+}
+""")
+    file.writeAll(tmpDir + "/src/style.css", "body { background: #000; }\n")
+    file.writeAll(tmpDir + "/src/main.us", """import './style.css'
+import { add, failHere } from './math'
+res = add(19, 23)
+console.log("SUM=" + str(res))
+if process.env.TRIGGER_ERR == "1" {
+    failHere()
+}
+""")
+    opts = BundleOptions(tmpDir + "/src/main.us", tmpDir + "/dist/bundle.mjs")
+    opts.minify = true
+    opts.sourceMap = true
+    br = bundleWeb(opts)
+    if !br.ok { throw "bundle failed: " + br.errMsg }
+    assertEq(br.moduleCount, 2)
+    assertTrue(file.exists(br.outJsPath))
+    assertTrue(file.exists(br.outMapPath))
+    assertTrue(file.exists(br.outCssPath))
+    # Execute bundle in Node.js V8!
+    out = process.capture("node '" + br.outJsPath + "' 2>&1").trim()
+    assertEq(out, "SUM=42")
+    # Execute with --enable-source-maps and verify stack trace points to math.us (NOT bundle.mjs)!
+    errOut = process.capture("TRIGGER_ERR=1 node --enable-source-maps '" + br.outJsPath + "' 2>&1 || true")
+    assertTrue(errOut.contains("upscript_boom"))
+    assertTrue(errOut.contains("math.us"))
+}

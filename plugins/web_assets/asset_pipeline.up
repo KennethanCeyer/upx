@@ -1,0 +1,239 @@
+# upx 3rd-party plugin: Web asset processing pipeline (fonts, images, SVG, CSS).
+# Handles content-hashed asset emission, small-asset base64 data-URI inlining,
+# CSS url(...) rewriting, CSS/SVG minification, and optional gzip pre-compression.
+
+import file
+import crypto
+import process
+import loaderDirOf from loader
+import interopNormalizePath from js_interop
+
+class AssetResult {
+    originalPath: str
+    publicUrl: str
+    emittedPath: str
+    rawBytes: int
+    outBytes: int
+    inlined: bool
+
+    func init(orig: str, url: str, emitted: str, rawB: int, outB: int, inlined: bool) {
+        this.originalPath = orig
+        this.publicUrl = url
+        this.emittedPath = emitted
+        this.rawBytes = rawB
+        this.outBytes = outB
+        this.inlined = inlined
+    }
+}
+
+func assetMimeType(p: str) -> str {
+    lp = p.toLower()
+    if lp.endsWith(".woff2") { return "font/woff2" }
+    if lp.endsWith(".woff") { return "font/woff" }
+    if lp.endsWith(".ttf") { return "font/ttf" }
+    if lp.endsWith(".eot") { return "application/vnd.ms-fontobject" }
+    if lp.endsWith(".png") { return "image/png" }
+    if lp.endsWith(".jpg") || lp.endsWith(".jpeg") { return "image/jpeg" }
+    if lp.endsWith(".webp") { return "image/webp" }
+    if lp.endsWith(".svg") { return "image/svg+xml" }
+    if lp.endsWith(".ico") { return "image/x-icon" }
+    return "application/octet-stream"
+}
+
+func assetBaseName(p: str) -> str {
+    idx = p.lastIndexOf("/")
+    if idx < 0 { return p }
+    return p.readN(idx + 1, len(p) - idx - 1).toStr()
+}
+
+func assetStripQuery(u: str) -> str {
+    q = u.indexOf("?")
+    h = u.indexOf("#")
+    cut = len(u)
+    if q >= 0 && q < cut { cut = q }
+    if h >= 0 && h < cut { cut = h }
+    return u.readN(0, cut).toStr()
+}
+
+func assetQuerySuffix(u: str) -> str {
+    base = assetStripQuery(u)
+    if len(base) == len(u) { return "" }
+    return u.readN(len(base), len(u) - len(base)).toStr()
+}
+
+# Minify CSS: strips /* ... */ comments and collapses redundant whitespace.
+func assetMinifyCss(css: str) -> str {
+    n = len(css)
+    sb = StrBuf()
+    i = 0
+    prevSpace = false
+    inStr = 0
+    while i < n {
+        b = css.byteAt(i)
+        if inStr != 0 {
+            sb.appendByte(byte(b))
+            if b == 92 && i + 1 < n {
+                i += 1
+                sb.appendByte(byte(css.byteAt(i)))
+            } else if b == inStr {
+                inStr = 0
+            }
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 {
+            inStr = b
+            sb.appendByte(byte(b))
+            prevSpace = false
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < n && css.byteAt(i + 1) == 42 {
+            i += 2
+            while i + 1 < n && !(css.byteAt(i) == 42 && css.byteAt(i + 1) == 47) {
+                i += 1
+            }
+            i += 2
+            continue
+        }
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if !prevSpace {
+                sb.append(" ")
+                prevSpace = true
+            }
+            i += 1
+            continue
+        }
+        sb.appendByte(byte(b))
+        prevSpace = false
+        i += 1
+    }
+    return sb.str().trim()
+}
+
+# Minify SVG: strips XML comments and collapses inter-tag whitespace.
+func assetMinifySvg(svg: str) -> str {
+    n = len(svg)
+    sb = StrBuf()
+    i = 0
+    prevSpace = false
+    while i < n {
+        if i + 3 < n && svg.readN(i, 4).toStr() == "<!--" {
+            i += 4
+            while i + 2 < n && svg.readN(i, 3).toStr() != "-->" { i += 1 }
+            i += 3
+            continue
+        }
+        b = svg.byteAt(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            if !prevSpace {
+                sb.append(" ")
+                prevSpace = true
+            }
+            i += 1
+            continue
+        }
+        sb.appendByte(byte(b))
+        prevSpace = false
+        i += 1
+    }
+    return sb.str().trim()
+}
+
+# Emit or inline a binary/font/image asset into `<outDir>/assets/<stem>-<hash8>.<ext>`.
+func assetProcessFile(srcPath: str, outDir: str, inlineLimit: int, gzipOut: bool) -> AssetResult {
+    if !file.exists(srcPath) {
+        return AssetResult(srcPath, srcPath, "", 0, 0, false)
+    }
+    rawSize = file.size(srcPath)
+    base = assetBaseName(srcPath)
+    dot = base.lastIndexOf(".")
+    stem = base
+    ext = ""
+    if dot > 0 {
+        stem = base.readN(0, dot).toStr()
+        ext = base.readN(dot, len(base) - dot).toStr()
+    }
+    if ext.toLower() == ".svg" {
+        rawSvg = file.readAll(srcPath)
+        minSvg = assetMinifySvg(rawSvg)
+        h8 = crypto.sha256(minSvg).readN(0, 8).toStr()
+        if inlineLimit > 0 && len(minSvg) <= inlineLimit {
+            b64 = crypto.b64Enc(minSvg)
+            return AssetResult(srcPath, "data:image/svg+xml;base64," + b64, "", len(rawSvg), len(minSvg), true)
+        }
+        assetsDir = outDir + "/assets"
+        file.mkdirAll(assetsDir)
+        emName = stem + "-" + h8 + ext
+        emPath = assetsDir + "/" + emName
+        file.writeAll(emPath, minSvg)
+        if gzipOut { process.exec("gzip -kf -9 '" + emPath + "' 2>/dev/null || true") }
+        return AssetResult(srcPath, "/assets/" + emName, emPath, len(rawSvg), len(minSvg), false)
+    }
+    # Binary font/image asset: content-hash via sha256sum (binary-safe!)
+    hashLine = process.capture("sha256sum '" + srcPath + "' 2>/dev/null").trim()
+    h8 = "00000000"
+    if len(hashLine) >= 8 { h8 = hashLine.readN(0, 8).toStr() }
+    if inlineLimit > 0 && rawSize > 0 && rawSize <= inlineLimit {
+        b64 = process.capture("base64 -w 0 '" + srcPath + "' 2>/dev/null").trim()
+        if b64 != "" {
+            return AssetResult(srcPath, "data:" + assetMimeType(srcPath) + ";base64," + b64, "", rawSize, rawSize, true)
+        }
+    }
+    assetsDir = outDir + "/assets"
+    file.mkdirAll(assetsDir)
+    emName = stem + "-" + h8 + ext
+    emPath = assetsDir + "/" + emName
+    process.exec("cp '" + srcPath + "' '" + emPath + "'")
+    if gzipOut { process.exec("gzip -kf -9 '" + emPath + "' 2>/dev/null || true") }
+    return AssetResult(srcPath, "/assets/" + emName, emPath, rawSize, rawSize, false)
+}
+
+func assetFindCloseParen(s: str, startPos: int) -> int {
+    n = len(s)
+    i = startPos
+    while i < n {
+        if s.byteAt(i) == 41 { return i }
+        i += 1
+    }
+    return -1
+}
+
+# Process a CSS file: rewrite local `url(...)` font/image references through `assetProcessFile`
+# and optionally minify CSS output.
+func assetProcessCss(cssPath: str, outDir: str, inlineLimit: int, minify: bool, gzipOut: bool) -> str {
+    if !file.exists(cssPath) { return "" }
+    raw = file.readAll(cssPath)
+    baseDir = loaderDirOf(cssPath)
+    sb = StrBuf()
+    n = len(raw)
+    i = 0
+    while i < n {
+        if i + 4 <= n && raw.readN(i, 4).toStr() == "url(" {
+            closeIdx = assetFindCloseParen(raw, i + 4)
+            if closeIdx > i + 4 {
+                inner = raw.readN(i + 4, closeIdx - i - 4).toStr().trim()
+                unq = inner
+                if len(unq) >= 2 && ((unq.startsWith("\"") && unq.endsWith("\"")) || (unq.startsWith("'") && unq.endsWith("'"))) {
+                    unq = unq.readN(1, len(unq) - 2).toStr()
+                }
+                if !unq.startsWith("data:") && !unq.startsWith("http://") && !unq.startsWith("https://") && !unq.startsWith("/") {
+                    cleanRel = assetStripQuery(unq)
+                    sfx = assetQuerySuffix(unq)
+                    absAsset = interopNormalizePath(baseDir, cleanRel)
+                    if file.exists(absAsset) {
+                        ar = assetProcessFile(absAsset, outDir, inlineLimit, gzipOut)
+                        sb.append("url(\"" + ar.publicUrl + sfx + "\")")
+                        i = closeIdx + 1
+                        continue
+                    }
+                }
+            }
+        }
+        sb.appendByte(byte(raw.byteAt(i)))
+        i += 1
+    }
+    outCss = sb.str()
+    if minify { outCss = assetMinifyCss(outCss) }
+    return outCss
+}

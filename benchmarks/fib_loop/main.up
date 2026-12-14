@@ -1,0 +1,14 @@
+# fib_loop benchmark (100% isomorphic .up — runs on up LLVM, upx interp, and upx web/V8)
+func fib(n: int) -> int {
+    if n <= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func main() {
+    a = fib(22)
+    s = 0
+    for i in range(50000) {
+        s += (i * 3) % 97
+    }
+    print(str(a) + " " + str(s))
+}

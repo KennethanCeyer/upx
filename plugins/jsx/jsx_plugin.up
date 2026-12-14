@@ -1,0 +1,67 @@
+# upx 3rd-party plugin: `.upx` (upx JSX / XML) syntax & React runtime transform.
+# Kept strictly outside `upx/src/` core so `.up` remains pure up-aligned syntax while
+# web/React projects opt into `.upx` seamlessly.
+
+import Node, NodeKind from ast
+import UsNode from upx_ast
+import UsParser, usParseSourceWithOpts from upx_parser
+
+func jsxIsJsxFile(path: str) -> bool {
+    return path.endsWith(".usx") || path.endsWith(".upx") || path.endsWith(".tsx") || path.endsWith(".jsx")
+}
+
+func jsxParse(src: str, file: str) -> UsParser {
+    return usParseSourceWithOpts(src, file, true)
+}
+
+func jsxUsesJsx(p: UsParser) -> bool {
+    for i in range(len(p.nodes)) {
+        if p.nodes[i].kind == UsNode.JsxElem { return true }
+    }
+    return false
+}
+
+# Clean JSX text whitespace normalization matching React/Babel/TypeScript rules.
+func jsxCleanText(raw: str) -> str {
+    if !raw.contains("\n") {
+        return raw
+    }
+    lines = raw.split("\n")
+    out = list<str>()
+    for i in range(len(lines)) {
+        ln = lines[i]
+        if i > 0 { ln = ln.trimStart() }
+        if i < len(lines) - 1 { ln = ln.trimEnd() }
+        if ln != "" { out.push(ln) }
+    }
+    if len(out) == 0 { return "" }
+    sb = StrBuf()
+    for i in range(len(out)) {
+        if i > 0 { sb.append(" ") }
+        sb.append(out[i])
+    }
+    return sb.str()
+}
+
+func jsxIsIntrinsicTag(tag: str) -> bool {
+    if tag == "" { return false }
+    b = tag.byteAt(0)
+    return b >= 97 && b <= 122
+}
+
+func jsxEscapeStr(s: str) -> str {
+    sb = StrBuf()
+    sb.append("\"")
+    for i in range(len(s)) {
+        b = s.byteAt(i)
+        if b == 0 { sb.append("\\0") }
+        else if b == 34 { sb.append("\\\"") }
+        else if b == 92 { sb.append("\\\\") }
+        else if b == 10 { sb.append("\\n") }
+        else if b == 13 { sb.append("\\r") }
+        else if b == 9 { sb.append("\\t") }
+        else { sb.appendByte(byte(b)) }
+    }
+    sb.append("\"")
+    return sb.str()
+}

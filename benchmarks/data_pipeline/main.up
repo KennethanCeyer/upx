@@ -1,0 +1,17 @@
+# data_pipeline benchmark (100% isomorphic .up — runs on up LLVM, upx interp, and upx web/V8)
+func runPipeline() -> int {
+    acc = 0
+    for i in range(4000) {
+        if i % 3 == 0 {
+            v = (i * 7 + 13) % 1009
+            if v > 250 {
+                acc += v
+            }
+        }
+    }
+    return acc
+}
+
+func main() {
+    print(runPipeline())
+}

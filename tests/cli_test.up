@@ -1,0 +1,72 @@
+import file
+import process
+import upxRunCli, upxUsage from cli
+
+test "upx CLI dispatches version, help, eval, run, check, emit-js, web bundle, and test" {
+    assertTrue(upxUsage().contains("upx web bundle"))
+
+    a0 = list<str>(); a0.push("upx")
+    assertEq(upxRunCli(a0), 0)
+
+    av = list<str>(); av.push("upx"); av.push("version")
+    assertEq(upxRunCli(av), 0)
+
+    ah = list<str>(); ah.push("upx"); ah.push("help")
+    assertEq(upxRunCli(ah), 0)
+
+    au = list<str>(); au.push("upx"); au.push("unknown_cmd")
+    assertEq(upxRunCli(au), 1)
+
+    ae = list<str>(); ae.push("upx"); ae.push("eval"); ae.push("6 * 7")
+    assertEq(upxRunCli(ae), 0)
+
+    aeBad = list<str>(); aeBad.push("upx"); aeBad.push("eval")
+    assertEq(upxRunCli(aeBad), 1)
+
+    aeSand = list<str>(); aeSand.push("upx"); aeSand.push("eval"); aeSand.push("--sandbox"); aeSand.push("file.readAll('/etc/passwd')")
+    assertEq(upxRunCli(aeSand), 1)
+
+    tmpDir = "/tmp/upx_cli_test"
+    process.exec("rm -rf '" + tmpDir + "'")
+    file.mkdirAll(tmpDir + "/src")
+    file.writeAll(tmpDir + "/src/hello.us", """
+func double(x: int) -> int => x * 2
+print(double(21))
+""")
+    file.writeAll(tmpDir + "/src/sample_test.us", """
+test "math works" {
+    assertEq(2 + 2, 4)
+}
+""")
+
+    ar = list<str>(); ar.push("upx"); ar.push("run"); ar.push(tmpDir + "/src/hello.us")
+    assertEq(upxRunCli(ar), 0)
+
+    arMiss = list<str>(); arMiss.push("upx"); arMiss.push("run"); arMiss.push(tmpDir + "/missing.us")
+    assertEq(upxRunCli(arMiss), 1)
+
+    ac = list<str>(); ac.push("upx"); ac.push("check"); ac.push(tmpDir + "/src")
+    assertEq(upxRunCli(ac), 0)
+
+    acFile = list<str>(); acFile.push("upx"); acFile.push("check"); acFile.push(tmpDir + "/src/hello.us")
+    assertEq(upxRunCli(acFile), 0)
+
+    acEmpty = list<str>(); acEmpty.push("upx"); acEmpty.push("check")
+    assertEq(upxRunCli(acEmpty), 1)
+
+    aej = list<str>(); aej.push("upx"); aej.push("emit-js"); aej.push(tmpDir + "/src/hello.us"); aej.push("-o"); aej.push(tmpDir + "/out/hello.js"); aej.push("--sourcemap")
+    assertEq(upxRunCli(aej), 0)
+    assertTrue(file.exists(tmpDir + "/out/hello.js"))
+    assertTrue(file.exists(tmpDir + "/out/hello.js.map"))
+
+    aejDir = list<str>(); aejDir.push("upx"); aejDir.push("emit-js"); aejDir.push(tmpDir + "/src"); aejDir.push("-o"); aejDir.push(tmpDir + "/out_dir")
+    assertEq(upxRunCli(aejDir), 0)
+
+    awb = list<str>(); awb.push("upx"); awb.push("web"); awb.push("bundle"); awb.push(tmpDir + "/src/hello.us"); awb.push("-o"); awb.push(tmpDir + "/web/bundle.js"); awb.push("--minify"); awb.push("--compress")
+    assertEq(upxRunCli(awb), 0)
+    assertTrue(file.exists(tmpDir + "/web/bundle.js"))
+    assertTrue(file.exists(tmpDir + "/web/bundle.js.map"))
+
+    at = list<str>(); at.push("upx"); at.push("test"); at.push(tmpDir + "/src/sample_test.us")
+    assertEq(upxRunCli(at), 0)
+}

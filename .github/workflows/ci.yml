@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout up compiler core
+        uses: actions/checkout@v4
+        with:
+          repository: KennethanCeyer/up
+          path: up
+
+      - name: Checkout upx into up/upx
+        uses: actions/checkout@v4
+        with:
+          path: up/upx
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Zig 0.13.0 (LLVM 18 driver)
+        run: |
+          mkdir -p "$HOME/.local/opt" "$HOME/.local/bin"
+          curl -fsSL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz \
+            | tar -xJ -C "$HOME/.local/opt"
+          ln -sf "$HOME/.local/opt/zig-linux-x86_64-0.13.0/zig" "$HOME/.local/bin/zig"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/zig" version
+
+      - name: Bootstrap and build up compiler from core
+        working-directory: up
+        run: |
+          sh ./install.sh
+          up build -O2 --no-cache -o "$HOME/.local/bin/up" src/main.up
+          rm -rf "$HOME/.local/share/up/runtime" "$HOME/.local/share/up/docs"
+          mkdir -p "$HOME/.local/share/up"
+          cp -R runtime "$HOME/.local/share/up/runtime"
+          cp -R docs "$HOME/.local/share/up/docs"
+          up version
+
+      - name: Build upx binary (-O3)
+        working-directory: up/upx
+        run: |
+          UP_PATH=src:plugins/dts:plugins/jsx:plugins/js_interop:plugins/web_assets:../src \
+            up build -O3 --no-cache -o "$HOME/.local/bin/upx" src/main.up
+          upx version
+
+      - name: Run full upx test suite with coverage gate (>= 95%)
+        working-directory: up/upx
+        run: |
+          UP_PATH=src:plugins/dts:plugins/jsx:plugins/js_interop:plugins/web_assets:../src \
+            up test --coverage --cov-profile /tmp/upx.cov tests/ | tee /tmp/upx_test.log
+          python3 - <<'PY'
+          import re, pathlib
+          txt = pathlib.Path("/tmp/upx_test.log").read_text()
+          m = re.search(r"TOTAL\s+\d+/\d+\s+([0-9.]+)%", txt)
+          assert m, "Missing TOTAL coverage line"
+          cov = float(m.group(1))
+          print(f"Verified upx line coverage: {cov:.1f}%")
+          assert cov >= 95.0, f"Coverage {cov:.1f}% is below 95.0% gate"
+          PY
+
+      - name: Verify isomorphic .up parity across up, upx, and up --script
+        working-directory: up/upx
+        run: |
+          out_up=$(up run benchmarks/data_pipeline/main.up)
+          out_upx=$(upx run benchmarks/data_pipeline/main.up)
+          out_script=$(up --script benchmarks/data_pipeline/main.up)
+          echo "up=$out_up upx=$out_upx script=$out_script"
+          test "$out_up" = "626016"
+          test "$out_upx" = "626016"
+          test "$out_script" = "626016"

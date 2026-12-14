@@ -1,0 +1,142 @@
+# upx frontend: Isomorphic .up / .upx token extension layer built directly on up's shared token.up
+
+import TokKind, Tok, tokKeywordKind, tokKindName from token
+
+# Extension token kinds start at 200 to stay strictly disjoint from up's TokKind (1..199)
+# so future up language spec patches never collide with UpScript tokens.
+enum UsTok {
+    StrictEq = 200
+    StrictNe
+    UShr
+    UShrAssign
+    PowAssign
+    FloorDivAssign
+    Nullish
+    NullishAssign
+    OptChain
+    AndLogAssign
+    OrLogAssign
+    Inc
+    Dec
+    RangeDot
+    Regex
+    TmplFull
+    TmplHead
+    TmplMid
+    TmplTail
+    JsxText
+    JsxCloseTag
+
+    KwExport = 250
+    KwDefault
+    KwLet
+    KwVar
+    KwAsync
+    KwAwait
+    KwYield
+    KwNew
+    KwDelete
+    KwTypeof
+    KwInstanceof
+    KwVoid
+    KwOf
+    KwSwitch
+    KwCase
+    KwDo
+    KwStatic
+    KwPublic
+    KwPrivate
+    KwProtected
+    KwReadonly
+    KwImplements
+    KwDeclare
+    KwNamespace
+    KwSatisfies
+    KwKeyof
+    KwInfer
+    KwOverride
+    KwSuper
+    KwNull
+    KwUndefined
+    KwDebugger
+    KwFunction
+    KwGet
+    KwSet
+}
+
+# Delegates first to up's shared tokKeywordKind so any new `up` keyword patch
+# is automatically supported in Isomorphic .up / .upx.
+func usKeywordKind(w: str) -> int {
+    base = tokKeywordKind(w)
+    if base != TokKind.Ident {
+        return base
+    }
+    match w {
+        "export" => return UsTok.KwExport
+        "default" => return UsTok.KwDefault
+        "let" => return UsTok.KwLet
+        "var" => return UsTok.KwVar
+        "async" => return UsTok.KwAsync
+        "await" => return UsTok.KwAwait
+        "yield" => return UsTok.KwYield
+        "new" => return UsTok.KwNew
+        "delete" => return UsTok.KwDelete
+        "typeof" => return UsTok.KwTypeof
+        "instanceof" => return UsTok.KwInstanceof
+        "void" => return UsTok.KwVoid
+        "of" => return UsTok.KwOf
+        "switch" => return UsTok.KwSwitch
+        "case" => return UsTok.KwCase
+        "do" => return UsTok.KwDo
+        "static" => return UsTok.KwStatic
+        "public" => return UsTok.KwPublic
+        "private" => return UsTok.KwPrivate
+        "protected" => return UsTok.KwProtected
+        "readonly" => return UsTok.KwReadonly
+        "implements" => return UsTok.KwImplements
+        "declare" => return UsTok.KwDeclare
+        "namespace" => return UsTok.KwNamespace
+        "satisfies" => return UsTok.KwSatisfies
+        "keyof" => return UsTok.KwKeyof
+        "infer" => return UsTok.KwInfer
+        "override" => return UsTok.KwOverride
+        "super" => return UsTok.KwSuper
+        "null" => return UsTok.KwNull
+        "undefined" => return UsTok.KwUndefined
+        "debugger" => return UsTok.KwDebugger
+        "function" => return UsTok.KwFunction
+        "get" => return UsTok.KwGet
+        "set" => return UsTok.KwSet
+        _ => return TokKind.Ident
+    }
+}
+
+func usIsIdentLike(k: int) -> bool {
+    if k == TokKind.Ident { return true }
+    if k >= TokKind.KwFunc && k < 200 { return true }
+    if k >= UsTok.KwExport { return true }
+    return false
+}
+
+func usIsAssignOp(k: int) -> bool {
+    if k == TokKind.Assign { return true }
+    if k >= TokKind.AddAssign && k <= TokKind.ModAssign { return true }
+    if k >= TokKind.AndAssign && k <= TokKind.XorAssign { return true }
+    if k == TokKind.ShlAssign || k == TokKind.ShrAssign { return true }
+    if k == UsTok.UShrAssign || k == UsTok.PowAssign || k == UsTok.FloorDivAssign { return true }
+    if k == UsTok.NullishAssign || k == UsTok.AndLogAssign || k == UsTok.OrLogAssign { return true }
+    return false
+}
+
+func usTokName(k: int) -> str {
+    if k < 200 {
+        return tokKindName(k)
+    }
+    if k >= UsTok.KwExport { return "US_KEYWORD" }
+    match k {
+        UsTok.Regex => return "REGEX"
+        UsTok.TmplFull, UsTok.TmplHead, UsTok.TmplMid, UsTok.TmplTail => return "TEMPLATE"
+        UsTok.JsxText => return "JSX_TEXT"
+        _ => return "US_SYM"
+    }
+}

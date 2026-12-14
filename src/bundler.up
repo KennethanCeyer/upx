@@ -1,0 +1,455 @@
+# upx core: Native UpScript Web Bundler (`upx web bundle`) & Project JS Compiler (`upx emit-js`).
+# 1. For pure `.us` / `.usx` / `.js` / `.css` projects: bundles 100% natively in `up` with
+#    topological module sorting, scope isolation, asset pipeline (fonts/images/CSS), and
+#    merged Source Map v3 (VLQ) mapping errors straight back to `.us` / `.usx` sources.
+# 2. For full npm/CJS+ESM web apps (e.g. React + CodeMirror): runs upx's native static
+#    type-checker + `.us`/`.usx` -> `.js` + `.js.map` compiler + HTML/public/asset pipeline,
+#    then links external `node_modules` chunks while chaining `.us`/`.usx` source maps end-to-end.
+
+import file
+import os
+import process
+import crypto
+import NodeKind from ast
+import Diag, diagRender from diag
+import loaderDirOf from loader
+import UsNode from upx_ast
+import UsParser, usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import JsEmitResult, usEmitJs from js_emit
+import SourceMapBuilder from sourcemap
+import jsxIsJsxFile, jsxParse, jsxEscapeStr from jsx_plugin
+import InteropTarget, interopResolveImport, interopLoadTypes, interopNormalizePath, interopStripJsExt from js_interop
+import assetProcessCss, assetProcessFile, assetBaseName from asset_pipeline
+import NpmLinkResult, npmLinkWebApp from npm_linker
+
+class BundleOptions {
+    entry: str
+    outPath: str
+    projectRoot: str
+    sourceMap: bool
+    minify: bool
+    compress: bool
+    inlineLimit: int
+    htmlTemplate: str
+    publicDir: str
+    target: str       # "browser" | "node"
+    strictTypes: bool
+
+    func init(entry: str, outPath: str) {
+        this.entry = entry
+        this.outPath = outPath
+        this.projectRoot = loaderDirOf(entry)
+        this.sourceMap = true
+        this.minify = false
+        this.compress = false
+        this.inlineLimit = 4096
+        this.htmlTemplate = ""
+        this.publicDir = ""
+        this.target = "browser"
+        this.strictTypes = true
+    }
+}
+
+class BundleResult {
+    ok: bool
+    outJsPath: str
+    outMapPath: str
+    outCssPath: str
+    moduleCount: int
+    assetCount: int
+    diags: list<Diag>
+    errMsg: str
+
+    func init() {
+        this.ok = false
+        this.outJsPath = ""
+        this.outMapPath = ""
+        this.outCssPath = ""
+        this.moduleCount = 0
+        this.assetCount = 0
+        this.diags = list<Diag>()
+        this.errMsg = ""
+    }
+}
+
+func bundleParseAny(src: str, filePath: str) -> UsParser {
+    if jsxIsJsxFile(filePath) {
+        return jsxParse(src, filePath)
+    }
+    return usParseSource(src, filePath)
+}
+
+func bundleFindProjectRoot(startDir: str) -> str {
+    cur = startDir
+    for i in range(6) {
+        if file.exists(cur + "/package.json") || file.exists(cur + "/upkg.toml") {
+            return cur
+        }
+        par = loaderDirOf(cur)
+        if par == cur || par == "." { break }
+        cur = par
+    }
+    return startDir
+}
+
+# Emit a single `.us` / `.usx` file to `<outJs>` (+ optional `<outJs>.map`).
+func bundleEmitSingleFile(srcPath: str, outJs: str, emitMap: bool, strictTypes: bool, reg: TypeRegistry) -> BundleResult {
+    res = BundleResult()
+    if !file.exists(srcPath) {
+        res.errMsg = "file not found: " + srcPath
+        return res
+    }
+    src = file.readAll(srcPath)
+    p = bundleParseAny(src, srcPath)
+    if len(p.errs) > 0 {
+        res.errMsg = p.errs[0]
+        res.diags = p.diags
+        return res
+    }
+    if strictTypes {
+        projRoot = bundleFindProjectRoot(loaderDirOf(srcPath))
+        for i in range(len(p.imports)) {
+            imp = p.nodes[p.imports[i]]
+            if imp.kind == UsNode.UsImportDecl {
+                interopLoadTypes(reg, srcPath, imp.s1, projRoot)
+            }
+        }
+        td = usCheckProgram(p, reg)
+        if len(td) > 0 {
+            res.diags = td
+            res.errMsg = td[0].code + ": " + td[0].msg
+            return res
+        }
+    }
+    outDir = loaderDirOf(outJs)
+    if outDir != "" && outDir != "." { file.mkdirAll(outDir) }
+    baseJs = assetBaseName(outJs)
+    em = usEmitJs(p, src, srcPath, baseJs)
+    jsOut = em.js
+    if emitMap {
+        mapPath = outJs + ".map"
+        jsOut = jsOut + "\n//# sourceMappingURL=" + baseJs + ".map\n"
+        file.writeAll(mapPath, em.sourceMapJson)
+        res.outMapPath = mapPath
+    }
+    file.writeAll(outJs, jsOut)
+    res.ok = true
+    res.outJsPath = outJs
+    res.moduleCount = 1
+    return res
+}
+
+# Transpile an entire directory tree of `.up` / `.upx` (and legacy `.us` / `.usx`) files into `outDir/*.js` (+ `.js.map`).
+func bundleEmitDir(srcDir: str, outDir: str, emitMap: bool, strictTypes: bool) -> BundleResult {
+    res = BundleResult()
+    found = process.capture("find '" + srcDir + "' \\( -name '*.up' -o -name '*.upx' -o -name '*.us' -o -name '*.usx' \\) -not -path '*/node_modules/*' | sort")
+    lines = found.split("\n")
+    reg = TypeRegistry()
+    cnt = 0
+    for i in range(len(lines)) {
+        fp = lines[i].trim()
+        if fp == "" { continue }
+        rel = fp
+        if rel.startsWith(srcDir + "/") {
+            rel = rel.readN(len(srcDir) + 1, len(rel) - len(srcDir) - 1).toStr()
+        }
+        outRel = interopStripJsExt(rel) + ".js"
+        outJs = outDir + "/" + outRel
+        r = bundleEmitSingleFile(fp, outJs, emitMap, strictTypes, reg)
+        if !r.ok {
+            res.errMsg = fp + ": " + r.errMsg
+            res.diags = r.diags
+            return res
+        }
+        cnt += 1
+    }
+    res.ok = true
+    res.outJsPath = outDir
+    res.moduleCount = cnt
+    return res
+}
+
+# Collect all local `.us`/`.usx`/`.js`/`.css` modules reachable from `entry` in topological order.
+class ModuleGraph {
+    order: list<str>
+    cssFiles: list<str>
+    externalPkgs: list<str>
+    visited: Map<str, int>
+    sources: Map<str, str>
+    diags: list<Diag>
+    errMsg: str
+
+    func init() {
+        this.order = list<str>()
+        this.cssFiles = list<str>()
+        this.externalPkgs = list<str>()
+        this.visited = Map<str, int>()
+        this.sources = Map<str, str>()
+        this.diags = list<Diag>()
+        this.errMsg = ""
+    }
+
+    func walk(filePath: str, projectRoot: str) -> nil {
+        if this.visited.has(filePath) { return }
+        this.visited[filePath] = 1
+        if !file.exists(filePath) {
+            this.errMsg = "module not found: " + filePath
+            return
+        }
+        src = file.readAll(filePath)
+        this.sources[filePath] = src
+        p = bundleParseAny(src, filePath)
+        if len(p.errs) > 0 {
+            this.errMsg = p.errs[0]
+            for di in range(len(p.diags)) { this.diags.push(p.diags[di]) }
+            return
+        }
+        for i in range(len(p.imports)) {
+            imp = p.nodes[p.imports[i]]
+            if imp.kind == UsNode.UsImportDecl {
+                if imp.i1 == 1 { continue }
+                tgt = interopResolveImport(filePath, imp.s1, projectRoot)
+                if tgt.kind == "css" {
+                    if tgt.resolvedPath.startsWith("/") || tgt.resolvedPath.startsWith(".") {
+                        this.cssFiles.push(tgt.resolvedPath)
+                    } else {
+                        this.externalPkgs.push(imp.s1)
+                    }
+                } else if tgt.kind == "pkg" {
+                    this.externalPkgs.push(imp.s1)
+                } else if tgt.kind == "up" || tgt.kind == "upx" || tgt.kind == "us" || tgt.kind == "usx" || tgt.kind == "ts" || tgt.kind == "js" {
+                    this.walk(tgt.resolvedPath, projectRoot)
+                    if this.errMsg != "" { return }
+                }
+            }
+        }
+        # Also detect dynamic `import('./...')` targets so lazy chunks are transpiled too!
+        for ni in range(len(p.nodes)) {
+            nd = p.nodes[ni]
+            if nd.kind == UsNode.DynamicImport && nd.a >= 0 {
+                an = p.nodes[nd.a]
+                if an.kind == NodeKind.StrLit {
+                    tgt = interopResolveImport(filePath, an.s1, projectRoot)
+                    if tgt.kind == "up" || tgt.kind == "upx" || tgt.kind == "us" || tgt.kind == "usx" || tgt.kind == "ts" || tgt.kind == "js" {
+                        this.walk(tgt.resolvedPath, projectRoot)
+                    }
+                }
+            }
+        }
+        this.order.push(filePath)
+    }
+}
+
+# Pure native zero-dependency UpScript web bundler (for graphs with no npm CJS packages).
+# Bundles all `.us`/`.usx`/`.js` modules into one clean JS file + merged VLQ Source Map v3 + CSS!
+func bundleNativePure(g: ModuleGraph, opts: BundleOptions, reg: TypeRegistry) -> BundleResult {
+    res = BundleResult()
+    outJs = opts.outPath
+    outDir = loaderDirOf(outJs)
+    if outJs.endsWith("/") || (!outJs.endsWith(".js") && !outJs.endsWith(".mjs")) {
+        outDir = outJs
+        file.mkdirAll(outDir)
+        outJs = outDir + "/bundle.js"
+    } else if outDir != "" && outDir != "." {
+        file.mkdirAll(outDir)
+    }
+
+    sb = StrBuf()
+    sm = SourceMapBuilder(assetBaseName(outJs))
+    genLine = 0
+    sb.append("// Bundled by upx web bundle (native UpScript engine)\n")
+    genLine += 1
+    sb.append("const __upxModules = {};\nconst __upxCache = {};\n")
+    genLine += 2
+    sb.append("function __upxReq(id) { if (__upxCache[id]) return __upxCache[id]; const exp = {}; __upxCache[id] = exp; __upxModules[id](exp, __upxReq); return exp; }\n")
+    genLine += 1
+
+    # Emit each module into the native module table with exact line-level source map tracking
+    for mi in range(len(g.order)) {
+        mp = g.order[mi]
+        src = g.sources[mp]
+        p = bundleParseAny(src, mp)
+        if opts.strictTypes {
+            td = usCheckProgram(p, reg)
+            if len(td) > 0 {
+                res.diags = td
+                res.errMsg = td[0].code + ": " + td[0].msg
+                return res
+            }
+        }
+        srcIdx = sm.addSource(mp, src)
+        em = usEmitJs(p, src, mp, assetBaseName(outJs))
+        modId = interopStripJsExt(mp)
+        sb.append("__upxModules[" + jsxEscapeStr(modId) + "] = function(__exports, __req) {\n")
+        genLine += 1
+        # Transform top-level ESM import/export lines into lightweight module-table bindings
+        modExports = list<str>()
+        lines = em.js.split("\n")
+        for li in range(len(lines)) {
+            ln = lines[li]
+            tln = ln.trim()
+            if tln.startsWith("import \"") || tln.startsWith("import '") {
+                # Side-effect CSS/asset import already collected into bundle.css
+                continue
+            }
+            if tln.startsWith("import ") && tln.contains(" from ") {
+                fromIdx = tln.lastIndexOf(" from ")
+                rawSpec = tln.readN(fromIdx + 6, len(tln) - fromIdx - 6).toStr().trim()
+                if rawSpec.endsWith(";") { rawSpec = rawSpec.readN(0, len(rawSpec) - 1).toStr() }
+                if len(rawSpec) >= 2 { rawSpec = rawSpec.readN(1, len(rawSpec) - 2).toStr() }
+                resolvedMod = interopStripJsExt(interopNormalizePath(loaderDirOf(mp), rawSpec))
+                lhs = tln.readN(7, fromIdx - 7).toStr().trim()
+                if lhs.startsWith("{") {
+                    binding = lhs.replace(" as ", ": ")
+                    sb.append("  const " + binding + " = __req(" + jsxEscapeStr(resolvedMod) + ");\n")
+                } else if lhs.startsWith("* as ") {
+                    ns = lhs.readN(5, len(lhs) - 5).toStr().trim()
+                    sb.append("  const " + ns + " = __req(" + jsxEscapeStr(resolvedMod) + ");\n")
+                } else {
+                    sb.append("  const " + lhs + " = __req(" + jsxEscapeStr(resolvedMod) + ").default;\n")
+                }
+                genLine += 1
+                continue
+            }
+            if tln.startsWith("export function ") {
+                rest = tln.readN(7, len(tln) - 7).toStr()
+                afterFn = rest.readN(9, len(rest) - 9).toStr()
+                par = afterFn.indexOf("(")
+                fnName = afterFn.readN(0, par).toStr().trim()
+                sm.addMapping(genLine, 2, srcIdx, li, 0)
+                sb.append("  " + rest + "\n")
+                genLine += 1
+                modExports.push(fnName)
+                continue
+            }
+            if tln.startsWith("export async function ") {
+                rest = tln.readN(7, len(tln) - 7).toStr()
+                afterFn = rest.readN(15, len(rest) - 15).toStr()
+                par = afterFn.indexOf("(")
+                fnName = afterFn.readN(0, par).toStr().trim()
+                sm.addMapping(genLine, 2, srcIdx, li, 0)
+                sb.append("  " + rest + "\n")
+                genLine += 1
+                modExports.push(fnName)
+                continue
+            }
+            if tln.startsWith("export class ") {
+                rest = tln.readN(7, len(tln) - 7).toStr()
+                afterCls = rest.readN(6, len(rest) - 6).toStr()
+                sp = afterCls.indexOf(" ")
+                cn = afterCls
+                if sp > 0 { cn = afterCls.readN(0, sp).toStr() }
+                sm.addMapping(genLine, 2, srcIdx, li, 0)
+                sb.append("  " + rest + "\n")
+                genLine += 1
+                modExports.push(cn)
+                continue
+            }
+            if tln.startsWith("export const ") || tln.startsWith("export let ") {
+                rest = tln.readN(7, len(tln) - 7).toStr()
+                eq = rest.indexOf("=")
+                declPart = rest.readN(0, eq).toStr().trim()
+                sp = declPart.indexOf(" ")
+                vn = declPart.readN(sp + 1, len(declPart) - sp - 1).toStr().trim()
+                sm.addMapping(genLine, 2, srcIdx, li, 0)
+                sb.append("  " + rest + "\n")
+                genLine += 1
+                modExports.push(vn)
+                continue
+            }
+            if tln.startsWith("export default ") {
+                rest = tln.readN(15, len(tln) - 15).toStr()
+                sm.addMapping(genLine, 2, srcIdx, li, 0)
+                sb.append("  __exports.default = " + rest + "\n")
+                genLine += 1
+                continue
+            }
+            if tln != "" {
+                sm.addMapping(genLine, 2, srcIdx, li, 0)
+            }
+            sb.append("  " + ln + "\n")
+            genLine += 1
+        }
+        for ei in range(len(modExports)) {
+            sb.append("  __exports." + modExports[ei] + " = " + modExports[ei] + ";\n")
+            genLine += 1
+        }
+        sb.append("};\n")
+        genLine += 1
+    }
+    entryId = interopStripJsExt(opts.entry)
+    sb.append("__upxReq(" + jsxEscapeStr(entryId) + ");\n")
+
+    jsOut = sb.str()
+    if opts.sourceMap {
+        mapPath = outJs + ".map"
+        jsOut = jsOut + "//# sourceMappingURL=" + assetBaseName(outJs) + ".map\n"
+        file.writeAll(mapPath, sm.toJson())
+        res.outMapPath = mapPath
+    }
+    file.writeAll(outJs, jsOut)
+    if opts.compress {
+        process.exec("gzip -kf -9 '" + outJs + "' 2>/dev/null || true")
+    }
+
+    # Process CSS imports via web_assets plugin!
+    if len(g.cssFiles) > 0 {
+        cssSb = StrBuf()
+        for ci in range(len(g.cssFiles)) {
+            cssSb.append(assetProcessCss(g.cssFiles[ci], outDir, opts.inlineLimit, opts.minify, opts.compress))
+            cssSb.append("\n")
+        }
+        cssPath = outDir + "/bundle.css"
+        file.writeAll(cssPath, cssSb.str())
+        res.outCssPath = cssPath
+        res.assetCount = len(g.cssFiles)
+    }
+
+    res.ok = true
+    res.outJsPath = outJs
+    res.moduleCount = len(g.order)
+    return res
+}
+
+# Unified `upx web bundle` entrypoint!
+func bundleWeb(opts: BundleOptions) -> BundleResult {
+    res = BundleResult()
+    if !file.exists(opts.entry) {
+        res.errMsg = "entry file not found: " + opts.entry
+        return res
+    }
+    if !opts.entry.startsWith("/") {
+        opts.entry = interopNormalizePath(os.cwd(), opts.entry)
+    }
+    opts.projectRoot = bundleFindProjectRoot(loaderDirOf(opts.entry))
+    g = ModuleGraph()
+    g.walk(opts.entry, opts.projectRoot)
+    if g.errMsg != "" {
+        res.errMsg = g.errMsg
+        res.diags = g.diags
+        return res
+    }
+    reg = TypeRegistry()
+    # If pure local `.us`/`.usx`/`.js`/`.css` graph (zero external npm packages), use 100% native bundler!
+    if len(g.externalPkgs) == 0 {
+        return bundleNativePure(g, opts, reg)
+    }
+
+    # 100% Pure Native npm/ESM+CJS web app bundling (zero esbuild / zero external bundler tools!):
+    outDir = opts.outPath
+    if outDir.endsWith(".js") || outDir.endsWith(".mjs") {
+        outDir = loaderDirOf(outDir)
+    }
+    nr = npmLinkWebApp(opts.entry, outDir, opts.projectRoot, opts.sourceMap, opts.minify, opts.compress, opts.inlineLimit, opts.htmlTemplate, opts.publicDir, opts.strictTypes, reg)
+    res.ok = nr.ok
+    res.outJsPath = nr.outJsPath
+    res.outMapPath = nr.outMapPath
+    res.outCssPath = nr.outCssPath
+    res.moduleCount = nr.moduleCount
+    res.assetCount = nr.assetCount
+    res.diags = nr.diags
+    res.errMsg = nr.errMsg
+    return res
+}

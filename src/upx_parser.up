@@ -1,0 +1,3099 @@
+# upx frontend: Unified Isomorphic .up / .upx & up recursive-descent + Pratt parser.
+# Reuses up's shared Tok/Node/NodeKind/Diag/Parser directly and extends it with full
+# JS/TS/JSX/ESM expressions while remaining 100% compatible with up syntax and semantics.
+
+import TokKind, Tok from token
+import NodeKind, Node from ast
+import Diag, diagDedup from diag
+import lexFileWithDiags from lexer
+import Parser from parser
+import UsTok, usIsIdentLike, usIsAssignOp from upx_tok
+import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
+import UsScanner from upx_lexer
+
+class UsParserState {
+    scanPos: int
+    scanLine: int
+    scanCol: int
+    curTok: Tok
+    prevTok: Tok
+    diagLen: int
+    errLen: int
+    nodeLen: int
+
+    func init(sp: int, sl: int, sc: int, ct: Tok, pt: Tok, dl: int, el: int, nl: int) {
+        this.scanPos = sp
+        this.scanLine = sl
+        this.scanCol = sc
+        this.curTok = ct
+        this.prevTok = pt
+        this.diagLen = dl
+        this.errLen = el
+        this.nodeLen = nl
+    }
+}
+
+class UsParser {
+    sc: UsScanner
+    curTok: Tok
+    prevTok: Tok
+    nodes: list<Node>
+    stmts: list<int>
+    imports: list<int>
+    exports: list<int>
+    enums: list<int>
+    classes: list<int>
+    interfaces: list<int>
+    typeAliases: list<int>
+    funcs: list<int>
+    annotations: list<int>
+    tests: list<int>
+    testNames: list<str>
+    errs: list<str>
+    diags: list<Diag>
+    emptyKids: list<int>
+    emptyS: list<str>
+    emptyT: list<str>
+    allowJsx: bool
+    noIn: bool
+
+    func init(src: str, file: str) {
+        this.sc = UsScanner(src, file)
+        this.prevTok = Tok(TokKind.EOF, "", 1, 1, 0, 0, file)
+        this.curTok = this.sc.nextTok()
+        this.nodes = list<Node>()
+        this.stmts = list<int>()
+        this.imports = list<int>()
+        this.exports = list<int>()
+        this.enums = list<int>()
+        this.classes = list<int>()
+        this.interfaces = list<int>()
+        this.typeAliases = list<int>()
+        this.funcs = list<int>()
+        this.annotations = list<int>()
+        this.tests = list<int>()
+        this.testNames = list<str>()
+        this.errs = list<str>()
+        this.diags = list<Diag>()
+        this.emptyKids = list<int>()
+        this.emptyS = list<str>()
+        this.emptyT = list<str>()
+        this.allowJsx = false
+        this.noIn = false
+    }
+
+    func cur() -> Tok { return this.cloneTok(this.curTok) }
+
+    func adv() -> Tok {
+        t = this.cloneTok(this.curTok)
+        this.prevTok = this.cloneTok(this.curTok)
+        this.curTok = this.sc.nextTok()
+        return t
+    }
+
+    func cloneTok(t: Tok) -> Tok {
+        return Tok(t.kind, t.val, t.line, t.col, t.startByte, t.endByte, t.file)
+    }
+
+    func save() -> UsParserState {
+        return UsParserState(this.sc.pos, this.sc.line, this.sc.col, this.cloneTok(this.curTok), this.cloneTok(this.prevTok), len(this.diags), len(this.errs), len(this.nodes))
+    }
+
+    func restore(st: UsParserState) -> nil {
+        this.sc.pos = st.scanPos
+        this.sc.line = st.scanLine
+        this.sc.col = st.scanCol
+        this.curTok = this.cloneTok(st.curTok)
+        this.prevTok = this.cloneTok(st.prevTok)
+        while len(this.diags) > st.diagLen { this.diags.pop() }
+        while len(this.errs) > st.errLen { this.errs.pop() }
+        while len(this.nodes) > st.nodeLen { this.nodes.pop() }
+    }
+
+    func peekKind() -> int {
+        st = this.save()
+        this.adv()
+        k = this.cur().kind
+        this.restore(st)
+        return k
+    }
+
+    func peekTok() -> Tok {
+        st = this.save()
+        this.adv()
+        t = this.cur()
+        this.restore(st)
+        return t
+    }
+
+    func addNode(k: int, s1: str, s2: str, i1: int, a: int, b: int, c: int, t: Tok) -> int {
+        id = len(this.nodes)
+        nd = Node(k, s1, s2, i1, a, b, c, t.line, t.file, this.emptyKids, this.emptyS, this.emptyT)
+        nd.col = t.col
+        nd.startByte = t.startByte
+        nd.endByte = t.endByte
+        this.nodes.push(nd)
+        return id
+    }
+
+    func pushKid(nid: int, v: int) -> nil {
+        nd = this.nodes[nid]
+        if len(nd.kids) == 0 { nd.kids = list<int>() }
+        nd.kids.push(v)
+    }
+
+    func pushS(nid: int, v: str) -> nil {
+        nd = this.nodes[nid]
+        if len(nd.slist) == 0 { nd.slist = list<str>() }
+        nd.slist.push(v)
+    }
+
+    func pushT(nid: int, v: str) -> nil {
+        nd = this.nodes[nid]
+        if len(nd.tlist) == 0 { nd.tlist = list<str>() }
+        nd.tlist.push(v)
+    }
+
+    func addErr(code: str, msg: str, help: str, t: Tok) -> nil {
+        this.errs.push("parse error at " + t.file + ":" + str(t.line) + ":" + str(t.col) + ": " + msg)
+        this.diags.push(Diag(code, msg, help, t.file, t.line, t.col, t.startByte, t.endByte))
+    }
+
+    func skipSemi() -> nil {
+        while this.curTok.kind == TokKind.Semicolon {
+            this.adv()
+        }
+    }
+
+    func expect(k: int) -> Tok {
+        t = this.cur()
+        if t.kind == k { return this.adv() }
+        desc = t.val
+        if desc == "" { desc = "end of file" }
+        this.addErr("E_PARSE", "unexpected '" + desc + "'", "", t)
+        return t
+    }
+
+    func expectIdentName() -> Tok {
+        t = this.cur()
+        if usIsIdentLike(t.kind) { return this.adv() }
+        this.addErr("E_PARSE", "expected identifier, got '" + t.val + "'", "", t)
+        return t
+    }
+
+    func splitGt() -> bool {
+        t = this.cur()
+        if t.kind == TokKind.Gt {
+            this.adv()
+            return true
+        }
+        if t.kind == TokKind.Shr {
+            this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
+            this.curTok = Tok(TokKind.Gt, ">", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
+            return true
+        }
+        if t.kind == UsTok.UShr {
+            this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
+            this.curTok = Tok(TokKind.Shr, ">>", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
+            return true
+        }
+        if t.kind == TokKind.Ge {
+            this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
+            this.curTok = Tok(TokKind.Assign, "=", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
+            return true
+        }
+        return false
+    }
+
+    func expectGt() -> nil {
+        if this.splitGt() { return }
+        this.addErr("E_PARSE", "expected '>', got '" + this.curTok.val + "'", "", this.curTok)
+    }
+
+    func sanitizeRecvType(t: str) -> str {
+        sb = StrBuf()
+        for i in range(len(t)) {
+            b = t.byteAt(i)
+            if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+                sb.appendByte(byte(b))
+            } else {
+                sb.append("_")
+            }
+        }
+        return sb.str()
+    }
+
+    # --- Full Type Expression Parser (up + TypeScript compatible) ---
+
+    func parseTypeExpr() -> str {
+        return this.parseConditionalType()
+    }
+
+    func parseConditionalType() -> str {
+        t = this.parseUnionType()
+        if this.curTok.kind == TokKind.KwExtends {
+            this.adv()
+            ext = this.parseUnionType()
+            if this.curTok.kind == TokKind.Question {
+                this.adv()
+                tr = this.parseTypeExpr()
+                this.expect(TokKind.Colon)
+                fl = this.parseTypeExpr()
+                return t + " extends " + ext + " ? " + tr + " : " + fl
+            }
+            if ext.endsWith("?") {
+                extClean = ext.readN(0, len(ext) - 1).toStr()
+                tr = this.parseTypeExpr()
+                this.expect(TokKind.Colon)
+                fl = this.parseTypeExpr()
+                return t + " extends " + extClean + " ? " + tr + " : " + fl
+            }
+        }
+        return t
+    }
+
+    func parseUnionType() -> str {
+        if this.curTok.kind == TokKind.Pipe { this.adv() }
+        left = this.parseInterType()
+        while this.curTok.kind == TokKind.Pipe {
+            this.adv()
+            right = this.parseInterType()
+            left = left + " | " + right
+        }
+        return left
+    }
+
+    func parseInterType() -> str {
+        if this.curTok.kind == TokKind.Amp { this.adv() }
+        left = this.parsePostfixType()
+        while this.curTok.kind == TokKind.Amp {
+            this.adv()
+            right = this.parsePostfixType()
+            left = left + " & " + right
+        }
+        return left
+    }
+
+    func parsePostfixType() -> str {
+        base = this.parsePrimaryType()
+        while true {
+            if this.curTok.kind == TokKind.LBracket && this.curTok.line == this.prevTok.line {
+                this.adv()
+                if this.curTok.kind == TokKind.RBracket {
+                    this.adv()
+                    base = "list<" + base + ">"
+                } else {
+                    idxT = this.parseTypeExpr()
+                    this.expect(TokKind.RBracket)
+                    base = base + "[" + idxT + "]"
+                }
+                continue
+            }
+            if this.curTok.kind == TokKind.Question {
+                this.adv()
+                base = base + "?"
+                continue
+            }
+            break
+        }
+        return base
+    }
+
+    func parseTypeArgList() -> str {
+        this.expect(TokKind.Lt)
+        sb = StrBuf()
+        sb.append("<")
+        idx = 0
+        while this.curTok.kind != TokKind.Gt && this.curTok.kind != TokKind.Shr && this.curTok.kind != UsTok.UShr && this.curTok.kind != TokKind.Ge && this.curTok.kind != TokKind.EOF {
+            taB = this.curTok.startByte
+            if idx > 0 { sb.append(", ") }
+            sb.append(this.parseTypeExpr())
+            idx += 1
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            if this.curTok.startByte == taB && this.curTok.kind != TokKind.EOF { this.adv() }
+        }
+        this.expectGt()
+        sb.append(">")
+        return sb.str()
+    }
+
+    func parseTypeParamDecls() -> list<str> {
+        res = list<str>()
+        if this.curTok.kind != TokKind.Lt { return res }
+        this.adv()
+        while this.curTok.kind != TokKind.Gt && this.curTok.kind != TokKind.Shr && this.curTok.kind != TokKind.EOF {
+            tp = this.expectIdentName().val
+            if this.curTok.kind == TokKind.KwExtends || this.curTok.kind == TokKind.Colon {
+                this.adv()
+                tp = tp + " extends " + this.parseTypeExpr()
+            }
+            if this.curTok.kind == TokKind.Assign {
+                this.adv()
+                tp = tp + " = " + this.parseTypeExpr()
+            }
+            res.push(tp)
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+        }
+        this.expectGt()
+        return res
+    }
+
+    func parseObjectTypeBody() -> str {
+        this.expect(TokKind.LBrace)
+        sb = StrBuf()
+        sb.append("{")
+        first = true
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            this.skipSemi()
+            if this.curTok.kind == TokKind.RBrace { break }
+            obBefore = this.curTok.startByte
+            if !first { sb.append("; ") }
+            first = false
+            if this.curTok.kind == UsTok.KwReadonly {
+                this.adv()
+                sb.append("readonly ")
+            }
+            # Index signature `[k: str]: T` or mapped type `[K in keyof T]: V`
+            if this.curTok.kind == TokKind.LBracket {
+                this.adv()
+                kn = this.expectIdentName().val
+                if this.curTok.kind == TokKind.KwIn {
+                    this.adv()
+                    dom = this.parseTypeExpr()
+                    this.expect(TokKind.RBracket)
+                    opt = ""
+                    if this.curTok.kind == TokKind.Question { this.adv(); opt = "?" }
+                    this.expect(TokKind.Colon)
+                    vt = this.parseTypeExpr()
+                    sb.append("[" + kn + " in " + dom + "]" + opt + ": " + vt)
+                } else {
+                    this.expect(TokKind.Colon)
+                    kt = this.parseTypeExpr()
+                    this.expect(TokKind.RBracket)
+                    this.expect(TokKind.Colon)
+                    vt = this.parseTypeExpr()
+                    sb.append("[" + kn + ": " + kt + "]: " + vt)
+                }
+            } else if this.curTok.kind == TokKind.LParen || this.curTok.kind == TokKind.Lt || this.curTok.kind == UsTok.KwNew {
+                # Call / construct signature
+                if this.curTok.kind == UsTok.KwNew { this.adv(); sb.append("new ") }
+                if this.curTok.kind == TokKind.Lt { this.parseTypeParamDecls() }
+                sb.append(this.parseFnSigType(TokKind.Colon))
+            } else {
+                pname = ""
+                if this.curTok.kind == TokKind.Str {
+                    pname = this.adv().val
+                } else {
+                    pname = this.expectIdentName().val
+                }
+                opt = ""
+                if this.curTok.kind == TokKind.Question {
+                    this.adv()
+                    opt = "?"
+                }
+                if this.curTok.kind == TokKind.LParen || this.curTok.kind == TokKind.Lt {
+                    if this.curTok.kind == TokKind.Lt { this.parseTypeParamDecls() }
+                    sig = this.parseFnSigType(TokKind.Colon)
+                    sb.append(pname + opt + sig)
+                } else if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    ft = this.parseTypeExpr()
+                    sb.append(pname + opt + ": " + ft)
+                } else {
+                    sb.append(pname + opt)
+                }
+            }
+            if this.curTok.kind == TokKind.Comma || this.curTok.kind == TokKind.Semicolon {
+                this.adv()
+            }
+            if this.curTok.startByte == obBefore && this.curTok.kind != TokKind.EOF { this.adv() }
+        }
+        this.expect(TokKind.RBrace)
+        sb.append("}")
+        return sb.str()
+    }
+
+    func parseFnSigType(retSep: int) -> str {
+        this.expect(TokKind.LParen)
+        sb = StrBuf()
+        sb.append("(")
+        idx = 0
+        while this.curTok.kind != TokKind.RParen && this.curTok.kind != TokKind.EOF {
+            if idx > 0 { sb.append(", ") }
+            if this.curTok.kind == TokKind.Ellipsis {
+                this.adv()
+                sb.append("...")
+            }
+            # Either `name[?]: Type` or bare `Type`
+            st = this.save()
+            if usIsIdentLike(this.curTok.kind) {
+                pn = this.adv().val
+                opt = ""
+                if this.curTok.kind == TokKind.Question { this.adv(); opt = "?" }
+                if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    pt = this.parseTypeExpr()
+                    sb.append(pn + opt + ": " + pt)
+                } else {
+                    this.restore(st)
+                    sb.append(this.parseTypeExpr())
+                }
+            } else {
+                sb.append(this.parseTypeExpr())
+            }
+            idx += 1
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+        }
+        this.expect(TokKind.RParen)
+        sb.append(")")
+        if this.curTok.kind == retSep || this.curTok.kind == TokKind.Arrow || this.curTok.kind == TokKind.FatArrow {
+            this.adv()
+            rt = this.parseTypeExpr()
+            if this.curTok.kind == TokKind.KwIs {
+                this.adv()
+                pred = this.parseTypeExpr()
+                sb.append(" -> bool")
+            } else {
+                sb.append(" -> " + rt)
+            }
+        }
+        return sb.str()
+    }
+
+    func parsePrimaryType() -> str {
+        t = this.cur()
+        if t.kind == UsTok.KwReadonly {
+            this.adv()
+            return "readonly " + this.parsePostfixType()
+        }
+        if t.kind == UsTok.KwKeyof {
+            this.adv()
+            return "keyof " + this.parsePostfixType()
+        }
+        if t.kind == UsTok.KwTypeof {
+            this.adv()
+            q = this.expectIdentName().val
+            while this.curTok.kind == TokKind.Dot {
+                this.adv()
+                q = q + "." + this.expectIdentName().val
+            }
+            return "typeof " + q
+        }
+        if t.kind == UsTok.KwInfer {
+            this.adv()
+            return "infer " + this.expectIdentName().val
+        }
+        if t.kind == TokKind.Str {
+            this.adv()
+            return "\"" + t.val + "\""
+        }
+        if t.kind == TokKind.Int || t.kind == TokKind.Float {
+            this.adv()
+            return t.val
+        }
+        if t.kind == TokKind.Minus {
+            this.adv()
+            return "-" + this.adv().val
+        }
+        if t.kind == TokKind.KwTrue { this.adv(); return "true" }
+        if t.kind == TokKind.KwFalse { this.adv(); return "false" }
+        if t.kind == TokKind.KwNil || t.kind == UsTok.KwNull { this.adv(); return "nil" }
+        if t.kind == UsTok.KwUndefined || t.kind == UsTok.KwVoid { this.adv(); return "nil" }
+        if t.kind == TokKind.LBrace {
+            return this.parseObjectTypeBody()
+        }
+        # `[T]` up shorthand list OR `[A, B]` tuple type
+        if t.kind == TokKind.LBracket {
+            this.adv()
+            if this.curTok.kind == TokKind.RBracket {
+                this.adv()
+                return "list<unknown>"
+            }
+            elems = list<str>()
+            while this.curTok.kind != TokKind.RBracket && this.curTok.kind != TokKind.EOF {
+                prefix = ""
+                if this.curTok.kind == TokKind.Ellipsis { this.adv(); prefix = "..." }
+                elems.push(prefix + this.parseTypeExpr())
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            }
+            this.expect(TokKind.RBracket)
+            if len(elems) == 1 && !elems[0].startsWith("...") {
+                return "list<" + elems[0] + ">"
+            }
+            sb = StrBuf()
+            sb.append("(")
+            for i in range(len(elems)) {
+                if i > 0 { sb.append(", ") }
+                sb.append(elems[i])
+            }
+            sb.append(")")
+            return sb.str()
+        }
+        # Generic function type `<T>(...) => R`
+        if t.kind == TokKind.Lt {
+            this.parseTypeParamDecls()
+            return this.parseFnSigType(TokKind.FatArrow)
+        }
+        # Parenthesized type, tuple `(A, B)`, or function type `(a: T) => R` / `(T) -> R`
+        if t.kind == TokKind.LParen {
+            st = this.save()
+            sig = this.parseFnSigType(TokKind.FatArrow)
+            if sig.contains(" -> ") {
+                return sig
+            }
+            this.restore(st)
+            this.adv()
+            if this.curTok.kind == TokKind.RParen {
+                this.adv()
+                return "()"
+            }
+            first = this.parseTypeExpr()
+            if this.curTok.kind == TokKind.Comma {
+                sb = StrBuf()
+                sb.append("(" + first)
+                while this.curTok.kind == TokKind.Comma {
+                    this.adv()
+                    if this.curTok.kind == TokKind.RParen { break }
+                    sb.append(", " + this.parseTypeExpr())
+                }
+                this.expect(TokKind.RParen)
+                sb.append(")")
+                return sb.str()
+            }
+            this.expect(TokKind.RParen)
+            return first
+        }
+        if t.kind == TokKind.KwImport && this.peekKind() == TokKind.LParen {
+            this.adv()
+            this.adv()
+            spec = this.expect(TokKind.Str).val
+            this.expect(TokKind.RParen)
+            q = "import(\"" + spec + "\")"
+            while this.curTok.kind == TokKind.Dot {
+                this.adv()
+                q = q + "." + this.expectIdentName().val
+            }
+            if this.curTok.kind == TokKind.Lt {
+                q = q + this.parseTypeArgList()
+            }
+            return q
+        }
+        # Named / qualified / generic / fixed array type
+        name = this.expectIdentName().val
+        while this.curTok.kind == TokKind.Dot {
+            this.adv()
+            name = name + "." + this.expectIdentName().val
+        }
+        # `array[T|N]` fixed-length up array
+        if name == "array" && this.curTok.kind == TokKind.LBracket {
+            this.adv()
+            elem = this.parseTypeExpr()
+            if this.curTok.kind == TokKind.Pipe {
+                this.adv()
+                sz = this.adv().val
+                this.expect(TokKind.RBracket)
+                return "array[" + elem + "|" + sz + "]"
+            }
+            this.expect(TokKind.RBracket)
+            return "list<" + elem + ">"
+        }
+        if this.curTok.kind == TokKind.Lt {
+            args = this.parseTypeArgList()
+            return name + args
+        }
+        return name
+    }
+
+    # --- Program & Top-Level Declarations ---
+
+    func parseProgram() -> nil {
+        testIdx = 0
+        while this.curTok.kind != TokKind.EOF {
+            this.skipSemi()
+            if this.curTok.kind == TokKind.EOF { break }
+            beforePos = this.sc.pos
+            beforeTok = this.cur().startByte
+            st = this.parseTopLevel(testIdx)
+            if st >= 0 {
+                nd = this.nodes[st]
+                if nd.kind == NodeKind.FuncDecl && nd.i1 == 1 {
+                    testIdx += 1
+                }
+                this.stmts.push(st)
+            }
+            if this.sc.pos == beforePos && this.curTok.startByte == beforeTok && this.curTok.kind != TokKind.EOF {
+                this.adv()
+            }
+        }
+        for di in range(len(this.sc.diags)) {
+            this.diags.push(this.sc.diags[di])
+        }
+        this.diags = diagDedup(this.diags)
+    }
+
+    func parseAnnotationVal() -> str {
+        t = this.cur()
+        if t.kind == TokKind.Str { this.adv(); return "s:" + t.val }
+        if t.kind == TokKind.Int { this.adv(); return "i:" + t.val }
+        if t.kind == TokKind.Float { this.adv(); return "f:" + t.val }
+        if t.kind == TokKind.Minus {
+            this.adv()
+            nt = this.adv()
+            if nt.kind == TokKind.Float { return "f:-" + nt.val }
+            return "i:-" + nt.val
+        }
+        if t.kind == TokKind.KwTrue { this.adv(); return "b:true" }
+        if t.kind == TokKind.KwFalse { this.adv(); return "b:false" }
+        if t.kind == TokKind.KwNil || t.kind == UsTok.KwNull { this.adv(); return "n:" }
+        v = this.expectIdentName().val
+        while this.curTok.kind == TokKind.Dot {
+            this.adv()
+            v = v + "." + this.expectIdentName().val
+        }
+        return "s:" + v
+    }
+
+    func parseAnnotations() -> list<int> {
+        res = list<int>()
+        while this.curTok.kind == TokKind.At {
+            t0 = this.adv()
+            annName = this.expectIdentName().val
+            while this.curTok.kind == TokKind.Dot {
+                this.adv()
+                annName = annName + "." + this.expectIdentName().val
+            }
+            aid = this.addNode(NodeKind.AnnotationDecl, annName, "", 0, -1, -1, -1, t0)
+            if this.curTok.kind == TokKind.LParen {
+                this.adv()
+                while this.curTok.kind != TokKind.RParen && this.curTok.kind != TokKind.EOF {
+                    if usIsIdentLike(this.curTok.kind) && this.peekKind() == TokKind.Assign {
+                        k = this.adv().val
+                        this.adv()
+                        v = this.parseAnnotationVal()
+                        this.pushS(aid, k)
+                        this.pushT(aid, v)
+                    } else {
+                        v = this.parseAnnotationVal()
+                        this.pushS(aid, "")
+                        this.pushT(aid, v)
+                    }
+                    if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+                }
+                this.expect(TokKind.RParen)
+            }
+            res.push(aid)
+            this.skipSemi()
+        }
+        return res
+    }
+
+    func attachAnnotations(anns: list<int>, kind: str, owner: str, target: str, meta: str) -> nil {
+        info = kind + "|" + owner + "|" + target + "|" + meta
+        for i in range(len(anns)) {
+            this.nodes[anns[i]].s2 = info
+            this.annotations.push(anns[i])
+        }
+    }
+
+    func parseTopLevel(testIdx: int) -> int {
+        anns = this.parseAnnotations()
+        t = this.cur()
+        if t.kind == TokKind.KwImport && this.peekKind() != TokKind.LParen && this.peekKind() != TokKind.Dot {
+            iid = this.parseImport()
+            this.imports.push(iid)
+            return iid
+        }
+        if t.kind == UsTok.KwExport {
+            eid = this.parseExport(anns)
+            this.exports.push(eid)
+            return eid
+        }
+        if t.kind == UsTok.KwDeclare {
+            this.adv()
+            nt = this.cur()
+            if nt.val == "global" || nt.val == "module" || nt.val == "namespace" {
+                this.adv()
+                if this.cur().kind == TokKind.Str || usIsIdentLike(this.cur().kind) { this.adv() }
+                if this.cur().kind == TokKind.LBrace {
+                    depth = 0
+                    while this.cur().kind != TokKind.EOF {
+                        ck = this.cur().kind
+                        this.adv()
+                        if ck == TokKind.LBrace { depth += 1 }
+                        else if ck == TokKind.RBrace {
+                            depth -= 1
+                            if depth <= 0 { break }
+                        }
+                    }
+                }
+                return this.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
+            }
+            return this.parseTopLevel(testIdx)
+        }
+        if t.kind == TokKind.KwType && usIsIdentLike(this.peekKind()) {
+            tid = this.parseTypeAlias(false)
+            this.typeAliases.push(tid)
+            return tid
+        }
+        if t.kind == TokKind.KwInterface && usIsIdentLike(this.peekKind()) {
+            iid = this.parseInterface(false)
+            this.interfaces.push(iid)
+            return iid
+        }
+        if t.kind == TokKind.KwEnum {
+            eid = this.parseEnum()
+            this.enums.push(eid)
+            if len(anns) > 0 { this.attachAnnotations(anns, "enum", "", this.nodes[eid].s1, "") }
+            return eid
+        }
+        if t.kind == TokKind.KwClass || t.kind == TokKind.KwAbstract {
+            cid = this.parseClass(false)
+            this.classes.push(cid)
+            if len(anns) > 0 { this.attachAnnotations(anns, "class", "", this.nodes[cid].s1, this.nodes[cid].s2) }
+            return cid
+        }
+        if t.kind == TokKind.KwFunc || t.kind == UsTok.KwFunction || t.kind == TokKind.KwSide || (t.kind == UsTok.KwAsync && (this.peekKind() == TokKind.KwFunc || this.peekKind() == UsTok.KwFunction)) {
+            fid = this.parseFuncDecl("", false)
+            this.funcs.push(fid)
+            if len(anns) > 0 { this.attachAnnotations(anns, "func", "", this.nodes[fid].s1, this.nodes[fid].s2) }
+            return fid
+        }
+        if t.kind == TokKind.KwTest && this.peekKind() == TokKind.Str {
+            t0 = this.adv()
+            tname = this.expect(TokKind.Str).val
+            tid = this.addNode(NodeKind.FuncDecl, "__test_" + str(testIdx), "nil", 1, -1, -1, -1, t0)
+            if this.curTok.kind == TokKind.FatArrow {
+                this.adv()
+                st = this.parseStmt()
+                blk = this.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, t0)
+                this.pushKid(blk, st)
+                this.nodes[tid].a = blk
+            } else {
+                this.nodes[tid].a = this.parseBlock(0)
+            }
+            this.tests.push(tid)
+            this.testNames.push(tname)
+            return tid
+        }
+        return this.parseStmt()
+    }
+
+    # --- Import & Export ---
+
+    func parseImport() -> int {
+        t0 = this.expect(TokKind.KwImport)
+        isTypeOnly = false
+        if this.curTok.kind == TokKind.KwType && (this.peekKind() == TokKind.LBrace || usIsIdentLike(this.peekKind()) || this.peekKind() == TokKind.Star) {
+            isTypeOnly = true
+            this.adv()
+        }
+        # Side-effect import `import './styles.css'`
+        if this.curTok.kind == TokKind.Str {
+            modStr = this.adv().val
+            return this.addNode(UsNode.UsImportDecl, modStr, "side", 0, -1, -1, -1, t0)
+        }
+        # Namespace import `import * as ns from 'mod'`
+        if this.curTok.kind == TokKind.Star {
+            this.adv()
+            this.expect(TokKind.KwAs)
+            ns = this.expectIdentName().val
+            this.expect(TokKind.KwFrom)
+            modStr = this.parseModuleSpec()
+            flag = 0
+            if isTypeOnly { flag = 1 }
+            return this.addNode(UsNode.UsImportDecl, modStr, "*:" + ns, flag, -1, -1, -1, t0)
+        }
+        # Named ESM import `import { a, b as c, type D } from 'mod'`
+        if this.curTok.kind == TokKind.LBrace {
+            nid = this.addNode(UsNode.UsImportDecl, "", "named", 0, -1, -1, -1, t0)
+            if isTypeOnly { this.nodes[nid].i1 = 1 }
+            this.parseImportNamedList(nid)
+            this.expect(TokKind.KwFrom)
+            this.nodes[nid].s1 = this.parseModuleSpec()
+            return nid
+        }
+        # Either `import Default[, { a, b }] from 'mod'` OR up-style `import a, b from mod.path` OR `import mod [as alias]`
+        first = this.expectIdentName().val
+        # `import Default, { ... } from 'mod'`
+        if this.curTok.kind == TokKind.Comma && this.peekKind() == TokKind.LBrace {
+            this.adv()
+            nid = this.addNode(UsNode.UsImportDecl, "", "def:" + first, 0, -1, -1, -1, t0)
+            if isTypeOnly { this.nodes[nid].i1 = 1 }
+            this.parseImportNamedList(nid)
+            this.expect(TokKind.KwFrom)
+            this.nodes[nid].s1 = this.parseModuleSpec()
+            return nid
+        }
+        # `import Default, * as ns from 'mod'`
+        if this.curTok.kind == TokKind.Comma && this.peekKind() == TokKind.Star {
+            this.adv()
+            this.adv()
+            this.expect(TokKind.KwAs)
+            ns = this.expectIdentName().val
+            this.expect(TokKind.KwFrom)
+            modStr = this.parseModuleSpec()
+            return this.addNode(UsNode.UsImportDecl, modStr, "defns:" + first + ":" + ns, 0, -1, -1, -1, t0)
+        }
+        # `import a, b from mod` (up-style multi-name import)
+        if this.curTok.kind == TokKind.Comma {
+            nid = this.addNode(UsNode.UsImportDecl, "", "named", 0, -1, -1, -1, t0)
+            this.pushS(nid, first)
+            this.pushT(nid, first)
+            while this.curTok.kind == TokKind.Comma {
+                this.adv()
+                nm = this.expectIdentName().val
+                loc = nm
+                if this.curTok.kind == TokKind.KwAs {
+                    this.adv()
+                    loc = this.expectIdentName().val
+                }
+                this.pushS(nid, nm)
+                this.pushT(nid, loc)
+            }
+            this.expect(TokKind.KwFrom)
+            this.nodes[nid].s1 = this.parseModuleSpec()
+            return nid
+        }
+        # `import x from 'mod'` (ESM default import if string spec, up single-name import if dotted path)
+        if this.curTok.kind == TokKind.KwFrom {
+            this.adv()
+            isStrSpec = this.cur().kind == TokKind.Str
+            modStr = this.parseModuleSpec()
+            if isStrSpec {
+                flag = 0
+                if isTypeOnly { flag = 1 }
+                return this.addNode(UsNode.UsImportDecl, modStr, "def:" + first, flag, -1, -1, -1, t0)
+            }
+            nid = this.addNode(UsNode.UsImportDecl, modStr, "named", 0, -1, -1, -1, t0)
+            this.pushS(nid, first)
+            this.pushT(nid, first)
+            return nid
+        }
+        # up-style `import mod.path [as alias]`
+        mp = first
+        while this.curTok.kind == TokKind.Dot {
+            this.adv()
+            mp = mp + "/" + this.expectIdentName().val
+        }
+        alias = ""
+        if this.curTok.kind == TokKind.KwAs {
+            this.adv()
+            alias = this.expectIdentName().val
+        }
+        return this.addNode(NodeKind.ImportDecl, mp, alias, 0, -1, -1, -1, t0)
+    }
+
+    func parseImportNamedList(nid: int) -> nil {
+        this.expect(TokKind.LBrace)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            itemType = false
+            if this.curTok.kind == TokKind.KwType && usIsIdentLike(this.peekKind()) && this.peekKind() != TokKind.KwAs {
+                itemType = true
+                this.adv()
+            }
+            imp = this.expectIdentName().val
+            loc = imp
+            if this.curTok.kind == TokKind.KwAs {
+                this.adv()
+                loc = this.expectIdentName().val
+            }
+            if itemType {
+                this.pushS(nid, "type:" + imp)
+            } else {
+                this.pushS(nid, imp)
+            }
+            this.pushT(nid, loc)
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+        }
+        this.expect(TokKind.RBrace)
+    }
+
+    func parseModuleSpec() -> str {
+        if this.curTok.kind == TokKind.Str {
+            return this.adv().val
+        }
+        p = this.expectIdentName().val
+        while this.curTok.kind == TokKind.Dot {
+            this.adv()
+            p = p + "/" + this.expectIdentName().val
+        }
+        return p
+    }
+
+    func parseExport(anns: list<int>) -> int {
+        t0 = this.expect(UsTok.KwExport)
+        # `export default ...`
+        if this.curTok.kind == UsTok.KwDefault {
+            this.adv()
+            if this.curTok.kind == TokKind.KwFunc || this.curTok.kind == UsTok.KwFunction || (this.curTok.kind == UsTok.KwAsync && (this.peekKind() == TokKind.KwFunc || this.peekKind() == UsTok.KwFunction)) {
+                fid = this.parseFuncDecl("", true)
+                return this.addNode(UsNode.ExportDecl, "default", "", 0, fid, -1, -1, t0)
+            }
+            if this.curTok.kind == TokKind.KwClass || this.curTok.kind == TokKind.KwAbstract {
+                cid = this.parseClass(true)
+                return this.addNode(UsNode.ExportDecl, "default", "", 0, cid, -1, -1, t0)
+            }
+            ev = this.parseAssignExpr()
+            return this.addNode(UsNode.ExportDecl, "default", "", 0, ev, -1, -1, t0)
+        }
+        # `export * [as ns] from 'mod'`
+        if this.curTok.kind == TokKind.Star {
+            this.adv()
+            ns = ""
+            if this.curTok.kind == TokKind.KwAs {
+                this.adv()
+                ns = this.expectIdentName().val
+            }
+            this.expect(TokKind.KwFrom)
+            modStr = this.parseModuleSpec()
+            eid = this.addNode(UsNode.ExportDecl, "all", modStr, 0, -1, -1, -1, t0)
+            if ns != "" { this.pushS(eid, ns) }
+            return eid
+        }
+        # `export type { ... } [from 'mod']` OR `export type Alias = ...`
+        if this.curTok.kind == TokKind.KwType {
+            if this.peekKind() == TokKind.LBrace {
+                this.adv()
+                eid = this.parseExportNamedList(t0, true)
+                return eid
+            }
+            tid = this.parseTypeAlias(true)
+            this.typeAliases.push(tid)
+            return this.addNode(UsNode.ExportDecl, "type", "", 0, tid, -1, -1, t0)
+        }
+        # `export { a, b as c } [from 'mod']`
+        if this.curTok.kind == TokKind.LBrace {
+            return this.parseExportNamedList(t0, false)
+        }
+        # `export interface ...`
+        if this.curTok.kind == TokKind.KwInterface {
+            iid = this.parseInterface(true)
+            this.interfaces.push(iid)
+            return this.addNode(UsNode.ExportDecl, "type", "", 0, iid, -1, -1, t0)
+        }
+        # `export enum ...`
+        if this.curTok.kind == TokKind.KwEnum {
+            enid = this.parseEnum()
+            this.enums.push(enid)
+            return this.addNode(UsNode.ExportDecl, "decl", "", 0, enid, -1, -1, t0)
+        }
+        # `export class ...`
+        if this.curTok.kind == TokKind.KwClass || this.curTok.kind == TokKind.KwAbstract {
+            cid = this.parseClass(true)
+            this.classes.push(cid)
+            if len(anns) > 0 { this.attachAnnotations(anns, "class", "", this.nodes[cid].s1, this.nodes[cid].s2) }
+            return this.addNode(UsNode.ExportDecl, "decl", "", 0, cid, -1, -1, t0)
+        }
+        # `export [async] func ...`
+        if this.curTok.kind == TokKind.KwFunc || this.curTok.kind == UsTok.KwFunction || this.curTok.kind == TokKind.KwSide || (this.curTok.kind == UsTok.KwAsync && (this.peekKind() == TokKind.KwFunc || this.peekKind() == UsTok.KwFunction)) {
+            fid = this.parseFuncDecl("", true)
+            this.funcs.push(fid)
+            if len(anns) > 0 { this.attachAnnotations(anns, "func", "", this.nodes[fid].s1, this.nodes[fid].s2) }
+            return this.addNode(UsNode.ExportDecl, "decl", "", 0, fid, -1, -1, t0)
+        }
+        # `export const/let/var ...`
+        if this.curTok.kind == TokKind.KwConst || this.curTok.kind == UsTok.KwLet || this.curTok.kind == UsTok.KwVar {
+            vd = this.parseVarDecl(true)
+            return this.addNode(UsNode.ExportDecl, "decl", "", 0, vd, -1, -1, t0)
+        }
+        st = this.parseStmt()
+        return this.addNode(UsNode.ExportDecl, "decl", "", 0, st, -1, -1, t0)
+    }
+
+    func parseExportNamedList(t0: Tok, isType: bool) -> int {
+        kind = "named"
+        if isType { kind = "type" }
+        eid = this.addNode(UsNode.ExportDecl, kind, "", 0, -1, -1, -1, t0)
+        this.expect(TokKind.LBrace)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            itemType = false
+            if this.curTok.kind == TokKind.KwType && usIsIdentLike(this.peekKind()) && this.peekKind() != TokKind.KwAs {
+                itemType = true
+                this.adv()
+            }
+            loc = this.expectIdentName().val
+            exp = loc
+            if this.curTok.kind == TokKind.KwAs {
+                this.adv()
+                exp = this.expectIdentName().val
+            }
+            if itemType {
+                this.pushS(eid, "type:" + loc)
+            } else {
+                this.pushS(eid, loc)
+            }
+            this.pushT(eid, exp)
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+        }
+        this.expect(TokKind.RBrace)
+        if this.curTok.kind == TokKind.KwFrom {
+            this.adv()
+            this.nodes[eid].s2 = this.parseModuleSpec()
+        }
+        return eid
+    }
+
+    # --- Type Alias, Interface, Enum, Class, Function Declarations ---
+
+    func parseTypeAlias(isExp: bool) -> int {
+        t0 = this.expect(TokKind.KwType)
+        name = this.expectIdentName().val
+        tparams = this.parseTypeParamDecls()
+        this.expect(TokKind.Assign)
+        rhs = this.parseTypeExpr()
+        ef = 0
+        if isExp { ef = 1 }
+        tid = this.addNode(UsNode.TypeAliasDecl, name, rhs, ef, -1, -1, -1, t0)
+        for i in range(len(tparams)) { this.pushS(tid, tparams[i]) }
+        return tid
+    }
+
+    func parseInterface(isExp: bool) -> int {
+        t0 = this.expect(TokKind.KwInterface)
+        name = this.expectIdentName().val
+        tparams = this.parseTypeParamDecls()
+        ext = ""
+        if this.curTok.kind == TokKind.KwExtends || this.curTok.kind == TokKind.Colon {
+            this.adv()
+            ext = this.parseTypeExpr()
+            while this.curTok.kind == TokKind.Comma {
+                this.adv()
+                ext = ext + ", " + this.parseTypeExpr()
+            }
+        }
+        ef = 0
+        if isExp { ef = 1 }
+        iid = this.addNode(UsNode.InterfaceDecl, name, ext, ef, -1, -1, -1, t0)
+        this.expect(TokKind.LBrace)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            this.skipSemi()
+            if this.curTok.kind == TokKind.RBrace { break }
+            iBefore = this.curTok.startByte
+            if this.curTok.kind == UsTok.KwReadonly { this.adv() }
+            # Index signature `[k: str]: T`
+            if this.curTok.kind == TokKind.LBracket {
+                this.adv()
+                kn = this.expectIdentName().val
+                this.expect(TokKind.Colon)
+                kt = this.parseTypeExpr()
+                this.expect(TokKind.RBracket)
+                this.expect(TokKind.Colon)
+                vt = this.parseTypeExpr()
+                this.pushS(iid, "[" + kn + ":" + kt + "]")
+                this.pushT(iid, vt)
+                if this.curTok.kind == TokKind.Comma || this.curTok.kind == TokKind.Semicolon { this.adv() }
+                continue
+            }
+            if this.curTok.kind == TokKind.KwFunc { this.adv() }
+            mname = ""
+            if this.curTok.kind == TokKind.Str { mname = this.adv().val }
+            else { mname = this.expectIdentName().val }
+            opt = ""
+            if this.curTok.kind == TokKind.Question { this.adv(); opt = "?" }
+            if this.curTok.kind == TokKind.LParen || this.curTok.kind == TokKind.Lt {
+                if this.curTok.kind == TokKind.Lt { this.parseTypeParamDecls() }
+                sig = this.parseFnSigType(TokKind.Colon)
+                this.pushS(iid, mname + opt)
+                this.pushT(iid, sig)
+            } else if this.curTok.kind == TokKind.Colon {
+                this.adv()
+                ft = this.parseTypeExpr()
+                this.pushS(iid, mname + opt)
+                this.pushT(iid, ft)
+            }
+            if this.curTok.kind == TokKind.Comma || this.curTok.kind == TokKind.Semicolon { this.adv() }
+            if this.curTok.startByte == iBefore && this.curTok.kind != TokKind.EOF { this.adv() }
+        }
+        this.expect(TokKind.RBrace)
+        return iid
+    }
+
+    func parseEnum() -> int {
+        t0 = this.expect(TokKind.KwEnum)
+        ename = this.expectIdentName().val
+        this.expect(TokKind.LBrace)
+        eid = this.addNode(NodeKind.EnumDecl, ename, "", 0, -1, -1, -1, t0)
+        nextV = 0
+        isStr = 0
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            this.skipSemi()
+            if this.curTok.kind == TokKind.RBrace { break }
+            mname = this.expectIdentName().val
+            mval = str(nextV)
+            if this.curTok.kind == TokKind.Assign {
+                this.adv()
+                if this.curTok.kind == TokKind.Str {
+                    isStr = 1
+                    mval = this.adv().val
+                } else if this.curTok.kind == TokKind.Minus {
+                    this.adv()
+                    nextV = 0 - this.adv().val.toInt()
+                    mval = str(nextV)
+                    nextV += 1
+                } else {
+                    nextV = this.adv().val.toInt()
+                    mval = str(nextV)
+                    nextV += 1
+                }
+            } else {
+                nextV += 1
+            }
+            this.pushS(eid, mname)
+            this.pushT(eid, mval)
+            if this.curTok.kind == TokKind.Comma { this.adv() }
+            this.skipSemi()
+        }
+        this.expect(TokKind.RBrace)
+        this.nodes[eid].i1 = isStr
+        return eid
+    }
+
+    func parseClass(isExp: bool) -> int {
+        t0 = this.cur()
+        flags = 0
+        if isExp { flags = flags | usFlagExport() }
+        if this.curTok.kind == TokKind.KwAbstract { this.adv() }
+        this.expect(TokKind.KwClass)
+        cname = ""
+        if usIsIdentLike(this.curTok.kind) && this.curTok.kind != TokKind.KwExtends && this.curTok.kind != UsTok.KwImplements {
+            cname = this.adv().val
+        }
+        this.parseTypeParamDecls()
+        parent = ""
+        if this.curTok.kind == TokKind.KwExtends || this.curTok.kind == TokKind.Colon {
+            this.adv()
+            parent = this.parsePrimaryType()
+            # Drop generic args from runtime parent class name
+            ltPos = parent.indexOf("<")
+            if ltPos > 0 { parent = parent.readN(0, ltPos).toStr() }
+        }
+        if this.curTok.kind == UsTok.KwImplements {
+            this.adv()
+            this.parseTypeExpr()
+            while this.curTok.kind == TokKind.Comma {
+                this.adv()
+                this.parseTypeExpr()
+            }
+        }
+        this.expect(TokKind.LBrace)
+        cid = this.addNode(UsNode.UsClassDecl, cname, parent, flags, -1, -1, -1, t0)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            this.skipSemi()
+            if this.curTok.kind == TokKind.RBrace { break }
+            clsBefore = this.curTok.startByte
+            anns = this.parseAnnotations()
+            if this.curTok.kind == TokKind.RBrace { break }
+            mflags = 0
+            while true {
+                mk = this.cur().kind
+                if mk == UsTok.KwStatic { mflags = mflags | usFlagStatic(); this.adv(); continue }
+                if mk == UsTok.KwPublic || mk == UsTok.KwProtected || mk == UsTok.KwOverride || mk == TokKind.KwVirtual || mk == TokKind.KwAbstract { this.adv(); continue }
+                if mk == UsTok.KwPrivate { mflags = mflags | usFlagPrivate(); this.adv(); continue }
+                if mk == UsTok.KwReadonly { mflags = mflags | usFlagReadonly(); this.adv(); continue }
+                if mk == UsTok.KwAsync { mflags = mflags | usFlagAsync(); this.adv(); continue }
+                if mk == TokKind.KwSide { mflags = mflags | usFlagSide(); this.adv(); continue }
+                break
+            }
+            isFuncKw = false
+            if this.curTok.kind == TokKind.KwFunc {
+                isFuncKw = true
+                this.adv()
+            }
+            if this.curTok.kind == TokKind.Star {
+                mflags = mflags | usFlagGen()
+                this.adv()
+            }
+            if (this.curTok.kind == UsTok.KwGet || this.curTok.kind == UsTok.KwSet) && usIsIdentLike(this.peekKind()) {
+                if this.curTok.kind == UsTok.KwGet { mflags = mflags | usFlagGet() }
+                else { mflags = mflags | usFlagSet() }
+                this.adv()
+            }
+            mt0 = this.cur()
+            mname = ""
+            if this.curTok.kind == TokKind.LBracket {
+                this.adv()
+                comp = this.parseExpr()
+                this.expect(TokKind.RBracket)
+                mname = "[" + this.nodes[comp].s1 + "]"
+            } else if this.curTok.kind == TokKind.Str {
+                mname = this.adv().val
+            } else {
+                mname = this.expectIdentName().val
+            }
+            if this.curTok.kind == TokKind.Question {
+                mflags = mflags | usFlagOptional()
+                this.adv()
+            }
+            # Method if `func` keyword was present, or `(` / `<` follows
+            if isFuncKw || this.curTok.kind == TokKind.LParen || this.curTok.kind == TokKind.Lt {
+                if this.curTok.kind == TokKind.Lt { this.parseTypeParamDecls() }
+                mid = this.addNode(UsNode.ClassMethod, mname, "", mflags, -1, -1, -1, mt0)
+                this.parseParamList(mid)
+                if this.curTok.kind == TokKind.Arrow || this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    this.nodes[mid].s2 = this.parseTypeExpr()
+                }
+                if this.curTok.kind == TokKind.FatArrow {
+                    et = this.adv()
+                    ev = this.parseAssignExpr()
+                    blk = this.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, et)
+                    this.pushKid(blk, this.addNode(NodeKind.ReturnStmt, "", "", 0, ev, -1, -1, et))
+                    this.nodes[mid].a = blk
+                } else if this.curTok.kind == TokKind.LBrace {
+                    this.nodes[mid].a = this.parseBlock(0)
+                }
+                this.pushKid(cid, mid)
+                if len(anns) > 0 { this.attachAnnotations(anns, "method", cname, mname, this.nodes[mid].s2) }
+            } else {
+                ftype = ""
+                if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    ftype = this.parseTypeExpr()
+                }
+                initE = -1
+                if this.curTok.kind == TokKind.Assign {
+                    this.adv()
+                    initE = this.parseAssignExpr()
+                }
+                fid = this.addNode(UsNode.ClassField, mname, ftype, mflags, initE, -1, -1, mt0)
+                this.pushKid(cid, fid)
+                this.pushS(cid, mname)
+                this.pushT(cid, ftype)
+                if len(anns) > 0 { this.attachAnnotations(anns, "field", cname, mname, ftype) }
+            }
+            this.skipSemi()
+            if this.curTok.startByte == clsBefore && this.curTok.kind != TokKind.EOF { this.adv() }
+        }
+        this.expect(TokKind.RBrace)
+        return cid
+    }
+
+    func parseParamList(fnNode: int) -> nil {
+        this.expect(TokKind.LParen)
+        while this.curTok.kind != TokKind.RParen && this.curTok.kind != TokKind.EOF {
+            pmB = this.curTok.startByte
+            pt0 = this.cur()
+            pflags = 0
+            while this.curTok.kind == UsTok.KwPublic || this.curTok.kind == UsTok.KwPrivate || this.curTok.kind == UsTok.KwProtected || this.curTok.kind == UsTok.KwReadonly {
+                if this.curTok.kind == UsTok.KwPrivate { pflags = pflags | usFlagPrivate() }
+                if this.curTok.kind == UsTok.KwReadonly { pflags = pflags | usFlagReadonly() }
+                pflags = pflags | 2048
+                this.adv()
+            }
+            isRest = false
+            if this.curTok.kind == TokKind.Ellipsis {
+                isRest = true
+                this.adv()
+            }
+            patNode = -1
+            pname = ""
+            if this.curTok.kind == TokKind.LBrace || this.curTok.kind == TokKind.LBracket {
+                patNode = this.parseDestructPat()
+                pname = "__pat_" + str(len(this.nodes[fnNode].slist))
+            } else {
+                pname = this.expectIdentName().val
+            }
+            if this.curTok.kind == TokKind.Question {
+                pflags = pflags | usFlagOptional()
+                this.adv()
+            }
+            ptype = ""
+            if this.curTok.kind == TokKind.Colon {
+                this.adv()
+                if this.curTok.kind == TokKind.Ellipsis {
+                    isRest = true
+                    this.adv()
+                }
+                ptype = this.parseTypeExpr()
+            }
+            defE = -1
+            if this.curTok.kind == TokKind.Assign {
+                this.adv()
+                defE = this.parseAssignExpr()
+            }
+            if isRest {
+                pname = "..." + pname
+            }
+            pnode = this.addNode(UsNode.UsParam, pname, ptype, pflags, patNode, defE, -1, pt0)
+            this.pushS(fnNode, pname)
+            this.pushT(fnNode, ptype)
+            this.pushKid(fnNode, pnode)
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            if this.curTok.startByte == pmB && this.curTok.kind != TokKind.EOF { this.adv() }
+        }
+        this.expect(TokKind.RParen)
+    }
+
+    func parseFuncDecl(clsName: str, isExp: bool) -> int {
+        t0 = this.cur()
+        flags = 0
+        if isExp { flags = flags | usFlagExport() }
+        if this.curTok.kind == UsTok.KwAsync {
+            flags = flags | usFlagAsync()
+            this.adv()
+        }
+        if this.curTok.kind == TokKind.KwSide {
+            flags = flags | usFlagSide()
+            this.adv()
+        }
+        if this.curTok.kind == TokKind.KwFunc || this.curTok.kind == UsTok.KwFunction {
+            this.adv()
+        }
+        if this.curTok.kind == TokKind.Star {
+            flags = flags | usFlagGen()
+            this.adv()
+        }
+        recvType = ""
+        fname = ""
+        if clsName == "" {
+            # Check for `up` receiver method: `func Type.method(...)` or `func [T].method(...)`
+            st = this.save()
+            if this.curTok.kind == TokKind.LBracket || (usIsIdentLike(this.curTok.kind) && this.peekKind() == TokKind.Dot) {
+                rt = this.parsePrimaryType()
+                if this.curTok.kind == TokKind.Dot {
+                    this.adv()
+                    recvType = rt
+                    fname = this.expectIdentName().val
+                    flags = flags | usFlagRecv()
+                } else {
+                    lastDot = rt.lastIndexOf(".")
+                    if lastDot > 0 {
+                        recvType = rt.readN(0, lastDot).toStr()
+                        fname = rt.readN(lastDot + 1, len(rt) - lastDot - 1).toStr()
+                        flags = flags | usFlagRecv()
+                    } else {
+                        this.restore(st)
+                        fname = this.expectIdentName().val
+                    }
+                }
+            } else if usIsIdentLike(this.curTok.kind) {
+                fname = this.adv().val
+            }
+        } else {
+            fname = this.expectIdentName().val
+        }
+        fullName = fname
+        if recvType != "" {
+            fullName = "__recv_" + this.sanitizeRecvType(recvType) + "__" + fname
+        }
+        this.parseTypeParamDecls()
+        fid = this.addNode(UsNode.UsFuncDecl, fullName, "", flags, -1, -1, -1, t0)
+        if recvType != "" {
+            # Store original receiver type in a dedicated slot via b-field or first param
+            this.nodes[fid].b = this.addNode(NodeKind.Ident, recvType, fname, 0, -1, -1, -1, t0)
+        }
+        this.parseParamList(fid)
+        if this.curTok.kind == TokKind.Arrow || this.curTok.kind == TokKind.Colon {
+            this.adv()
+            if usIsIdentLike(this.curTok.kind) && this.peekKind() == TokKind.KwIs {
+                this.adv()
+                this.adv()
+                this.parseTypeExpr()
+                this.nodes[fid].s2 = "bool"
+            } else {
+                this.nodes[fid].s2 = this.parseTypeExpr()
+            }
+        }
+        # Optional `where T: Constraint` (up generic constraint clause)
+        if this.curTok.kind == TokKind.KwWhere {
+            this.adv()
+            while this.curTok.kind != TokKind.LBrace && this.curTok.kind != TokKind.FatArrow && this.curTok.kind != TokKind.EOF {
+                this.adv()
+            }
+        }
+        if this.curTok.kind == TokKind.FatArrow {
+            et = this.adv()
+            ev = this.parseAssignExpr()
+            blk = this.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, et)
+            this.pushKid(blk, this.addNode(NodeKind.ReturnStmt, "", "", 0, ev, -1, -1, et))
+            this.nodes[fid].a = blk
+            return fid
+        }
+        if this.curTok.kind == TokKind.LBrace {
+            this.nodes[fid].a = this.parseBlock(0)
+        }
+        return fid
+    }
+
+    # --- Destructuring Patterns & Variable Declarations ---
+
+    func parseDestructPat() -> int {
+        t0 = this.cur()
+        if t0.kind == TokKind.LBrace {
+            this.adv()
+            pid = this.addNode(UsNode.DestructPat, "obj", "", 0, -1, -1, -1, t0)
+            while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+                if this.curTok.kind == TokKind.Ellipsis {
+                    rt = this.adv()
+                    rn = this.expectIdentName().val
+                    rpat = this.addNode(UsNode.DestructPat, "rest", rn, 0, -1, -1, -1, rt)
+                    this.pushS(pid, "...")
+                    this.pushKid(pid, rpat)
+                    if this.curTok.kind == TokKind.Comma { this.adv() }
+                    break
+                }
+                kt = this.cur()
+                key = ""
+                if kt.kind == TokKind.Str { key = this.adv().val }
+                else { key = this.expectIdentName().val }
+                sub = -1
+                if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    sub = this.parseDestructPat()
+                } else {
+                    sub = this.addNode(UsNode.DestructPat, "ident", key, 0, -1, -1, -1, kt)
+                }
+                if this.curTok.kind == TokKind.Assign {
+                    this.adv()
+                    this.nodes[sub].a = this.parseAssignExpr()
+                }
+                this.pushS(pid, key)
+                this.pushKid(pid, sub)
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            }
+            this.expect(TokKind.RBrace)
+            return pid
+        }
+        if t0.kind == TokKind.LBracket {
+            this.adv()
+            pid = this.addNode(UsNode.DestructPat, "arr", "", 0, -1, -1, -1, t0)
+            while this.curTok.kind != TokKind.RBracket && this.curTok.kind != TokKind.EOF {
+                if this.curTok.kind == TokKind.Comma {
+                    # Array destructuring hole `[, b]`
+                    hole = this.addNode(UsNode.DestructPat, "hole", "", 0, -1, -1, -1, this.curTok)
+                    this.pushKid(pid, hole)
+                    this.adv()
+                    continue
+                }
+                if this.curTok.kind == TokKind.Ellipsis {
+                    rt = this.adv()
+                    rn = this.expectIdentName().val
+                    rpat = this.addNode(UsNode.DestructPat, "rest", rn, 0, -1, -1, -1, rt)
+                    this.pushKid(pid, rpat)
+                    if this.curTok.kind == TokKind.Comma { this.adv() }
+                    break
+                }
+                sub = this.parseDestructPat()
+                if this.curTok.kind == TokKind.Assign {
+                    this.adv()
+                    this.nodes[sub].a = this.parseAssignExpr()
+                }
+                this.pushKid(pid, sub)
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            }
+            this.expect(TokKind.RBracket)
+            return pid
+        }
+        nm = this.expectIdentName().val
+        return this.addNode(UsNode.DestructPat, "ident", nm, 0, -1, -1, -1, t0)
+    }
+
+    func parseVarDecl(isExp: bool) -> int {
+        t0 = this.adv()
+        kind = t0.val
+        ef = 0
+        if isExp { ef = 1 }
+        pat = this.parseDestructPat()
+        tann = ""
+        if this.curTok.kind == TokKind.Colon {
+            this.adv()
+            tann = this.parseTypeExpr()
+        }
+        initE = -1
+        if this.curTok.kind == TokKind.Assign {
+            this.adv()
+            initE = this.parseAssignExpr()
+        }
+        vid = this.addNode(UsNode.VarDecl, kind, tann, ef, pat, initE, -1, t0)
+        # Support multi-declarator `let a = 1, b = 2`
+        if this.curTok.kind == TokKind.Comma {
+            blk = this.addNode(NodeKind.Block, "vardecls", "", 0, -1, -1, -1, t0)
+            this.pushKid(blk, vid)
+            while this.curTok.kind == TokKind.Comma {
+                ct = this.adv()
+                p2 = this.parseDestructPat()
+                ta2 = ""
+                if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    ta2 = this.parseTypeExpr()
+                }
+                in2 = -1
+                if this.curTok.kind == TokKind.Assign {
+                    this.adv()
+                    in2 = this.parseAssignExpr()
+                }
+                this.pushKid(blk, this.addNode(UsNode.VarDecl, kind, ta2, ef, p2, in2, -1, ct))
+            }
+            return blk
+        }
+        return vid
+    }
+
+    # --- Statements ---
+
+    func parseBlock(explicitScope: int) -> int {
+        t0 = this.expect(TokKind.LBrace)
+        bid = this.addNode(NodeKind.Block, "", "", explicitScope, -1, -1, -1, t0)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            this.skipSemi()
+            if this.curTok.kind == TokKind.RBrace || this.curTok.kind == TokKind.EOF { break }
+            beforePos = this.sc.pos
+            beforeTok = this.cur().startByte
+            st = this.parseStmt()
+            this.pushKid(bid, st)
+            if this.sc.pos == beforePos && this.curTok.startByte == beforeTok && this.curTok.kind != TokKind.EOF {
+                this.adv()
+            }
+        }
+        this.expect(TokKind.RBrace)
+        return bid
+    }
+
+    func parseSubStmt() -> int {
+        if this.curTok.kind == TokKind.LBrace {
+            return this.parseBlock(0)
+        }
+        return this.parseStmt()
+    }
+
+    func parseStmt() -> int {
+        this.skipSemi()
+        t = this.cur()
+        if t.kind == TokKind.LBrace { return this.parseBlock(1) }
+        if t.kind == TokKind.Ident && t.val == "scope" && this.peekKind() == TokKind.LBrace {
+            this.adv()
+            return this.parseBlock(1)
+        }
+        if t.kind == TokKind.KwEnum { return this.parseEnum() }
+        if t.kind == TokKind.KwType && usIsIdentLike(this.peekKind()) {
+            st = this.save()
+            tid = this.parseTypeAlias(false)
+            if len(this.diags) == st.diagLen { return tid }
+            this.restore(st)
+        }
+        if t.kind == TokKind.KwInterface && usIsIdentLike(this.peekKind()) {
+            return this.parseInterface(false)
+        }
+        if t.kind == TokKind.KwClass || t.kind == TokKind.KwAbstract {
+            return this.parseClass(false)
+        }
+        if t.kind == TokKind.KwFunc || t.kind == UsTok.KwFunction || t.kind == TokKind.KwSide || (t.kind == UsTok.KwAsync && (this.peekKind() == TokKind.KwFunc || this.peekKind() == UsTok.KwFunction)) {
+            return this.parseFuncDecl("", false)
+        }
+        if t.kind == TokKind.KwPass {
+            this.adv()
+            return this.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
+        }
+        if t.kind == UsTok.KwDebugger {
+            this.adv()
+            return this.addNode(NodeKind.PassStmt, "debugger", "", 0, -1, -1, -1, t)
+        }
+        if t.kind == TokKind.KwConst || t.kind == UsTok.KwLet || t.kind == UsTok.KwVar {
+            return this.parseVarDecl(false)
+        }
+        if t.kind == TokKind.KwReturn {
+            this.adv()
+            nx = this.cur()
+            if nx.kind == TokKind.RBrace || nx.kind == TokKind.Semicolon || nx.kind == TokKind.EOF || nx.line > t.line {
+                return this.addNode(NodeKind.ReturnStmt, "", "", 0, -1, -1, -1, t)
+            }
+            ev = this.parseExpr()
+            if this.curTok.kind == TokKind.Comma {
+                tup = this.addNode(NodeKind.TupleLit, "", "", 0, -1, -1, -1, t)
+                this.pushKid(tup, ev)
+                while this.curTok.kind == TokKind.Comma {
+                    this.adv()
+                    this.pushKid(tup, this.parseAssignExpr())
+                }
+                return this.addNode(NodeKind.ReturnStmt, "", "", 0, tup, -1, -1, t)
+            }
+            return this.addNode(NodeKind.ReturnStmt, "", "", 0, ev, -1, -1, t)
+        }
+        if t.kind == TokKind.KwBreak {
+            this.adv()
+            lbl = ""
+            if usIsIdentLike(this.curTok.kind) && this.curTok.line == t.line { lbl = this.adv().val }
+            return this.addNode(NodeKind.BreakStmt, lbl, "", 0, -1, -1, -1, t)
+        }
+        if t.kind == TokKind.KwContinue {
+            this.adv()
+            lbl = ""
+            if usIsIdentLike(this.curTok.kind) && this.curTok.line == t.line { lbl = this.adv().val }
+            return this.addNode(NodeKind.ContinueStmt, lbl, "", 0, -1, -1, -1, t)
+        }
+        if t.kind == TokKind.KwAssert {
+            this.adv()
+            cond = this.parseAssignExpr()
+            msg = -1
+            if this.curTok.kind == TokKind.Comma {
+                this.adv()
+                msg = this.parseAssignExpr()
+            }
+            return this.addNode(NodeKind.AssertStmt, "", "", t.line, cond, msg, -1, t)
+        }
+        if t.kind == TokKind.KwNo {
+            this.adv()
+            et = this.expectIdentName().val
+            cond = -1
+            if this.curTok.kind == TokKind.Comma {
+                this.adv()
+                cond = this.parseAssignExpr()
+            }
+            return this.addNode(NodeKind.NoErrStmt, et, "", 0, cond, -1, -1, t)
+        }
+        if t.kind == TokKind.KwDrop {
+            this.adv()
+            ev = this.parseAssignExpr()
+            return this.addNode(NodeKind.DropStmt, "", "", 0, ev, -1, -1, t)
+        }
+        # `freeze x` statement
+        if t.kind == TokKind.Ident && t.val == "freeze" && this.peekKind() != TokKind.LParen && this.peekTok().line == t.line {
+            this.adv()
+            ev = this.parseAssignExpr()
+            fe = this.addNode(NodeKind.FreezeExpr, "", "", 0, ev, -1, -1, t)
+            return this.addNode(NodeKind.ExprStmt, "", "", 0, fe, -1, -1, t)
+        }
+        # Contextual `out { ... }` or `out expr`
+        if t.kind == TokKind.Ident && t.val == "out" && (this.peekKind() == TokKind.LBrace || (usIsIdentLike(this.peekKind()) && this.peekTok().line == t.line)) {
+            this.adv()
+            if this.curTok.kind == TokKind.LBrace {
+                return this.addNode(NodeKind.OutStmt, "", "", 1, this.parseBlock(0), -1, -1, t)
+            }
+            return this.addNode(NodeKind.OutStmt, "", "", 0, this.parseAssignExpr(), -1, -1, t)
+        }
+        if t.kind == TokKind.KwTry {
+            return this.parseTryCatch()
+        }
+        if t.kind == TokKind.KwThrow {
+            this.adv()
+            ev = this.parseExpr()
+            return this.addNode(NodeKind.ThrowStmt, "", "", 0, ev, -1, -1, t)
+        }
+        if t.kind == TokKind.KwWith {
+            this.adv()
+            re = this.parseAssignExpr()
+            vname = ""
+            if this.curTok.kind == TokKind.KwAs {
+                this.adv()
+                vname = this.expectIdentName().val
+            }
+            wb = this.parseBlock(1)
+            return this.addNode(NodeKind.WithStmt, vname, "", 0, re, wb, -1, t)
+        }
+        if t.kind == TokKind.KwMatch {
+            nxk = this.peekKind()
+            if nxk != TokKind.RParen && nxk != TokKind.RBracket && nxk != TokKind.RBrace && nxk != TokKind.Comma && nxk != TokKind.Semicolon && nxk != TokKind.Dot && nxk != UsTok.OptChain && nxk != TokKind.LBracket && nxk != TokKind.LParen && !usIsAssignOp(nxk) && nxk != TokKind.And && nxk != TokKind.Or && nxk != UsTok.Nullish && nxk != TokKind.Eq && nxk != TokKind.Ne && nxk != UsTok.StrictEq && nxk != UsTok.StrictNe && nxk != TokKind.Question && nxk != TokKind.Colon && nxk != TokKind.EOF {
+                return this.parseMatchStmt()
+            }
+        }
+        if t.kind == UsTok.KwSwitch {
+            return this.parseSwitchStmt()
+        }
+        if t.kind == TokKind.KwIf {
+            return this.parseIfStmt()
+        }
+        if t.kind == TokKind.KwWhile {
+            this.adv()
+            cond = -1
+            if this.curTok.kind == TokKind.LParen {
+                this.adv()
+                cond = this.parseExpr()
+                this.expect(TokKind.RParen)
+            } else {
+                cond = this.parseExpr()
+            }
+            body = this.parseSubStmt()
+            return this.addNode(NodeKind.WhileStmt, "", "", 0, cond, body, -1, t)
+        }
+        if t.kind == UsTok.KwDo {
+            this.adv()
+            body = this.parseSubStmt()
+            this.expect(TokKind.KwWhile)
+            cond = -1
+            if this.curTok.kind == TokKind.LParen {
+                this.adv()
+                cond = this.parseExpr()
+                this.expect(TokKind.RParen)
+            } else {
+                cond = this.parseExpr()
+            }
+            return this.addNode(UsNode.DoWhileStmt, "", "", 0, body, cond, -1, t)
+        }
+        if t.kind == TokKind.KwFor {
+            return this.parseForStmt()
+        }
+        # Labeled statement `label: for/while/...` OR up typed var `name: Type = expr`
+        if t.kind == TokKind.Ident && this.peekKind() == TokKind.Colon {
+            st = this.save()
+            vname = this.adv().val
+            this.adv()
+            nk = this.cur().kind
+            if nk == TokKind.KwFor || nk == TokKind.KwWhile || nk == UsTok.KwDo || nk == UsTok.KwSwitch {
+                inner = this.parseStmt()
+                return this.addNode(UsNode.LabeledStmt, vname, "", 0, inner, -1, -1, t)
+            }
+            tann = this.parseTypeExpr()
+            if this.curTok.kind == TokKind.Assign {
+                this.adv()
+                rhs = this.parseAssignExpr()
+                return this.addNode(NodeKind.VarAssign, vname, tann, TokKind.Assign, rhs, -1, -1, t)
+            }
+            this.restore(st)
+        }
+        # up multi-variable assign `a, b = expr`
+        if t.kind == TokKind.Ident && this.peekKind() == TokKind.Comma {
+            st = this.save()
+            names = list<str>()
+            ok = true
+            while true {
+                if this.curTok.kind != TokKind.Ident { ok = false; break }
+                names.push(this.adv().val)
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            }
+            if ok && this.curTok.kind == TokKind.Assign {
+                this.adv()
+                rhs = this.parseAssignExpr()
+                if this.curTok.kind == TokKind.Comma {
+                    tup = this.addNode(NodeKind.TupleLit, "", "", 0, -1, -1, -1, t)
+                    this.pushKid(tup, rhs)
+                    while this.curTok.kind == TokKind.Comma {
+                        this.adv()
+                        this.pushKid(tup, this.parseAssignExpr())
+                    }
+                    rhs = tup
+                }
+                nid = this.addNode(NodeKind.MultiAssign, "", "", 0, rhs, -1, -1, t)
+                for i in range(len(names)) { this.pushS(nid, names[i]) }
+                return nid
+            }
+            this.restore(st)
+        }
+        ev = this.parseExpr()
+        # Convert simple top-level assignment expressions to VarAssign/FieldAssign/IndexAssign for shared up AST compatibility
+        en = this.nodes[ev]
+        if en.kind == UsNode.AssignExpr {
+            ln = this.nodes[en.a]
+            if ln.kind == NodeKind.Ident {
+                return this.addNode(NodeKind.VarAssign, ln.s1, "", en.i1, en.b, -1, -1, t)
+            }
+            if ln.kind == NodeKind.Field {
+                return this.addNode(NodeKind.FieldAssign, ln.s1, "", en.i1, ln.a, en.b, -1, t)
+            }
+            if ln.kind == NodeKind.Index {
+                return this.addNode(NodeKind.IndexAssign, "", "", en.i1, ln.a, ln.b, en.b, t)
+            }
+        }
+        return this.addNode(NodeKind.ExprStmt, "", "", 0, ev, -1, -1, t)
+    }
+
+    func parseTryCatch() -> int {
+        t = this.expect(TokKind.KwTry)
+        tb = this.parseBlock(0)
+        evar = ""
+        cb = -1
+        fb = -1
+        if this.curTok.kind == TokKind.KwCatch {
+            this.adv()
+            if this.curTok.kind == TokKind.LParen {
+                this.adv()
+                if usIsIdentLike(this.curTok.kind) { evar = this.adv().val }
+                if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    this.parseTypeExpr()
+                }
+                this.expect(TokKind.RParen)
+            } else if usIsIdentLike(this.curTok.kind) {
+                evar = this.adv().val
+            }
+            cb = this.parseBlock(0)
+        }
+        if this.curTok.kind == TokKind.KwFinally {
+            this.adv()
+            fb = this.parseBlock(0)
+        }
+        return this.addNode(NodeKind.TryCatch, evar, "", 0, tb, cb, fb, t)
+    }
+
+    func parseMatchStmt() -> int {
+        t = this.expect(TokKind.KwMatch)
+        subj = this.parseAssignExpr()
+        this.expect(TokKind.LBrace)
+        mid = this.addNode(NodeKind.MatchStmt, "", "", 0, subj, -1, -1, t)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            this.skipSemi()
+            if this.curTok.kind == TokKind.RBrace { break }
+            at = this.cur()
+            isWild = 0
+            arm = this.addNode(NodeKind.MatchArm, "", "", 0, -1, -1, -1, at)
+            if at.kind == TokKind.Ident && at.val == "_" {
+                this.adv()
+                isWild = 1
+            } else {
+                while true {
+                    pat = this.parseCondExpr()
+                    this.pushKid(arm, pat)
+                    if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+                }
+            }
+            # Optional guard `if cond`
+            if this.curTok.kind == TokKind.KwIf {
+                this.adv()
+                this.nodes[arm].b = this.parseCondExpr()
+            }
+            this.nodes[arm].i1 = isWild
+            this.expect(TokKind.FatArrow)
+            if this.curTok.kind == TokKind.LBrace {
+                this.nodes[arm].a = this.parseBlock(0)
+            } else {
+                st = this.parseStmt()
+                blk = this.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, at)
+                this.pushKid(blk, st)
+                this.nodes[arm].a = blk
+            }
+            this.pushKid(mid, arm)
+            this.skipSemi()
+        }
+        this.expect(TokKind.RBrace)
+        return mid
+    }
+
+    func parseSwitchStmt() -> int {
+        t = this.expect(UsTok.KwSwitch)
+        disc = -1
+        if this.curTok.kind == TokKind.LParen {
+            this.adv()
+            disc = this.parseExpr()
+            this.expect(TokKind.RParen)
+        } else {
+            disc = this.parseExpr()
+        }
+        this.expect(TokKind.LBrace)
+        sid = this.addNode(UsNode.SwitchStmt, "", "", 0, disc, -1, -1, t)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            ct = this.cur()
+            testE = -1
+            if ct.kind == UsTok.KwCase {
+                this.adv()
+                testE = this.parseExpr()
+                this.expect(TokKind.Colon)
+            } else if ct.kind == UsTok.KwDefault {
+                this.adv()
+                this.expect(TokKind.Colon)
+            } else {
+                break
+            }
+            cid = this.addNode(UsNode.SwitchCase, "", "", 0, testE, -1, -1, ct)
+            while this.curTok.kind != UsTok.KwCase && this.curTok.kind != UsTok.KwDefault && this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+                this.skipSemi()
+                if this.curTok.kind == UsTok.KwCase || this.curTok.kind == UsTok.KwDefault || this.curTok.kind == TokKind.RBrace { break }
+                this.pushKid(cid, this.parseStmt())
+            }
+            this.pushKid(sid, cid)
+        }
+        this.expect(TokKind.RBrace)
+        return sid
+    }
+
+    func parseIfStmt() -> int {
+        t = this.expect(TokKind.KwIf)
+        cond = -1
+        if this.curTok.kind == TokKind.LParen {
+            st = this.save()
+            this.adv()
+            c0 = this.parseExpr()
+            if this.curTok.kind == TokKind.RParen {
+                this.adv()
+                # Check if `(` was just grouping an expression like `if (a || b) && c { ... }`
+                if this.curTok.kind == TokKind.And || this.curTok.kind == TokKind.Or || this.curTok.kind == TokKind.Eq || this.curTok.kind == TokKind.Ne || this.curTok.kind == UsTok.StrictEq || this.curTok.kind == UsTok.StrictNe || this.curTok.kind == TokKind.Dot || this.curTok.kind == UsTok.OptChain || this.curTok.kind == TokKind.Plus || this.curTok.kind == TokKind.Minus || this.curTok.kind == TokKind.Star || this.curTok.kind == TokKind.Slash || this.curTok.kind == TokKind.Question {
+                    this.restore(st)
+                    cond = this.parseExpr()
+                } else {
+                    cond = c0
+                }
+            } else {
+                this.restore(st)
+                cond = this.parseExpr()
+            }
+        } else {
+            cond = this.parseExpr()
+        }
+        thenB = -1
+        if this.curTok.kind == TokKind.FatArrow {
+            this.adv()
+            st = this.parseStmt()
+            thenB = this.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, t)
+            this.pushKid(thenB, st)
+        } else {
+            thenB = this.parseSubStmt()
+        }
+        elseB = -1
+        if this.curTok.kind == TokKind.KwElse {
+            this.adv()
+            if this.curTok.kind == TokKind.KwIf {
+                elseB = this.parseIfStmt()
+            } else if this.curTok.kind == TokKind.FatArrow {
+                this.adv()
+                st2 = this.parseStmt()
+                elseB = this.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, t)
+                this.pushKid(elseB, st2)
+            } else {
+                elseB = this.parseSubStmt()
+            }
+        }
+        return this.addNode(NodeKind.IfStmt, "", "", 0, cond, thenB, elseB, t)
+    }
+
+    func parseForStmt() -> int {
+        t = this.expect(TokKind.KwFor)
+        isAwait = 0
+        if this.curTok.kind == UsTok.KwAwait {
+            isAwait = 1
+            this.adv()
+        }
+        # JS/TS parenthesized `for (...)`
+        if this.curTok.kind == TokKind.LParen {
+            this.adv()
+            # Check for `for [await] (const|let|var pat of|in iter)`
+            if this.curTok.kind == TokKind.KwConst || this.curTok.kind == UsTok.KwLet || this.curTok.kind == UsTok.KwVar {
+                st = this.save()
+                dk = this.adv().val
+                pat = this.parseDestructPat()
+                if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    this.parseTypeExpr()
+                }
+                if this.curTok.kind == UsTok.KwOf {
+                    this.adv()
+                    iter = this.parseExpr()
+                    this.expect(TokKind.RParen)
+                    body = this.parseSubStmt()
+                    return this.addNode(UsNode.ForOfStmt, dk, "", isAwait, pat, iter, body, t)
+                }
+                if this.curTok.kind == TokKind.KwIn {
+                    this.adv()
+                    obj = this.parseExpr()
+                    this.expect(TokKind.RParen)
+                    body = this.parseSubStmt()
+                    return this.addNode(UsNode.ForInStmt, dk, "", 0, pat, obj, body, t)
+                }
+                this.restore(st)
+            }
+            # C-style `for (init; cond; update) body`
+            initN = -1
+            if this.curTok.kind != TokKind.Semicolon {
+                prevNoIn = this.noIn
+                this.noIn = true
+                if this.curTok.kind == TokKind.KwConst || this.curTok.kind == UsTok.KwLet || this.curTok.kind == UsTok.KwVar {
+                    initN = this.parseVarDecl(false)
+                } else {
+                    initN = this.parseExpr()
+                }
+                this.noIn = prevNoIn
+                if this.curTok.kind == UsTok.KwOf {
+                    this.adv()
+                    iter = this.parseExpr()
+                    this.expect(TokKind.RParen)
+                    body = this.parseSubStmt()
+                    return this.addNode(UsNode.ForOfStmt, "", "", isAwait, initN, iter, body, t)
+                }
+                if this.curTok.kind == TokKind.KwIn {
+                    this.adv()
+                    obj = this.parseExpr()
+                    this.expect(TokKind.RParen)
+                    body = this.parseSubStmt()
+                    return this.addNode(UsNode.ForInStmt, "", "", 0, initN, obj, body, t)
+                }
+            }
+            this.expect(TokKind.Semicolon)
+            condN = -1
+            if this.curTok.kind != TokKind.Semicolon { condN = this.parseExpr() }
+            this.expect(TokKind.Semicolon)
+            updN = -1
+            if this.curTok.kind != TokKind.RParen { updN = this.parseExpr() }
+            this.expect(TokKind.RParen)
+            body = this.parseSubStmt()
+            fid = this.addNode(UsNode.ForCStyle, "", "", 0, initN, condN, updN, t)
+            this.pushKid(fid, body)
+            return fid
+        }
+        # up-style `for x in range(...)` or `for x in xs` or `for i, x in xs`
+        vname = this.expectIdentName().val
+        iname = ""
+        if this.curTok.kind == TokKind.Comma {
+            this.adv()
+            iname = vname
+            vname = this.expectIdentName().val
+        }
+        if this.curTok.kind == TokKind.KwIn || this.curTok.kind == UsTok.KwOf {
+            this.adv()
+        } else {
+            this.expect(TokKind.KwIn)
+        }
+        if iname == "" && this.curTok.kind == TokKind.Ident && this.curTok.val == "range" && this.peekKind() == TokKind.LParen {
+            this.adv()
+            this.adv()
+            a1 = this.parseAssignExpr()
+            startE = -1
+            endE = a1
+            if this.curTok.kind == TokKind.Comma {
+                this.adv()
+                startE = a1
+                endE = this.parseAssignExpr()
+            }
+            this.expect(TokKind.RParen)
+            body = this.parseSubStmt()
+            return this.addNode(NodeKind.ForStmt, vname, "", 0, startE, endE, body, t)
+        }
+        iterE = this.parseExpr()
+        body = this.parseSubStmt()
+        return this.addNode(NodeKind.ForStmt, vname, iname, 1, iterE, -1, body, t)
+    }
+
+    # --- Expressions (Pratt / Precedence Climbing) ---
+
+    func parseExpr() -> int {
+        first = this.parseAssignExpr()
+        if this.curTok.kind == TokKind.Comma {
+            sq = this.addNode(UsNode.SeqExpr, "", "", 0, -1, -1, -1, this.curTok)
+            this.pushKid(sq, first)
+            while this.curTok.kind == TokKind.Comma {
+                this.adv()
+                this.pushKid(sq, this.parseAssignExpr())
+            }
+            return sq
+        }
+        return first
+    }
+
+    func parseAssignExpr() -> int {
+        t = this.cur()
+        # `yield [*] expr`
+        if t.kind == UsTok.KwYield {
+            this.adv()
+            delg = 0
+            if this.curTok.kind == TokKind.Star { delg = 1; this.adv() }
+            ev = -1
+            nx = this.cur()
+            if nx.kind != TokKind.Semicolon && nx.kind != TokKind.RBrace && nx.kind != TokKind.RParen && nx.kind != TokKind.EOF && nx.line == t.line {
+                ev = this.parseAssignExpr()
+            }
+            return this.addNode(UsNode.YieldExpr, "", "", delg, ev, -1, -1, t)
+        }
+        # Tentative arrow function: `[async] x => ...` or `[async] (params)[: R] => ...`
+        arrow = this.tryParseArrowFunc()
+        if arrow >= 0 { return arrow }
+        left = this.parseCondExpr()
+        if usIsAssignOp(this.curTok.kind) {
+            opTok = this.adv()
+            right = this.parseAssignExpr()
+            return this.addNode(UsNode.AssignExpr, opTok.val, "", opTok.kind, left, right, -1, opTok)
+        }
+        return left
+    }
+
+    func tryParseArrowFunc() -> int {
+        st = this.save()
+        t0 = this.cur()
+        isAsync = false
+        if this.curTok.kind == UsTok.KwAsync {
+            nx = this.peekTok()
+            if nx.line == t0.line && (usIsIdentLike(nx.kind) || nx.kind == TokKind.LParen || nx.kind == TokKind.Lt) {
+                isAsync = true
+                this.adv()
+            } else {
+                return -1
+            }
+        }
+        # Single unparenthesized parameter `x => ...`
+        if usIsIdentLike(this.curTok.kind) && this.peekKind() == TokKind.FatArrow {
+            pn = this.adv().val
+            this.adv()
+            fl = ""
+            if isAsync { fl = "async" }
+            aid = this.addNode(UsNode.ArrowFunc, fl, "", 0, -1, -1, -1, t0)
+            this.pushS(aid, pn)
+            this.pushT(aid, "")
+            this.pushKid(aid, this.addNode(UsNode.UsParam, pn, "", 0, -1, -1, -1, t0))
+            if this.curTok.kind == TokKind.LBrace {
+                this.nodes[aid].a = this.parseBlock(0)
+                this.nodes[aid].i1 = 0
+            } else {
+                this.nodes[aid].a = this.parseAssignExpr()
+                this.nodes[aid].i1 = 1
+            }
+            return aid
+        }
+        # Generic or parenthesized arrow `[<T,>](params)[: R] => ...`
+        if this.curTok.kind == TokKind.LParen || this.curTok.kind == TokKind.Lt {
+            if this.curTok.kind == TokKind.Lt {
+                # Only treat as generic arrow if it parses cleanly as `<T,...>(`
+                this.parseTypeParamDecls()
+                if len(this.diags) > st.diagLen || this.curTok.kind != TokKind.LParen {
+                    this.restore(st)
+                    return -1
+                }
+            }
+            fl = ""
+            if isAsync { fl = "async" }
+            aid = this.addNode(UsNode.ArrowFunc, fl, "", 0, -1, -1, -1, t0)
+            this.parseParamList(aid)
+            if len(this.diags) > st.diagLen {
+                this.restore(st)
+                return -1
+            }
+            if this.curTok.kind == TokKind.Colon || this.curTok.kind == TokKind.Arrow {
+                this.adv()
+                if usIsIdentLike(this.curTok.kind) && this.peekKind() == TokKind.KwIs {
+                    this.adv()
+                    this.adv()
+                    this.parseTypeExpr()
+                    this.nodes[aid].s2 = "bool"
+                } else {
+                    this.nodes[aid].s2 = this.parseTypeExpr()
+                }
+                if len(this.diags) > st.diagLen {
+                    this.restore(st)
+                    return -1
+                }
+            }
+            if this.curTok.kind != TokKind.FatArrow {
+                this.restore(st)
+                return -1
+            }
+            this.adv()
+            if this.curTok.kind == TokKind.LBrace {
+                this.nodes[aid].a = this.parseBlock(0)
+                this.nodes[aid].i1 = 0
+            } else {
+                this.nodes[aid].a = this.parseAssignExpr()
+                this.nodes[aid].i1 = 1
+            }
+            return aid
+        }
+        this.restore(st)
+        return -1
+    }
+
+    func parseCondExpr() -> int {
+        left = this.parsePipeExpr()
+        if this.curTok.kind == TokKind.Question {
+            qt = this.adv()
+            prevNoIn = this.noIn
+            this.noIn = false
+            tr = this.parseAssignExpr()
+            this.noIn = prevNoIn
+            this.expect(TokKind.Colon)
+            fl = this.parseAssignExpr()
+            return this.addNode(UsNode.Ternary, "", "", 0, left, tr, fl, qt)
+        }
+        return left
+    }
+
+    func parsePipeExpr() -> int {
+        left = this.parseNullish()
+        while this.curTok.kind == TokKind.PipeFwd {
+            t = this.adv()
+            right = this.parseNullish()
+            left = this.addNode(UsNode.PipeExpr, "", "", 0, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseNullish() -> int {
+        left = this.parseOr()
+        while this.curTok.kind == UsTok.Nullish || (this.curTok.kind == TokKind.Question && this.peekKind() == TokKind.Colon) {
+            t = this.adv()
+            if t.kind == TokKind.Question { this.adv() }
+            right = this.parseOr()
+            left = this.addNode(NodeKind.Binary, "??", "", UsTok.Nullish, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseOr() -> int {
+        left = this.parseAnd()
+        while this.curTok.kind == TokKind.Or {
+            t = this.adv()
+            right = this.parseAnd()
+            left = this.addNode(NodeKind.Binary, "||", "", TokKind.Or, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseAnd() -> int {
+        left = this.parseBitor()
+        while this.curTok.kind == TokKind.And {
+            t = this.adv()
+            right = this.parseBitor()
+            left = this.addNode(NodeKind.Binary, "&&", "", TokKind.And, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseBitor() -> int {
+        left = this.parseBitxor()
+        while this.curTok.kind == TokKind.Pipe {
+            t = this.adv()
+            right = this.parseBitxor()
+            left = this.addNode(NodeKind.Binary, "|", "", TokKind.Pipe, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseBitxor() -> int {
+        left = this.parseBitand()
+        while this.curTok.kind == TokKind.Caret {
+            t = this.adv()
+            right = this.parseBitand()
+            left = this.addNode(NodeKind.Binary, "^", "", TokKind.Caret, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseBitand() -> int {
+        left = this.parseEq()
+        while this.curTok.kind == TokKind.Amp {
+            t = this.adv()
+            right = this.parseEq()
+            left = this.addNode(NodeKind.Binary, "&", "", TokKind.Amp, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseEq() -> int {
+        left = this.parseRel()
+        while this.curTok.kind == TokKind.Eq || this.curTok.kind == TokKind.Ne || this.curTok.kind == UsTok.StrictEq || this.curTok.kind == UsTok.StrictNe {
+            t = this.adv()
+            right = this.parseRel()
+            left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseRel() -> int {
+        left = this.parseShift()
+        while true {
+            k = this.cur().kind
+            if k == TokKind.Lt || k == TokKind.Gt || k == TokKind.Le || k == TokKind.Ge || k == UsTok.KwInstanceof || (k == TokKind.KwIn && !this.noIn) {
+                t = this.adv()
+                right = this.parseShift()
+                left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
+                continue
+            }
+            if k == TokKind.KwAs {
+                t = this.adv()
+                ts = this.parseTypeExpr()
+                left = this.addNode(NodeKind.CastExpr, ts, "", 0, left, -1, -1, t)
+                continue
+            }
+            if k == UsTok.KwSatisfies {
+                t = this.adv()
+                ts = this.parseTypeExpr()
+                left = this.addNode(UsNode.SatisfiesExpr, ts, "", 0, left, -1, -1, t)
+                continue
+            }
+            if k == UsTok.RangeDot {
+                t = this.adv()
+                right = this.parseShift()
+                left = this.addNode(UsNode.RangeExpr, "", "", 0, left, right, -1, t)
+                continue
+            }
+            break
+        }
+        return left
+    }
+
+    func parseShift() -> int {
+        left = this.parseAdd()
+        while this.curTok.kind == TokKind.Shl || this.curTok.kind == TokKind.Shr || this.curTok.kind == UsTok.UShr {
+            t = this.adv()
+            right = this.parseAdd()
+            left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseAdd() -> int {
+        left = this.parseMul()
+        while this.curTok.kind == TokKind.Plus || this.curTok.kind == TokKind.Minus {
+            t = this.adv()
+            right = this.parseMul()
+            left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseMul() -> int {
+        left = this.parseUnary()
+        while this.curTok.kind == TokKind.Star || this.curTok.kind == TokKind.Slash || this.curTok.kind == TokKind.Percent || this.curTok.kind == TokKind.Pow || this.curTok.kind == TokKind.FloorDiv {
+            t = this.adv()
+            right = this.parseUnary()
+            left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
+        }
+        return left
+    }
+
+    func parseUnary() -> int {
+        t = this.cur()
+        if t.kind == TokKind.Minus || t.kind == TokKind.Plus || t.kind == TokKind.Bang || t.kind == TokKind.Tilde || t.kind == UsTok.KwTypeof || t.kind == UsTok.KwDelete || t.kind == UsTok.KwVoid || t.kind == UsTok.Inc || t.kind == UsTok.Dec {
+            this.adv()
+            sub = this.parseUnary()
+            return this.addNode(NodeKind.Unary, t.val, "", t.kind, sub, -1, -1, t)
+        }
+        if t.kind == UsTok.KwAwait {
+            this.adv()
+            sub = this.parseUnary()
+            return this.addNode(UsNode.AwaitExpr, "", "", 0, sub, -1, -1, t)
+        }
+        if t.kind == TokKind.KwUp {
+            this.adv()
+            sub = this.parsePostfix()
+            return this.addNode(NodeKind.UpFlow, "", "", 0, sub, -1, -1, t)
+        }
+        if t.kind == TokKind.KwDown {
+            this.adv()
+            sub = this.parseUnary()
+            return this.addNode(NodeKind.DownFlow, "", "", 0, sub, -1, -1, t)
+        }
+        if t.kind == TokKind.KwSide {
+            this.adv()
+            sub = this.parsePostfix()
+            return this.addNode(NodeKind.SideCall, "", "", 0, sub, -1, -1, t)
+        }
+        if t.kind == UsTok.KwNew {
+            this.adv()
+            callee = this.parseNewTarget()
+            nid = this.addNode(UsNode.NewExpr, "", "", 0, callee, -1, -1, t)
+            if this.curTok.kind == TokKind.Lt {
+                st = this.save()
+                ta = this.parseTypeArgList()
+                if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
+                    this.nodes[nid].s2 = ta
+                } else {
+                    this.restore(st)
+                }
+            }
+            if this.curTok.kind == TokKind.LParen {
+                this.parseCallArgs(nid)
+            }
+            return this.parsePostfixLoop(nid)
+        }
+        return this.parsePostfix()
+    }
+
+    func parseNewTarget() -> int {
+        expr = this.parsePrimary()
+        while true {
+            if this.curTok.kind == TokKind.Dot {
+                this.adv()
+                mt = this.expectIdentName()
+                expr = this.addNode(NodeKind.Field, mt.val, "", 0, expr, -1, -1, mt)
+                continue
+            }
+            if this.curTok.kind == TokKind.LBracket {
+                lt = this.adv()
+                idx = this.parseExpr()
+                this.expect(TokKind.RBracket)
+                expr = this.addNode(NodeKind.Index, "", "", 0, expr, idx, -1, lt)
+                continue
+            }
+            break
+        }
+        return expr
+    }
+
+    func parseCallArgs(callNode: int) -> nil {
+        this.expect(TokKind.LParen)
+        while this.curTok.kind != TokKind.RParen && this.curTok.kind != TokKind.EOF {
+            if this.curTok.kind == TokKind.Ellipsis {
+                st = this.adv()
+                se = this.parseAssignExpr()
+                this.pushKid(callNode, this.addNode(UsNode.SpreadExpr, "", "", 0, se, -1, -1, st))
+            } else {
+                this.pushKid(callNode, this.parseAssignExpr())
+            }
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+        }
+        this.expect(TokKind.RParen)
+    }
+
+    # Parse Kotlin/up trailing lambda `{ it * 2 }` or `{ acc, x => acc + x }`
+    func parseTrailingLambda() -> int {
+        t0 = this.expect(TokKind.LBrace)
+        st = this.save()
+        # Check for `{ p1, p2 => ... }`
+        params = list<str>()
+        hasArrow = false
+        if usIsIdentLike(this.curTok.kind) {
+            while usIsIdentLike(this.curTok.kind) {
+                params.push(this.adv().val)
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            }
+            if this.curTok.kind == TokKind.FatArrow {
+                this.adv()
+                hasArrow = true
+            } else {
+                this.restore(st)
+                params = list<str>()
+            }
+        }
+        if !hasArrow {
+            params.push("it")
+        }
+        aid = this.addNode(UsNode.ArrowFunc, "", "", 1, -1, -1, -1, t0)
+        for i in range(len(params)) {
+            this.pushS(aid, params[i])
+            this.pushT(aid, "")
+            this.pushKid(aid, this.addNode(UsNode.UsParam, params[i], "", 0, -1, -1, -1, t0))
+        }
+        ev = this.parseAssignExpr()
+        this.expect(TokKind.RBrace)
+        this.nodes[aid].a = ev
+        return aid
+    }
+
+    func parsePostfix() -> int {
+        expr = this.parsePrimary()
+        return this.parsePostfixLoop(expr)
+    }
+
+    func parsePostfixLoop(startExpr: int) -> int {
+        expr = startExpr
+        while true {
+            t = this.cur()
+            # Generic call `fn<TypeArgs>(args...)` or tagged template `` fn<T>`...` ``
+            if t.kind == TokKind.Lt {
+                st = this.save()
+                ta = this.parseTypeArgList()
+                if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
+                    en = this.nodes[expr]
+                    if en.kind == NodeKind.Ident {
+                        cid = this.addNode(NodeKind.Call, en.s1, ta, 0, -1, -1, -1, t)
+                        this.nodes[cid].line = en.line
+                        this.nodes[cid].col = en.col
+                        this.parseCallArgs(cid)
+                        expr = cid
+                        continue
+                    }
+                    if en.kind == NodeKind.Field {
+                        mid = this.addNode(NodeKind.MethodCall, en.s1, ta, 0, en.a, -1, -1, t)
+                        this.parseCallArgs(mid)
+                        expr = mid
+                        continue
+                    }
+                    cid2 = this.addNode(UsNode.CallExpr, "", ta, 0, expr, -1, -1, t)
+                    this.parseCallArgs(cid2)
+                    expr = cid2
+                    continue
+                }
+                this.restore(st)
+            }
+            # Direct call `expr(args...)`
+            if t.kind == TokKind.LParen {
+                en = this.nodes[expr]
+                if en.kind == NodeKind.Ident {
+                    cid = this.addNode(NodeKind.Call, en.s1, "", 0, -1, -1, -1, t)
+                    this.nodes[cid].line = en.line
+                    this.nodes[cid].col = en.col
+                    this.parseCallArgs(cid)
+                    expr = cid
+                    continue
+                }
+                if en.kind == NodeKind.Field {
+                    mid = this.addNode(NodeKind.MethodCall, en.s1, "", 0, en.a, -1, -1, t)
+                    this.nodes[mid].line = en.line
+                    this.nodes[mid].col = en.col
+                    this.parseCallArgs(mid)
+                    expr = mid
+                    continue
+                }
+                cid2 = this.addNode(UsNode.CallExpr, "", "", 0, expr, -1, -1, t)
+                this.parseCallArgs(cid2)
+                expr = cid2
+                continue
+            }
+            # Optional chaining `?.prop`, `?.[idx]`, `?.(args)`
+            if t.kind == UsTok.OptChain {
+                this.adv()
+                if this.curTok.kind == TokKind.LBracket {
+                    this.adv()
+                    idx = this.parseExpr()
+                    this.expect(TokKind.RBracket)
+                    expr = this.addNode(UsNode.OptIndex, "", "", 0, expr, idx, -1, t)
+                    continue
+                }
+                if this.curTok.kind == TokKind.LParen {
+                    cid = this.addNode(UsNode.OptCall, "", "", 0, expr, -1, -1, t)
+                    this.parseCallArgs(cid)
+                    expr = cid
+                    continue
+                }
+                mt = this.expectIdentName()
+                expr = this.addNode(UsNode.OptField, mt.val, "", 0, expr, -1, -1, mt)
+                continue
+            }
+            # Member access `.prop` or `.method(args)` or `.method { it * 2 }`
+            if t.kind == TokKind.Dot {
+                this.adv()
+                mt = this.expectIdentName()
+                mname = mt.val
+                # Check for generic method call `.to<T>(...)` or `.foo<T>(...)`
+                if this.curTok.kind == TokKind.Lt {
+                    st = this.save()
+                    ta = this.parseTypeArgList()
+                    if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
+                        mid = this.addNode(NodeKind.MethodCall, mname, ta, 0, expr, -1, -1, mt)
+                        this.parseCallArgs(mid)
+                        expr = mid
+                        continue
+                    }
+                    this.restore(st)
+                }
+                if this.curTok.kind == TokKind.LParen {
+                    mid = this.addNode(NodeKind.MethodCall, mname, "", 0, expr, -1, -1, mt)
+                    this.parseCallArgs(mid)
+                    # Trailing lambda after parens e.g. `.reduce(0) { acc, x => acc + x }`
+                    if this.curTok.kind == TokKind.LBrace && this.curTok.line == mt.line && (mname == "reduce" || mname == "fold") {
+                        this.pushKid(mid, this.parseTrailingLambda())
+                    }
+                    expr = mid
+                    continue
+                }
+                # Trailing lambda without parens e.g. `.map { it * 2 }`, `.filter { it > 0 }`, `.then { it + 1 }`
+                if this.curTok.kind == TokKind.LBrace && this.curTok.line == mt.line && (mname == "map" || mname == "filter" || mname == "forEach" || mname == "for_each" || mname == "any" || mname == "all" || mname == "then" || mname == "recover") {
+                    mid = this.addNode(NodeKind.MethodCall, mname, "", 0, expr, -1, -1, mt)
+                    this.pushKid(mid, this.parseTrailingLambda())
+                    expr = mid
+                    continue
+                }
+                expr = this.addNode(NodeKind.Field, mname, "", 0, expr, -1, -1, mt)
+                continue
+            }
+            # Index `expr[idx]`
+            if t.kind == TokKind.LBracket {
+                this.adv()
+                idx = this.parseExpr()
+                this.expect(TokKind.RBracket)
+                expr = this.addNode(NodeKind.Index, "", "", 0, expr, idx, -1, t)
+                continue
+            }
+            # Tagged template literal `` tag`...` ``
+            if t.kind == UsTok.TmplFull || t.kind == UsTok.TmplHead {
+                expr = this.parseTemplateLit(expr)
+                continue
+            }
+            # Postfix `++` / `--` on same line
+            if (t.kind == UsTok.Inc || t.kind == UsTok.Dec) && t.line == this.prevTok.line {
+                this.adv()
+                expr = this.addNode(UsNode.PostfixOp, t.val, "", t.kind, expr, -1, -1, t)
+                continue
+            }
+            # TypeScript non-null assertion `expr!` on same line
+            if t.kind == TokKind.Bang && t.line == this.prevTok.line {
+                this.adv()
+                expr = this.addNode(UsNode.NonNull, "", "", 0, expr, -1, -1, t)
+                continue
+            }
+            break
+        }
+        return expr
+    }
+
+    func parseTemplateLit(tagExpr: int) -> int {
+        t0 = this.cur()
+        tid = this.addNode(UsNode.TmplLit, "", "", 0, tagExpr, -1, -1, t0)
+        if t0.kind == UsTok.TmplFull {
+            this.adv()
+            this.pushS(tid, t0.val)
+            return tid
+        }
+        # `TmplHead` -> expr -> `}` -> scan next template chunk
+        this.pushS(tid, t0.val)
+        this.adv()
+        while true {
+            ev = this.parseExpr()
+            this.pushKid(tid, ev)
+            if this.curTok.kind != TokKind.RBrace {
+                this.expect(TokKind.RBrace)
+                break
+            }
+            # Resume template scan right after `}`
+            this.prevTok = this.cur()
+            nextChunk = this.sc.scanTemplateChunk(false)
+            this.curTok = nextChunk
+            this.pushS(tid, nextChunk.val)
+            if nextChunk.kind == UsTok.TmplTail {
+                this.adv()
+                break
+            }
+            if nextChunk.kind == UsTok.TmplMid {
+                this.adv()
+                continue
+            }
+            break
+        }
+        return tid
+    }
+
+    # --- JSX Element & Fragment Parser ---
+
+    func parseJsxElement() -> int {
+        t0 = this.expect(TokKind.Lt)
+        # Fragment `<>...</>`
+        if this.curTok.kind == TokKind.Gt {
+            eid = this.addNode(UsNode.JsxElem, "", "", 0, 0, -1, -1, t0)
+            this.parseJsxChildren(eid, "")
+            return eid
+        }
+        tag = this.expectIdentName().val
+        while this.curTok.kind == TokKind.Dot || this.curTok.kind == TokKind.Minus {
+            sep = this.adv().val
+            tag = tag + sep + this.expectIdentName().val
+        }
+        # Optional JSX generic type args `<Comp<T> ...>`
+        if this.curTok.kind == TokKind.Lt {
+            this.parseTypeArgList()
+        }
+        eid = this.addNode(UsNode.JsxElem, tag, "", 0, 0, -1, -1, t0)
+        attrCnt = 0
+        while this.curTok.kind != TokKind.Gt && this.curTok.kind != TokKind.Slash && this.curTok.kind != TokKind.EOF {
+            jaB = this.curTok.startByte
+            # Spread attribute `{...props}`
+            if this.curTok.kind == TokKind.LBrace {
+                at = this.adv()
+                this.expect(TokKind.Ellipsis)
+                se = this.parseAssignExpr()
+                this.expect(TokKind.RBrace)
+                aid = this.addNode(UsNode.JsxAttr, "", "", 1, se, -1, -1, at)
+                this.pushKid(eid, aid)
+                attrCnt += 1
+                continue
+            }
+            at = this.cur()
+            aname = this.expectIdentName().val
+            while this.curTok.kind == TokKind.Minus || this.curTok.kind == TokKind.Colon {
+                sep = this.adv().val
+                aname = aname + sep + this.expectIdentName().val
+            }
+            valE = -1
+            if this.curTok.kind == TokKind.Assign {
+                this.adv()
+                if this.curTok.kind == TokKind.Str {
+                    st = this.adv()
+                    valE = this.addNode(NodeKind.StrLit, st.val, "", 0, -1, -1, -1, st)
+                } else if this.curTok.kind == TokKind.LBrace {
+                    this.adv()
+                    valE = this.parseExpr()
+                    this.expect(TokKind.RBrace)
+                } else if this.curTok.kind == TokKind.Lt {
+                    valE = this.parseJsxElement()
+                }
+            }
+            aid = this.addNode(UsNode.JsxAttr, aname, "", 0, valE, -1, -1, at)
+            this.pushKid(eid, aid)
+            attrCnt += 1
+            if this.curTok.startByte == jaB && this.curTok.kind != TokKind.EOF { this.adv() }
+        }
+        this.nodes[eid].a = attrCnt
+        # Self-closing `<Tag ... />`
+        if this.curTok.kind == TokKind.Slash {
+            this.adv()
+            this.expect(TokKind.Gt)
+            this.nodes[eid].i1 = 1
+            return eid
+        }
+        # Closing `>` of opening tag -> switch scanner directly to JSX child mode!
+        this.parseJsxChildren(eid, tag)
+        return eid
+    }
+
+    func parseJsxChildren(eid: int, openTag: str) -> nil {
+        # Consume `>` WITHOUT pre-scanning the next code token (so JSX text like `Don't` isn't lexed as JS!)
+        gtTok = this.cur()
+        if gtTok.kind != TokKind.Gt {
+            this.addErr("E_PARSE", "expected '>' in JSX opening tag", "", gtTok)
+            return
+        }
+        # Rewind scanner to byte right after `>`
+        this.sc.pos = gtTok.endByte
+        this.sc.line = gtTok.line
+        this.sc.col = gtTok.col + 1
+        this.prevTok = gtTok
+
+        while this.sc.pos < this.sc.n {
+            b = this.sc.peekByte(0)
+            if b == 60 {
+                # Check closing tag `</...>` vs nested `<Child>`
+                if this.sc.peekByte(1) == 47 {
+                    this.sc.advByte()
+                    this.sc.advByte()
+                    this.curTok = this.sc.nextTok()
+                    if openTag != "" {
+                        # Consume closing tag name (`Foo` or `Foo.Bar`)
+                        this.expectIdentName()
+                        while this.curTok.kind == TokKind.Dot || this.curTok.kind == TokKind.Minus {
+                            this.adv()
+                            this.expectIdentName()
+                        }
+                    }
+                    this.expect(TokKind.Gt)
+                    return
+                }
+                # Nested JSX element/fragment
+                this.curTok = this.sc.nextTok()
+                child = this.parseJsxElement()
+                this.pushKid(eid, child)
+                # After parseJsxElement() returns, `this.curTok` was pre-fetched after the child's `>`!
+                # Rewind scanner back to `this.prevTok.endByte` (right after child's closing `>`)!
+                this.sc.pos = this.prevTok.endByte
+                this.sc.line = this.prevTok.line
+                this.sc.col = this.prevTok.col + 1
+                continue
+            }
+            if b == 123 {
+                # JSX expression `{ expr }`
+                this.curTok = this.sc.nextTok()
+                lt = this.expect(TokKind.LBrace)
+                if this.curTok.kind != TokKind.RBrace {
+                    ev = this.parseExpr()
+                    this.pushKid(eid, this.addNode(UsNode.JsxExprNode, "", "", 0, ev, -1, -1, lt))
+                }
+                rb = this.cur()
+                if rb.kind != TokKind.RBrace {
+                    this.addErr("E_PARSE", "expected '}' in JSX expression", "", rb)
+                    return
+                }
+                # Rewind scanner to immediately after `}` so next JSX text is raw
+                this.prevTok = rb
+                this.sc.pos = rb.endByte
+                this.sc.line = rb.line
+                this.sc.col = rb.col + 1
+                continue
+            }
+            txtTok = this.sc.scanJsxText()
+            if len(txtTok.val) > 0 {
+                this.pushKid(eid, this.addNode(UsNode.JsxTextNode, txtTok.val, "", 0, -1, -1, -1, txtTok))
+            }
+        }
+        this.curTok = this.sc.nextTok()
+    }
+
+    # --- Primary Expressions ---
+
+    func parsePrimary() -> int {
+        t = this.cur()
+        if t.kind == TokKind.Int { this.adv(); return this.addNode(NodeKind.IntLit, t.val, "", 0, -1, -1, -1, t) }
+        if t.kind == TokKind.Float { this.adv(); return this.addNode(NodeKind.FloatLit, t.val, "", 0, -1, -1, -1, t) }
+        if t.kind == TokKind.Str { this.adv(); return this.addNode(NodeKind.StrLit, t.val, "", 0, -1, -1, -1, t) }
+        if t.kind == TokKind.KwTrue { this.adv(); return this.addNode(NodeKind.BoolLit, "", "", 1, -1, -1, -1, t) }
+        if t.kind == TokKind.KwFalse { this.adv(); return this.addNode(NodeKind.BoolLit, "", "", 0, -1, -1, -1, t) }
+        if t.kind == TokKind.KwNil || t.kind == UsTok.KwNull { this.adv(); return this.addNode(NodeKind.NilLit, "null", "", 0, -1, -1, -1, t) }
+        if t.kind == UsTok.KwUndefined { this.adv(); return this.addNode(NodeKind.NilLit, "undefined", "", 1, -1, -1, -1, t) }
+        if t.kind == UsTok.KwSuper { this.adv(); return this.addNode(UsNode.SuperExpr, "", "", 0, -1, -1, -1, t) }
+
+        # Template literal
+        if t.kind == UsTok.TmplFull || t.kind == UsTok.TmplHead {
+            return this.parseTemplateLit(-1)
+        }
+
+        # Regex literal `/pattern/flags` (re-scanned cleanly from `/` or `/=` startByte!)
+        if t.kind == TokKind.Slash || t.kind == TokKind.DivAssign {
+            rxTok = this.sc.scanRegexFrom(t.startByte, t.line, t.col)
+            this.prevTok = rxTok
+            this.curTok = this.sc.nextTok()
+            return this.addNode(UsNode.RegexLit, rxTok.val, "", 0, -1, -1, -1, rxTok)
+        }
+
+        # JSX element / fragment `<Tag ...>` or `<>...</>`
+        if this.allowJsx && t.kind == TokKind.Lt {
+            nxk = this.peekKind()
+            if nxk == TokKind.Gt || usIsIdentLike(nxk) {
+                return this.parseJsxElement()
+            }
+        }
+
+        # Dynamic `import(spec)` and `import.meta`
+        if t.kind == TokKind.KwImport {
+            this.adv()
+            if this.curTok.kind == TokKind.Dot {
+                this.adv()
+                this.expectIdentName()
+                return this.addNode(UsNode.ImportMeta, "", "", 0, -1, -1, -1, t)
+            }
+            this.expect(TokKind.LParen)
+            arg = this.parseAssignExpr()
+            this.expect(TokKind.RParen)
+            return this.addNode(UsNode.DynamicImport, "", "", 0, arg, -1, -1, t)
+        }
+
+        # Function expression `[async] func/function[*](...) { ... }`
+        if t.kind == TokKind.KwFunc || t.kind == UsTok.KwFunction || (t.kind == UsTok.KwAsync && (this.peekKind() == TokKind.KwFunc || this.peekKind() == UsTok.KwFunction)) {
+            fid = this.parseFuncDecl("", false)
+            this.nodes[fid].kind = UsNode.FuncExpr
+            return fid
+        }
+
+        # Class expression
+        if t.kind == TokKind.KwClass {
+            return this.parseClass(false)
+        }
+
+        # `match` expression: `x = match subj { 0 => "a"; _ => "b" }`
+        # Contextual: allow JS/TS variables named `match` when not followed by subject + `{`
+        if t.kind == TokKind.KwMatch {
+            nxk = this.peekKind()
+            if nxk != TokKind.RParen && nxk != TokKind.RBracket && nxk != TokKind.RBrace && nxk != TokKind.Comma && nxk != TokKind.Semicolon && nxk != TokKind.Dot && nxk != UsTok.OptChain && nxk != TokKind.LBracket && nxk != TokKind.LParen && !usIsAssignOp(nxk) && nxk != TokKind.And && nxk != TokKind.Or && nxk != UsTok.Nullish && nxk != TokKind.Eq && nxk != TokKind.Ne && nxk != UsTok.StrictEq && nxk != UsTok.StrictNe && nxk != TokKind.Question && nxk != TokKind.Colon && nxk != TokKind.EOF {
+                st = this.save()
+                mnode = this.parseMatchStmt()
+                if len(this.diags) == st.diagLen {
+                    return mnode
+                }
+                this.restore(st)
+            }
+        }
+
+        # SQL-like upquery expression: `from x in xs [where ...] [orderby ...] [skip ...] [take ...] select ...`
+        if t.kind == TokKind.KwFrom && usIsIdentLike(this.peekKind()) {
+            this.adv()
+            vname = this.expectIdentName().val
+            this.expect(TokKind.KwIn)
+            srcE = this.parseAssignExpr()
+            whereE = -1
+            orderE = -1
+            orderDir = "asc"
+            skipE = -1
+            takeE = -1
+            if this.curTok.kind == TokKind.KwWhere {
+                this.adv()
+                whereE = this.parseAssignExpr()
+            }
+            if this.curTok.kind == TokKind.Ident && this.curTok.val == "orderby" {
+                this.adv()
+                orderE = this.parseAssignExpr()
+                if this.curTok.kind == TokKind.Ident && (this.curTok.val == "asc" || this.curTok.val == "desc") {
+                    orderDir = this.adv().val
+                }
+            }
+            if this.curTok.kind == TokKind.Ident && this.curTok.val == "skip" {
+                this.adv()
+                skipE = this.parseAssignExpr()
+            }
+            if this.curTok.kind == TokKind.Ident && this.curTok.val == "take" {
+                this.adv()
+                takeE = this.parseAssignExpr()
+            }
+            if this.curTok.kind == TokKind.Ident && this.curTok.val == "select" {
+                this.adv()
+            } else {
+                this.addErr("E_PARSE", "expected 'select' in upquery expression", "", this.curTok)
+            }
+            selE = this.parseAssignExpr()
+            qid = this.addNode(NodeKind.UpQuery, vname, orderDir, 0, srcE, whereE, selE, t)
+            this.pushKid(qid, orderE)
+            this.pushKid(qid, skipE)
+            this.pushKid(qid, takeE)
+            return qid
+        }
+
+        # Parenthesized expression or tuple `(a, b)`
+        if t.kind == TokKind.LParen {
+            this.adv()
+            prevNoIn = this.noIn
+            this.noIn = false
+            first = this.parseAssignExpr()
+            if this.curTok.kind == TokKind.Comma {
+                tid = this.addNode(NodeKind.TupleLit, "", "", 0, -1, -1, -1, t)
+                this.pushKid(tid, first)
+                while this.curTok.kind == TokKind.Comma {
+                    this.adv()
+                    if this.curTok.kind == TokKind.RParen { break }
+                    this.pushKid(tid, this.parseAssignExpr())
+                }
+                this.noIn = prevNoIn
+                this.expect(TokKind.RParen)
+                return tid
+            }
+            this.noIn = prevNoIn
+            this.expect(TokKind.RParen)
+            return first
+        }
+
+        # Array / list literal `[a, ...rest, b]`
+        if t.kind == TokKind.LBracket {
+            this.adv()
+            lid = this.addNode(NodeKind.ListLit, "", "", 0, -1, -1, -1, t)
+            while this.curTok.kind != TokKind.RBracket && this.curTok.kind != TokKind.EOF {
+                if this.curTok.kind == TokKind.Ellipsis {
+                    st = this.adv()
+                    se = this.parseAssignExpr()
+                    this.pushKid(lid, this.addNode(UsNode.SpreadExpr, "", "", 0, se, -1, -1, st))
+                } else {
+                    this.pushKid(lid, this.parseAssignExpr())
+                }
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            }
+            this.expect(TokKind.RBracket)
+            return lid
+        }
+
+        # Object / Map literal `{ a, b: 1, [k]: v, ...rest, method() {} }`
+        if t.kind == TokKind.LBrace {
+            return this.parseObjectLit()
+        }
+
+        # Generic container constructor `list<T>()`, `Map<K, V>()`, `Set<T>()`
+        if t.kind == TokKind.Ident && (t.val == "list" || t.val == "Map" || t.val == "Set") && this.peekKind() == TokKind.Lt {
+            st = this.save()
+            cname = this.adv().val
+            ta = this.parseTypeArgList()
+            if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
+                this.adv()
+                this.expect(TokKind.RParen)
+                inner = ta.readN(1, len(ta) - 2).toStr()
+                return this.addNode(NodeKind.NewGen, cname, inner, t.line, -1, -1, -1, t)
+            }
+            this.restore(st)
+        }
+
+        # `freeze(expr)`
+        if t.kind == TokKind.Ident && t.val == "freeze" && this.peekKind() == TokKind.LParen {
+            this.adv()
+            this.adv()
+            inner = this.parseAssignExpr()
+            this.expect(TokKind.RParen)
+            return this.addNode(NodeKind.FreezeExpr, "", "", 0, inner, -1, -1, t)
+        }
+
+        if usIsIdentLike(t.kind) {
+            this.adv()
+            return this.addNode(NodeKind.Ident, t.val, "", 0, -1, -1, -1, t)
+        }
+
+        this.addErr("E_PARSE", "unexpected expression token '" + t.val + "'", "", t)
+        this.adv()
+        return this.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, t)
+    }
+
+    func parseObjectLit() -> int {
+        t0 = this.expect(TokKind.LBrace)
+        oid = this.addNode(UsNode.ObjLit, "", "", 0, -1, -1, -1, t0)
+        while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
+            objBefore = this.curTok.startByte
+            pt = this.cur()
+            # Spread `{ ...obj }`
+            if pt.kind == TokKind.Ellipsis {
+                this.adv()
+                se = this.parseAssignExpr()
+                pid = this.addNode(UsNode.ObjProp, "", "spread", 0, -1, se, -1, pt)
+                this.pushKid(oid, pid)
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+                continue
+            }
+            # Async / generator / getter / setter method inside object literal
+            mflags = 0
+            if pt.kind == UsTok.KwAsync && (this.peekKind() == TokKind.Star || usIsIdentLike(this.peekKind()) || this.peekKind() == TokKind.LBracket) {
+                mflags = mflags | usFlagAsync()
+                this.adv()
+            }
+            if this.curTok.kind == TokKind.Star {
+                mflags = mflags | usFlagGen()
+                this.adv()
+            }
+            if (this.curTok.kind == UsTok.KwGet || this.curTok.kind == UsTok.KwSet) && (usIsIdentLike(this.peekKind()) || this.peekKind() == TokKind.Str || this.peekKind() == TokKind.LBracket) {
+                if this.curTok.kind == UsTok.KwGet { mflags = mflags | usFlagGet() }
+                else { mflags = mflags | usFlagSet() }
+                this.adv()
+            }
+            # Computed key `{ [expr]: val }` or `{ [expr]() {} }`
+            if this.curTok.kind == TokKind.LBracket {
+                this.adv()
+                ke = this.parseAssignExpr()
+                this.expect(TokKind.RBracket)
+                if this.curTok.kind == TokKind.LParen {
+                    mid = this.addNode(UsNode.ClassMethod, "", "", mflags, -1, -1, -1, pt)
+                    this.parseParamList(mid)
+                    if this.curTok.kind == TokKind.Colon || this.curTok.kind == TokKind.Arrow {
+                        this.adv()
+                        this.nodes[mid].s2 = this.parseTypeExpr()
+                    }
+                    this.nodes[mid].a = this.parseBlock(0)
+                    pid = this.addNode(UsNode.ObjProp, "", "comp_method", mflags, ke, mid, -1, pt)
+                    this.pushKid(oid, pid)
+                } else {
+                    this.expect(TokKind.Colon)
+                    ve = this.parseAssignExpr()
+                    pid = this.addNode(UsNode.ObjProp, "", "computed", 0, ke, ve, -1, pt)
+                    this.pushKid(oid, pid)
+                }
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+                continue
+            }
+            # String / int / ident property key
+            keyKind = "ident"
+            keyVal = ""
+            if this.curTok.kind == TokKind.Str {
+                keyKind = "str"
+                keyVal = this.adv().val
+            } else if this.curTok.kind == TokKind.Int || this.curTok.kind == TokKind.Float {
+                keyKind = "num"
+                keyVal = this.adv().val
+            } else {
+                keyVal = this.expectIdentName().val
+            }
+            # Object method shorthand `{ foo(x) { ... } }`
+            if this.curTok.kind == TokKind.LParen || this.curTok.kind == TokKind.Lt {
+                if this.curTok.kind == TokKind.Lt { this.parseTypeParamDecls() }
+                mid = this.addNode(UsNode.ClassMethod, keyVal, "", mflags, -1, -1, -1, pt)
+                this.parseParamList(mid)
+                if this.curTok.kind == TokKind.Colon || this.curTok.kind == TokKind.Arrow {
+                    this.adv()
+                    this.nodes[mid].s2 = this.parseTypeExpr()
+                }
+                this.nodes[mid].a = this.parseBlock(0)
+                pid = this.addNode(UsNode.ObjProp, keyVal, "method", mflags, -1, mid, -1, pt)
+                this.pushKid(oid, pid)
+            } else if this.curTok.kind == TokKind.Colon {
+                this.adv()
+                ve = this.parseAssignExpr()
+                pkind = "kv"
+                if keyKind == "str" { pkind = "str_kv" }
+                if keyKind == "num" { pkind = "num_kv" }
+                pid = this.addNode(UsNode.ObjProp, keyVal, pkind, 0, -1, ve, -1, pt)
+                this.pushKid(oid, pid)
+            } else {
+                # Shorthand property `{ a }` -> `{ a: a }`
+                ve = this.addNode(NodeKind.Ident, keyVal, "", 0, -1, -1, -1, pt)
+                pid = this.addNode(UsNode.ObjProp, keyVal, "shorthand", 0, -1, ve, -1, pt)
+                this.pushKid(oid, pid)
+            }
+            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            if this.curTok.startByte == objBefore && this.curTok.kind != TokKind.EOF { this.adv() }
+        }
+        this.expect(TokKind.RBrace)
+        return oid
+    }
+}
+
+# Shared entry point: parses `.up` files via up's shared Parser directly,
+# and `.us` files via UsParser (producing the exact same shared Node arena!).
+func usParsePureUp(src: str, file: str) -> Parser {
+    lr = lexFileWithDiags(src, file, 1, 1, 0)
+    p = Parser(lr.toks)
+    p.parseProgram()
+    for i in range(len(lr.diags)) {
+        p.diags.push(lr.diags[i])
+    }
+    p.diags = diagDedup(p.diags)
+    return p
+}
+
+func usParseSourceWithOpts(src: str, file: str, enableJsx: bool) -> UsParser {
+    p = UsParser(src, file)
+    p.allowJsx = enableJsx
+    p.parseProgram()
+    return p
+}
+
+func usParseSource(src: str, file: str) -> UsParser {
+    return usParseSourceWithOpts(src, file, false)
+}

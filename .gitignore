@@ -1,0 +1,21 @@
+# Build & compiler artifacts
+*.ll
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.cov
+.up-cache/
+upx
+
+# Web & Node artifacts
+dist/
+build/
+node_modules/
+
+# Python & misc
+__pycache__/
+*.pyc
+.DS_Store
+*.log

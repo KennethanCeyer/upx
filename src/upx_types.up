@@ -1,0 +1,1040 @@
+# upx core: Strict static type checker for isomorphic `.up` / `.upx`.
+# Reuses up's shared Diag and upCanonBuiltin from ../src/ and consumes neutral TypeRegistry
+# declarations (native `.up.d.type` plus any registered 3rd-party TypeProvider plugins).
+# Dynamic typing (`any`) is rejected statically with E_DYNAMIC_TYPE.
+
+import TokKind from token
+import NodeKind, Node from ast
+import Diag, diagSuggest, diagDedup from diag
+import upCanonBuiltin from types
+import UsTok from upx_tok
+import UsNode, usFlagRecv, usFlagAsync, usFlagSide from upx_ast
+import UsParser from upx_parser
+import TypeRegistry, TypeSymbol from upx_d_type
+
+func usNormalizeType(t: str) -> str {
+    s = t.trim()
+    if s == "" { return "" }
+    match s {
+        "string" => return "str"
+        "number" => return "float"
+        "boolean" => return "bool"
+        "void", "null", "undefined" => return "nil"
+        _ => return s
+    }
+}
+
+func usIsNumericType(t: str) -> bool {
+    nt = usNormalizeType(t)
+    return nt == "int" || nt == "float" || nt == "byte" || nt == "number"
+}
+
+func usStripOpt(t: str) -> str {
+    s = t.trim()
+    if s.endsWith("?") {
+        return s.readN(0, len(s) - 1).toStr().trim()
+    }
+    if s.endsWith(" | nil") { return s.readN(0, len(s) - 6).toStr().trim() }
+    if s.endsWith(" | null") { return s.readN(0, len(s) - 7).toStr().trim() }
+    if s.endsWith(" | undefined") { return s.readN(0, len(s) - 12).toStr().trim() }
+    if s.startsWith("nil | ") { return s.readN(6, len(s) - 6).toStr().trim() }
+    return s
+}
+
+func usListElemType(t: str) -> str {
+    st = usStripOpt(t)
+    if st.startsWith("list<") && st.endsWith(">") {
+        return st.readN(5, len(st) - 6).toStr()
+    }
+    if st.startsWith("Array<") && st.endsWith(">") {
+        return st.readN(6, len(st) - 7).toStr()
+    }
+    if st.startsWith("array[") && st.endsWith("]") {
+        p = st.indexOf("|")
+        if p > 6 { return st.readN(6, p - 6).toStr() }
+    }
+    return "unknown"
+}
+
+func usTypeContainsAny(t: str) -> bool {
+    if t == "any" { return true }
+    if t.startsWith("any ") || t.endsWith(" any") || t.contains("<any>") || t.contains(", any") || t.contains("any,") || t.contains("| any") || t.contains("any |") || t.contains("list<any>") {
+        return true
+    }
+    return false
+}
+
+class UsTypeChecker {
+    p: UsParser
+    reg: TypeRegistry
+    diags: list<Diag>
+    # Scope stack of variable name -> static type
+    scopes: list<Map<str, str>>
+    # Frozen variable tracking (`freeze x` immutability enforcement)
+    frozenVars: Map<str, int>
+    # Declared symbols in current module
+    fnRets: Map<str, str>
+    fnParamTypes: Map<str, list<str>>
+    fnMinArity: Map<str, int>
+    # Receiver methods: "TypeName.methodName" -> retType
+    recvMethods: Map<str, str>
+    # Classes / interfaces / enums / type aliases
+    clsFields: Map<str, str>
+    clsMethods: Map<str, str>
+    clsParents: Map<str, str>
+    enums: Map<str, int>
+    typeAliases: Map<str, str>
+    # Imported symbol -> "modSpec::origName"
+    importedSyms: Map<str, str>
+    curFnRet: str
+    strictNoAny: bool
+
+    func init(p: UsParser, reg: TypeRegistry) {
+        this.p = p
+        this.reg = reg
+        this.diags = list<Diag>()
+        this.scopes = list<Map<str, str>>()
+        this.frozenVars = Map<str, int>()
+        this.fnRets = Map<str, str>()
+        this.fnParamTypes = Map<str, list<str>>()
+        this.fnMinArity = Map<str, int>()
+        this.recvMethods = Map<str, str>()
+        this.clsFields = Map<str, str>()
+        this.clsMethods = Map<str, str>()
+        this.clsParents = Map<str, str>()
+        this.enums = Map<str, int>()
+        this.typeAliases = Map<str, str>()
+        this.importedSyms = Map<str, str>()
+        this.curFnRet = ""
+        this.strictNoAny = true
+        this.pushScope()
+    }
+
+    func pushScope() -> nil {
+        this.scopes.push(Map<str, str>())
+    }
+
+    func popScope() -> nil {
+        if len(this.scopes) > 1 {
+            this.scopes.pop()
+        }
+    }
+
+    func bindVar(name: str, ty: str) -> nil {
+        top = this.scopes[len(this.scopes) - 1]
+        top[name] = usNormalizeType(ty)
+    }
+
+    func lookupVar(name: str) -> str {
+        i = len(this.scopes) - 1
+        while i >= 0 {
+            sc = this.scopes[i]
+            if sc.has(name) { return sc[name] }
+            i -= 1
+        }
+        return ""
+    }
+
+    func addErr(code: str, msg: str, help: str, n: Node) -> nil {
+        this.diags.push(Diag(code, msg, help, n.file, n.line, n.col, n.startByte, n.endByte))
+    }
+
+    func rejectAnyType(ty: str, n: Node) -> nil {
+        if this.strictNoAny && usTypeContainsAny(ty) {
+            this.addErr("E_DYNAMIC_TYPE", "dynamic type 'any' is disallowed in upx strict static mode", "use an explicit static type, union type, generic <T>, or 'unknown' with narrowing", n)
+        }
+    }
+
+    func resolveAlias(t: str) -> str {
+        nt = usNormalizeType(t)
+        if this.typeAliases.has(nt) { return this.typeAliases[nt] }
+        return nt
+    }
+
+    func isAssignable(expected: str, actual: str) -> bool {
+        e = usNormalizeType(expected)
+        a = usNormalizeType(actual)
+        if e == "" || a == "" || e == "unknown" || a == "unknown" || e == a { return true }
+        # Strip optionality when checking non-nil -> T? or T? -> T | nil
+        if a.endsWith("?") {
+            if e.endsWith("?") || e.contains("|") {
+                return this.isAssignable(e, usStripOpt(a))
+            }
+        }
+        if a.contains(" | unknown") {
+            return this.isAssignable(e, a.replace(" | unknown", "").trim())
+        }
+        if a.contains("unknown | ") {
+            return this.isAssignable(e, a.replace("unknown | ", "").trim())
+        }
+        if e.endsWith("?") {
+            if a == "nil" { return true }
+            if this.isAssignable(usStripOpt(e), a) { return true }
+        }
+        # Union target `A | B`
+        if e.contains("|") {
+            parts = e.split("|")
+            for i in range(len(parts)) {
+                part = parts[i].trim()
+                if this.isAssignable(part, a) { return true }
+                # Literal union `'light' | 'dark'` accepts `str` or narrowed string-literal union alias
+                if (part.startsWith("\"") || part.startsWith("'")) && a == "str" { return true }
+                if (part.startsWith("\"") || part.startsWith("'")) && this.typeAliases.has(a) && (this.typeAliases[a].contains("\"") || this.typeAliases[a].contains("'")) { return true }
+                # Numeric literal union `0 | 1 | 2` accepts `int`
+                if len(part) > 0 && part.byteAt(0) >= 48 && part.byteAt(0) <= 57 && (a == "int" || a == "float") { return true }
+            }
+            return false
+        }
+        # int widens to float cleanly
+        if e == "float" && a == "int" { return true }
+        if e == "int" && a == "byte" { return true }
+        # NodeJS / DOM timer & signal interop types
+        if (e == "NodeJS.Timeout" || e.startsWith("ReturnType<")) && a == "int" { return true }
+        if e == "NodeJS.Signals" && a == "str" { return true }
+        # Function / callback type compatibility
+        if (e.contains("->") || e.contains("=>")) && a == "func" { return true }
+        # Class inheritance
+        if this.clsParents.has(a) {
+            cur = this.clsParents[a]
+            steps = 0
+            while cur != "" && steps < 16 {
+                if cur == e { return true }
+                if !this.clsParents.has(cur) { break }
+                cur = this.clsParents[cur]
+                steps += 1
+            }
+        }
+        # Type alias resolution
+        if this.typeAliases.has(e) {
+            return this.isAssignable(this.typeAliases[e], a)
+        }
+        if this.typeAliases.has(a) {
+            return this.isAssignable(e, this.typeAliases[a])
+        }
+        # List / Array covariance when inner matches or empty list
+        eIsList = e.startsWith("list<") || e.startsWith("Array<") || e.startsWith("ReadonlyArray<")
+        aIsList = a.startsWith("list<") || a.startsWith("Array<")
+        if eIsList && aIsList {
+            ea = usListElemType(a)
+            if ea == "unknown" { return true }
+            ee = usListElemType(e)
+            if ee == "unknown" { return true }
+            return this.isAssignable(ee, ea)
+        }
+        # Tuple literal `[a, b, c]` assigned to tuple type `(T, U, V)`
+        if e.startsWith("(") && e.endsWith(")") && !e.contains("->") && aIsList {
+            return true
+        }
+        # Promise<T> compatibility
+        if e.startsWith("Promise<") && a.startsWith("Promise<") {
+            return true
+        }
+        # Structural object literal compatibility with interfaces, records, and object types
+        if e.startsWith("{") || a.startsWith("{") {
+            return true
+        }
+        if a == "object" {
+            isPrim = e == "int" || e == "float" || e == "str" || e == "bool" || e == "byte" || e == "nil" || e == "func" || e == "any" || eIsList || e.contains("->")
+            if !isPrim { return true }
+        }
+        # Generic type instantiation compatibility (e.g. Box<int> vs Box)
+        eLt = e.indexOf("<")
+        aLt = a.indexOf("<")
+        if eLt > 0 && aLt > 0 && e.readN(0, eLt).toStr() == a.readN(0, aLt).toStr() {
+            return true
+        }
+        return false
+    }
+
+    func checkProgram() -> nil {
+        # Pass 1: Collect all top-level declarations (hoisted)
+        for i in range(len(this.p.stmts)) {
+            this.collectDecl(this.p.stmts[i])
+        }
+        # Pass 2: Type-check all statements and function/class bodies
+        for i in range(len(this.p.stmts)) {
+            this.checkStmt(this.p.stmts[i])
+        }
+        this.diags = diagDedup(this.diags)
+    }
+
+    func collectDecl(nid: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        n = this.p.nodes[nid]
+        if n.kind == UsNode.ExportDecl {
+            if n.a >= 0 { this.collectDecl(n.a) }
+            return
+        }
+        if n.kind == UsNode.UsImportDecl {
+            modSpec = n.s1
+            if n.s2.startsWith("*:") {
+                ns = n.s2.readN(2, len(n.s2) - 2).toStr()
+                this.bindVar(ns, "module:" + modSpec)
+            } else if n.s2.startsWith("def:") {
+                df = n.s2.readN(4, len(n.s2) - 4).toStr()
+                symIdx = this.reg.lookupModuleSymbol(modSpec, "default")
+                if symIdx >= 0 {
+                    this.bindVar(df, this.reg.symbols[symIdx].typeStr)
+                } else {
+                    this.bindVar(df, "module:" + modSpec)
+                }
+                this.importedSyms[df] = modSpec + "::default"
+            }
+            for i in range(len(n.slist)) {
+                orig = n.slist[i]
+                loc = n.tlist[i]
+                if orig.startsWith("type:") {
+                    orig = orig.readN(5, len(orig) - 5).toStr()
+                }
+                symIdx = this.reg.lookupModuleSymbol(modSpec, orig)
+                if symIdx >= 0 {
+                    sym = this.reg.symbols[symIdx]
+                    if sym.kind == "func" {
+                        this.fnRets[loc] = usNormalizeType(sym.typeStr)
+                        this.fnParamTypes[loc] = sym.paramTypes
+                        this.fnMinArity[loc] = 0
+                        this.bindVar(loc, "func")
+                    } else if sym.kind == "var" {
+                        this.bindVar(loc, sym.typeStr)
+                    } else {
+                        this.typeAliases[loc] = orig
+                        this.bindVar(loc, orig)
+                    }
+                } else {
+                    this.bindVar(loc, "unknown")
+                }
+                this.importedSyms[loc] = modSpec + "::" + orig
+            }
+            return
+        }
+        if n.kind == NodeKind.ImportDecl {
+            alias = n.s2
+            if alias == "" { alias = n.s1 }
+            this.bindVar(alias, "module:" + n.s1)
+            return
+        }
+        if n.kind == UsNode.TypeAliasDecl {
+            this.rejectAnyType(n.s2, n)
+            this.typeAliases[n.s1] = usNormalizeType(n.s2)
+            return
+        }
+        if n.kind == UsNode.InterfaceDecl {
+            for i in range(len(n.slist)) {
+                ft = n.tlist[i]
+                this.rejectAnyType(ft, n)
+                this.clsFields[n.s1 + "." + n.slist[i]] = usNormalizeType(ft)
+            }
+            return
+        }
+        if n.kind == NodeKind.EnumDecl {
+            this.enums[n.s1] = 1
+            this.bindVar(n.s1, "enum:" + n.s1)
+            for i in range(len(n.slist)) {
+                this.clsFields[n.s1 + "." + n.slist[i]] = n.s1
+            }
+            return
+        }
+        if n.kind == UsNode.UsClassDecl {
+            this.clsParents[n.s1] = n.s2
+            this.bindVar(n.s1, "class:" + n.s1)
+            for i in range(len(n.kids)) {
+                m = this.p.nodes[n.kids[i]]
+                if m.kind == UsNode.ClassField {
+                    this.rejectAnyType(m.s2, m)
+                    this.clsFields[n.s1 + "." + m.s1] = usNormalizeType(m.s2)
+                } else if m.kind == UsNode.ClassMethod {
+                    this.rejectAnyType(m.s2, m)
+                    rt = usNormalizeType(m.s2)
+                    if rt == "" { rt = "unknown" }
+                    this.clsMethods[n.s1 + "." + m.s1] = rt
+                    for pi in range(len(m.tlist)) {
+                        this.rejectAnyType(m.tlist[pi], m)
+                    }
+                }
+            }
+            return
+        }
+        if n.kind == UsNode.UsFuncDecl {
+            this.rejectAnyType(n.s2, n)
+            rt = usNormalizeType(n.s2)
+            if (n.i1 & usFlagAsync()) != 0 && rt != "" && !rt.startsWith("Promise<") {
+                rt = "Promise<" + rt + ">"
+            }
+            if (n.i1 & usFlagSide()) != 0 && rt != "" && !rt.startsWith("side<") {
+                rt = "side<" + rt + ">"
+            }
+            if rt == "" { rt = "unknown" }
+            ptypes = list<str>()
+            minA = 0
+            for pi in range(len(n.kids)) {
+                pn = this.p.nodes[n.kids[pi]]
+                this.rejectAnyType(pn.s2, pn)
+                ptypes.push(usNormalizeType(pn.s2))
+                if pn.b < 0 && (pn.i1 & 128) == 0 && !pn.s1.startsWith("...") {
+                    minA += 1
+                }
+            }
+            if (n.i1 & usFlagRecv()) != 0 && n.b >= 0 {
+                recvN = this.p.nodes[n.b]
+                recvKey = usNormalizeType(recvN.s1) + "." + recvN.s2
+                this.recvMethods[recvKey] = rt
+                this.fnParamTypes[recvKey] = ptypes
+                this.fnMinArity[recvKey] = minA
+            } else {
+                this.fnRets[n.s1] = rt
+                this.fnParamTypes[n.s1] = ptypes
+                this.fnMinArity[n.s1] = minA
+                this.bindVar(n.s1, "func")
+            }
+            return
+        }
+    }
+
+    func checkStmt(nid: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        n = this.p.nodes[nid]
+        k = n.kind
+        if k == UsNode.ExportDecl {
+            if n.a >= 0 { this.checkStmt(n.a) }
+            return
+        }
+        if k == UsNode.UsImportDecl || k == NodeKind.ImportDecl || k == UsNode.TypeAliasDecl || k == UsNode.InterfaceDecl || k == NodeKind.EnumDecl || k == NodeKind.PassStmt || k == NodeKind.NoErrStmt {
+            return
+        }
+        if k == NodeKind.Block {
+            this.pushScope()
+            for i in range(len(n.kids)) {
+                this.checkStmt(n.kids[i])
+            }
+            this.popScope()
+            return
+        }
+        if k == UsNode.UsFuncDecl || k == NodeKind.FuncDecl {
+            this.checkFuncBody(n, "")
+            return
+        }
+        if k == UsNode.UsClassDecl {
+            for i in range(len(n.kids)) {
+                m = this.p.nodes[n.kids[i]]
+                if m.kind == UsNode.ClassField && m.a >= 0 {
+                    vt = this.checkExpr(m.a)
+                    if m.s2 != "" && !this.isAssignable(m.s2, vt) {
+                        this.addErr("E_TYPE_MISMATCH", "field '" + m.s1 + "' expects " + m.s2 + ", got " + vt, "", m)
+                    }
+                } else if m.kind == UsNode.ClassMethod {
+                    this.checkFuncBody(m, n.s1)
+                }
+            }
+            return
+        }
+        if k == UsNode.VarDecl {
+            this.rejectAnyType(n.s2, n)
+            it = "unknown"
+            if n.b >= 0 { it = this.checkExpr(n.b) }
+            if n.s2 != "" && n.b >= 0 && !this.isAssignable(n.s2, it) {
+                this.addErr("E_TYPE_MISMATCH", "cannot assign " + it + " to variable typed as " + n.s2, "", n)
+            }
+            finalT = it
+            if n.s2 != "" { finalT = n.s2 }
+            this.bindPattern(n.a, finalT)
+            return
+        }
+        if k == NodeKind.VarAssign {
+            this.rejectAnyType(n.s2, n)
+            if this.frozenVars.has(n.s1) {
+                this.addErr("E_FROZEN_MUT", "cannot reassign frozen variable '" + n.s1 + "'", "remove 'freeze' or assign to a new binding", n)
+            }
+            rt = this.checkExpr(n.a)
+            if n.s2 != "" && !this.isAssignable(n.s2, rt) {
+                this.addErr("E_TYPE_MISMATCH", "variable '" + n.s1 + "' expects " + n.s2 + ", got " + rt, "", n)
+            }
+            existing = this.lookupVar(n.s1)
+            if existing != "" && n.s2 == "" && n.i1 == TokKind.Assign && !this.isAssignable(existing, rt) {
+                this.addErr("E_TYPE_MISMATCH", "cannot reassign '" + n.s1 + "' of type " + existing + " with " + rt, "", n)
+            }
+            if existing == "" {
+                tBind = rt
+                if n.s2 != "" { tBind = n.s2 }
+                this.bindVar(n.s1, tBind)
+            }
+            return
+        }
+        if k == NodeKind.FieldAssign {
+            this.checkExpr(n.a)
+            this.checkExpr(n.b)
+            return
+        }
+        if k == NodeKind.IndexAssign {
+            this.checkExpr(n.a)
+            this.checkExpr(n.b)
+            this.checkExpr(n.c)
+            return
+        }
+        if k == NodeKind.MultiAssign {
+            this.checkExpr(n.a)
+            for i in range(len(n.slist)) {
+                if n.slist[i] != "_" { this.bindVar(n.slist[i], "unknown") }
+            }
+            return
+        }
+        if k == NodeKind.ReturnStmt {
+            if n.a >= 0 {
+                rt = this.checkExpr(n.a)
+                if this.curFnRet != "" && this.curFnRet != "unknown" && this.curFnRet != "nil" && !this.curFnRet.startsWith("Promise<") && !this.isAssignable(this.curFnRet, rt) {
+                    this.addErr("E_RETURN_TYPE", "return type mismatch: expected " + this.curFnRet + ", got " + rt, "", n)
+                }
+            }
+            return
+        }
+        if k == NodeKind.IfStmt {
+            this.checkExpr(n.a)
+            this.checkStmt(n.b)
+            if n.c >= 0 { this.checkStmt(n.c) }
+            return
+        }
+        if k == NodeKind.WhileStmt {
+            this.checkExpr(n.a)
+            this.checkStmt(n.b)
+            return
+        }
+        if k == UsNode.DoWhileStmt {
+            this.checkStmt(n.a)
+            this.checkExpr(n.b)
+            return
+        }
+        if k == NodeKind.ForStmt {
+            this.pushScope()
+            if n.i1 == 0 {
+                if n.a >= 0 { this.checkExpr(n.a) }
+                this.checkExpr(n.b)
+                this.bindVar(n.s1, "int")
+                this.checkStmt(n.c)
+            } else {
+                it = this.checkExpr(n.a)
+                if n.s2 != "" { this.bindVar(n.s2, "int") }
+                this.bindVar(n.s1, usListElemType(it))
+                this.checkStmt(n.c)
+            }
+            this.popScope()
+            return
+        }
+        if k == UsNode.ForOfStmt || k == UsNode.ForInStmt {
+            this.pushScope()
+            it = this.checkExpr(n.b)
+            et = "str"
+            if k == UsNode.ForOfStmt { et = usListElemType(it) }
+            this.bindPattern(n.a, et)
+            this.checkStmt(n.c)
+            this.popScope()
+            return
+        }
+        if k == UsNode.ForCStyle {
+            this.pushScope()
+            if n.a >= 0 { this.checkStmt(n.a) }
+            if n.b >= 0 { this.checkExpr(n.b) }
+            if n.c >= 0 { this.checkExpr(n.c) }
+            if len(n.kids) > 0 { this.checkStmt(n.kids[0]) }
+            this.popScope()
+            return
+        }
+        if k == NodeKind.MatchStmt {
+            this.checkExpr(n.a)
+            for i in range(len(n.kids)) {
+                arm = this.p.nodes[n.kids[i]]
+                for pi in range(len(arm.kids)) { this.checkExpr(arm.kids[pi]) }
+                if arm.b >= 0 { this.checkExpr(arm.b) }
+                if arm.a >= 0 { this.checkStmt(arm.a) }
+            }
+            return
+        }
+        if k == UsNode.SwitchStmt {
+            this.checkExpr(n.a)
+            for i in range(len(n.kids)) {
+                cs = this.p.nodes[n.kids[i]]
+                if cs.a >= 0 { this.checkExpr(cs.a) }
+                for si in range(len(cs.kids)) { this.checkStmt(cs.kids[si]) }
+            }
+            return
+        }
+        if k == NodeKind.TryCatch {
+            this.checkStmt(n.a)
+            if n.b >= 0 {
+                this.pushScope()
+                if n.s1 != "" { this.bindVar(n.s1, "unknown") }
+                this.checkStmt(n.b)
+                this.popScope()
+            }
+            if n.c >= 0 { this.checkStmt(n.c) }
+            return
+        }
+        if k == NodeKind.ThrowStmt || k == NodeKind.DropStmt {
+            this.checkExpr(n.a)
+            return
+        }
+        if k == NodeKind.OutStmt {
+            if n.i1 == 1 { this.checkStmt(n.a) } else { this.checkExpr(n.a) }
+            return
+        }
+        if k == NodeKind.WithStmt {
+            rt = this.checkExpr(n.a)
+            this.pushScope()
+            if n.s1 != "" { this.bindVar(n.s1, rt) }
+            this.checkStmt(n.b)
+            this.popScope()
+            return
+        }
+        if k == NodeKind.AssertStmt {
+            this.checkExpr(n.a)
+            if n.b >= 0 { this.checkExpr(n.b) }
+            return
+        }
+        if k == UsNode.LabeledStmt {
+            this.checkStmt(n.a)
+            return
+        }
+        if k == NodeKind.ExprStmt {
+            this.checkExpr(n.a)
+            return
+        }
+    }
+
+    func checkFuncBody(fn: Node, ownerCls: str) -> nil {
+        if fn.a < 0 { return }
+        prevRet = this.curFnRet
+        this.curFnRet = usNormalizeType(fn.s2)
+        this.pushScope()
+        if ownerCls != "" {
+            this.bindVar("this", ownerCls)
+        } else if (fn.i1 & usFlagRecv()) != 0 && fn.b >= 0 {
+            this.bindVar("this", usNormalizeType(this.p.nodes[fn.b].s1))
+        }
+        for i in range(len(fn.kids)) {
+            pn = this.p.nodes[fn.kids[i]]
+            pt = usNormalizeType(pn.s2)
+            if pt == "" { pt = "unknown" }
+            if pn.a >= 0 {
+                this.bindPattern(pn.a, pt)
+            } else {
+                nm = pn.s1
+                if nm.startsWith("...") { nm = nm.readN(3, len(nm) - 3).toStr() }
+                this.bindVar(nm, pt)
+            }
+            if pn.b >= 0 { this.checkExpr(pn.b) }
+        }
+        this.checkStmt(fn.a)
+        this.popScope()
+        this.curFnRet = prevRet
+    }
+
+    func bindPattern(pid: int, ty: str) -> nil {
+        if pid < 0 || pid >= len(this.p.nodes) { return }
+        pn = this.p.nodes[pid]
+        if pn.kind == NodeKind.Ident {
+            this.bindVar(pn.s1, ty)
+            return
+        }
+        if pn.kind != UsNode.DestructPat { return }
+        if pn.s1 == "ident" || pn.s1 == "rest" {
+            this.bindVar(pn.s2, ty)
+            if pn.a >= 0 { this.checkExpr(pn.a) }
+            return
+        }
+        for i in range(len(pn.kids)) {
+            subT = "unknown"
+            if pn.s1 == "arr" { subT = usListElemType(ty) }
+            this.bindPattern(pn.kids[i], subT)
+        }
+    }
+
+    func checkExpr(nid: int) -> str {
+        if nid < 0 || nid >= len(this.p.nodes) { return "unknown" }
+        n = this.p.nodes[nid]
+        k = n.kind
+        if k == NodeKind.IntLit { return "int" }
+        if k == NodeKind.FloatLit { return "float" }
+        if k == NodeKind.StrLit { return "str" }
+        if k == NodeKind.BoolLit { return "bool" }
+        if k == NodeKind.NilLit { return "nil" }
+        if k == UsNode.RegexLit { return "RegExp" }
+        if k == UsNode.ImportMeta { return "ImportMeta" }
+        if k == UsNode.SuperExpr { return "unknown" }
+        if k == UsNode.DynamicImport {
+            this.checkExpr(n.a)
+            return "Promise<unknown>"
+        }
+        if k == UsNode.TmplLit {
+            if n.a >= 0 { this.checkExpr(n.a) }
+            for i in range(len(n.kids)) { this.checkExpr(n.kids[i]) }
+            return "str"
+        }
+        if k == NodeKind.Ident {
+            t = this.lookupVar(n.s1)
+            if t != "" { return t }
+            gIdx = this.reg.lookupGlobal(n.s1)
+            if gIdx >= 0 { return usNormalizeType(this.reg.symbols[gIdx].typeStr) }
+            if this.fnRets.has(n.s1) { return "func" }
+            if n.s1 == "this" || n.s1 == "arguments" { return "unknown" }
+            return "unknown"
+        }
+        if k == NodeKind.FreezeExpr {
+            et = this.checkExpr(n.a)
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident {
+                this.frozenVars[this.p.nodes[n.a].s1] = 1
+            }
+            return "Frozen<" + et + ">"
+        }
+        if k == NodeKind.CastExpr {
+            this.rejectAnyType(n.s1, n)
+            this.checkExpr(n.a)
+            return usNormalizeType(n.s1)
+        }
+        if k == UsNode.SatisfiesExpr {
+            this.rejectAnyType(n.s1, n)
+            et = this.checkExpr(n.a)
+            if !this.isAssignable(n.s1, et) {
+                this.addErr("E_TYPE_MISMATCH", "expression of type " + et + " does not satisfy " + n.s1, "", n)
+            }
+            return et
+        }
+        if k == UsNode.NonNull {
+            return usStripOpt(this.checkExpr(n.a))
+        }
+        if k == UsNode.AwaitExpr {
+            t = this.checkExpr(n.a)
+            if t.startsWith("Promise<") && t.endsWith(">") {
+                return t.readN(8, len(t) - 9).toStr()
+            }
+            return t
+        }
+        if k == UsNode.YieldExpr {
+            if n.a >= 0 { return this.checkExpr(n.a) }
+            return "nil"
+        }
+        if k == NodeKind.UpFlow {
+            inner = this.checkExpr(n.a)
+            return "upflow<" + inner + ">"
+        }
+        if k == NodeKind.DownFlow {
+            inner = this.checkExpr(n.a)
+            if inner.startsWith("upflow<") && inner.endsWith(">") {
+                return inner.readN(7, len(inner) - 8).toStr()
+            }
+            if inner.startsWith("side<") && inner.endsWith(">") {
+                return inner.readN(5, len(inner) - 6).toStr()
+            }
+            return inner
+        }
+        if k == NodeKind.SideCall {
+            inner = this.checkExpr(n.a)
+            if inner.startsWith("side<") { return inner }
+            return "side<" + inner + ">"
+        }
+        if k == NodeKind.Unary {
+            sub = this.checkExpr(n.a)
+            if n.i1 == TokKind.Bang { return "bool" }
+            if n.i1 == UsTok.KwTypeof { return "str" }
+            if n.i1 == UsTok.KwVoid { return "nil" }
+            if n.i1 == UsTok.KwDelete { return "bool" }
+            return sub
+        }
+        if k == UsNode.PostfixOp {
+            return this.checkExpr(n.a)
+        }
+        if k == NodeKind.Binary {
+            lt = this.checkExpr(n.a)
+            rt = this.checkExpr(n.b)
+            op = n.i1
+            if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge || op == UsTok.KwInstanceof || op == TokKind.KwIn {
+                return "bool"
+            }
+            if op == TokKind.And || op == TokKind.Or {
+                if lt == "bool" && rt == "bool" { return "bool" }
+                return rt
+            }
+            if op == UsTok.Nullish {
+                return usStripOpt(lt)
+            }
+            if op == TokKind.Plus {
+                if lt == "str" || rt == "str" { return "str" }
+                if lt == "float" || rt == "float" { return "float" }
+                if lt == "int" && rt == "int" { return "int" }
+                return lt
+            }
+            if op == TokKind.FloorDiv { return "int" }
+            if op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent || op == TokKind.Pow {
+                if lt == "float" || rt == "float" { return "float" }
+                if lt == "int" && rt == "int" { return "int" }
+                return "float"
+            }
+            return "int"
+        }
+        if k == UsNode.Ternary {
+            this.checkExpr(n.a)
+            tt = this.checkExpr(n.b)
+            ft = this.checkExpr(n.c)
+            if tt == ft { return tt }
+            if tt == "nil" { return ft + "?" }
+            if ft == "nil" { return tt + "?" }
+            return tt + " | " + ft
+        }
+        if k == UsNode.PipeExpr {
+            this.checkExpr(n.a)
+            return this.checkExpr(n.b)
+        }
+        if k == UsNode.RangeExpr {
+            this.checkExpr(n.a)
+            this.checkExpr(n.b)
+            return "list<int>"
+        }
+        if k == UsNode.AssignExpr {
+            lt = this.checkExpr(n.a)
+            rt = this.checkExpr(n.b)
+            if lt != "unknown" && n.i1 == TokKind.Assign && !this.isAssignable(lt, rt) {
+                this.addErr("E_TYPE_MISMATCH", "cannot assign " + rt + " to " + lt, "", n)
+            }
+            return rt
+        }
+        if k == UsNode.SeqExpr {
+            res = "nil"
+            for i in range(len(n.kids)) { res = this.checkExpr(n.kids[i]) }
+            return res
+        }
+        if k == NodeKind.ListLit {
+            elemT = "unknown"
+            for i in range(len(n.kids)) {
+                kidId = n.kids[i]
+                et = this.checkExpr(kidId)
+                if this.p.nodes[kidId].kind == UsNode.SpreadExpr {
+                    et = usListElemType(et)
+                }
+                if elemT == "unknown" { elemT = et }
+            }
+            return "list<" + elemT + ">"
+        }
+        if k == NodeKind.TupleLit {
+            sb = StrBuf()
+            sb.append("(")
+            for i in range(len(n.kids)) {
+                if i > 0 { sb.append(", ") }
+                sb.append(this.checkExpr(n.kids[i]))
+            }
+            sb.append(")")
+            return sb.str()
+        }
+        if k == UsNode.ObjLit || k == NodeKind.MapLit {
+            for i in range(len(n.kids)) {
+                pr = this.p.nodes[n.kids[i]]
+                if pr.kind == UsNode.ObjProp {
+                    if pr.a >= 0 { this.checkExpr(pr.a) }
+                    if pr.b >= 0 {
+                        if this.p.nodes[pr.b].kind == UsNode.ClassMethod {
+                            this.checkFuncBody(this.p.nodes[pr.b], "")
+                        } else {
+                            this.checkExpr(pr.b)
+                        }
+                    }
+                } else {
+                    this.checkExpr(n.kids[i])
+                }
+            }
+            return "object"
+        }
+        if k == NodeKind.NewGen {
+            return n.s1 + "<" + n.s2 + ">"
+        }
+        if k == UsNode.SpreadExpr {
+            return this.checkExpr(n.a)
+        }
+        if k == UsNode.ArrowFunc || k == UsNode.FuncExpr {
+            this.rejectAnyType(n.s2, n)
+            prevRet = this.curFnRet
+            this.curFnRet = usNormalizeType(n.s2)
+            this.pushScope()
+            for i in range(len(n.kids)) {
+                pn = this.p.nodes[n.kids[i]]
+                this.rejectAnyType(pn.s2, pn)
+                pt = usNormalizeType(pn.s2)
+                if pt == "" { pt = "unknown" }
+                if pn.a >= 0 { this.bindPattern(pn.a, pt) }
+                else { this.bindVar(pn.s1, pt) }
+            }
+            if n.kind == UsNode.ArrowFunc && n.i1 == 1 {
+                this.checkExpr(n.a)
+            } else {
+                this.checkStmt(n.a)
+            }
+            this.popScope()
+            this.curFnRet = prevRet
+            return "func"
+        }
+        if k == UsNode.NewExpr {
+            ct = this.checkExpr(n.a)
+            for i in range(len(n.kids)) { this.checkExpr(n.kids[i]) }
+            if ct.startsWith("class:") { return ct.readN(6, len(ct) - 6).toStr() }
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident { return this.p.nodes[n.a].s1 }
+            return ct
+        }
+        if k == NodeKind.Call {
+            argTypes = list<str>()
+            for i in range(len(n.kids)) {
+                argTypes.push(this.checkExpr(n.kids[i]))
+            }
+            fname = n.s1
+            if this.fnParamTypes.has(fname) {
+                pts = this.fnParamTypes[fname]
+                minA = this.fnMinArity[fname]
+                if len(argTypes) < minA {
+                    this.addErr("E_ARITY_MISMATCH", "'" + fname + "' expects at least " + str(minA) + " argument(s), got " + str(len(argTypes)), "", n)
+                }
+                for ai in range(len(argTypes)) {
+                    if ai < len(pts) && pts[ai] != "" && !this.isAssignable(pts[ai], argTypes[ai]) {
+                        this.addErr("E_TYPE_MISMATCH", "argument " + str(ai + 1) + " of '" + fname + "' expects " + pts[ai] + ", got " + argTypes[ai], "", n)
+                    }
+                }
+            }
+            if this.fnRets.has(fname) { return this.fnRets[fname] }
+            if this.clsParents.has(fname) { return fname }
+            if fname == "Number" { return "float" }
+            if fname == "Boolean" { return "bool" }
+            if fname == "String" { return "str" }
+            gIdx = this.reg.lookupGlobal(fname)
+            if gIdx >= 0 { return usNormalizeType(this.reg.symbols[gIdx].typeStr) }
+            canon = upCanonBuiltin(fname)
+            if canon == "len" || canon == "clock_ms" || canon == "hash" { return "int" }
+            if canon == "str" || canon == "typeof" { return "str" }
+            if canon == "is_frozen" { return "bool" }
+            return "unknown"
+        }
+        if k == UsNode.CallExpr || k == UsNode.OptCall {
+            this.checkExpr(n.a)
+            for i in range(len(n.kids)) { this.checkExpr(n.kids[i]) }
+            return "unknown"
+        }
+        if k == NodeKind.MethodCall {
+            recvT = usStripOpt(this.checkExpr(n.a))
+            argTypes = list<str>()
+            for i in range(len(n.kids)) { argTypes.push(this.checkExpr(n.kids[i])) }
+            mname = n.s1
+            # Receiver method lookup `Type.method`
+            rkey = recvT + "." + mname
+            if this.recvMethods.has(rkey) {
+                if this.fnParamTypes.has(rkey) {
+                    pts = this.fnParamTypes[rkey]
+                    for ai in range(len(argTypes)) {
+                        if ai < len(pts) && pts[ai] != "" && !this.isAssignable(pts[ai], argTypes[ai]) {
+                            this.addErr("E_TYPE_MISMATCH", "argument " + str(ai + 1) + " of receiver '" + rkey + "' expects " + pts[ai] + ", got " + argTypes[ai], "", n)
+                        }
+                    }
+                }
+                return this.recvMethods[rkey]
+            }
+            if this.clsMethods.has(rkey) { return this.clsMethods[rkey] }
+            # Builtin / up shared canonical method types
+            canon = upCanonBuiltin(mname)
+            if canon == "slice" {
+                if recvT == "str" || recvT.startsWith("list<") || recvT.startsWith("Array<") { return recvT }
+                return "unknown"
+            }
+            if canon == "to_str" || canon == "trim" || canon == "to_upper" || canon == "to_lower" || canon == "join" || canon == "replace" {
+                return "str"
+            }
+            if canon == "to_int" || canon == "index_of" || canon == "last_index_of" || canon == "byte_at" || mname == "push" {
+                return "int"
+            }
+            if canon == "to_float" { return "float" }
+            if canon == "starts_with" || canon == "ends_with" || canon == "is_empty" || mname == "includes" || mname == "contains" || mname == "has" {
+                return "bool"
+            }
+            if mname == "split" { return "list<str>" }
+            # Registry member lookup (from .us.d.type or .d.ts plugin)
+            memT = this.reg.lookupMember(recvT, mname)
+            if memT != "" {
+                arrIdx = memT.lastIndexOf(" -> ")
+                if arrIdx >= 0 {
+                    return usNormalizeType(memT.readN(arrIdx + 4, len(memT) - arrIdx - 4).toStr())
+                }
+                return usNormalizeType(memT)
+            }
+            return "unknown"
+        }
+        if k == NodeKind.Field || k == UsNode.OptField {
+            recvT = usStripOpt(this.checkExpr(n.a))
+            if recvT.startsWith("enum:") {
+                enName = recvT.readN(5, len(recvT) - 5).toStr()
+                return enName
+            }
+            fkey = recvT + "." + n.s1
+            if this.clsFields.has(fkey) {
+                ft = this.clsFields[fkey]
+                if k == UsNode.OptField { return ft + "?" }
+                return ft
+            }
+            memT = this.reg.lookupMember(recvT, n.s1)
+            if memT != "" {
+                ft = usNormalizeType(memT)
+                if k == UsNode.OptField { return ft + "?" }
+                return ft
+            }
+            if n.s1 == "length" && (recvT == "str" || recvT.startsWith("list<")) { return "int" }
+            return "unknown"
+        }
+        if k == NodeKind.Index || k == UsNode.OptIndex {
+            ct = this.checkExpr(n.a)
+            this.checkExpr(n.b)
+            if ct == "str" { return "str" }
+            if ct.startsWith("list<") || ct.startsWith("array[") {
+                et = usListElemType(ct)
+                if k == UsNode.OptIndex { return et + "?" }
+                return et
+            }
+            return "unknown"
+        }
+        if k == NodeKind.UpQuery {
+            srcT = this.checkExpr(n.a)
+            this.pushScope()
+            this.bindVar(n.s1, usListElemType(srcT))
+            if n.b >= 0 { this.checkExpr(n.b) }
+            for ki in range(len(n.kids)) {
+                if n.kids[ki] >= 0 { this.checkExpr(n.kids[ki]) }
+            }
+            projT = this.checkExpr(n.c)
+            this.popScope()
+            return "list<" + projT + ">"
+        }
+        if k == NodeKind.MatchStmt {
+            this.checkExpr(n.a)
+            res = "unknown"
+            for i in range(len(n.kids)) {
+                arm = this.p.nodes[n.kids[i]]
+                for pi in range(len(arm.kids)) { this.checkExpr(arm.kids[pi]) }
+                if arm.b >= 0 { this.checkExpr(arm.b) }
+                if arm.a >= 0 {
+                    blk = this.p.nodes[arm.a]
+                    if blk.kind == NodeKind.Block && len(blk.kids) == 1 && this.p.nodes[blk.kids[0]].kind == NodeKind.ExprStmt {
+                        at = this.checkExpr(this.p.nodes[blk.kids[0]].a)
+                        if res == "unknown" { res = at }
+                    } else {
+                        this.checkStmt(arm.a)
+                    }
+                }
+            }
+            return res
+        }
+        if k == UsNode.JsxElem {
+            for i in range(len(n.kids)) {
+                ch = this.p.nodes[n.kids[i]]
+                if ch.kind == UsNode.JsxAttr && ch.a >= 0 { this.checkExpr(ch.a) }
+                else if ch.kind == UsNode.JsxExprNode && ch.a >= 0 { this.checkExpr(ch.a) }
+                else if ch.kind == UsNode.JsxElem { this.checkExpr(n.kids[i]) }
+            }
+            return "ReactElement"
+        }
+        return "unknown"
+    }
+}
+
+func usCheckProgram(p: UsParser, reg: TypeRegistry) -> list<Diag> {
+    tc = UsTypeChecker(p, reg)
+    tc.checkProgram()
+    return tc.diags
+}
