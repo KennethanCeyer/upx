@@ -1,11 +1,12 @@
-// Runnable client-side playground presets for upx.uplang.dev
+// Runnable client-side Bytecode VM & Sandbox presets for upx.uplang.dev
 
 export const UPX_PRESETS = [
     {
-        id: "isomorphic",
-        label: "Isomorphic .up",
-        previewHtml: false,
-        code: `# Identical .up code runs on LLVM native, upx Bytecode VM, and browser JS
+        id: "bytecode-vm",
+        label: "Bytecode VM",
+        defaultSandbox: true,
+        defaultMaxSteps: 50000,
+        code: `# Identical .up code runs on up (LLVM) and upx (Bytecode VM)
 func int.cube() -> int => this * this * this
 
 func sumFloor(n: int) -> int {
@@ -19,81 +20,97 @@ func sumFloor(n: int) -> int {
 func main() {
     a = (4).cube()
     b = sumFloor(10)
-    print("cube(4)     =", a)
-    print("sumFloor(10)=", b)
-    print("total       =", a + b)
+    print("cube(4)      =", a)
+    print("sumFloor(10) =", b)
+    print("total        =", a + b)
 }`
     },
     {
-        id: "closures",
-        label: "Closures & Currying",
-        previewHtml: false,
-        code: `func makeMultiplier(factor: int) {
-    return x => x * factor
-}
-
-func compose(f, g) {
-    return x => f(g(x))
+        id: "sandbox-guard",
+        label: "Sandbox Guard",
+        defaultSandbox: true,
+        defaultMaxSteps: 50000,
+        code: `# Toggle --sandbox above to block or allow host filesystem reads
+func main() {
+    print("requesting host file...")
+    data = fs.read("/etc/hosts")
+    print(data)
+}`
+    },
+    {
+        id: "step-budget",
+        label: "Step Budget",
+        defaultSandbox: true,
+        defaultMaxSteps: 10000,
+        code: `# Lower --max-steps to trigger E_STEP_LIMIT deterministically
+func fib(n: int) -> int {
+    if n <= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
 }
 
 func main() {
-    triple = makeMultiplier(3)
-    inc = x => x + 1
-    pipeline = compose(triple, inc)
-
-    for n in [1, 3, 5, 10] {
-        print(\`pipeline({n}) = {pipeline(n)}\`)
+    total = 0
+    for i in range(1, 16) {
+        total += fib(i)
     }
+    print("sum fib(1..15) =", total)
 }`
     },
     {
-        id: "ui-preview",
-        label: "UI HTML Preview",
-        previewHtml: true,
-        code: `# Render clean escaped HTML directly from pure .up (inspect in Live Preview tab)
-func metricCard(label: str, value: str, detail: str) -> str {
-    return \`<div style="padding:14px 16px;border:1px solid currentColor;border-radius:8px;min-width:160px">
-      <div style="font-size:11px;opacity:0.6;text-transform:uppercase;letter-spacing:0.06em">{label}</div>
-      <div style="font-size:24px;font-weight:700;margin:4px 0;font-family:monospace">{value}</div>
-      <div style="font-size:12px;opacity:0.75">{detail}</div>
-    </div>\`
+        id: "host-tick",
+        label: "Host Script Tick",
+        defaultSandbox: true,
+        defaultMaxSteps: 50000,
+        code: `# Simulating an embedded UpEngine script called per frame
+enum State {
+    Idle = 0
+    Moving
 }
 
-func main() {
-    html = "<div style='display:flex;flex-wrap:wrap;gap:12px'>"
-    html += metricCard("Bundler", "17.1 ms", "50.6x faster than Webpack 5")
-    html += metricCard("Startup", "6.15 ms", "Single ~2.4 MB binary")
-    html += metricCard("Pipeline", "10.3 ms", "Zero-GC Bytecode VM")
-    html += "</div>"
-    print(html)
-}`
-    },
-    {
-        id: "sandbox-tick",
-        label: "Game Script Tick",
-        previewHtml: false,
-        code: `# Simulating a sandboxed host script called every frame
 class Entity {
     x: int
     vx: int
+    state: int
 
     func init(x: int, vx: int) {
         this.x = x
         this.vx = vx
+        this.state = State.Moving
     }
 
     func onTick(dt: int) -> int {
         this.x += this.vx * dt
         return this.x
     }
+
+    func label() -> str => \`x={this.x} state={this.state}\`
 }
 
 func main() {
     player = Entity(0, 4)
-    for frame in range(1, 7) {
-        pos = player.onTick(1)
-        print(\`frame {frame}: x = {pos}\`)
+    for frame in range(1, 6) {
+        _ = player.onTick(1)
+        print(\`frame {frame}: {player.label()}\`)
     }
+}`
+    },
+    {
+        id: "unit-tests",
+        label: "Test Runner",
+        defaultSandbox: true,
+        defaultMaxSteps: 50000,
+        code: `# Executes test blocks like upx test
+func int.cube() -> int => this * this * this
+
+func floorDiv(a: int, b: int) -> int => a // b
+
+test "extension method" {
+    assertEq((4).cube(), 64)
+}
+
+test "floor division" {
+    assertEq(floorDiv(22, 3), 7)
+    assertTrue(floorDiv(100, 7) == 14)
 }`
     }
 ]

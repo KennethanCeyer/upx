@@ -2,30 +2,79 @@ import { useEffect, useState } from 'react'
 import { UPX_PRESETS } from '../data/presets.upx'
 import { runUpInBrowser } from '../lib/upRunner.upx'
 
+const STEP_MARKS = [100, 500, 1000, 5000, 10000, 50000, 100000, 200000]
+
+func stepIndexFor(val) {
+    let best = 5
+    for (let i = 0; i < STEP_MARKS.length; i = i + 1) {
+        if STEP_MARKS[i] === val { return i }
+        if STEP_MARKS[i] <= val { best = i }
+    }
+    return best
+}
+
+func formatInt(n) {
+    const s = String(n)
+    let out = ""
+    let count = 0
+    for (let i = s.length - 1; i >= 0; i = i - 1) {
+        if count > 0 && count % 3 === 0 { out = "," + out }
+        out = s[i] + out
+        count = count + 1
+    }
+    return out
+}
+
 export func PlaygroundPage({ initialCode }) {
+    const startCode = initialCode || UPX_PRESETS[0].code
     const [presetId, setPresetId] = useState(initialCode ? "custom" : UPX_PRESETS[0].id)
-    const [code, setCode] = useState(initialCode || UPX_PRESETS[0].code)
-    const [outTab, setOutTab] = useState("stdout")
-    const [result, setResult] = useState(() => runUpInBrowser(initialCode || UPX_PRESETS[0].code))
+    const [code, setCode] = useState(startCode)
+    const [sandbox, setSandbox] = useState(true)
+    const [maxSteps, setMaxSteps] = useState(UPX_PRESETS[0].defaultMaxSteps)
+    // Deterministic initial SSR state (measureTime: false avoids server/client clock mismatch)
+    const [result, setResult] = useState(() => runUpInBrowser(startCode, {
+        sandbox: true,
+        maxSteps: UPX_PRESETS[0].defaultMaxSteps,
+        measureTime: false
+    }))
 
     useEffect(() => {
         if initialCode {
             setPresetId("custom")
             setCode(initialCode)
-            setResult(runUpInBrowser(initialCode))
+            setResult(runUpInBrowser(initialCode, { sandbox: sandbox, maxSteps: maxSteps, measureTime: true }))
         }
     }, [initialCode])
 
+    const execute = (src, sb, limit) => {
+        setResult(runUpInBrowser(src, { sandbox: sb, maxSteps: limit, measureTime: true }))
+    }
+
     const handleRun = () => {
-        setResult(runUpInBrowser(code))
+        execute(code, sandbox, maxSteps)
+    }
+
+    const toggleSandbox = () => {
+        const next = !sandbox
+        setSandbox(next)
+        execute(code, next, maxSteps)
+    }
+
+    const handleStepSlide = (e) => {
+        const idx = Number(e.target.value)
+        const nextLimit = STEP_MARKS[idx] || 50000
+        setMaxSteps(nextLimit)
+        execute(code, sandbox, nextLimit)
     }
 
     const selectPreset = (preset) => {
         setPresetId(preset.id)
         setCode(preset.code)
-        const r = runUpInBrowser(preset.code)
-        setResult(r)
-        setOutTab(preset.previewHtml ? "preview" : "stdout")
+        const nextSb = preset.defaultSandbox
+        const nextLimit = preset.defaultMaxSteps
+        setSandbox(nextSb)
+        setMaxSteps(nextLimit)
+        execute(preset.code, nextSb, nextLimit)
     }
 
     const onKeyDown = (e) => {
@@ -35,25 +84,59 @@ export func PlaygroundPage({ initialCode }) {
         }
     }
 
-    const looksHtml = result.ok && result.output.trim().startsWith("<")
+    const cliPreview = "upx run " + (sandbox ? "--sandbox " : "") + "--max-steps " + String(maxSteps) + " script.up"
+    const statusLabel = result.ok ? "ok" : (result.blockedCapability !== "" ? "blocked" : "error")
 
     return <div className="section-tight">
         <div className="container">
-            <p className="section-eyebrow">Zero-Server Client Explorer</p>
+            <p className="section-eyebrow">Bytecode VM & Sandbox Runner</p>
             <h1 className="section-title">upx Playground</h1>
             <p className="section-lead" style={{ marginBottom: "20px" }}>
-                Compile and execute isomorphic `.up` scripts and UI HTML builders directly in your browser. Inspect stdout, live HTML preview, or emitted ES2022 JS.
+                Execute .up scripts locally with --sandbox capability guards and --max-steps execution budgets.
             </p>
 
-            <div className="pg-presets" role="group" aria-label="upx presets">
-                {UPX_PRESETS.map((p) => <button
-                    key={p.id}
+            <div className="pg-presets-bar">
+                <div className="tab-strip" role="tablist" aria-label="upx presets">
+                    {UPX_PRESETS.map((p) => <button
+                        key={p.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={presetId === p.id}
+                        className={presetId === p.id ? "tab-btn is-active" : "tab-btn"}
+                        onClick={() => selectPreset(p)}
+                    >
+                        {p.label}
+                    </button>)}
+                </div>
+            </div>
+
+            <div className="pg-controls">
+                <button
                     type="button"
-                    className={presetId === p.id ? "preset-pill is-active" : "preset-pill"}
-                    onClick={() => selectPreset(p)}
+                    className={sandbox ? "sandbox-toggle is-on" : "sandbox-toggle"}
+                    aria-pressed={sandbox}
+                    onClick={toggleSandbox}
                 >
-                    {p.label}
-                </button>)}
+                    <i className={sandbox ? "ri-lock-line" : "ri-lock-unlock-line"} aria-hidden="true" />
+                    <span>{sandbox ? "--sandbox ON" : "--sandbox OFF"}</span>
+                </button>
+
+                <label className="step-control">
+                    <span className="step-label">--max-steps</span>
+                    <input
+                        type="range"
+                        className="step-slider"
+                        min={0}
+                        max={STEP_MARKS.length - 1}
+                        step={1}
+                        value={stepIndexFor(maxSteps)}
+                        onChange={handleStepSlide}
+                        aria-label="Maximum execution steps"
+                    />
+                    <span className="step-val tnum">{formatInt(maxSteps)}</span>
+                </label>
+
+                <code className="pg-cli-preview">{cliPreview}</code>
             </div>
 
             <div className="pg-shell">
@@ -82,43 +165,26 @@ export func PlaygroundPage({ initialCode }) {
 
                 <div className="pg-pane">
                     <div className="pg-bar">
-                        <div className="tab-strip" style={{ padding: "2px" }}>
-                            <button
-                                type="button"
-                                className={outTab === "stdout" ? "tab-btn is-active" : "tab-btn"}
-                                style={{ minHeight: "28px", padding: "4px 10px", fontSize: "12px" }}
-                                onClick={() => setOutTab("stdout")}
-                            >
-                                Output
-                            </button>
-                            <button
-                                type="button"
-                                className={outTab === "preview" ? "tab-btn is-active" : "tab-btn"}
-                                style={{ minHeight: "28px", padding: "4px 10px", fontSize: "12px" }}
-                                onClick={() => setOutTab("preview")}
-                            >
-                                Live Preview
-                            </button>
-                            <button
-                                type="button"
-                                className={outTab === "js" ? "tab-btn is-active" : "tab-btn"}
-                                style={{ minHeight: "28px", padding: "4px 10px", fontSize: "12px" }}
-                                onClick={() => setOutTab("js")}
-                            >
-                                Emitted JS
-                            </button>
-                        </div>
+                        <span className="code-title">
+                            <i className="ri-terminal-line" aria-hidden="true" />
+                            <span>VM Output</span>
+                        </span>
                         <span className="chart-unit tnum">
-                            {result.ok ? "ok " + result.elapsedMs + " ms" : "error " + result.elapsedMs + " ms"}
+                            {statusLabel}, {result.steps} / {result.maxSteps} steps{result.elapsedMs !== null ? ", " + result.elapsedMs + " ms" : ""}
                         </span>
                     </div>
 
-                    {outTab === "preview" ? <div className="pg-output">
-                        {looksHtml ? <div dangerouslySetInnerHTML={{ __html: result.output }} /> : <span style={{ color: "var(--text-tertiary)" }}>Select the UI HTML Preview preset or print HTML markup to preview live output here.</span>}
-                    </div> : (outTab === "js" ? <pre className="pg-output">{result.js}</pre> : <pre className="pg-output">
+                    {result.blockedCapability !== "" && <div className="pg-sandbox-banner">
+                        <i className="ri-shield-cross-line" aria-hidden="true" />
+                        <span>
+                            SandboxPolicy blocked <code>{result.blockedCapability}</code>. Toggle <code>--sandbox</code> off to test trusted mode.
+                        </span>
+                    </div>}
+
+                    <pre className="pg-output">
                         {result.output}
                         {!result.ok && <div className="pg-error">{result.output ? "\n" : ""}Error: {result.error}</div>}
-                    </pre>)}
+                    </pre>
                 </div>
             </div>
         </div>

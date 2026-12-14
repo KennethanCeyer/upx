@@ -1,10 +1,12 @@
-// Zero-server client-side up transpiler and sandboxed evaluator (runs 100% in the browser).
+// Zero-server browser VM simulator for upx.uplang.dev.
+// Supports .up classes (including arrow methods), extension methods, generics, enums,
+// floor division (//), match expressions, upquery, test blocks, per-function scopes,
+// SandboxPolicy capability guards, and --max-steps execution budgets.
 
 func stripTypeAnn(sig) {
-    // Strip ": Type" parameter annotations outside strings
     let out = ""
     let i = 0
-    let n = sig.length
+    const n = sig.length
     while i < n {
         const ch = sig[i]
         if ch === ":" {
@@ -18,6 +20,8 @@ func stripTypeAnn(sig) {
                     depth = depth - 1
                 } else if c === "," && depth === 0 {
                     break
+                } else if c === "=" && depth === 0 {
+                    break
                 }
                 i = i + 1
             }
@@ -29,13 +33,33 @@ func stripTypeAnn(sig) {
     return out
 }
 
-func convertBacktickTemplates(line) {
+func extractParamNames(rawParams) {
+    const clean = stripTypeAnn(rawParams).trim()
+    const names = []
+    if clean === "" { return names }
+    const parts = clean.split(",")
+    for (let i = 0; i < parts.length; i = i + 1) {
+        let p = parts[i].trim()
+        const eq = p.indexOf("=")
+        if eq >= 0 { p = p.slice(0, eq).trim() }
+        if p.startsWith("...") { p = p.slice(3).trim() }
+        if p !== "" { names.push(p) }
+    }
+    return names
+}
+
+func convertBacktickTemplates(source) {
     let out = ""
     let i = 0
-    let n = line.length
+    const n = source.length
     let inTpl = false
     while i < n {
-        const ch = line[i]
+        const ch = source[i]
+        if ch === "\\" && inTpl && i + 1 < n {
+            out = out + ch + source[i + 1]
+            i = i + 2
+            continue
+        }
         if ch === "`" {
             inTpl = !inTpl
             out = out + ch
@@ -43,7 +67,7 @@ func convertBacktickTemplates(line) {
             continue
         }
         if inTpl && ch === "{" {
-            if i > 0 && line[i - 1] === "$" {
+            if i > 0 && source[i - 1] === "$" {
                 out = out + "{"
             } else {
                 out = out + "${"
@@ -53,6 +77,119 @@ func convertBacktickTemplates(line) {
         }
         out = out + ch
         i = i + 1
+    }
+    return out
+}
+
+func isIdentChar(ch) {
+    if !ch { return false }
+    return new RegExp("[A-Za-z0-9_.]").test(ch)
+}
+
+func replaceFloorDiv(line) {
+    let cur = line
+    let guard = 0
+    while guard < 16 {
+        guard = guard + 1
+        let inQ = ""
+        let pos = -1
+        for (let i = 0; i < cur.length - 1; i = i + 1) {
+            const ch = cur[i]
+            if inQ !== "" {
+                if ch === "\\" { i = i + 1; continue }
+                if ch === inQ { inQ = "" }
+            } else {
+                if ch === "\"" || ch === "'" || ch === "`" { inQ = ch }
+                else if ch === "/" && cur[i + 1] === "/" {
+                    pos = i
+                    break
+                }
+            }
+        }
+        if pos < 0 { break }
+
+        // Scan left operand
+        let lEnd = pos - 1
+        while lEnd >= 0 && (cur[lEnd] === " " || cur[lEnd] === "\t") { lEnd = lEnd - 1 }
+        if lEnd < 0 { break }
+
+        let lStart = lEnd
+        if cur[lEnd] === ")" || cur[lEnd] === "]" {
+            const closeCh = cur[lEnd]
+            const openCh = closeCh === ")" ? "(" : "["
+            let depth = 0
+            while lStart >= 0 {
+                if cur[lStart] === closeCh { depth = depth + 1 }
+                else if cur[lStart] === openCh {
+                    depth = depth - 1
+                    if depth === 0 { break }
+                }
+                lStart = lStart - 1
+            }
+            // Include optional callee identifier before `(` or `[`
+            let p = lStart - 1
+            while p >= 0 && isIdentChar(cur[p]) { p = p - 1 }
+            lStart = p + 1
+        } else {
+            while lStart >= 0 && isIdentChar(cur[lStart]) { lStart = lStart - 1 }
+            lStart = lStart + 1
+        }
+
+        // Scan right operand
+        let rStart = pos + 2
+        while rStart < cur.length && (cur[rStart] === " " || cur[rStart] === "\t") { rStart = rStart + 1 }
+        if rStart >= cur.length { break }
+
+        let rEnd = rStart
+        if cur[rEnd] === "-" || cur[rEnd] === "+" { rEnd = rEnd + 1 }
+        if rEnd < cur.length && (cur[rEnd] === "(" || cur[rEnd] === "[") {
+            const openCh = cur[rEnd]
+            const closeCh = openCh === "(" ? ")" : "]"
+            let depth = 0
+            while rEnd < cur.length {
+                if cur[rEnd] === openCh { depth = depth + 1 }
+                else if cur[rEnd] === closeCh {
+                    depth = depth - 1
+                    if depth === 0 { rEnd = rEnd + 1; break }
+                }
+                rEnd = rEnd + 1
+            }
+        } else {
+            while rEnd < cur.length && isIdentChar(cur[rEnd]) { rEnd = rEnd + 1 }
+            if rEnd < cur.length && (cur[rEnd] === "(" || cur[rEnd] === "[") {
+                const openCh = cur[rEnd]
+                const closeCh = openCh === "(" ? ")" : "]"
+                let depth = 0
+                while rEnd < cur.length {
+                    if cur[rEnd] === openCh { depth = depth + 1 }
+                    else if cur[rEnd] === closeCh {
+                        depth = depth - 1
+                        if depth === 0 { rEnd = rEnd + 1; break }
+                    }
+                    rEnd = rEnd + 1
+                }
+            }
+        }
+
+        const lhs = cur.slice(lStart, lEnd + 1).trim()
+        const rhs = cur.slice(rStart, rEnd).trim()
+        if lhs === "" || rhs === "" { break }
+        cur = cur.slice(0, lStart) + "Math.floor((" + lhs + ") / (" + rhs + "))" + cur.slice(rEnd)
+    }
+    return cur
+}
+
+func rewriteGenericCalls(line, classNames) {
+    let out = line
+    out = out.replace(new RegExp("\\blist\\s*<[^>]+>\\s*\\(", "g"), "__upList(")
+    out = out.replace(new RegExp("\\bMap\\s*<[^>]+>\\s*\\(", "g"), "__upMap(")
+    out = out.replace(new RegExp("\\bSet\\s*<[^>]+>\\s*\\(", "g"), "__upSet(")
+    // Strip generic type args on function or class calls like `identity<int>(x)` or `Box<int>(42)`
+    out = out.replace(new RegExp("\\b([A-Za-z_][A-Za-z0-9_]*)\\s*<\\s*[A-Za-z_][A-Za-z0-9_,\\s<>\\[\\]]*\\s*>\\s*\\(", "g"), "$1(")
+    // Rewrite class constructors
+    for (let c = 0; c < classNames.length; c = c + 1) {
+        const cn = classNames[c]
+        out = out.replace(new RegExp("(?<!new\\s|class\\s|function\\s)\\b" + cn + "\\(", "g"), "new " + cn + "(")
     }
     return out
 }
@@ -79,26 +216,86 @@ func convertUpQuery(expr) {
     return chain
 }
 
+func countBracesOutsideStrings(line) {
+    let delta = 0
+    let inQ = ""
+    for (let i = 0; i < line.length; i = i + 1) {
+        const ch = line[i]
+        if inQ !== "" {
+            if ch === "\\" { i = i + 1; continue }
+            if ch === inQ { inQ = "" }
+        } else {
+            if ch === "\"" || ch === "'" || ch === "`" { inQ = ch }
+            else if ch === "{" { delta = delta + 1 }
+            else if ch === "}" { delta = delta - 1 }
+        }
+    }
+    return delta
+}
+
+func protoTargetForType(rTy) {
+    if rTy === "int" || rTy === "float" { return "Number.prototype" }
+    if rTy === "str" { return "String.prototype" }
+    if rTy === "bool" { return "Boolean.prototype" }
+    if rTy === "list" || rTy === "array" { return "Array.prototype" }
+    return rTy + ".prototype"
+}
+
 export func transpileUpToJs(source) {
     const rawLines = convertBacktickTemplates(source).split("\n")
     const out = []
+    const receivers = []
+    const classNames = []
+    const testEntries = []
+
+    // Pre-scan class names (supporting generic `class Box<T>`)
+    for (let i = 0; i < rawLines.length; i = i + 1) {
+        const cm = new RegExp("^\\s*class\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?").exec(rawLines[i])
+        if cm { classNames.push(cm[1]) }
+    }
+
+    // State machines
     let inClass = false
-    let className = ""
     let classBraceDepth = 0
+    let inEnum = false
+    let enumName = ""
+    let enumNextVal = 0
+    let enumPairs = []
     let inMatch = false
     let matchVar = ""
     let matchPrefix = ""
     let matchArms = []
-    const receivers = []
-    const classNames = []
+    let inRecvBlock = false
+    let recvBraceDepth = 0
+    let recvHeader = ""
+    let recvLines = []
 
-    // Pre-scan class names so Foo(...) compiles to new Foo(...)
-    for (let i = 0; i < rawLines.length; i = i + 1) {
-        const cm = new RegExp("^\\s*class\\s+([A-Za-z_][A-Za-z0-9_]*)").exec(rawLines[i])
-        if cm { classNames.push(cm[1]) }
+    // Per-function / per-method / per-test variable scope stack
+    let braceDepth = 0
+    const scopeStack = [{ depth: 0, vars: new Set() }]
+
+    const currentScope = () => scopeStack[scopeStack.length - 1].vars
+    const pushScope = (openDepth, seedNames) => {
+        const s = new Set()
+        if seedNames {
+            for (let k = 0; k < seedNames.length; k = k + 1) {
+                s.add(seedNames[k])
+            }
+        }
+        scopeStack.push({ depth: openDepth, vars: s })
     }
-
-    const declaredVars = new Set()
+    const popScopesAbove = (curDepth) => {
+        while scopeStack.length > 1 && scopeStack[scopeStack.length - 1].depth > curDepth {
+            scopeStack.pop()
+        }
+    }
+    const emitLine = (ln) => {
+        if inRecvBlock {
+            recvLines.push(ln)
+        } else {
+            out.push(ln)
+        }
+    }
 
     for (let i = 0; i < rawLines.length; i = i + 1) {
         let line = rawLines[i]
@@ -119,7 +316,32 @@ export func transpileUpToJs(source) {
 
         let trimmed = line.trim()
         if trimmed === "" {
-            out.push("")
+            emitLine("")
+            continue
+        }
+
+        // Handle enum block body
+        if inEnum {
+            if trimmed === "}" {
+                inEnum = false
+                out.push("const " + enumName + " = Object.freeze({ " + enumPairs.join(", ") + " });")
+                enumPairs = []
+                continue
+            }
+            const cleanItem = trimmed.replace(new RegExp(",$", ""), "").trim()
+            const eqIdx = cleanItem.indexOf("=")
+            if eqIdx > 0 {
+                const kName = cleanItem.slice(0, eqIdx).trim()
+                const kValRaw = cleanItem.slice(eqIdx + 1).trim()
+                const parsedNum = Number(kValRaw)
+                if !Number.isNaN(parsedNum) {
+                    enumNextVal = parsedNum + 1
+                }
+                enumPairs.push(kName + ": " + kValRaw)
+            } else if cleanItem !== "" {
+                enumPairs.push(cleanItem + ": " + String(enumNextVal))
+                enumNextVal = enumNextVal + 1
+            }
             continue
         }
 
@@ -137,7 +359,7 @@ export func transpileUpToJs(source) {
                     }
                 }
                 expr = expr + "return null; })()"
-                out.push(matchPrefix + expr + ";")
+                emitLine(matchPrefix + expr + ";")
                 matchArms = []
                 continue
             }
@@ -146,6 +368,8 @@ export func transpileUpToJs(source) {
                 const pat = trimmed.slice(0, arrowIdx).trim()
                 let body = trimmed.slice(arrowIdx + 2).trim()
                 if body.startsWith("return ") { body = body.slice(7).trim() }
+                body = replaceFloorDiv(body)
+                body = rewriteGenericCalls(body, classNames)
                 matchArms.push({ pat: pat, body: body })
             }
             continue
@@ -154,118 +378,227 @@ export func transpileUpToJs(source) {
         // Normalize up expressions on the line
         line = line.replace(new RegExp("\\bnil\\b", "g"), "null")
         line = line.replace(new RegExp("\\?:", "g"), "??")
-        line = line.replace(new RegExp("([0-9A-Za-z_\\)\\]]+)\\s*//\\s*([0-9A-Za-z_\\(]+)", "g"), "Math.trunc(($1) / ($2))")
+        line = replaceFloorDiv(line)
         line = line.replace(new RegExp("\\bup\\s+([A-Za-z_][A-Za-z0-9_]*\\s*\\([^\\n]*\\))", "g"), "__upFlow(() => ($1))")
         line = line.replace(new RegExp("\\bdown\\s+([A-Za-z_][A-Za-z0-9_]*)", "g"), "__upDown($1)")
         line = line.replace(new RegExp("\\.reduce\\(([^,]+),\\s*(\\([^)]*\\)\\s*=>[^\\n)]+)\\)", "g"), ".reduce($2, $1)")
         line = line.replace(new RegExp("\\.toUpper\\(\\)", "g"), ".toUpperCase()")
         line = line.replace(new RegExp("\\.toLower\\(\\)", "g"), ".toLowerCase()")
+        line = line.replace(new RegExp("\\.upper\\(\\)", "g"), ".toUpperCase()")
+        line = line.replace(new RegExp("\\.lower\\(\\)", "g"), ".toLowerCase()")
+        line = line.replace(new RegExp("\\.toInt\\(\\)", "g"), ".__upToInt()")
+        line = line.replace(new RegExp("\\.toFloat\\(\\)", "g"), ".__upToFloat()")
+        line = line.replace(new RegExp("\\.contains\\(", "g"), ".includes(")
 
         trimmed = line.trim()
 
-        // Skip top-level imports in browser sandbox
+        // Imports -> check capability guard in sandbox mode
+        const impSimple = new RegExp("^import\\s+([A-Za-z_][A-Za-z0-9_.:/-]*)\\s*$").exec(trimmed)
+        if impSimple {
+            emitLine("__upCheckImport(\"" + impSimple[1] + "\");")
+            continue
+        }
+        const impFrom = new RegExp("^import\\s+.+?\\s+from\\s+[\"']?([A-Za-z_][A-Za-z0-9_.:/-]*)[\"']?\\s*$").exec(trimmed)
+        if impFrom {
+            emitLine("__upCheckImport(\"" + impFrom[1] + "\");")
+            continue
+        }
         if trimmed.startsWith("import ") {
-            out.push("// " + trimmed)
+            emitLine("// " + trimmed)
+            continue
+        }
+
+        // Single-line enum: enum Kind { A, B, C }
+        const enumSingle = new RegExp("^enum\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{([^}]+)\\}$").exec(trimmed)
+        if enumSingle {
+            const parts = enumSingle[2].split(",")
+            const pairs = []
+            let nextV = 0
+            for (let p = 0; p < parts.length; p = p + 1) {
+                const item = parts[p].trim()
+                if item === "" { continue }
+                const eqIdx = item.indexOf("=")
+                if eqIdx > 0 {
+                    const kName = item.slice(0, eqIdx).trim()
+                    const kVal = item.slice(eqIdx + 1).trim()
+                    const num = Number(kVal)
+                    if !Number.isNaN(num) { nextV = num + 1 }
+                    pairs.push(kName + ": " + kVal)
+                } else {
+                    pairs.push(item + ": " + String(nextV))
+                    nextV = nextV + 1
+                }
+            }
+            out.push("const " + enumSingle[1] + " = Object.freeze({ " + pairs.join(", ") + " });")
+            continue
+        }
+
+        // Multi-line enum start: enum Kind {
+        const enumStart = new RegExp("^enum\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{$").exec(trimmed)
+        if enumStart {
+            inEnum = true
+            enumName = enumStart[1]
+            enumNextVal = 0
+            enumPairs = []
             continue
         }
 
         // Match expression start: `return match x {` or `v = match x {`
         const mm = new RegExp("^(.*?\\b(?:return|=)\\s*)match\\s+(.+?)\\s*\\{$").exec(trimmed)
         if mm {
+            let prefix = mm[1]
+            const assignM = new RegExp("^([A-Za-z_][A-Za-z0-9_]*)\\s*(?::\\s*[^=]+)?=\\s*$").exec(prefix.trim())
+            if assignM && !currentScope().has(assignM[1]) && assignM[1] !== "this" {
+                currentScope().add(assignM[1])
+                prefix = "let " + assignM[1] + " = "
+            }
             inMatch = true
-            matchPrefix = mm[1]
-            matchVar = mm[2].trim()
+            matchPrefix = prefix
+            matchVar = rewriteGenericCalls(mm[2].trim(), classNames)
             matchArms = []
             continue
         }
 
-        // Class declaration
-        const clsM = new RegExp("^class\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{$").exec(trimmed)
-        if clsM {
+        // Class declaration (with optional generics `class Box<T> {`)
+        const clsM = new RegExp("^class\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\{$").exec(trimmed)
+        if clsM && !inClass {
             inClass = true
-            className = clsM[1]
             classBraceDepth = 1
-            out.push("class " + className + " {")
+            braceDepth = braceDepth + 1
+            out.push("class " + clsM[1] + " {")
             continue
         }
 
-        if inClass {
-            // Skip typed field declarations like `name: str`
-            if classBraceDepth === 1 && new RegExp("^[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*[^=]+$").test(trimmed) {
+        // Top-level members inside class (depth === 1)
+        if inClass && classBraceDepth === 1 {
+            if trimmed === "}" {
+                inClass = false
+                classBraceDepth = 0
+                braceDepth = Math.max(0, braceDepth - 1)
+                popScopesAbove(braceDepth)
+                out.push("}")
                 continue
             }
-            // Method inside class
-            const methM = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^\\{=>]+)?\\s*\\{$").exec(trimmed)
-            if methM && classBraceDepth === 1 {
+            // Skip typed field declarations like `name: str` or `items: list<int>`
+            if new RegExp("^[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*[^=]+$").test(trimmed) {
+                continue
+            }
+            // Single-line arrow method inside class: `func addr() -> str => ...`
+            const methArrow = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^=>]+)?\\s*=>\\s*(.+)$").exec(trimmed)
+            if methArrow {
+                const mName = methArrow[1] === "init" ? "constructor" : methArrow[1]
+                const params = stripTypeAnn(methArrow[2])
+                const body = rewriteGenericCalls(methArrow[3].trim(), classNames)
+                out.push("  " + mName + "(" + params + ") { __upTick(); return (" + body + "); }")
+                continue
+            }
+            // Block method inside class: `func onTick(dt: int) -> int {`
+            const methM = new RegExp("^(?:async\\s+)?func\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^\\{=>]+)?\\s*\\{$").exec(trimmed)
+            if methM {
+                const isAsync = trimmed.startsWith("async ")
                 const mName = methM[1] === "init" ? "constructor" : methM[1]
                 const params = stripTypeAnn(methM[2])
                 classBraceDepth = classBraceDepth + 1
-                out.push("  " + mName + "(" + params + ") {")
+                braceDepth = braceDepth + 1
+                pushScope(braceDepth, extractParamNames(methM[2]))
+                out.push("  " + (isAsync ? "async " : "") + mName + "(" + params + ") { __upTick();")
                 continue
             }
-            for (let k = 0; k < trimmed.length; k = k + 1) {
-                if trimmed[k] === "{" { classBraceDepth = classBraceDepth + 1 }
-                else if trimmed[k] === "}" { classBraceDepth = classBraceDepth - 1 }
-            }
-            if classBraceDepth <= 0 {
-                inClass = false
-                className = ""
-            }
-            // Rewrite class constructor calls inside methods too
-            let fixed = line
-            for (let c = 0; c < classNames.length; c = c + 1) {
-                const cn = classNames[c]
-                fixed = fixed.replace(new RegExp("(?<!new\\s|class\\s)\\b" + cn + "\\(", "g"), "new " + cn + "(")
-            }
-            out.push(fixed)
-            continue
         }
 
-        // Receiver method: func int.cube() -> int => this * this * this
-        const recvArrow = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^=>]+)?\\s*=>\\s*(.+)$").exec(trimmed)
-        if recvArrow {
-            const rTy = recvArrow[1]
+        // Receiver arrow method: func int.cube() -> int => this * this * this
+        const recvArrow = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)\\.([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^=>]+)?\\s*=>\\s*(.+)$").exec(trimmed)
+        if recvArrow && !inClass {
+            const proto = protoTargetForType(recvArrow[1])
             const rName = recvArrow[2]
             const rParams = stripTypeAnn(recvArrow[3])
-            const rBody = recvArrow[4]
-            const proto = rTy === "int" || rTy === "float" ? "Number.prototype" : (rTy === "str" ? "String.prototype" : "Array.prototype")
-            receivers.push(proto + "." + rName + " = function(" + rParams + ") { return (" + rBody + "); };")
+            const rBody = rewriteGenericCalls(recvArrow[4].trim(), classNames)
+            receivers.push("Object.defineProperty(" + proto + ", \"" + rName + "\", { value: function(" + rParams + ") { __upTick(); return (" + rBody + "); }, configurable: true, writable: true });")
             continue
         }
 
-        // Single-line arrow func: func add(a: int, b: int) -> int => a + b
-        const fnArrow = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^=>]+)?\\s*=>\\s*(.+)$").exec(trimmed)
-        if fnArrow {
-            out.push("function " + fnArrow[1] + "(" + stripTypeAnn(fnArrow[2]) + ") { return (" + fnArrow[3] + "); }")
+        // Receiver block method: func int.clamp(lo: int, hi: int) -> int {
+        const recvBlock = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)\\.([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^\\{=>]+)?\\s*\\{$").exec(trimmed)
+        if recvBlock && !inClass && !inRecvBlock {
+            const proto = protoTargetForType(recvBlock[1])
+            const rName = recvBlock[2]
+            const rParams = stripTypeAnn(recvBlock[3])
+            inRecvBlock = true
+            recvBraceDepth = 1
+            braceDepth = braceDepth + 1
+            pushScope(braceDepth, extractParamNames(recvBlock[3]))
+            recvHeader = "Object.defineProperty(" + proto + ", \"" + rName + "\", { value: function(" + rParams + ") { __upTick();"
+            recvLines = []
             continue
         }
 
-        // Standard function: func name(args) -> Ret {
-        const fnM = new RegExp("^(?:async\\s+)?func\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^\\{]+)?\\s*\\{$").exec(trimmed)
-        if fnM {
+        // Test block: test "name" {
+        const testM = new RegExp("^test\\s+[\"']([^\"']+)[\"']\\s*\\{$").exec(trimmed)
+        if testM && !inClass {
+            const fnName = "__up_test_" + String(testEntries.length)
+            testEntries.push({ name: testM[1], fn: fnName })
+            braceDepth = braceDepth + 1
+            pushScope(braceDepth, [])
+            out.push("function " + fnName + "() { __upTick();")
+            continue
+        }
+
+        // Single-line arrow func (with optional generics): func add<T>(a: T, b: T) -> T => a + b
+        const fnArrow = new RegExp("^func\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^=>]+)?\\s*=>\\s*(.+)$").exec(trimmed)
+        if fnArrow && !inClass {
+            const body = rewriteGenericCalls(fnArrow[3].trim(), classNames)
+            out.push("function " + fnArrow[1] + "(" + stripTypeAnn(fnArrow[2]) + ") { __upTick(); return (" + body + "); }")
+            continue
+        }
+
+        // Standard function (with optional generics): func name<T>(args) -> Ret {
+        const fnM = new RegExp("^(?:async\\s+)?func\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*<[^>]+>)?\\s*\\(([^)]*)\\)(?:\\s*->\\s*[^\\{]+)?\\s*\\{$").exec(trimmed)
+        if fnM && !inClass {
             const isAsync = trimmed.startsWith("async ")
-            out.push((isAsync ? "async " : "") + "function " + fnM[1] + "(" + stripTypeAnn(fnM[2]) + ") {")
+            braceDepth = braceDepth + 1
+            pushScope(braceDepth, extractParamNames(fnM[2]))
+            out.push((isAsync ? "async " : "") + "function " + fnM[1] + "(" + stripTypeAnn(fnM[2]) + ") { __upTick();")
             continue
         }
+
+        // Track closing braces for receiver blocks, class methods, and function scopes
+        const lineDelta = countBracesOutsideStrings(trimmed)
 
         // for i in range(...) { [inline body]
         const forRange = new RegExp("^for\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+in\\s+range\\(([^)]+)\\)\\s*\\{(.*)$").exec(trimmed)
         if forRange {
-            out.push("for (const " + forRange[1] + " of __upRange(" + forRange[2] + ")) { __upTick();" + forRange[3])
+            const tail = rewriteGenericCalls(forRange[3], classNames)
+            emitLine("for (const " + forRange[1] + " of __upRange(" + forRange[2] + ")) { __upTick();" + tail)
+            braceDepth = braceDepth + lineDelta
+            if inClass { classBraceDepth = classBraceDepth + lineDelta }
+            if inRecvBlock { recvBraceDepth = recvBraceDepth + lineDelta }
+            popScopesAbove(braceDepth)
             continue
         }
 
         // for x in iter { [inline body]
         const forIn = new RegExp("^for\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+in\\s+(.+?)\\s*\\{(.*)$").exec(trimmed)
         if forIn {
-            out.push("for (const " + forIn[1] + " of (" + forIn[2] + ")) { __upTick();" + forIn[3])
+            const iterExpr = rewriteGenericCalls(forIn[2], classNames)
+            const tail = rewriteGenericCalls(forIn[3], classNames)
+            emitLine("for (const " + forIn[1] + " of (" + iterExpr + ")) { __upTick();" + tail)
+            braceDepth = braceDepth + lineDelta
+            if inClass { classBraceDepth = classBraceDepth + lineDelta }
+            if inRecvBlock { recvBraceDepth = recvBraceDepth + lineDelta }
+            popScopesAbove(braceDepth)
             continue
         }
 
         // while cond { [inline body]
         const whileM = new RegExp("^while\\s+(.+?)\\s*\\{(.*)$").exec(trimmed)
         if whileM {
-            out.push("while (" + whileM[1] + ") { __upTick();" + whileM[2])
+            const condExpr = rewriteGenericCalls(whileM[1], classNames)
+            const tail = rewriteGenericCalls(whileM[2], classNames)
+            emitLine("while (" + condExpr + ") { __upTick();" + tail)
+            braceDepth = braceDepth + lineDelta
+            if inClass { classBraceDepth = classBraceDepth + lineDelta }
+            if inRecvBlock { recvBraceDepth = recvBraceDepth + lineDelta }
+            popScopesAbove(braceDepth)
             continue
         }
 
@@ -273,16 +606,28 @@ export func transpileUpToJs(source) {
         const elifM = new RegExp("^\\}?\\s*else\\s+if\\s+(.+?)\\s*\\{(.*)$").exec(trimmed)
         if elifM {
             const lead = trimmed.startsWith("}") ? "} " : ""
-            out.push(lead + "else if (" + elifM[1] + ") {" + elifM[2])
+            const condExpr = rewriteGenericCalls(elifM[1], classNames)
+            const tail = rewriteGenericCalls(elifM[2], classNames)
+            emitLine(lead + "else if (" + condExpr + ") {" + tail)
+            braceDepth = braceDepth + lineDelta
+            if inClass { classBraceDepth = classBraceDepth + lineDelta }
+            if inRecvBlock { recvBraceDepth = recvBraceDepth + lineDelta }
+            popScopesAbove(braceDepth)
             continue
         }
         const ifM = new RegExp("^if\\s+(.+?)\\s*\\{(.*)$").exec(trimmed)
         if ifM {
-            out.push("if (" + ifM[1] + ") {" + ifM[2])
+            const condExpr = rewriteGenericCalls(ifM[1], classNames)
+            const tail = rewriteGenericCalls(ifM[2], classNames)
+            emitLine("if (" + condExpr + ") {" + tail)
+            braceDepth = braceDepth + lineDelta
+            if inClass { classBraceDepth = classBraceDepth + lineDelta }
+            if inRecvBlock { recvBraceDepth = recvBraceDepth + lineDelta }
+            popScopesAbove(braceDepth)
             continue
         }
 
-        // const / typed var assignment: `const x: T = expr` or `x: T = expr` or `x = expr`
+        // Regular statements / assignments / upquery
         let rewritten = trimmed
         if rewritten.indexOf("from ") >= 0 && rewritten.indexOf(" select ") >= 0 {
             const eqIdx = rewritten.indexOf("=")
@@ -293,62 +638,163 @@ export func transpileUpToJs(source) {
             }
         }
 
-        // Rewrite class constructors
-        for (let c = 0; c < classNames.length; c = c + 1) {
-            const cn = classNames[c]
-            rewritten = rewritten.replace(new RegExp("(?<!new\\s|class\\s)\\b" + cn + "\\(", "g"), "new " + cn + "(")
+        rewritten = rewriteGenericCalls(rewritten, classNames)
+
+        // Closing receiver block
+        if inRecvBlock && recvBraceDepth + lineDelta <= 0 {
+            inRecvBlock = false
+            recvBraceDepth = 0
+            braceDepth = Math.max(0, braceDepth + lineDelta)
+            popScopesAbove(braceDepth)
+            receivers.push(recvHeader + "\n" + recvLines.join("\n") + "\n}, configurable: true, writable: true });")
+            recvLines = []
+            continue
         }
 
+        const scopeVars = currentScope()
         const constTyped = new RegExp("^const\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*[^=]+=\\s*(.+)$").exec(rewritten)
         if constTyped {
-            declaredVars.add(constTyped[1])
-            out.push("const " + constTyped[1] + " = " + constTyped[2])
-            continue
-        }
-        const constPlain = new RegExp("^const\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)$").exec(rewritten)
-        if constPlain {
-            declaredVars.add(constPlain[1])
-            out.push("const " + constPlain[1] + " = " + constPlain[2])
-            continue
-        }
-        const varTyped = new RegExp("^([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*[^=]+=\\s*(.+)$").exec(rewritten)
-        if varTyped {
-            declaredVars.add(varTyped[1])
-            out.push("let " + varTyped[1] + " = " + varTyped[2])
-            continue
-        }
-        const varPlain = new RegExp("^([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*([^=].*)$").exec(rewritten)
-        if varPlain && !declaredVars.has(varPlain[1]) && varPlain[1] !== "this" {
-            declaredVars.add(varPlain[1])
-            out.push("let " + varPlain[1] + " = " + varPlain[2])
-            continue
+            scopeVars.add(constTyped[1])
+            emitLine("const " + constTyped[1] + " = " + constTyped[2])
+        } else {
+            const constPlain = new RegExp("^const\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)$").exec(rewritten)
+            if constPlain {
+                scopeVars.add(constPlain[1])
+                emitLine("const " + constPlain[1] + " = " + constPlain[2])
+            } else {
+                const varTyped = new RegExp("^([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*[^=]+=\\s*(.+)$").exec(rewritten)
+                if varTyped {
+                    scopeVars.add(varTyped[1])
+                    emitLine("let " + varTyped[1] + " = " + varTyped[2])
+                } else {
+                    const varPlain = new RegExp("^([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*([^=].*)$").exec(rewritten)
+                    if varPlain && !scopeVars.has(varPlain[1]) && varPlain[1] !== "this" && varPlain[1] !== "_" {
+                        scopeVars.add(varPlain[1])
+                        emitLine("let " + varPlain[1] + " = " + varPlain[2])
+                    } else if varPlain && varPlain[1] === "_" {
+                        emitLine(varPlain[2])
+                    } else {
+                        emitLine(rewritten)
+                    }
+                }
+            }
         }
 
-        out.push(rewritten)
+        braceDepth = Math.max(0, braceDepth + lineDelta)
+        if inClass {
+            classBraceDepth = classBraceDepth + lineDelta
+            if classBraceDepth <= 0 {
+                inClass = false
+                classBraceDepth = 0
+            }
+        }
+        if inRecvBlock {
+            recvBraceDepth = recvBraceDepth + lineDelta
+        }
+        popScopesAbove(braceDepth)
     }
 
     const header = receivers.length > 0 ? receivers.join("\n") + "\n\n" : ""
-    const footer = "\nif (typeof main === \"function\") { main(); }\n"
+    let testFooter = ""
+    if testEntries.length > 0 {
+        testFooter = "\nlet __passed = 0;\n"
+        for (let t = 0; t < testEntries.length; t = t + 1) {
+            const te = testEntries[t]
+            testFooter = testFooter + te.fn + "(); print(\"PASS " + te.name + "\"); __passed += 1;\n"
+        }
+        testFooter = testFooter + "print(\"upx test: \" + __passed + \" passed, 0 failed\");\n"
+    }
+    const footer = "\nif (typeof main === \"function\") { main(); }\n" + testFooter
     return header + out.join("\n") + footer
 }
 
-export func runUpInBrowser(source) {
-    const start = typeof performance !== "undefined" ? performance.now() : Date.now()
+export func runUpInBrowser(source, options) {
+    const opts = options || {}
+    const sandbox = !!opts.sandbox
+    const maxSteps = typeof opts.maxSteps === "number" && opts.maxSteps > 0 ? opts.maxSteps : 200000
+    const measureTime = opts.measureTime !== false
+    const start = measureTime ? (typeof performance !== "undefined" ? performance.now() : Date.now()) : 0
     const logs = []
     let steps = 0
-    const MAX_STEPS = 200000
+    let blockedCap = ""
 
     const __upTick = () => {
         steps = steps + 1
-        if steps > MAX_STEPS {
-            throw new Error("Execution step limit exceeded (200,000 iterations)")
+        if steps > maxSteps {
+            throw new Error("E_STEP_LIMIT: exceeded --max-steps budget (" + String(maxSteps) + " steps)")
         }
     }
+
+    const blockCapability = (cap) => {
+        blockedCap = cap
+        throw new Error("E_SANDBOX: capability '" + cap + "' is blocked by SandboxPolicy")
+    }
+
+    const __upCheckImport = (modName) => {
+        if !sandbox { return }
+        const restricted = new Set([
+            "fs", "file", "node:fs",
+            "net", "http", "https", "tcp", "udp", "node:http", "node:https",
+            "process", "os", "dynlib", "node:child_process", "env"
+        ])
+        if restricted.has(modName) {
+            blockCapability("import:" + modName)
+        }
+    }
+
+    const fsApi = {
+        read: (path) => {
+            if sandbox { blockCapability("fs.read") }
+            return "[trusted fs] read " + String(path) + " (128 bytes)"
+        },
+        readAll: (path) => {
+            if sandbox { blockCapability("fs.readAll") }
+            return "[trusted fs] read " + String(path) + " (128 bytes)"
+        },
+        write: (path, data) => {
+            if sandbox { blockCapability("fs.write") }
+            return "[trusted fs] wrote " + String(data).length + " bytes to " + String(path)
+        },
+        exists: (path) => {
+            if sandbox { blockCapability("fs.exists") }
+            return true
+        }
+    }
+
+    const netApi = {
+        get: (url) => {
+            if sandbox { blockCapability("net.get") }
+            return "[trusted net] 200 OK from " + String(url)
+        },
+        connect: (host) => {
+            if sandbox { blockCapability("net.connect") }
+            return "[trusted net] connected to " + String(host)
+        }
+    }
+
+    const osApi = {
+        exec: (cmd) => {
+            if sandbox { blockCapability("process.exec") }
+            return "[trusted process] ran: " + String(cmd)
+        },
+        env: (key) => {
+            if sandbox { blockCapability("env.get") }
+            return "[trusted env] " + String(key) + "=upx-vm"
+        }
+    }
+
+    const envApi = {
+        get: (key) => {
+            if sandbox { blockCapability("env.get") }
+            return "[trusted env] " + String(key) + "=upx-vm"
+        }
+    }
+
     const __upRange = (a, b, step) => {
         const res = []
-        let st = b === undefined ? 0 : a
-        let en = b === undefined ? a : b
-        let inc = step === undefined ? 1 : step
+        const st = b === undefined ? 0 : a
+        const en = b === undefined ? a : b
+        const inc = step === undefined ? 1 : step
         if inc === 0 { return res }
         if inc > 0 {
             for (let i = st; i < en; i = i + inc) {
@@ -363,13 +809,33 @@ export func runUpInBrowser(source) {
         }
         return res
     }
+
+    const __upList = (...items) => items.slice()
+    const __upSet = (...items) => new Set(items)
+    const __upMap = () => {
+        const store = Object.create(null)
+        return new Proxy(store, {
+            get: (target, prop) => {
+                if prop === "has" { return (k) => Object.prototype.hasOwnProperty.call(target, k) }
+                if prop === "keys" { return () => Object.keys(target) }
+                if prop === "size" || prop === "length" { return Object.keys(target).length }
+                if prop === "delete" { return (k) => { delete target[k]; return true } }
+                return target[prop]
+            },
+            set: (target, prop, value) => {
+                target[prop] = value
+                return true
+            }
+        })
+    }
+
     const __upClone = (xs) => Array.isArray(xs) ? xs.slice() : []
     const __upFlow = (fn) => ({ __val: fn() })
     const __upDown = (f) => f && typeof f === "object" && "__val" in f ? f.__val : f
     const print = (...args) => {
         logs.push(args.map((v) => v === null || v === undefined ? "nil" : String(v)).join(" "))
     }
-    const len = (x) => x == null ? 0 : (typeof x.length === "number" ? x.length : (typeof x.size === "number" ? x.size : 0))
+    const len = (x) => x == null ? 0 : (typeof x.length === "number" ? x.length : (typeof x.size === "number" ? x.size : Object.keys(x).length))
     const str = (x) => x === null || x === undefined ? "nil" : String(x)
     const int = (x) => Math.trunc(Number(x))
     const float = (x) => Number(x)
@@ -383,34 +849,65 @@ export func runUpInBrowser(source) {
     const assertTrue = (c) => {
         if !c { throw new Error("assertTrue failed") }
     }
+    const assert = (c, msg) => {
+        if !c { throw new Error(msg ? String(msg) : "assertion failed") }
+    }
+
+    // String numeric helpers
+    if !String.prototype.__upToInt {
+        Object.defineProperty(String.prototype, "__upToInt", {
+            value: function() { return Math.trunc(Number(this)) },
+            configurable: true,
+            writable: true
+        })
+    }
+    if !String.prototype.__upToFloat {
+        Object.defineProperty(String.prototype, "__upToFloat", {
+            value: function() { return Number(this) },
+            configurable: true,
+            writable: true
+        })
+    }
 
     let js = ""
     try {
         js = transpileUpToJs(source)
         const runner = new Function(
             "print", "len", "str", "int", "float", "abs", "sqrt", "min", "max",
-            "assertEq", "assertTrue", "__upTick", "__upRange", "__upClone", "__upFlow", "__upDown",
+            "assertEq", "assertTrue", "assert",
+            "fs", "file", "net", "http", "os", "process", "env",
+            "__upTick", "__upRange", "__upClone", "__upFlow", "__upDown",
+            "__upList", "__upMap", "__upSet", "__upCheckImport",
             js
         )
         runner(
             print, len, str, int, float, abs, sqrt, min, max,
-            assertEq, assertTrue, __upTick, __upRange, __upClone, __upFlow, __upDown
+            assertEq, assertTrue, assert,
+            fsApi, fsApi, netApi, netApi, osApi, osApi, envApi,
+            __upTick, __upRange, __upClone, __upFlow, __upDown,
+            __upList, __upMap, __upSet, __upCheckImport
         )
-        const end = typeof performance !== "undefined" ? performance.now() : Date.now()
+        const end = measureTime ? (typeof performance !== "undefined" ? performance.now() : Date.now()) : 0
         return {
             ok: true,
             output: logs.length > 0 ? logs.join("\n") : "(completed with no output)",
-            js: js,
-            elapsedMs: Math.max(0.01, Math.round((end - start) * 100) / 100),
+            elapsedMs: measureTime ? Math.max(0.01, Math.round((end - start) * 100) / 100) : null,
+            steps: steps,
+            maxSteps: maxSteps,
+            sandbox: sandbox,
+            blockedCapability: "",
             error: ""
         }
     } catch (err) {
-        const end = typeof performance !== "undefined" ? performance.now() : Date.now()
+        const end = measureTime ? (typeof performance !== "undefined" ? performance.now() : Date.now()) : 0
         return {
             ok: false,
             output: logs.join("\n"),
-            js: js,
-            elapsedMs: Math.max(0.01, Math.round((end - start) * 100) / 100),
+            elapsedMs: measureTime ? Math.max(0.01, Math.round((end - start) * 100) / 100) : null,
+            steps: steps,
+            maxSteps: maxSteps,
+            sandbox: sandbox,
+            blockedCapability: blockedCap,
             error: err && err.message ? err.message : String(err)
         }
     }

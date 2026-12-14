@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { runUpInBrowser } from '../lib/upRunner.upx'
 
 const UP_KEYWORDS = new Set([
     "func", "class", "interface", "enum", "type", "import", "from", "as", "export",
@@ -27,8 +28,8 @@ func highlightLine(line, lang, lineIdx) {
 
     while i < n {
         const ch = line[i]
-        // Comments
-        if ch === "#" || (ch === "/" && i + 1 < n && line[i + 1] === "/") {
+        // Comments (# in up)
+        if ch === "#" {
             tokens.push(<span key={tokId} className="tok-cmt">{line.slice(i)}</span>)
             break
         }
@@ -81,7 +82,7 @@ func highlightLine(line, lang, lineIdx) {
         }
         // Plain punctuation / whitespace run
         let j = i + 1
-        while j < n && !new RegExp("[A-Za-z0-9_\"'`#@/]").test(line[j]) { j = j + 1 }
+        while j < n && !new RegExp("[A-Za-z0-9_\"'`#@]").test(line[j]) { j = j + 1 }
         tokens.push(<span key={tokId}>{line.slice(i, j)}</span>)
         tokId = tokId + 1
         i = j
@@ -89,9 +90,11 @@ func highlightLine(line, lang, lineIdx) {
     return <span key={lineIdx}>{tokens}</span>
 }
 
-export func CodeBlock({ code, title, lang, runnable, onRun }) {
+export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) {
     const [copied, setCopied] = useState(false)
+    const [runResult, setRunResult] = useState(null)
     const lines = code.split("\n")
+    const openPg = onOpenPlayground || onRun
 
     const handleCopy = () => {
         if typeof navigator !== "undefined" && navigator.clipboard {
@@ -101,23 +104,46 @@ export func CodeBlock({ code, title, lang, runnable, onRun }) {
         setTimeout(() => setCopied(false), 1600)
     }
 
+    const handleInlineRun = () => {
+        setRunResult(runUpInBrowser(code, { sandbox: false, maxSteps: 200000, measureTime: true }))
+    }
+
     return <div className="code-block">
         <div className="code-header">
             <span className="code-title">
                 <i className={lang === "bash" ? "ri-terminal-line" : "ri-file-code-line"} aria-hidden="true" />
                 <span>{title || lang || "up"}</span>
             </span>
-            <span className="code-actions">
-                {runnable && onRun && <button type="button" className="code-action-btn" onClick={() => onRun(code)}>
+            <div className="code-actions">
+                {runnable && <button type="button" className="code-action-btn" onClick={handleInlineRun}>
                     <i className="ri-play-fill" aria-hidden="true" />
                     <span>Run</span>
+                </button>}
+                {runnable && openPg && <button type="button" className="code-action-btn" onClick={() => openPg(code)} title="Open in Playground">
+                    <i className="ri-terminal-box-line" aria-hidden="true" />
+                    <span>Playground</span>
                 </button>}
                 <button type="button" className="code-action-btn" onClick={handleCopy} aria-label="Copy code">
                     <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
                     <span>{copied ? "Copied" : "Copy"}</span>
                 </button>
-            </span>
+            </div>
         </div>
         <pre className="code-pre"><code>{lines.map((ln, idx) => <span key={idx}>{highlightLine(ln, lang || "up", idx)}{idx < lines.length - 1 ? "\n" : ""}</span>)}</code></pre>
+        {runResult && <div className="code-run-output">
+            <div className="code-run-bar">
+                <span className="code-run-meta tnum">
+                    {runResult.ok ? "ok" : "error"}, {runResult.steps} steps{runResult.elapsedMs !== null ? ", " + runResult.elapsedMs + " ms" : ""}
+                </span>
+                <button type="button" className="code-action-btn" onClick={() => setRunResult(null)} aria-label="Clear output">
+                    <i className="ri-close-line" aria-hidden="true" />
+                    <span>Clear</span>
+                </button>
+            </div>
+            <pre className="code-run-pre">
+                {runResult.output}
+                {!runResult.ok && <span className="pg-error">{runResult.output ? "\n" : ""}Error: {runResult.error}</span>}
+            </pre>
+        </div>}
     </div>
 }

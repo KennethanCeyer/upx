@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { UPX_DOC_CHAPTERS, findUpxDocChapter } from '../data/docs.upx'
+import { UPX_DOC_CHAPTERS, UPX_DOC_GROUPS, findUpxDocChapter } from '../data/docs.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 
 export func DocsPage({ slug, navigate, openPlaygroundWith }) {
     const [query, setQuery] = useState("")
-    const chapter = findUpxDocChapter(slug || "getting-started")
+    const chapter = findUpxDocChapter(slug || "overview")
 
     const q = query.trim().toLowerCase()
     const filtered = UPX_DOC_CHAPTERS.filter((ch) => {
@@ -17,7 +17,6 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
         return false
     })
 
-    const groups = ["Getting Started", "Core Guide", "Reference"]
     let curIdx = 0
     for (let i = 0; i < UPX_DOC_CHAPTERS.length; i = i + 1) {
         if UPX_DOC_CHAPTERS[i].slug === chapter.slug {
@@ -37,14 +36,14 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                 <input
                     type="search"
                     className="docs-search-input"
-                    placeholder="Filter chapters..."
+                    placeholder="Filter guides..."
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     aria-label="Filter upx documentation"
                 />
             </div>
 
-            {groups.map((grp) => {
+            {UPX_DOC_GROUPS.map((grp) => {
                 const items = filtered.filter((c) => c.group === grp)
                 if items.length === 0 { return null }
                 return <div key={grp} className="docs-group">
@@ -74,7 +73,7 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                     lang={sec.codeLang || "up"}
                     code={sec.code}
                     runnable={!!sec.runnable}
-                    onRun={openPlaygroundWith}
+                    onOpenPlayground={openPlaygroundWith}
                 />}
                 {sec.table && <div style={{ overflowX: "auto" }}>
                     <table className="docs-table">
@@ -92,6 +91,16 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                         </tbody>
                     </table>
                 </div>}
+                {sec.externalLink && <p>
+                    <a
+                        href={sec.externalLink.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-link"
+                    >
+                        {sec.externalLink.label}
+                    </a>
+                </p>}
             </section>)}
 
             <nav className="docs-pager" aria-label="Chapter pagination">

@@ -1,3 +1,17 @@
+const ECOSYSTEM_SITES = [
+    { label: "uplang.dev", href: "https://uplang.dev" },
+    { label: "upx.uplang.dev", href: "https://upx.uplang.dev", current: true },
+    { label: "uptrans.uplang.dev", href: "https://uptrans.uplang.dev" },
+    { label: "upkg.uplang.dev", href: "https://upkg.uplang.dev" },
+    { label: "uplift.uplang.dev", href: "https://uplift.uplang.dev" },
+    { label: "upkit.uplang.dev", href: "https://upkit.uplang.dev" },
+    { label: "upterm.uplang.dev", href: "https://upterm.uplang.dev" },
+    { label: "upped.uplang.dev", href: "https://upped.uplang.dev" },
+    { label: "upcom.uplang.dev", href: "https://upcom.uplang.dev" },
+    { label: "termrec.uplang.dev", href: "https://termrec.uplang.dev" },
+    { label: "coffee-bun.uplang.dev", href: "https://coffee-bun.uplang.dev" }
+]
+
 export func Footer({ navigate }) {
     const go = (e, path) => {
         e.preventDefault()
@@ -5,17 +19,31 @@ export func Footer({ navigate }) {
     }
 
     return <footer className="site-footer">
-        <div className="footer-inner">
-            <div>
-                <strong>upx</strong> — Apache-2.0. Dogfooded in .upx and bundled with upx web bundle.
+        <div className="container">
+            <div className="footer-inner" style={{ padding: 0 }}>
+                <div>
+                    <strong>upx</strong> | Apache-2.0. Bytecode VM and capability-sandboxed interpreter engine for up.
+                </div>
+                <div className="footer-links">
+                    <a href="/install" onClick={(e) => go(e, "/install")}>Install</a>
+                    <a href="/docs/overview" onClick={(e) => go(e, "/docs/overview")}>Docs</a>
+                    <a href="/benchmarks" onClick={(e) => go(e, "/benchmarks")}>Benchmarks</a>
+                    <a href="/playground" onClick={(e) => go(e, "/playground")}>Playground</a>
+                    <a href="https://uptrans.uplang.dev" target="_blank" rel="noopener noreferrer">uptrans</a>
+                    <a href="https://github.com/KennethanCeyer/upx" target="_blank" rel="noopener noreferrer">GitHub</a>
+                </div>
             </div>
-            <div className="footer-links">
-                <a href="/install" onClick={(e) => go(e, "/install")}>Install</a>
-                <a href="/docs" onClick={(e) => go(e, "/docs")}>Docs</a>
-                <a href="/benchmarks" onClick={(e) => go(e, "/benchmarks")}>Benchmarks</a>
-                <a href="/playground" onClick={(e) => go(e, "/playground")}>Playground</a>
-                <a href="https://uplang.dev" target="_blank" rel="noopener noreferrer">uplang.dev</a>
-                <a href="https://github.com/KennethanCeyer/upx" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <div className="footer-eco" aria-label="up ecosystem">
+                <span className="footer-eco-label">Ecosystem</span>
+                {ECOSYSTEM_SITES.map((s) => <a
+                    key={s.label}
+                    href={s.href}
+                    className={s.current ? "is-current" : ""}
+                    target={s.current ? undefined : "_blank"}
+                    rel={s.current ? undefined : "noopener noreferrer"}
+                >
+                    {s.label}
+                </a>)}
             </div>
         </div>
     </footer>

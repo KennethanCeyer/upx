@@ -1,59 +1,27 @@
-// Verified upx runtime and web bundler benchmarks from benchmarks/results.json
+// Measured upx Bytecode VM runtime benchmarks from README.md (benchmarks/results.json)
 
 export const UPX_BENCH_ENV = {
-    method: "Median of 5 runs after warmup (7 runs for cold startup). Identical isomorphic main.up executed on up LLVM -O3, upx Bytecode VM, and upx web/V8.",
+    method: "Median of 5 runs after warmup (7 runs for cold startup). up (LLVM -O3) and upx (Bytecode VM) execute the exact same main.up source file.",
     rules: [
-        "Strict byte-for-byte stdout parity verified across all runtimes before recording times.",
-        "Bundler workload: 50 modules + CSS + SVG + VLQ Source Map v3 cold build from clean output directory.",
-        "Reproducible locally via `python3 benchmarks/run.py && python3 benchmarks/render_charts.py`."
+        "Strict byte-for-byte stdout parity verified across all nine runtimes before recording times.",
+        "Every runtime executes identical algorithms with zero cross-run caching.",
+        "Reproduce locally via python3 benchmarks/run.py && python3 benchmarks/render_charts.py."
     ]
 }
 
 export const UPX_BENCH_SUITES = [
     {
-        id: "bundler",
-        label: "Web Bundler",
-        title: "Cold Bundle Time (50 Modules + CSS + SVG + Source Map v3)",
-        unit: "ms",
-        note: "Pure native upx web bundler (zero esbuild, Rollup, or Webpack): 50.6x faster than Webpack 5 and 67.0x faster than Vite 6.",
-        rows: [
-            { name: "upx web bundle (native)", val: 17.10, highlight: true },
-            { name: "Webpack 5", val: 864.50, highlight: false },
-            { name: "Vite 6", val: 1145.54, highlight: false }
-        ]
-    },
-    {
-        id: "data_pipeline",
-        label: "data_pipeline",
-        title: "data_pipeline Runtime Latency (Median)",
-        unit: "ms",
-        note: "upx Bytecode VM (10.31 ms) outperforms Bun (29.12 ms), Python 3.13 (42.87 ms), Node.js (67.02 ms), and Deno (71.45 ms) on the exact same .up source.",
-        rows: [
-            { name: "up (LLVM -O3, same .up)", val: 3.22, highlight: true },
-            { name: "LuaJIT", val: 9.54, highlight: false },
-            { name: "upx (Bytecode VM, same .up)", val: 10.31, highlight: true },
-            { name: "Lua", val: 10.98, highlight: false },
-            { name: "Bun 1.4.5", val: 29.12, highlight: false },
-            { name: "upx (web/V8, same .up)", val: 33.52, highlight: true },
-            { name: "Python 3.13", val: 42.87, highlight: false },
-            { name: "Node.js (V8)", val: 67.02, highlight: false },
-            { name: "Deno", val: 71.45, highlight: false },
-            { name: "Node-TS", val: 87.03, highlight: false }
-        ]
-    },
-    {
         id: "fib_loop",
         label: "fib(22) + 50k",
-        title: "fib(22) + 50k Loop Runtime Latency (Median)",
+        title: "fib(22) + 50k Loop Runtime Latency",
         unit: "ms",
-        note: "Flat-register Bytecode VM with zero GC pauses matches Bun and beats Node.js, Deno, and Python 3.13.",
+        note: "Flat-register Bytecode VM executes in 28.39 ms with zero GC pauses, outperforming Bun, Python 3.13, Node.js, Deno, and Node-TS.",
         rows: [
-            { name: "up (LLVM -O3, same .up)", val: 3.23, highlight: true },
+            { name: "up (LLVM -O3)", val: 3.23, highlight: true },
             { name: "LuaJIT", val: 8.99, highlight: false },
             { name: "Lua", val: 13.40, highlight: false },
-            { name: "upx (Bytecode VM, same .up)", val: 28.39, highlight: true },
+            { name: "upx (Bytecode VM)", val: 28.39, highlight: true },
             { name: "Bun 1.4.5", val: 29.04, highlight: false },
-            { name: "upx (web/V8, same .up)", val: 34.43, highlight: true },
             { name: "Python 3.13", val: 46.99, highlight: false },
             { name: "Node.js (V8)", val: 64.42, highlight: false },
             { name: "Deno", val: 72.55, highlight: false },
@@ -61,11 +29,29 @@ export const UPX_BENCH_SUITES = [
         ]
     },
     {
+        id: "data_pipeline",
+        label: "data_pipeline",
+        title: "data_pipeline Runtime Latency",
+        unit: "ms",
+        note: "upx Bytecode VM finishes in 10.31 ms: 2.8x faster than Bun, 4.2x faster than Python 3.13, and 6.5x faster than Node.js.",
+        rows: [
+            { name: "up (LLVM -O3)", val: 3.22, highlight: true },
+            { name: "LuaJIT", val: 9.54, highlight: false },
+            { name: "upx (Bytecode VM)", val: 10.31, highlight: true },
+            { name: "Lua", val: 10.98, highlight: false },
+            { name: "Bun 1.4.5", val: 29.12, highlight: false },
+            { name: "Python 3.13", val: 42.87, highlight: false },
+            { name: "Node.js (V8)", val: 67.02, highlight: false },
+            { name: "Deno", val: 71.45, highlight: false },
+            { name: "Node-TS", val: 87.03, highlight: false }
+        ]
+    },
+    {
         id: "startup",
         label: "Cold Startup",
-        title: "Process Cold Startup Time (Median of 7 Runs)",
+        title: "Process Cold Startup Time",
         unit: "ms",
-        note: "Single ~2.4 MB native binary boots in 6.15 ms — 3.1x faster than Bun and 6.1x faster than Node.js.",
+        note: "Single native upx binary boots in 6.15 ms: 3.1x faster than Bun and 6.1x faster than Node.js.",
         rows: [
             { name: "up (LLVM -O3)", val: 4.16, highlight: true },
             { name: "upx (Bytecode VM)", val: 6.15, highlight: true },

@@ -25,7 +25,8 @@ function isExecutable(filePath) {
 async function resolveUpxBinary() {
   const candidates = [
     process.env.UPX_BIN,
-    path.join(os.homedir(), ".local/bin/upx"),
+    process.env.UPTRANS_BIN,
+    path.join(os.homedir(), ".local/bin/uptrans"),
     path.join(cacheDir, "upx"),
     "/usr/local/bin/upx",
     "/usr/bin/upx",
@@ -144,7 +145,7 @@ async function main() {
     { cwd: rootDir, stdio: "inherit" }
   );
 
-  console.log("[build] emitting SSR modules via upx emit-js");
+  console.log(`[build] emitting SSR modules via ${upxBin}`);
   execFileSync(upxBin, ["emit-js", "src", "-o", ".ssr", "--no-check"], {
     cwd: rootDir,
     stdio: "inherit",

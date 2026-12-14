@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Official upx.uplang.dev website for the upx Bytecode VM, sandboxed scripting engine, and native .up/.upx web bundler.",
+  "description": "Official upx.uplang.dev website for the upx Bytecode VM and capability-sandboxed interpreter engine for up.",
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/build.mjs && node scripts/serve.mjs",

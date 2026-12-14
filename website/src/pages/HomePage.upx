@@ -3,7 +3,7 @@ import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 import { UpxBenchmarkChart } from '../components/UpxBenchmarkChart.upx'
 
-const HERO_SNIPPET = `# Same .up runs on LLVM native, upx VM, and browser
+const HERO_SNIPPET = `# Same .up runs on up (LLVM -O3) and upx (Bytecode VM)
 func int.cube() -> int => this * this * this
 
 func sumFloor(n: int) -> int {
@@ -20,45 +20,45 @@ func main() {
 
 const FEATURES = [
     {
-        icon: "ri-flashlight-line",
-        title: "50x Faster Native Bundler",
-        text: "Bundles 50 modules, CSS, SVG, fonts, and VLQ Source Map v3 in 17.1 ms with zero esbuild, Webpack, or Rollup."
-    },
-    {
         icon: "ri-cpu-line",
-        title: "Zero-GC Bytecode VM",
-        text: "Flat-register VM boots in 6.15 ms and runs data_pipeline in 10.31 ms — faster than Bun, Node.js, Deno, and Python."
+        title: "Flat-Register Bytecode VM",
+        text: "Compiles .up functions into compact 4-int register instructions with zero GC pauses."
     },
     {
-        icon: "ri-lock-line",
-        title: "Sandboxed Host Embedding",
-        text: "Embed UpEngine inside games or plugin hosts with SandboxPolicy capability guards and deterministic --max-steps limits."
+        icon: "ri-shield-keyhole-line",
+        title: "Capability Sandbox",
+        text: "Blocks filesystem, network, process, and env access via SandboxPolicy and --sandbox."
     },
     {
-        icon: "ri-reactjs-line",
-        title: "First-Class .upx React JSX",
-        text: "Author React 19 components in .upx with native npm CJS/ESM resolution, CSS asset hashing, and static SSR pre-rendering."
+        icon: "ri-timer-line",
+        title: "Deterministic Step Limits",
+        text: "Enforces --max-steps, call depth, and arena object caps to halt runaway scripts."
     },
     {
-        icon: "ri-shield-check-line",
-        title: "Strict Static Type Checking",
-        text: "Resolves .up.d.type and npm .d.ts packages natively and rejects untyped dynamic any with E_DYNAMIC_TYPE."
+        icon: "ri-plug-line",
+        title: "Embeddable UpEngine",
+        text: "Parse scripts once and invoke per-frame hooks inside up game engines and plugin hosts."
     },
     {
-        icon: "ri-bug-line",
-        title: "Chained VLQ Source Map v3",
-        text: "Stack traces in Node V8 and browser DevTools point straight back to exact .up and .upx source lines."
+        icon: "ri-code-s-slash-line",
+        title: "Full .up Parity",
+        text: "Runs the exact same classes, extension methods, generics, enums, and match arms."
+    },
+    {
+        icon: "ri-checkbox-circle-line",
+        title: "Check & Test Built In",
+        text: "Type-checks directories with upx check and runs inline test blocks with upx test."
     }
 ]
 
-const BUNDLE_CMD = "upx web bundle src/main.upx -o dist --minify --sourcemap --html index.html"
+const RUN_CMD = "upx run --sandbox --max-steps 50000 mod_script.up"
 
 export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const [copied, setCopied] = useState(false)
 
     const copyCmd = () => {
         if typeof navigator !== "undefined" && navigator.clipboard {
-            navigator.clipboard.writeText(BUNDLE_CMD).catch(() => {})
+            navigator.clipboard.writeText(RUN_CMD).catch(() => {})
         }
         setCopied(true)
         setTimeout(() => setCopied(false), 1600)
@@ -75,10 +75,10 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
             <div className="container">
                 <div className="hero-grid">
                     <div>
-                        <p className="section-eyebrow">Bytecode VM &amp; Native Web Bundler</p>
-                        <h1 className="hero-title">One .up file.<br />VM to browser.</h1>
+                        <p className="section-eyebrow">Bytecode VM & Sandboxed Interpreter</p>
+                        <h1 className="hero-title">Run .up scripts.<br />Sandbox every call.</h1>
                         <p className="hero-desc">
-                            A ~2.4 MB native scripting engine, sandboxed host VM, ES2022 compiler, and zero-dependency React `.upx` web bundler for the up ecosystem.
+                            A lightweight flat-register Bytecode VM and capability-sandboxed interpreter engine for executing and embedding <code>.up</code> programs with zero GC pauses.
                         </p>
                         <div className="btn-row">
                             <a href="/install" className="btn-primary" onClick={(e) => go(e, "/install")}>
@@ -87,16 +87,16 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                             </a>
                             <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
                                 <i className="ri-play-line" aria-hidden="true" />
-                                <span>Live Playground</span>
+                                <span>Sandbox Runner</span>
                             </a>
-                            <a href="/docs" className="btn-secondary" onClick={(e) => go(e, "/docs")}>
+                            <a href="/docs/overview" className="btn-secondary" onClick={(e) => go(e, "/docs/overview")}>
                                 <i className="ri-book-open-line" aria-hidden="true" />
                                 <span>Read Docs</span>
                             </a>
                         </div>
                         <div className="install-bar">
-                            <code className="install-cmd">{BUNDLE_CMD}</code>
-                            <button type="button" className="code-action-btn" onClick={copyCmd} aria-label="Copy bundle command">
+                            <code className="install-cmd">{RUN_CMD}</code>
+                            <button type="button" className="code-action-btn" onClick={copyCmd} aria-label="Copy sandbox command">
                                 <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
                             </button>
                         </div>
@@ -104,11 +104,11 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
                     <div>
                         <CodeBlock
-                            title="shared.up"
+                            title="calc.up"
                             lang="up"
                             code={HERO_SNIPPET}
                             runnable={true}
-                            onRun={openPlaygroundWith}
+                            onOpenPlayground={openPlaygroundWith}
                         />
                     </div>
                 </div>
@@ -118,30 +118,30 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
         <section className="container">
             <div className="metric-strip">
                 <div className="metric-item">
-                    <span className="metric-value tnum">17.1 ms</span>
-                    <span className="metric-label">50-module cold bundle (67x vs Vite 6)</span>
-                </div>
-                <div className="metric-item">
                     <span className="metric-value tnum">6.15 ms</span>
-                    <span className="metric-label">Cold VM startup (~2.4 MB binary)</span>
+                    <span className="metric-label">Cold VM startup (3.1x faster than Bun)</span>
                 </div>
                 <div className="metric-item">
                     <span className="metric-value tnum">10.31 ms</span>
                     <span className="metric-label">data_pipeline (2.8x faster than Bun)</span>
                 </div>
                 <div className="metric-item">
-                    <span className="metric-value tnum">0 deps</span>
-                    <span className="metric-label">No esbuild, Rollup, or Webpack</span>
+                    <span className="metric-value tnum">28.39 ms</span>
+                    <span className="metric-label">fib(22) + 50k (2.3x faster than Node.js)</span>
+                </div>
+                <div className="metric-item">
+                    <span className="metric-value tnum">0 GC</span>
+                    <span className="metric-label">Flat arena with strict step caps</span>
                 </div>
             </div>
         </section>
 
         <section className="section">
             <div className="container">
-                <p className="section-eyebrow">Architecture</p>
-                <h2 className="section-title">Clean separation between core and web plugins</h2>
+                <p className="section-eyebrow">Engine</p>
+                <h2 className="section-title">Fast scripting without runtime compromises</h2>
                 <p className="section-lead">
-                    Pure `.up` stays isomorphic across LLVM native and the Bytecode VM, while `.upx` JSX, `.d.ts` resolution, and web assets stay decoupled in plugins.
+                    Execute standalone .up scripts from the shell or embed UpEngine directly inside host applications.
                 </p>
                 <div className="feature-grid">
                     {FEATURES.map((f) => <div key={f.title} className="feature-item">
@@ -150,15 +150,23 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                         <p className="feature-text">{f.text}</p>
                     </div>)}
                 </div>
+
+                <div className="companion-note">
+                    <i className="ri-arrow-right-up-box-line" aria-hidden="true" />
+                    <span>
+                        Need ES2022 JavaScript transpilation, <code>.upx</code> JSX compilation, or web bundling? Visit{" "}
+                        <a href="https://uptrans.uplang.dev" target="_blank" rel="noopener noreferrer" className="inline-link">uptrans.uplang.dev</a>.
+                    </span>
+                </div>
             </div>
         </section>
 
         <section className="section section-muted">
             <div className="container">
                 <p className="section-eyebrow">Benchmarks</p>
-                <h2 className="section-title">Bundler and VM speed verified end-to-end</h2>
+                <h2 className="section-title">Bytecode VM speed verified across nine runtimes</h2>
                 <p className="section-lead">
-                    Switch between the 50-module web bundler benchmark and isomorphic runtime workloads measured against Bun, Node.js, Deno, LuaJIT, and Python.
+                    Compare identical workloads across up (LLVM -O3), upx (Bytecode VM), LuaJIT, Lua, Bun, Python 3.13, Node.js, Deno, and Node-TS.
                 </p>
                 <UpxBenchmarkChart />
             </div>

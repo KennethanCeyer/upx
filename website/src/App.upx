@@ -22,40 +22,40 @@ export func getRouteMeta(route) {
     const p = normalizePath(route)
     if p === "/install" {
         return {
-            title: "Install — upx",
-            description: "Install or build the ~2.4 MB native upx Bytecode VM and zero-dependency .up/.upx web bundler."
+            title: "Install | upx",
+            description: "Install or build the standalone upx Bytecode VM and capability-sandboxed interpreter engine."
         }
     }
     if p === "/benchmarks" {
         return {
-            title: "Benchmarks — upx",
-            description: "Runtime and 50-module bundler benchmarks comparing upx against Bun, Node.js, Deno, Webpack 5, and Vite 6."
+            title: "Benchmarks | upx",
+            description: "Measured Bytecode VM benchmarks comparing upx against up LLVM, LuaJIT, Lua, Bun, Python 3.13, Node.js, and Deno."
         }
     }
     if p === "/playground" {
         return {
-            title: "Playground — upx",
-            description: "Run isomorphic .up scripts and UI HTML previews directly in your browser with emitted ES2022 JS."
+            title: "Playground | upx",
+            description: "Run .up scripts in a browser Bytecode VM simulator with --sandbox capability guards and --max-steps budgets."
         }
     }
     if p === "/docs" || p.startsWith("/docs/") {
-        const slug = p === "/docs" ? "getting-started" : p.slice(6)
+        const slug = p === "/docs" ? "overview" : p.slice(6)
         for (let i = 0; i < UPX_DOC_CHAPTERS.length; i = i + 1) {
             if UPX_DOC_CHAPTERS[i].slug === slug {
                 return {
-                    title: UPX_DOC_CHAPTERS[i].title + " — upx Docs",
+                    title: UPX_DOC_CHAPTERS[i].title + " | upx Docs",
                     description: UPX_DOC_CHAPTERS[i].description
                 }
             }
         }
         return {
-            title: "Documentation — upx",
-            description: "Guide and CLI reference for upx Bytecode VM, sandbox host embedding, .upx JSX, and native web bundling."
+            title: "Documentation | upx",
+            description: "Bytecode VM architecture, SandboxPolicy guides, UpEngine embedding, and CLI reference for upx."
         }
     }
     return {
-        title: "upx — Isomorphic Bytecode VM & Native Web Bundler",
-        description: "Lightweight cross-platform Bytecode VM, capability-sandboxed scripting engine, ES2022 compiler, and pure native .up/.upx web bundler."
+        title: "upx | Bytecode VM and Sandboxed Interpreter Engine for up",
+        description: "Lightweight flat-register Bytecode VM and capability-sandboxed interpreter engine for running and embedding .up scripts."
     }
 }
 
@@ -120,7 +120,7 @@ export func App({ initialPath }) {
     } else if route === "/playground" {
         page = <PlaygroundPage initialCode={pgCode} />
     } else if route === "/docs" || route.startsWith("/docs/") {
-        const slug = route === "/docs" ? "getting-started" : route.slice(6)
+        const slug = route === "/docs" ? "overview" : route.slice(6)
         page = <DocsPage slug={slug} navigate={navigate} openPlaygroundWith={openPlaygroundWith} />
     }
 
