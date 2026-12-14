@@ -1,5 +1,6 @@
 <p align="center">
-  <img src="./docs/logo.svg" width="128" alt="upx logo" />
+  <img src="./docs/logo_dark.svg#gh-dark-mode-only" width="144" alt="upx logo" />
+  <img src="./docs/logo_light.svg#gh-light-mode-only" width="144" alt="upx logo" />
 </p>
 
 <h1 align="center">upx</h1>
