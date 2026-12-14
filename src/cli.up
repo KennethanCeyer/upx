@@ -310,6 +310,68 @@ func upxReplBuildSource(decls: list<str>, stmts: list<str>, extra: str) -> str {
     return sb.str()
 }
 
+func upxReplHandleLine(raw: str, decls: list<str>, stmts: list<str>, pol: SandboxPolicy) -> bool {
+    line = raw.trim()
+    if line == "" { return true }
+    if line == "exit()" || line == "quit()" || line == ":quit" || line == ":q" || line == ":exit" || line == "exit" || line == "quit" {
+        return false
+    }
+    if line == ":help" {
+        print("Commands: :vars, :load <file>, :reset, exit()")
+        return true
+    }
+    if line == ":reset" {
+        decls.clear()
+        stmts.clear()
+        print("session reset")
+        return true
+    }
+    if line == ":vars" {
+        for si in range(len(stmts)) { print(" ", stmts[si]) }
+        return true
+    }
+    if line.startsWith(":load ") {
+        fp = line.readN(6, len(line) - 6).toStr().trim()
+        rr = upxTryReadFile(fp)
+        if rr.ok {
+            decls.push(rr.text)
+            print("loaded", fp)
+        } else {
+            io.eprintln("upx repl: file not found: " + fp)
+        }
+        return true
+    }
+    if upxReplIsDecl(line) {
+        cand = upxReplBuildSource(decls, stmts, line)
+        p = usParseSource(cand, "<repl>")
+        if len(p.errs) > 0 {
+            srcs = Map<str, str>(); srcs["<repl>"] = cand
+            upxPrintDiags(p.diags, srcs)
+        } else {
+            decls.push(line)
+        }
+        return true
+    }
+    isSt = upxReplIsStmt(line)
+    src = upxReplBuildSource(decls, stmts, line)
+    vm = UsInterp(src, "<repl>", pol)
+    res = vm.runProgram()
+    if vm.hasError {
+        io.eprintln("runtime error: " + vm.errMsg)
+        return true
+    }
+    for oi in range(len(vm.outputs)) {
+        print(vm.outputs[oi])
+    }
+    if !isSt && len(vm.outputs) == 0 && res.kind != 0 {
+        print(vm.valToStr(res))
+    }
+    if isSt && len(vm.outputs) == 0 {
+        stmts.push(line)
+    }
+    return true
+}
+
 func upxCmdRepl(args: list<str>) -> int {
     useSandbox = false
     noJit = false
@@ -336,64 +398,7 @@ func upxCmdRepl(args: list<str>) -> int {
         io.flush()
         raw = io.read_line()
         if raw == "" { break }
-        line = raw.trim()
-        if line == "" { continue }
-        if line == "exit()" || line == "quit()" || line == ":quit" || line == ":q" || line == ":exit" || line == "exit" || line == "quit" {
-            break
-        }
-        if line == ":help" {
-            print("Commands: :vars, :load <file>, :reset, exit()")
-            continue
-        }
-        if line == ":reset" {
-            decls = list<str>()
-            stmts = list<str>()
-            print("session reset")
-            continue
-        }
-        if line == ":vars" {
-            for si in range(len(stmts)) { print(" ", stmts[si]) }
-            continue
-        }
-        if line.startsWith(":load ") {
-            fp = line.readN(6, len(line) - 6).toStr().trim()
-            rr = upxTryReadFile(fp)
-            if rr.ok {
-                decls.push(rr.text)
-                print("loaded", fp)
-            } else {
-                io.eprintln("upx repl: file not found: " + fp)
-            }
-            continue
-        }
-        if upxReplIsDecl(line) {
-            cand = upxReplBuildSource(decls, stmts, line)
-            p = usParseSource(cand, "<repl>")
-            if len(p.errs) > 0 {
-                srcs = Map<str, str>(); srcs["<repl>"] = cand
-                upxPrintDiags(p.diags, srcs)
-            } else {
-                decls.push(line)
-            }
-            continue
-        }
-        isSt = upxReplIsStmt(line)
-        src = upxReplBuildSource(decls, stmts, line)
-        vm = UsInterp(src, "<repl>", pol)
-        res = vm.runProgram()
-        if vm.hasError {
-            io.eprintln("runtime error: " + vm.errMsg)
-            continue
-        }
-        for oi in range(len(vm.outputs)) {
-            print(vm.outputs[oi])
-        }
-        if !isSt && len(vm.outputs) == 0 && res.kind != 0 {
-            print(vm.valToStr(res))
-        }
-        if isSt && len(vm.outputs) == 0 {
-            stmts.push(line)
-        }
+        if !upxReplHandleLine(raw, decls, stmts, pol) { break }
     }
     return 0
 }

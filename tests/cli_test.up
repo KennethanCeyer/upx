@@ -1,6 +1,7 @@
 import file
 import process
-import upxRunCli, upxUsage from cli
+import sandboxTrusted from sandbox
+import upxRunCli, upxUsage, upxTryReadFile, upxReplIsDecl, upxReplIsStmt, upxReplBuildSource, upxReplHandleLine from cli
 
 test "upx CLI dispatches version, help, eval, run, check, and test" {
     assertTrue(upxUsage().contains("upx run"))
@@ -21,6 +22,9 @@ test "upx CLI dispatches version, help, eval, run, check, and test" {
     ae = list<str>(); ae.push("upx"); ae.push("eval"); ae.push("6 * 7")
     assertEq(upxRunCli(ae), 0)
 
+    aeNoJit = list<str>(); aeNoJit.push("upx"); aeNoJit.push("eval"); aeNoJit.push("--no-jit"); aeNoJit.push("print(123)")
+    assertEq(upxRunCli(aeNoJit), 0)
+
     aeBad = list<str>(); aeBad.push("upx"); aeBad.push("eval")
     assertEq(upxRunCli(aeBad), 1)
 
@@ -34,22 +38,64 @@ test "upx CLI dispatches version, help, eval, run, check, and test" {
 func double(x: int) -> int => x * 2
 print(double(21))
 """)
+    file.writeAll(tmpDir + "/src/empty.up", "")
+    file.writeAll(tmpDir + "/src/parse_err.up", "func ( {")
+    file.writeAll(tmpDir + "/src/type_err.up", "const x: any = 1")
+    file.writeAll(tmpDir + "/src/runtime_err.up", """
+func main() {
+    a = 10
+    b = 0
+    print(a / b)
+}
+""")
+    file.writeAll(tmpDir + "/src/interp_only.us", "print(99)")
+    file.writeAll(tmpDir + "/src/interp_err.us", "file.readAll('/nonexistent/upx_xyz_missing')")
     file.writeAll(tmpDir + "/src/sample_test.up", """
 test "math works" {
     assertEq(2 + 2, 4)
 }
 """)
+    file.writeAll(tmpDir + "/src/fail_test.up", """
+test "fails cleanly" {
+    assertEq(1, 2)
+}
+""")
+
+    assertFalse(upxTryReadFile("").ok)
+    rrEmpty = upxTryReadFile(tmpDir + "/src/empty.up")
+    assertTrue(rrEmpty.ok)
+    assertEq(rrEmpty.text, "")
 
     ar = list<str>(); ar.push("upx"); ar.push("run"); ar.push(tmpDir + "/src/hello.up")
     assertEq(upxRunCli(ar), 0)
 
+    arNoJit = list<str>(); arNoJit.push("upx"); arNoJit.push("run"); arNoJit.push("--no-jit"); arNoJit.push(tmpDir + "/src/hello.up")
+    assertEq(upxRunCli(arNoJit), 0)
+
     arSand = list<str>(); arSand.push("upx"); arSand.push("run"); arSand.push("--sandbox"); arSand.push("--max-steps"); arSand.push("5000"); arSand.push(tmpDir + "/src/hello.up")
     assertEq(upxRunCli(arSand), 0)
+
+    arParse = list<str>(); arParse.push("upx"); arParse.push("run"); arParse.push(tmpDir + "/src/parse_err.up")
+    assertEq(upxRunCli(arParse), 1)
+
+    arType = list<str>(); arType.push("upx"); arType.push("run"); arType.push(tmpDir + "/src/type_err.up")
+    assertEq(upxRunCli(arType), 1)
+
+    arRt = list<str>(); arRt.push("upx"); arRt.push("run"); arRt.push("--no-jit"); arRt.push(tmpDir + "/src/runtime_err.up")
+    assertEq(upxRunCli(arRt), 1)
+
+    arUs = list<str>(); arUs.push("upx"); arUs.push("run"); arUs.push(tmpDir + "/src/interp_only.us")
+    assertEq(upxRunCli(arUs), 0)
+
+    arUsErr = list<str>(); arUsErr.push("upx"); arUsErr.push("run"); arUsErr.push("--sandbox"); arUsErr.push(tmpDir + "/src/interp_err.us")
+    assertEq(upxRunCli(arUsErr), 1)
 
     arMiss = list<str>(); arMiss.push("upx"); arMiss.push("run"); arMiss.push(tmpDir + "/missing.up")
     assertEq(upxRunCli(arMiss), 1)
 
-    ac = list<str>(); ac.push("upx"); ac.push("check"); ac.push(tmpDir + "/src")
+    file.mkdirAll(tmpDir + "/ok_src")
+    file.writeAll(tmpDir + "/ok_src/hello.up", "print(42)\n")
+    ac = list<str>(); ac.push("upx"); ac.push("check"); ac.push(tmpDir + "/ok_src")
     assertEq(upxRunCli(ac), 0)
 
     acFile = list<str>(); acFile.push("upx"); acFile.push("check"); acFile.push(tmpDir + "/src/hello.up")
@@ -60,4 +106,52 @@ test "math works" {
 
     at = list<str>(); at.push("upx"); at.push("test"); at.push(tmpDir + "/src/sample_test.up")
     assertEq(upxRunCli(at), 0)
+
+    atFail = list<str>(); atFail.push("upx"); atFail.push("test"); atFail.push(tmpDir + "/src/fail_test.up")
+    assertEq(upxRunCli(atFail), 1)
+
+    atDir = list<str>(); atDir.push("upx"); atDir.push("test"); atDir.push(tmpDir + "/ok_src")
+    assertEq(upxRunCli(atDir), 0)
+
+    aRepl = list<str>(); aRepl.push("upx"); aRepl.push("repl"); aRepl.push("--sandbox"); aRepl.push("--no-jit"); aRepl.push("--max-steps"); aRepl.push("5000")
+    assertEq(upxRunCli(aRepl), 0)
+}
+
+test "upx REPL helper commands, declarations, statements, and expressions" {
+    assertTrue(upxReplIsDecl("func f() -> int => 1"))
+    assertFalse(upxReplIsDecl("x = 1"))
+    assertTrue(upxReplIsStmt("x = 1"))
+    assertTrue(upxReplIsStmt("if true { print(1) }"))
+    assertTrue(upxReplIsStmt("print(1)"))
+    assertTrue(upxReplIsStmt("try { x = 1 } catch e { }"))
+    assertFalse(upxReplIsStmt("1 + 2"))
+
+    decls = list<str>()
+    stmts = list<str>()
+    pol = sandboxTrusted()
+
+    assertTrue(upxReplHandleLine("   ", decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":help", decls, stmts, pol))
+    assertTrue(upxReplHandleLine("func inc(v: int) -> int => v + 1", decls, stmts, pol))
+    assertEq(len(decls), 1)
+    assertTrue(upxReplHandleLine("func bad ( {", decls, stmts, pol))
+    assertEq(len(decls), 1)
+    assertTrue(upxReplHandleLine("x = 41", decls, stmts, pol))
+    assertEq(len(stmts), 1)
+    assertTrue(upxReplHandleLine(":vars", decls, stmts, pol))
+    assertTrue(upxReplHandleLine("inc(x)", decls, stmts, pol))
+    assertTrue(upxReplHandleLine("print(inc(x))", decls, stmts, pol))
+    assertTrue(upxReplHandleLine("1 / 0", decls, stmts, pol))
+
+    tmpLoad = "/tmp/upx_repl_load.up"
+    file.writeAll(tmpLoad, "func triple(v: int) -> int => v * 3\n")
+    assertTrue(upxReplHandleLine(":load " + tmpLoad, decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":load /tmp/upx_repl_missing_xyz.up", decls, stmts, pol))
+    built = upxReplBuildSource(decls, stmts, "triple(2)")
+    assertTrue(built.contains("triple(2)"))
+
+    assertTrue(upxReplHandleLine(":reset", decls, stmts, pol))
+    assertEq(len(decls), 0)
+    assertEq(len(stmts), 0)
+    assertFalse(upxReplHandleLine("exit()", decls, stmts, pol))
 }
