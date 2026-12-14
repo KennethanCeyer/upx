@@ -1,6 +1,7 @@
 # upx: Pure Bytecode VM and capability-sandboxed interpreter engine for `.up`.
 # Shares core frontend/diagnostics layers directly with `up` (`../src/`).
 
+import c
 import os
 import io
 import file
@@ -11,16 +12,67 @@ import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
+import bcCompileProgram, bcRun from bytecode
+import jitRun from jit
+
+@c.extern(lib = "libc.so.6", sym = "fopen")
+func cliFopen(path: str, mode: str) -> Ptr
+
+@c.extern(lib = "libc.so.6", sym = "fseek")
+func cliFseek(fp: Ptr, off: int64, whence: int32) -> int32
+
+@c.extern(lib = "libc.so.6", sym = "ftell")
+func cliFtell(fp: Ptr) -> int64
+
+@c.extern(lib = "libc.so.6", sym = "fread")
+func cliFread(buf: Ptr, sz: uint64, cnt: uint64, fp: Ptr) -> uint64
+
+@c.extern(lib = "libc.so.6", sym = "fclose")
+func cliFclose(fp: Ptr) -> int32
+
+class CliReadRes {
+    ok: bool
+    text: str
+    func init(ok: bool, text: str) {
+        this.ok = ok
+        this.text = text
+    }
+}
+
+func upxTryReadFile(path: str) -> CliReadRes {
+    if path == "" { return CliReadRes(false, "") }
+    if c.hasSym("libc.so.6", "fopen") {
+        fp = cliFopen(path, "rb")
+        if fp.isNull() { return CliReadRes(false, "") }
+        _ = cliFseek(fp, 0, 2)
+        sz = int(cliFtell(fp))
+        if sz < 0 {
+            _ = cliFclose(fp)
+            return CliReadRes(false, "")
+        }
+        _ = cliFseek(fp, 0, 0)
+        if sz == 0 {
+            _ = cliFclose(fp)
+            return CliReadRes(true, "")
+        }
+        buf = c.alloc(sz + 1)
+        got = int(cliFread(buf.ptr(), 1, sz, fp))
+        _ = cliFclose(fp)
+        return CliReadRes(true, buf.ptr().readStrN(got))
+    }
+    if !file.exists(path) { return CliReadRes(false, "") }
+    return CliReadRes(true, file.readAll(path))
+}
 
 func upxUsage() -> str {
-    return """upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine for up)
+    return """upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine for up)
 
 Usage:
-  upx run [--sandbox] [--max-steps N] <file.up>   Type-check and run on Bytecode VM
-  upx eval [--sandbox] "<code>"                   Evaluate an inline .up snippet
-  upx check <file.up|dir>                         Strict static type-check
-  upx test [paths...]                             Run `test "..."` blocks in .up files
-  upx version                                     Print version"""
+  upx run [--sandbox] [--max-steps N] [--no-jit] <file.up>  Type-check and run (JIT + Bytecode VM)
+  upx eval [--sandbox] [--no-jit] "<code>"                  Evaluate an inline .up snippet
+  upx check <file.up|dir>                                   Strict static type-check
+  upx test [paths...]                                       Run `test "..."` blocks in .up files
+  upx version                                               Print version"""
 }
 
 func upxPrintDiags(diags: list<Diag>, sources: Map<str, str>) -> nil {
@@ -31,37 +83,66 @@ func upxPrintDiags(diags: list<Diag>, sources: Map<str, str>) -> nil {
 
 func upxCmdRun(args: list<str>) -> int {
     useSandbox = false
+    noJit = false
     maxSteps = 0
     filePath = ""
     i = 2
     while i < len(args) {
         a = args[i]
         if a == "--sandbox" { useSandbox = true }
+        else if a == "--no-jit" { noJit = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
         else if !a.startsWith("-") { filePath = a }
         i += 1
     }
-    if filePath == "" || !file.exists(filePath) {
+    rr = upxTryReadFile(filePath)
+    if !rr.ok {
         io.eprintln("upx run: file not found: " + filePath)
         return 1
     }
-    src = file.readAll(filePath)
+    src = rr.text
     pol = sandboxTrusted()
     if useSandbox { pol = sandboxStrict() }
     if maxSteps > 0 { pol.maxSteps = maxSteps }
-    vm = UsInterp(src, filePath, pol)
-    if len(vm.p.errs) > 0 {
+    if noJit { pol.allowJit = false }
+
+    # Fast startup path: parse -> check -> JIT / Bytecode VM without allocating full AST interpreter state
+    p = usParseSource(src, filePath)
+    if len(p.errs) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
-        upxPrintDiags(vm.p.diags, srcs)
+        upxPrintDiags(p.diags, srcs)
         return 1
     }
     reg = TypeRegistry()
-    td = usCheckProgram(vm.p, reg)
+    td = usCheckProgram(p, reg)
     if len(td) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
         upxPrintDiags(td, srcs)
         return 1
     }
+    if filePath.endsWith(".up") {
+        bc = bcCompileProgram(p, filePath)
+        if bc.ok {
+            outs = list<str>()
+            runErr = ""
+            jr = jitRun(bc, pol, outs)
+            if jr.supported {
+                runErr = jr.err
+            } else {
+                runErr = bcRun(bc, pol, outs)
+            }
+            for oi in range(len(outs)) {
+                print(outs[oi])
+            }
+            if runErr != "" {
+                io.eprintln("runtime error: " + runErr)
+                return 1
+            }
+            return 0
+        }
+    }
+
+    vm = UsInterp(src, filePath, pol)
     vm.runProgram()
     for oi in range(len(vm.outputs)) {
         print(vm.outputs[oi])
@@ -75,11 +156,13 @@ func upxCmdRun(args: list<str>) -> int {
 
 func upxCmdEval(args: list<str>) -> int {
     useSandbox = false
+    noJit = false
     code = ""
     i = 2
     while i < len(args) {
         a = args[i]
         if a == "--sandbox" { useSandbox = true }
+        else if a == "--no-jit" { noJit = true }
         else if !a.startsWith("-") { code = a }
         i += 1
     }
@@ -89,6 +172,7 @@ func upxCmdEval(args: list<str>) -> int {
     }
     pol = sandboxTrusted()
     if useSandbox { pol = sandboxStrict() }
+    if noJit { pol.allowJit = false }
     vm = UsInterp(code, "<eval>", pol)
     res = vm.runProgram()
     for oi in range(len(vm.outputs)) {
@@ -202,7 +286,7 @@ func upxRunCli(args: list<str>) -> int {
     }
     cmd = args[1]
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
-        print("upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine)")
+        print("upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)")
         return 0
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {

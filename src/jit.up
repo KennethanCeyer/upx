@@ -1,0 +1,3105 @@
+# upx core: Native x86-64 Method JIT Compiler.
+# Compiles statically-typed BcChunk bytecode functions directly into executable x86-64
+# machine code with physical GPR/SSE2 register allocation, signed 64-bit magic-multiplier
+# strength reduction for constant division/modulo, fused compare-and-branch, fused loops,
+# native SysV ABI calls, and full SandboxPolicy (step/depth/div0) trap enforcement.
+
+import c
+import os
+import BcOp, BcChunk from bytecode
+import SandboxPolicy from sandbox
+
+@c.extern(lib = "libc.so.6", sym = "mmap")
+func jitSysMmap(addr: Ptr, length: uint64, prot: int32, flags: int32, fd: int32, offset: int64) -> Ptr
+
+@c.extern(lib = "libc.so.6", sym = "mprotect")
+func jitSysMprotect(addr: Ptr, length: uint64, prot: int32) -> int32
+
+@c.extern(lib = "libc.so.6", sym = "munmap")
+func jitSysMunmap(addr: Ptr, length: uint64) -> int32
+
+@c.extern(lib = "libc.so.6", sym = "uname")
+func jitSysUname(buf: Ptr) -> int32
+
+func jitIsX86_64Linux() -> bool {
+    if !c.hasSym("libc.so.6", "mmap") || !c.hasSym("libc.so.6", "uname") {
+        return false
+    }
+    ubuf = c.alloc(512)
+    if jitSysUname(ubuf.ptr()) != 0 {
+        return false
+    }
+    # Linux struct utsname: machine[65] starts at offset 260; match "x86_64\0"
+    return ubuf.readU8(260) == 120 && ubuf.readU8(261) == 56 && ubuf.readU8(262) == 54 && ubuf.readU8(263) == 95 && ubuf.readU8(264) == 54 && ubuf.readU8(265) == 52 && ubuf.readU8(266) == 0
+}
+
+func jitDetectAvx() -> bool {
+    mem = jitSysMmap(c.null(), 4096, 3, 34, -1, 0)
+    if mem.isNull() || mem.addr() == -1 {
+        return false
+    }
+    # Emit canonical Intel CPUID(1) OSXSAVE+AVX + XGETBV(0) probe
+    code = [
+        0x53,                               # push rbx
+        0xB8, 0x01, 0x00, 0x00, 0x00,       # mov eax, 1
+        0x0F, 0xA2,                         # cpuid
+        0x89, 0xC8,                         # mov eax, ecx
+        0x25, 0x00, 0x00, 0x00, 0x18,       # and eax, 0x18000000 (OSXSAVE | AVX)
+        0x3D, 0x00, 0x00, 0x00, 0x18,       # cmp eax, 0x18000000
+        0x75, 0x14,                         # jne .no (+20 bytes)
+        0x31, 0xC9,                         # xor ecx, ecx
+        0x0F, 0x01, 0xD0,                   # xgetbv
+        0x83, 0xE0, 0x06,                   # and eax, 6 (XMM | YMM state)
+        0x83, 0xF8, 0x06,                   # cmp eax, 6
+        0x75, 0x07,                         # jne .no (+7 bytes)
+        0xB8, 0x01, 0x00, 0x00, 0x00,       # mov eax, 1
+        0x5B, 0xC3,                         # pop rbx; ret
+        0x31, 0xC0,                         # .no: xor eax, eax
+        0x5B, 0xC3                          # pop rbx; ret
+    ]
+    for i in range(len(code)) {
+        mem.writeU8(i, code[i])
+    }
+    res = 0
+    if jitSysMprotect(mem, 4096, 5) == 0 {
+        slot = list<int>()
+        slot.push(mem.addr())
+        probeFn = c.fromHandle<() -> int>(c.handleOf(slot))
+        res = probeFn()
+    }
+    _ = jitSysMunmap(mem, 4096)
+    return res == 1
+}
+
+func jitChunkUsesFloat(ch: BcChunk) -> bool {
+    if len(ch.fconsts) > 0 { return true }
+    for pc in range(len(ch.ops)) {
+        op = ch.ops[pc]
+        if op == BcOp.Div || op == BcOp.ToFloat { return true }
+    }
+    return false
+}
+
+# Physical x86-64 GPR indices
+const RAX = 0
+const RCX = 1
+const RDX = 2
+const RBX = 3
+const RSP = 4
+const RBP = 5
+const RSI = 6
+const RDI = 7
+const R8 = 8
+const R9 = 9
+const R10 = 10
+const R11 = 11
+const R12 = 12
+const R13 = 13
+const R14 = 14  # pinned: JitCtx pointer
+const R15 = 15  # pinned: remaining step budget (sandbox) or call depth budget (trusted)
+
+# Virtual register inferred types
+const JT_UNK = 0
+const JT_INT = 1
+const JT_FLT = 2
+const JT_STR = 3
+const JT_BOOL = 4
+const JT_NIL = 5
+const JT_CONFLICT = 99
+
+func jitMergeTy(a: int, b: int) -> int {
+    if a == JT_UNK { return b }
+    if b == JT_UNK { return a }
+    if a == b { return a }
+    if a == JT_CONFLICT || b == JT_CONFLICT { return JT_CONFLICT }
+    if a == JT_NIL { return b }
+    if b == JT_NIL { return a }
+    return JT_CONFLICT
+}
+
+# Conditional jump opcode second bytes (0F 8x)
+const JCC_B = 0x82
+const JCC_AE = 0x83
+const JCC_E = 0x84
+const JCC_NE = 0x85
+const JCC_BE = 0x86
+const JCC_A = 0x87
+const JCC_P = 0x8A
+const JCC_L = 0x8C
+const JCC_GE = 0x8D
+const JCC_LE = 0x8E
+const JCC_G = 0x8F
+
+# Setcc opcode second bytes (0F 9x)
+const SET_B = 0x92
+const SET_AE = 0x93
+const SET_E = 0x94
+const SET_NE = 0x95
+const SET_BE = 0x96
+const SET_A = 0x97
+const SET_L = 0x9C
+const SET_GE = 0x9D
+const SET_LE = 0x9E
+const SET_G = 0x9F
+
+class JitResult {
+    supported: bool
+    err: str
+
+    func init(supported: bool, err: str) {
+        this.supported = supported
+        this.err = err
+    }
+}
+
+class JitMagic {
+    m: int
+    shift: int
+    addFlag: bool
+
+    func init(m: int, shift: int, addFlag: bool) {
+        this.m = m
+        this.shift = shift
+        this.addFlag = addFlag
+    }
+}
+
+# Hacker's Delight (Ch. 10-3) exact signed 64-bit magic multiplier for constant divisor d >= 2.
+func jitMagicSigned64(d: int) -> JitMagic {
+    half = 4611686018427387904  # 2^62
+    minI64 = (-half) - half     # -2^63
+    maxI64 = (half - 1) + half  # 2^63 - 1
+    qh = half / d
+    rh = half % d
+    r2Mod = (rh * 2) % d
+    q2 = qh * 2 + (rh * 2) / d
+    r2 = r2Mod
+    anc = maxI64 - r2Mod
+    q1 = 1
+    r1 = r2Mod + 1
+    if r1 >= anc {
+        q1 += 1
+        r1 -= anc
+    }
+    p = 63
+    addFlag = false
+    while true {
+        p += 1
+        q1 = q1 * 2
+        r1 = r1 * 2
+        if r1 >= anc {
+            q1 += 1
+            r1 -= anc
+        }
+        if q2 >= half {
+            addFlag = true
+            q2 = (q2 - half) * 2
+        } else {
+            q2 = q2 * 2
+        }
+        r2 = r2 * 2
+        if r2 >= d {
+            q2 += 1
+            r2 -= d
+        }
+        delta = d - r2
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break
+        }
+    }
+    ms = 0
+    if addFlag {
+        ms = minI64 + q2 + 1
+    } else if q2 == maxI64 {
+        ms = minI64
+        addFlag = true
+    } else {
+        ms = q2 + 1
+    }
+    return JitMagic(ms, p - 64, addFlag)
+}
+
+# Host runtime state bridged into JIT via @c.callback pointers for Print and string operations.
+class JitHost {
+    strs: list<str>
+    outputs: list<str>
+    curParts: list<str>
+
+    func init(sconsts: list<str>, outputs: list<str>) {
+        this.strs = list<str>()
+        for i in range(len(sconsts)) { this.strs.push(sconsts[i]) }
+        this.outputs = outputs
+        this.curParts = list<str>()
+    }
+
+    func addStr(s: str) -> int {
+        idx = len(this.strs)
+        this.strs.push(s)
+        return idx
+    }
+
+    func formatVal(ctx: Ptr, kind: int, raw: int) -> str {
+        if kind == JT_INT { return str(raw) }
+        if kind == JT_FLT { return str(ctx.readF64(120)) }
+        if kind == JT_STR {
+            if raw >= 0 && raw < len(this.strs) { return this.strs[raw] }
+            return ""
+        }
+        if kind == JT_BOOL {
+            if raw != 0 { return "true" }
+            return "false"
+        }
+        return "nil"
+    }
+}
+
+@c.callback
+func jitCbPrintBegin(ctx: Ptr) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    h.curParts = list<str>()
+    return 0
+}
+
+@c.callback
+func jitCbPrintArg(ctx: Ptr, kind: int64, raw: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    h.curParts.push(h.formatVal(ctx, int(kind), int(raw)))
+    return 0
+}
+
+@c.callback
+func jitCbPrintEnd(ctx: Ptr) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    sb = StrBuf()
+    for i in range(len(h.curParts)) {
+        if i > 0 { sb.append(" ") }
+        sb.append(h.curParts[i])
+    }
+    h.outputs.push(sb.str())
+    return 0
+}
+
+@c.callback
+func jitCbToStr(ctx: Ptr, kind: int64, raw: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    s = h.formatVal(ctx, int(kind), int(raw))
+    return h.addStr(s)
+}
+
+@c.callback
+func jitCbStrConcat(ctx: Ptr, idA: int64, idB: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    a = ""; b = ""
+    if int(idA) >= 0 && int(idA) < len(h.strs) { a = h.strs[int(idA)] }
+    if int(idB) >= 0 && int(idB) < len(h.strs) { b = h.strs[int(idB)] }
+    return h.addStr(a + b)
+}
+
+@c.callback
+func jitCbStrLen(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    if int(id) >= 0 && int(id) < len(h.strs) { return len(h.strs[int(id)]) }
+    return 0
+}
+
+@c.callback
+func jitCbStrEq(ctx: Ptr, idA: int64, idB: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    a = ""; b = ""
+    if int(idA) >= 0 && int(idA) < len(h.strs) { a = h.strs[int(idA)] }
+    if int(idB) >= 0 && int(idB) < len(h.strs) { b = h.strs[int(idB)] }
+    if a == b { return 1 }
+    return 0
+}
+
+@c.callback
+func jitCbStrToInt(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    if int(id) >= 0 && int(id) < len(h.strs) { return h.strs[int(id)].toInt() }
+    return 0
+}
+
+@c.callback
+func jitCbStrTruthy(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    if int(id) >= 0 && int(id) < len(h.strs) && h.strs[int(id)] != "" { return 1 }
+    return 0
+}
+
+@c.callback
+func jitCbStrToFloat(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    fv = 0.0
+    if int(id) >= 0 && int(id) < len(h.strs) { fv = h.strs[int(id)].toFloat() }
+    ctx.writeF64(120, fv)
+    return 0
+}
+
+# Direct x86-64 machine code emitter writing straight into an mmap RW page.
+class JitAsm {
+    buf: Ptr
+    cap: int
+    pos: int
+    overflow: bool
+    fscratch: CMem
+
+    func init(buf: Ptr, cap: int) {
+        this.buf = buf
+        this.cap = cap
+        this.pos = 0
+        this.overflow = false
+        this.fscratch = c.alloc(16)
+    }
+
+    func ensure(n: int) -> bool {
+        if this.pos + n > this.cap {
+            this.overflow = true
+            return false
+        }
+        return true
+    }
+
+    func b1(v: int) -> nil {
+        if !this.ensure(1) { return }
+        this.buf.writeU8(this.pos, v & 0xFF)
+        this.pos += 1
+    }
+
+    func i32(v: int) -> nil {
+        if !this.ensure(4) { return }
+        this.buf.writeI32(this.pos, v)
+        this.pos += 4
+    }
+
+    func i64(v: int) -> nil {
+        if !this.ensure(8) { return }
+        this.buf.writeI64(this.pos, v)
+        this.pos += 8
+    }
+
+    func patchRel32(dispOff: int, targetOff: int) -> nil {
+        rel = targetOff - (dispOff + 4)
+        this.buf.writeI32(dispOff, rel)
+    }
+
+    func floatBits(fv: float) -> int {
+        this.fscratch.writeF64(0, fv)
+        return int(this.fscratch.readI64(0))
+    }
+
+    func rex(w: int, r: int, x: int, b: int) -> nil {
+        byte = 0x40 | (w << 3) | (((r >> 3) & 1) << 2) | (((x >> 3) & 1) << 1) | ((b >> 3) & 1)
+        this.b1(byte)
+    }
+
+    func optRex(r: int, b: int) -> nil {
+        if r >= 8 || b >= 8 { this.rex(0, r, 0, b) }
+    }
+
+    func modrm(mod: int, reg: int, rm: int) -> nil {
+        this.b1((mod << 6) | ((reg & 7) << 3) | (rm & 7))
+    }
+
+    func push(r: int) -> nil {
+        if r >= 8 { this.b1(0x41) }
+        this.b1(0x50 + (r & 7))
+    }
+
+    func pop(r: int) -> nil {
+        if r >= 8 { this.b1(0x41) }
+        this.b1(0x58 + (r & 7))
+    }
+
+    func ret() -> nil { this.b1(0xC3) }
+
+    func movRR(dst: int, src: int) -> nil {
+        if dst == src { return }
+        this.rex(1, src, 0, dst)
+        this.b1(0x89)
+        this.modrm(3, src, dst)
+    }
+
+    func movRI(dst: int, imm: int) -> nil {
+        if imm == 0 {
+            if dst >= 8 { this.rex(0, dst, 0, dst) }
+            this.b1(0x31)
+            this.modrm(3, dst, dst)
+            return
+        }
+        if imm > 0 && imm <= 2147483647 {
+            if dst >= 8 { this.b1(0x41) }
+            this.b1(0xB8 + (dst & 7))
+            this.i32(imm)
+            return
+        }
+        if imm >= -2147483648 && imm < 0 {
+            this.rex(1, 0, 0, dst)
+            this.b1(0xC7)
+            this.modrm(3, 0, dst)
+            this.i32(imm)
+            return
+        }
+        this.rex(1, 0, 0, dst)
+        this.b1(0xB8 + (dst & 7))
+        this.i64(imm)
+    }
+
+    func movAbs(dst: int, imm: int) -> nil {
+        this.rex(1, 0, 0, dst)
+        this.b1(0xB8 + (dst & 7))
+        this.i64(imm)
+    }
+
+    func movRM(dst: int, base: int, disp: int) -> nil {
+        this.rex(1, dst, 0, base)
+        this.b1(0x8B)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    func movMR(base: int, disp: int, src: int) -> nil {
+        this.rex(1, src, 0, base)
+        this.b1(0x89)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    func leaRM(dst: int, base: int, disp: int) -> nil {
+        this.rex(1, dst, 0, base)
+        this.b1(0x8D)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    # lea dst, [base + idx * (1 << scaleBits)]  (idx != RSP)
+    func leaScale(dst: int, base: int, idx: int, scaleBits: int) -> nil {
+        this.rex(1, dst, idx, base)
+        this.b1(0x8D)
+        if (base & 7) == 5 {
+            this.modrm(1, dst, 4)
+            this.b1((scaleBits << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dst, 4)
+            this.b1((scaleBits << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    func aluRR(op: int, dst: int, src: int) -> nil {
+        this.rex(1, src, 0, dst)
+        this.b1(op)
+        this.modrm(3, src, dst)
+    }
+
+    func aluRI(ext: int, dst: int, imm: int) -> nil {
+        if imm >= -128 && imm <= 127 {
+            this.rex(1, 0, 0, dst)
+            this.b1(0x83)
+            this.modrm(3, ext, dst)
+            this.b1(imm)
+            return
+        }
+        if imm >= -2147483648 && imm <= 2147483647 {
+            this.rex(1, 0, 0, dst)
+            this.b1(0x81)
+            this.modrm(3, ext, dst)
+            this.i32(imm)
+            return
+        }
+        this.movAbs(RCX, imm)
+        op = 0x01
+        if ext == 1 { op = 0x09 }
+        else if ext == 4 { op = 0x21 }
+        else if ext == 5 { op = 0x29 }
+        else if ext == 6 { op = 0x31 }
+        else if ext == 7 { op = 0x39 }
+        this.aluRR(op, dst, RCX)
+    }
+
+    func addRR(dst: int, src: int) -> nil { this.aluRR(0x01, dst, src) }
+    func subRR(dst: int, src: int) -> nil { this.aluRR(0x29, dst, src) }
+    func andRR(dst: int, src: int) -> nil { this.aluRR(0x21, dst, src) }
+    func orRR(dst: int, src: int) -> nil { this.aluRR(0x09, dst, src) }
+    func xorRR(dst: int, src: int) -> nil { this.aluRR(0x31, dst, src) }
+    func cmpRR(lhs: int, rhs: int) -> nil { this.aluRR(0x39, lhs, rhs) }
+
+    func addRI(dst: int, imm: int) -> nil {
+        if imm == 0 { return }
+        if imm == 1 { this.incR(dst); return }
+        if imm == -1 { this.decR(dst); return }
+        this.aluRI(0, dst, imm)
+    }
+
+    func subRI(dst: int, imm: int) -> nil {
+        if imm == 0 { return }
+        if imm == 1 { this.decR(dst); return }
+        this.aluRI(5, dst, imm)
+    }
+
+    func cmpRI(dst: int, imm: int) -> nil {
+        if imm == 0 {
+            this.testRR(dst, dst)
+            return
+        }
+        this.aluRI(7, dst, imm)
+    }
+
+    func testRR(a: int, b: int) -> nil {
+        this.rex(1, b, 0, a)
+        this.b1(0x85)
+        this.modrm(3, b, a)
+    }
+
+    func incR(r: int) -> nil {
+        this.rex(1, 0, 0, r)
+        this.b1(0xFF)
+        this.modrm(3, 0, r)
+    }
+
+    func decR(r: int) -> nil {
+        this.rex(1, 0, 0, r)
+        this.b1(0xFF)
+        this.modrm(3, 1, r)
+    }
+
+    func incM(base: int, disp: int) -> nil {
+        this.rex(1, 0, 0, base)
+        this.b1(0xFF)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, 0, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, 0, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    func decM(base: int, disp: int) -> nil {
+        this.rex(1, 0, 0, base)
+        this.b1(0xFF)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, 1, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, 1, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    func negR(r: int) -> nil {
+        this.rex(1, 0, 0, r)
+        this.b1(0xF7)
+        this.modrm(3, 3, r)
+    }
+
+    func imulRR(dst: int, src: int) -> nil {
+        this.rex(1, dst, 0, src)
+        this.b1(0x0F)
+        this.b1(0xAF)
+        this.modrm(3, dst, src)
+    }
+
+    func imulRRI(dst: int, src: int, imm: int) -> nil {
+        if imm >= -128 && imm <= 127 {
+            this.rex(1, dst, 0, src)
+            this.b1(0x6B)
+            this.modrm(3, dst, src)
+            this.b1(imm)
+            return
+        }
+        if imm >= -2147483648 && imm <= 2147483647 {
+            this.rex(1, dst, 0, src)
+            this.b1(0x69)
+            this.modrm(3, dst, src)
+            this.i32(imm)
+            return
+        }
+        this.movAbs(RCX, imm)
+        this.movRR(dst, src)
+        this.imulRR(dst, RCX)
+    }
+
+    # Signed widen multiply: rdx:rax = rax * src
+    func imul1R(src: int) -> nil {
+        this.rex(1, 0, 0, src)
+        this.b1(0xF7)
+        this.modrm(3, 5, src)
+    }
+
+    func cqo() -> nil {
+        this.b1(0x48)
+        this.b1(0x99)
+    }
+
+    func idivR(src: int) -> nil {
+        this.rex(1, 0, 0, src)
+        this.b1(0xF7)
+        this.modrm(3, 7, src)
+    }
+
+    func shlRI(dst: int, cnt: int) -> nil {
+        if cnt == 0 { return }
+        this.rex(1, 0, 0, dst)
+        this.b1(0xC1)
+        this.modrm(3, 4, dst)
+        this.b1(cnt & 63)
+    }
+
+    func sarRI(dst: int, cnt: int) -> nil {
+        if cnt == 0 { return }
+        this.rex(1, 0, 0, dst)
+        this.b1(0xC1)
+        this.modrm(3, 7, dst)
+        this.b1(cnt & 63)
+    }
+
+    func shlCl(dst: int) -> nil {
+        this.rex(1, 0, 0, dst)
+        this.b1(0xD3)
+        this.modrm(3, 4, dst)
+    }
+
+    func sarCl(dst: int) -> nil {
+        this.rex(1, 0, 0, dst)
+        this.b1(0xD3)
+        this.modrm(3, 7, dst)
+    }
+
+    func setccR(setOp: int, dst: int) -> nil {
+        this.b1(0x0F)
+        this.b1(setOp)
+        this.b1(0xC0)
+        this.rex(1, dst, 0, RAX)
+        this.b1(0x0F)
+        this.b1(0xB6)
+        this.modrm(3, dst, RAX)
+    }
+
+    func jmpRel32() -> int {
+        this.b1(0xE9)
+        off = this.pos
+        this.i32(0)
+        return off
+    }
+
+    func jccRel32(jccOp: int) -> int {
+        this.b1(0x0F)
+        this.b1(jccOp)
+        off = this.pos
+        this.i32(0)
+        return off
+    }
+
+    func callRel32() -> int {
+        this.b1(0xE8)
+        off = this.pos
+        this.i32(0)
+        return off
+    }
+
+    func callM(base: int, disp: int) -> nil {
+        if base >= 8 { this.b1(0x41) }
+        this.b1(0xFF)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, 2, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, 2, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    # --- SSE2 double-precision scalar instructions ---
+
+    func movsdXX(dst: int, src: int) -> nil {
+        if dst == src { return }
+        this.b1(0xF2)
+        this.optRex(dst, src)
+        this.b1(0x0F)
+        this.b1(0x10)
+        this.modrm(3, dst, src)
+    }
+
+    func movsdXM(dst: int, base: int, disp: int) -> nil {
+        this.b1(0xF2)
+        this.optRex(dst, base)
+        this.b1(0x0F)
+        this.b1(0x10)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    func movsdMX(base: int, disp: int, src: int) -> nil {
+        this.b1(0xF2)
+        this.optRex(src, base)
+        this.b1(0x0F)
+        this.b1(0x11)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    func movqXR(dstX: int, srcR: int) -> nil {
+        this.b1(0x66)
+        this.rex(1, dstX, 0, srcR)
+        this.b1(0x0F)
+        this.b1(0x6E)
+        this.modrm(3, dstX, srcR)
+    }
+
+    func movqRX(dstR: int, srcX: int) -> nil {
+        this.b1(0x66)
+        this.rex(1, srcX, 0, dstR)
+        this.b1(0x0F)
+        this.b1(0x7E)
+        this.modrm(3, srcX, dstR)
+    }
+
+    func movsdImm(dstX: int, fv: float) -> nil {
+        bits = this.floatBits(fv)
+        if bits == 0 {
+            this.xorpdXX(dstX, dstX)
+            return
+        }
+        this.movAbs(RAX, bits)
+        this.movqXR(dstX, RAX)
+    }
+
+    func sseBin(op: int, dstX: int, srcX: int) -> nil {
+        this.b1(0xF2)
+        this.optRex(dstX, srcX)
+        this.b1(0x0F)
+        this.b1(op)
+        this.modrm(3, dstX, srcX)
+    }
+
+    func addsdXX(dst: int, src: int) -> nil { this.sseBin(0x58, dst, src) }
+    func subsdXX(dst: int, src: int) -> nil { this.sseBin(0x5C, dst, src) }
+    func mulsdXX(dst: int, src: int) -> nil { this.sseBin(0x59, dst, src) }
+    func divsdXX(dst: int, src: int) -> nil { this.sseBin(0x5E, dst, src) }
+
+    # 3-operand AVX scalar float64 (L=0, zero YMM upper state dirtying): dst = src1 op src2
+    func vexSdBin(op: int, dstX: int, src1X: int, src2X: int) -> nil {
+        rBit = ((dstX >> 3) & 1) ^ 1
+        bBit = ((src2X >> 3) & 1) ^ 1
+        this.b1(0xC4)
+        this.b1((rBit << 7) | 0x40 | (bBit << 5) | 0x01)
+        this.b1((((src1X ^ 15) & 15) << 3) | 0x03)
+        this.b1(op)
+        this.modrm(3, dstX, src2X)
+    }
+
+    func vaddsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x58, dst, s1, s2) }
+    func vsubsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x5C, dst, s1, s2) }
+    func vmulsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x59, dst, s1, s2) }
+    func vdivsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x5E, dst, s1, s2) }
+
+    func align16() -> nil {
+        while (this.pos & 15) != 0 {
+            this.b1(0x90)
+        }
+    }
+
+    func xorpdXX(dst: int, src: int) -> nil {
+        this.b1(0x66)
+        this.optRex(dst, src)
+        this.b1(0x0F)
+        this.b1(0x57)
+        this.modrm(3, dst, src)
+    }
+
+    func andpdXX(dst: int, src: int) -> nil {
+        this.b1(0x66)
+        this.optRex(dst, src)
+        this.b1(0x0F)
+        this.b1(0x54)
+        this.modrm(3, dst, src)
+    }
+
+    func cvtsi2sdXR(dstX: int, srcR: int) -> nil {
+        this.b1(0xF2)
+        this.rex(1, dstX, 0, srcR)
+        this.b1(0x0F)
+        this.b1(0x2A)
+        this.modrm(3, dstX, srcR)
+    }
+
+    func cvttsd2siRX(dstR: int, srcX: int) -> nil {
+        this.b1(0xF2)
+        this.rex(1, dstR, 0, srcX)
+        this.b1(0x0F)
+        this.b1(0x2C)
+        this.modrm(3, dstR, srcX)
+    }
+
+    func ucomisdXX(aX: int, bX: int) -> nil {
+        this.b1(0x66)
+        this.optRex(aX, bX)
+        this.b1(0x0F)
+        this.b1(0x2E)
+        this.modrm(3, aX, bX)
+    }
+}
+
+class JitFuncInfo {
+    startPc: int
+    endPc: int
+    frame: int
+    arity: int
+    isLeaf: bool
+    isCalled: bool
+    retTy: int
+    paramTy: list<int>
+    vHasGpr: list<int>
+    vHasFlt: list<int>
+    # Physical allocation: >= 0 means hardware register (GPR in vlocGpr, XMM in vlocFlt),
+    # < 0 means stack spill slot index (-loc - 1); -999999 means unused
+    vlocGpr: list<int>
+    vlocFlt: list<int>
+    hasLiveness: bool
+    liveOut: list<int>
+    liveAcrossCall: int
+    fltAtCallMask: int
+    maxCallArity: int
+    fconstRegs: list<int>
+    hasHoistedFconsts: bool
+    trackDepth: bool
+    savedGprs: list<int>
+    spillCount: int
+    useRbp: bool
+    frameSub: int
+    codeOff: int
+
+    func init(startPc: int, endPc: int, frame: int, arity: int) {
+        this.startPc = startPc
+        this.endPc = endPc
+        this.frame = frame
+        this.arity = arity
+        this.isLeaf = true
+        this.isCalled = false
+        this.retTy = JT_UNK
+        this.paramTy = listFill(arity, JT_UNK)
+        this.vHasGpr = listFill(frame, 0)
+        this.vHasFlt = listFill(frame, 0)
+        this.vlocGpr = listFill(frame, -999999)
+        this.vlocFlt = listFill(frame, -999999)
+        this.hasLiveness = false
+        this.liveOut = list<int>()
+        this.liveAcrossCall = 0
+        this.fltAtCallMask = 0
+        this.maxCallArity = 0
+        this.fconstRegs = list<int>()
+        this.hasHoistedFconsts = false
+        this.trackDepth = false
+        this.savedGprs = list<int>()
+        this.spillCount = 0
+        this.useRbp = false
+        this.frameSub = 0
+        this.codeOff = 0
+    }
+}
+
+class JitCompiler {
+    ch: BcChunk
+    pol: SandboxPolicy
+    hasSteps: bool
+    useAvx: bool
+    funcs: list<JitFuncInfo>
+    entryFi: int
+    asm: JitAsm
+    # Flow-sensitive per-PC types
+    pcDstTy: list<int>
+    pcBTy: list<int>
+    pcCTy: list<int>
+    pcPrintOff: list<int>
+    printArgTys: list<int>
+    pcCallOff: list<int>
+    callArgTys: list<int>
+    # Trap patch lists (patched to shared trap epilogue stubs)
+    trapStepPatches: list<int>
+    trapDepthPatches: list<int>
+    trapDivPatches: list<int>
+    trapModPatches: list<int>
+    trapFdivPatches: list<int>
+    callPatchesOff: list<int>
+    callPatchesFid: list<int>
+
+    func init(ch: BcChunk, pol: SandboxPolicy, asm: JitAsm, useAvx: bool) {
+        this.ch = ch
+        this.pol = pol
+        this.hasSteps = pol.maxSteps > 0
+        this.useAvx = useAvx
+        this.funcs = list<JitFuncInfo>()
+        this.entryFi = len(ch.fnEntry)
+        this.asm = asm
+        nOps = len(ch.ops)
+        this.pcDstTy = listFill(nOps, JT_UNK)
+        this.pcBTy = listFill(nOps, JT_UNK)
+        this.pcCTy = listFill(nOps, JT_UNK)
+        this.pcPrintOff = listFill(nOps, -1)
+        this.printArgTys = list<int>()
+        this.pcCallOff = listFill(nOps, -1)
+        this.callArgTys = list<int>()
+        this.trapStepPatches = list<int>()
+        this.trapDepthPatches = list<int>()
+        this.trapDivPatches = list<int>()
+        this.trapModPatches = list<int>()
+        this.trapFdivPatches = list<int>()
+        this.callPatchesOff = list<int>()
+        this.callPatchesFid = list<int>()
+    }
+
+    func markRegClass(fn: JitFuncInfo, r: int, ty: int) -> nil {
+        if r < 0 || r >= fn.frame { return }
+        if ty == JT_FLT { fn.vHasFlt[r] = 1 }
+        else if ty != JT_UNK && ty != JT_CONFLICT { fn.vHasGpr[r] = 1 }
+    }
+
+    func isBadRead(ty: int) -> bool {
+        return ty == JT_UNK || ty == JT_CONFLICT
+    }
+
+    func markFltAtCall(fn: JitFuncInfo, curTy: list<int>) -> nil {
+        if fn.frame > 62 { return }
+        for r in range(fn.frame) {
+            if curTy[r] == JT_FLT {
+                fn.fltAtCallMask = fn.fltAtCallMask | (1 << r)
+            }
+        }
+    }
+
+    func analyzeFuncFlow(fi: int, isFinal: bool) -> bool {
+        fn = this.funcs[fi]
+        fLen = fn.endPc - fn.startPc
+        if fLen <= 0 { return true }
+        frame = fn.frame
+
+        # Build jump target table within this function
+        tgtSlot = listFill(fLen + 1, -1)
+        nTgts = 0
+        for pc in range(fn.startPc, fn.endPc) {
+            op = this.ch.ops[pc]
+            t = -1
+            if op == BcOp.Jmp { t = this.ch.ra[pc] }
+            else if op == BcOp.JmpFalse { t = this.ch.rb[pc] }
+            else if op == BcOp.ForStep { t = this.ch.rc[pc] }
+            if t >= fn.startPc && t <= fn.endPc {
+                rel = t - fn.startPc
+                if tgtSlot[rel] < 0 {
+                    tgtSlot[rel] = nTgts
+                    nTgts += 1
+                }
+            }
+        }
+        tgtState = listFill(nTgts * frame, JT_UNK)
+
+        # Converge intra-function CFG types (2-3 passes handle nested loops cleanly)
+        subPasses = 3
+        if isFinal { subPasses = 3 }
+        for sp in range(subPasses) {
+            recordNow = isFinal && (sp == subPasses - 1)
+            curTy = listFill(frame, JT_UNK)
+            for p in range(fn.arity) {
+                curTy[p] = fn.paramTy[p]
+                if recordNow { this.markRegClass(fn, p, curTy[p]) }
+            }
+            fallthrough = true
+
+            for pc in range(fn.startPc, fn.endPc) {
+                rel = pc - fn.startPc
+                ts = tgtSlot[rel]
+                if ts >= 0 {
+                    base = ts * frame
+                    if fallthrough {
+                        for r in range(frame) {
+                            curTy[r] = jitMergeTy(curTy[r], tgtState[base + r])
+                        }
+                    } else {
+                        for r in range(frame) {
+                            curTy[r] = tgtState[base + r]
+                        }
+                    }
+                    fallthrough = true
+                }
+                if !fallthrough { continue }
+
+                op = this.ch.ops[pc]
+                a = this.ch.ra[pc]
+                b = this.ch.rb[pc]
+                c = this.ch.rc[pc]
+
+                if op == BcOp.Nullish { return false }
+                if op == BcOp.Halt {
+                    fallthrough = false
+                    continue
+                }
+                if op == BcOp.Jmp {
+                    if a >= fn.startPc && a <= fn.endPc {
+                        dts = tgtSlot[a - fn.startPc]
+                        if dts >= 0 {
+                            dbase = dts * frame
+                            for r in range(frame) {
+                                tgtState[dbase + r] = jitMergeTy(tgtState[dbase + r], curTy[r])
+                            }
+                        }
+                    }
+                    fallthrough = false
+                    continue
+                }
+                if op == BcOp.LoadInt {
+                    curTy[a] = JT_INT
+                    this.pcDstTy[pc] = JT_INT
+                    if recordNow { this.markRegClass(fn, a, JT_INT) }
+                    continue
+                }
+                if op == BcOp.LoadFloat {
+                    curTy[a] = JT_FLT
+                    this.pcDstTy[pc] = JT_FLT
+                    if recordNow { this.markRegClass(fn, a, JT_FLT) }
+                    continue
+                }
+                if op == BcOp.LoadStr {
+                    curTy[a] = JT_STR
+                    this.pcDstTy[pc] = JT_STR
+                    if recordNow { this.markRegClass(fn, a, JT_STR) }
+                    continue
+                }
+                if op == BcOp.LoadBool {
+                    curTy[a] = JT_BOOL
+                    this.pcDstTy[pc] = JT_BOOL
+                    if recordNow { this.markRegClass(fn, a, JT_BOOL) }
+                    continue
+                }
+                if op == BcOp.LoadNil {
+                    curTy[a] = JT_NIL
+                    this.pcDstTy[pc] = JT_NIL
+                    if recordNow { this.markRegClass(fn, a, JT_NIL) }
+                    continue
+                }
+                if op == BcOp.Mov {
+                    tb = curTy[b]
+                    if recordNow && this.isBadRead(tb) { return false }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = tb
+                    curTy[a] = tb
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, a, tb)
+                    }
+                    continue
+                }
+                if op == BcOp.AddImm || op == BcOp.SubImm {
+                    tb = curTy[b]
+                    if recordNow && (tb != JT_INT && tb != JT_BOOL) { return false }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = JT_INT
+                    curTy[a] = JT_INT
+                    if recordNow {
+                        this.markRegClass(fn, b, JT_INT)
+                        this.markRegClass(fn, a, JT_INT)
+                    }
+                    continue
+                }
+                if op == BcOp.ForStep {
+                    ta = curTy[a]
+                    tb = curTy[b]
+                    if recordNow && (ta != JT_INT || tb != JT_INT) { return false }
+                    if recordNow {
+                        this.markRegClass(fn, a, JT_INT)
+                        this.markRegClass(fn, b, JT_INT)
+                    }
+                    if c >= fn.startPc && c <= fn.endPc {
+                        dts = tgtSlot[c - fn.startPc]
+                        if dts >= 0 {
+                            dbase = dts * frame
+                            for r in range(frame) {
+                                tgtState[dbase + r] = jitMergeTy(tgtState[dbase + r], curTy[r])
+                            }
+                        }
+                    }
+                    continue
+                }
+                if op == BcOp.Mod || op == BcOp.FloorDiv || op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor || op == BcOp.Shl || op == BcOp.Shr {
+                    tb = curTy[b]
+                    tc = curTy[c]
+                    if recordNow && (tb != JT_INT || tc != JT_INT) { return false }
+                    this.pcBTy[pc] = tb
+                    this.pcCTy[pc] = tc
+                    this.pcDstTy[pc] = JT_INT
+                    curTy[a] = JT_INT
+                    if recordNow {
+                        this.markRegClass(fn, b, JT_INT)
+                        this.markRegClass(fn, c, JT_INT)
+                        this.markRegClass(fn, a, JT_INT)
+                    }
+                    continue
+                }
+                if op == BcOp.Div {
+                    tb = curTy[b]
+                    tc = curTy[c]
+                    if recordNow && ((tb != JT_INT && tb != JT_FLT) || (tc != JT_INT && tc != JT_FLT)) { return false }
+                    this.pcBTy[pc] = tb
+                    this.pcCTy[pc] = tc
+                    this.pcDstTy[pc] = JT_FLT
+                    curTy[a] = JT_FLT
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, c, tc)
+                        this.markRegClass(fn, a, JT_FLT)
+                    }
+                    continue
+                }
+                if op == BcOp.Add || op == BcOp.Sub || op == BcOp.Mul {
+                    tb = curTy[b]
+                    tc = curTy[c]
+                    this.pcBTy[pc] = tb
+                    this.pcCTy[pc] = tc
+                    dst = JT_UNK
+                    if op == BcOp.Add && (tb == JT_STR || tc == JT_STR) {
+                        if this.isBadRead(tb) || this.isBadRead(tc) {
+                            if recordNow { return false }
+                        } else {
+                            dst = JT_STR
+                            fn.isLeaf = false
+                            if recordNow { this.markFltAtCall(fn, curTy) }
+                        }
+                    } else if tb == JT_FLT || tc == JT_FLT {
+                        if recordNow && ((tb != JT_FLT && tb != JT_INT) || (tc != JT_FLT && tc != JT_INT)) { return false }
+                        dst = JT_FLT
+                    } else if tb == JT_INT && tc == JT_INT {
+                        dst = JT_INT
+                    } else if recordNow {
+                        return false
+                    }
+                    this.pcDstTy[pc] = dst
+                    curTy[a] = dst
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, c, tc)
+                        this.markRegClass(fn, a, dst)
+                    }
+                    continue
+                }
+                if op == BcOp.Neg || op == BcOp.Abs {
+                    tb = curTy[b]
+                    if recordNow && (tb != JT_INT && tb != JT_FLT) { return false }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = tb
+                    curTy[a] = tb
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, a, tb)
+                    }
+                    continue
+                }
+                if op == BcOp.Not {
+                    tb = curTy[b]
+                    if recordNow && this.isBadRead(tb) { return false }
+                    if tb == JT_STR {
+                        fn.isLeaf = false
+                        if recordNow { this.markFltAtCall(fn, curTy) }
+                    }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = JT_BOOL
+                    curTy[a] = JT_BOOL
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, a, JT_BOOL)
+                    }
+                    continue
+                }
+                if op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne {
+                    tb = curTy[b]
+                    tc = curTy[c]
+                    if recordNow && (this.isBadRead(tb) || this.isBadRead(tc)) { return false }
+                    if (op == BcOp.Eq || op == BcOp.Ne) && (tb == JT_STR || tc == JT_STR) {
+                        if recordNow && (tb != JT_STR || tc != JT_STR) { return false }
+                        fn.isLeaf = false
+                        if recordNow { this.markFltAtCall(fn, curTy) }
+                    } else if recordNow && (tb == JT_STR || tc == JT_STR) {
+                        return false
+                    }
+                    this.pcBTy[pc] = tb
+                    this.pcCTy[pc] = tc
+                    this.pcDstTy[pc] = JT_BOOL
+                    curTy[a] = JT_BOOL
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, c, tc)
+                        this.markRegClass(fn, a, JT_BOOL)
+                    }
+                    continue
+                }
+                if op == BcOp.JmpFalse {
+                    ta = curTy[a]
+                    if recordNow && this.isBadRead(ta) { return false }
+                    if ta == JT_STR {
+                        fn.isLeaf = false
+                        if recordNow { this.markFltAtCall(fn, curTy) }
+                    }
+                    this.pcBTy[pc] = ta
+                    if recordNow { this.markRegClass(fn, a, ta) }
+                    if b >= fn.startPc && b <= fn.endPc {
+                        dts = tgtSlot[b - fn.startPc]
+                        if dts >= 0 {
+                            dbase = dts * frame
+                            for r in range(frame) {
+                                tgtState[dbase + r] = jitMergeTy(tgtState[dbase + r], curTy[r])
+                            }
+                        }
+                    }
+                    continue
+                }
+                if op == BcOp.ToStr {
+                    tb = curTy[b]
+                    if recordNow && this.isBadRead(tb) { return false }
+                    fn.isLeaf = false
+                    if recordNow { this.markFltAtCall(fn, curTy) }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = JT_STR
+                    curTy[a] = JT_STR
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, a, JT_STR)
+                    }
+                    continue
+                }
+                if op == BcOp.ToInt {
+                    tb = curTy[b]
+                    if recordNow && this.isBadRead(tb) { return false }
+                    if tb == JT_STR {
+                        fn.isLeaf = false
+                        if recordNow { this.markFltAtCall(fn, curTy) }
+                    }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = JT_INT
+                    curTy[a] = JT_INT
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, a, JT_INT)
+                    }
+                    continue
+                }
+                if op == BcOp.ToFloat {
+                    tb = curTy[b]
+                    if recordNow && this.isBadRead(tb) { return false }
+                    if tb == JT_STR {
+                        fn.isLeaf = false
+                        if recordNow { this.markFltAtCall(fn, curTy) }
+                    }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = JT_FLT
+                    curTy[a] = JT_FLT
+                    if recordNow {
+                        this.markRegClass(fn, b, tb)
+                        this.markRegClass(fn, a, JT_FLT)
+                    }
+                    continue
+                }
+                if op == BcOp.StrLen {
+                    tb = curTy[b]
+                    if recordNow && tb != JT_STR { return false }
+                    fn.isLeaf = false
+                    if recordNow { this.markFltAtCall(fn, curTy) }
+                    this.pcBTy[pc] = tb
+                    this.pcDstTy[pc] = JT_INT
+                    curTy[a] = JT_INT
+                    if recordNow {
+                        this.markRegClass(fn, b, JT_STR)
+                        this.markRegClass(fn, a, JT_INT)
+                    }
+                    continue
+                }
+                if op == BcOp.Call {
+                    fn.isLeaf = false
+                    callee = this.funcs[b]
+                    callee.isCalled = true
+                    if callee.arity > fn.maxCallArity { fn.maxCallArity = callee.arity }
+                    if recordNow {
+                        this.markFltAtCall(fn, curTy)
+                        this.pcCallOff[pc] = len(this.callArgTys)
+                    }
+                    for ai in range(callee.arity) {
+                        at = curTy[c + ai]
+                        if recordNow {
+                            if this.isBadRead(at) { return false }
+                            this.callArgTys.push(at)
+                            this.markRegClass(fn, c + ai, at)
+                        }
+                        if at != JT_UNK && at != JT_CONFLICT {
+                            m = jitMergeTy(callee.paramTy[ai], at)
+                            if m == JT_CONFLICT {
+                                # Allow passing int to float param (converted at call site)
+                                if (callee.paramTy[ai] == JT_FLT && at == JT_INT) || (callee.paramTy[ai] == JT_INT && at == JT_FLT) {
+                                    callee.paramTy[ai] = JT_FLT
+                                } else {
+                                    return false
+                                }
+                            } else {
+                                callee.paramTy[ai] = m
+                            }
+                        }
+                    }
+                    rt = callee.retTy
+                    if recordNow && this.isBadRead(rt) { return false }
+                    this.pcDstTy[pc] = rt
+                    curTy[a] = rt
+                    if recordNow { this.markRegClass(fn, a, rt) }
+                    continue
+                }
+                if op == BcOp.Ret {
+                    ta = curTy[a]
+                    if recordNow && this.isBadRead(ta) { return false }
+                    this.pcBTy[pc] = ta
+                    if recordNow { this.markRegClass(fn, a, ta) }
+                    if ta != JT_UNK && ta != JT_CONFLICT {
+                        m = jitMergeTy(fn.retTy, ta)
+                        if m == JT_CONFLICT { return false }
+                        fn.retTy = m
+                    }
+                    fallthrough = false
+                    continue
+                }
+                if op == BcOp.Print {
+                    fn.isLeaf = false
+                    if recordNow {
+                        this.markFltAtCall(fn, curTy)
+                        this.pcPrintOff[pc] = len(this.printArgTys)
+                    }
+                    for pi in range(b) {
+                        vt = curTy[a + pi]
+                        if recordNow {
+                            if this.isBadRead(vt) { return false }
+                            this.printArgTys.push(vt)
+                            this.markRegClass(fn, a + pi, vt)
+                        }
+                    }
+                    continue
+                }
+            }
+        }
+        return true
+    }
+
+    func computeLiveness(fi: int) -> nil {
+        fn = this.funcs[fi]
+        fLen = fn.endPc - fn.startPc
+        if fn.frame > 62 || fLen <= 0 {
+            fn.hasLiveness = false
+            return
+        }
+        liveIn = listFill(fLen + 1, 0)
+        liveOut = listFill(fLen + 1, 0)
+        useM = listFill(fLen, 0)
+        defM = listFill(fLen, 0)
+        succ1 = listFill(fLen, -1)
+        succ2 = listFill(fLen, -1)
+        callMask = listFill(fLen, 0)  # 1 = Call, 2 = Print/StrHostOp
+
+        for rel in range(fLen) {
+            pc = fn.startPc + rel
+            op = this.ch.ops[pc]
+            a = this.ch.ra[pc]
+            b = this.ch.rb[pc]
+            c = this.ch.rc[pc]
+            u = 0
+            d = 0
+            if op == BcOp.Halt {
+                succ1[rel] = -1
+            } else if op == BcOp.Ret {
+                u = 1 << a
+                succ1[rel] = -1
+            } else if op == BcOp.Jmp {
+                succ1[rel] = a - fn.startPc
+            } else if op == BcOp.JmpFalse {
+                u = 1 << a
+                succ1[rel] = rel + 1
+                succ2[rel] = b - fn.startPc
+                if this.pcBTy[pc] == JT_STR { callMask[rel] = 2 }
+            } else if op == BcOp.ForStep {
+                u = (1 << a) | (1 << b)
+                succ1[rel] = rel + 1
+                succ2[rel] = c - fn.startPc
+            } else if op == BcOp.Call {
+                d = 1 << a
+                ar = this.funcs[b].arity
+                for ai in range(ar) { u = u | (1 << (c + ai)) }
+                succ1[rel] = rel + 1
+                callMask[rel] = 1
+            } else if op == BcOp.Print {
+                for pi in range(b) { u = u | (1 << (a + pi)) }
+                succ1[rel] = rel + 1
+                callMask[rel] = 2
+            } else if op == BcOp.LoadInt || op == BcOp.LoadFloat || op == BcOp.LoadStr || op == BcOp.LoadBool || op == BcOp.LoadNil {
+                d = 1 << a
+                succ1[rel] = rel + 1
+            } else if op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.Neg || op == BcOp.Abs || op == BcOp.Not || op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.StrLen {
+                d = 1 << a
+                u = 1 << b
+                succ1[rel] = rel + 1
+                if op == BcOp.ToStr || op == BcOp.StrLen || ((op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.Not) && this.pcBTy[pc] == JT_STR) {
+                    callMask[rel] = 2
+                }
+            } else {
+                d = 1 << a
+                u = (1 << b) | (1 << c)
+                succ1[rel] = rel + 1
+                if (op == BcOp.Add && this.pcDstTy[pc] == JT_STR) || ((op == BcOp.Eq || op == BcOp.Ne) && (this.pcBTy[pc] == JT_STR || this.pcCTy[pc] == JT_STR)) {
+                    callMask[rel] = 2
+                }
+            }
+            useM[rel] = u
+            defM[rel] = d
+        }
+
+        changed = true
+        iters = 0
+        while changed && iters < 32 {
+            changed = false
+            iters += 1
+            rel = fLen - 1
+            while rel >= 0 {
+                out = 0
+                s1 = succ1[rel]
+                if s1 >= 0 && s1 < fLen { out = out | liveIn[s1] }
+                s2 = succ2[rel]
+                if s2 >= 0 && s2 < fLen { out = out | liveIn[s2] }
+                inVal = (out & ((-1) ^ defM[rel])) | useM[rel]
+                if out != liveOut[rel] || inVal != liveIn[rel] {
+                    liveOut[rel] = out
+                    liveIn[rel] = inVal
+                    changed = true
+                }
+                rel -= 1
+            }
+        }
+
+        across = 0
+        for rel in range(fLen) {
+            cm = callMask[rel]
+            if cm == 1 {
+                # Live out after Call (excluding Call's own destination register)
+                across = across | (liveOut[rel] & ((-1) ^ defM[rel]))
+            } else if cm == 2 {
+                # Multi-callback host ops (Print, str concat, etc.) may read operands after first callback
+                across = across | (liveOut[rel] & ((-1) ^ defM[rel])) | useM[rel]
+            }
+        }
+        fn.hasLiveness = true
+        fn.liveOut = liveOut
+        fn.liveAcrossCall = across
+    }
+
+    func analyze() -> bool {
+        nf = len(this.ch.fnEntry)
+        nOps = len(this.ch.ops)
+        for fi in range(nf) {
+            sp = this.ch.fnEntry[fi]
+            ep = this.ch.entryPc
+            if fi + 1 < nf { ep = this.ch.fnEntry[fi + 1] }
+            if this.ch.fnArity[fi] > 6 { return false }
+            this.funcs.push(JitFuncInfo(sp, ep, this.ch.fnFrame[fi], this.ch.fnArity[fi]))
+        }
+        entryFn = JitFuncInfo(this.ch.entryPc, nOps, this.ch.entryFrame, 0)
+        entryFn.isCalled = true
+        this.funcs.push(entryFn)
+
+        # Inter-procedural fixed-point convergence across entry and called functions
+        for iterPass in range(5) {
+            # Entry first so callee param types are discovered on pass 0
+            if !this.analyzeFuncFlow(this.entryFi, false) { return false }
+            for fi in range(nf) {
+                if this.funcs[fi].isCalled {
+                    if !this.analyzeFuncFlow(fi, false) { return false }
+                }
+            }
+        }
+
+        # Final validation & recording pass
+        this.printArgTys = list<int>()
+        this.callArgTys = list<int>()
+        for fi in range(len(this.funcs)) {
+            fn = this.funcs[fi]
+            if !fn.isCalled { continue }
+            if fn.retTy == JT_UNK { fn.retTy = JT_INT }
+            if !this.analyzeFuncFlow(fi, true) { return false }
+            this.computeLiveness(fi)
+            this.allocateRegs(fi)
+        }
+        return true
+    }
+
+    func allocateRegs(fi: int) -> nil {
+        fn = this.funcs[fi]
+
+        # Physical pools:
+        # Leaf: caller-saved first (R8..R11, RSI, RDI) then callee-saved (RBX, R12, R13).
+        # Non-leaf: TWO-PASS allocation:
+        #   Pass 1: vregs live across calls get callee-saved {RBX, R12, R13} first!
+        #   Pass 2: non-call-crossing temps get caller-saved scratch regs (disjoint from Call arg regs),
+        #           falling back to any unused callee-saved regs before spilling.
+        calleePool = [RBX, R12, R13]
+        scratchPool = list<int>()
+        scratchPool.push(R10); scratchPool.push(R11)
+        if fn.maxCallArity <= 4 {
+            scratchPool.push(R8); scratchPool.push(R9)
+        }
+        if fn.maxCallArity == 0 {
+            scratchPool.push(RSI); scratchPool.push(RDI)
+        }
+        leafPool = [R8, R9, R10, R11, RSI, RDI, RBX, R12, R13]
+
+        nextLeaf = 0
+        nextCallee = 0
+        nextScratch = 0
+        nextXmm = 0
+        spills = 0
+        usedSaved = list<int>()
+
+        if fn.isLeaf {
+            for r in range(fn.frame) {
+                if fn.vHasGpr[r] == 1 {
+                    if nextLeaf < len(leafPool) {
+                        phys = leafPool[nextLeaf]
+                        nextLeaf += 1
+                        fn.vlocGpr[r] = phys
+                        if phys == RBX || phys == R12 || phys == R13 {
+                            usedSaved.push(phys)
+                        }
+                    } else {
+                        fn.vlocGpr[r] = -spills - 1
+                        spills += 1
+                    }
+                }
+            }
+        } else {
+            # Pass 1: call-crossing GPRs get callee-saved first
+            for r in range(fn.frame) {
+                if fn.vHasGpr[r] == 1 {
+                    needCallee = !fn.hasLiveness || (((fn.liveAcrossCall >> r) & 1) != 0)
+                    if needCallee {
+                        if nextCallee < len(calleePool) {
+                            phys = calleePool[nextCallee]
+                            nextCallee += 1
+                            fn.vlocGpr[r] = phys
+                            usedSaved.push(phys)
+                        } else {
+                            fn.vlocGpr[r] = -spills - 1
+                            spills += 1
+                        }
+                    }
+                }
+            }
+            # Pass 2: non-call-crossing GPRs get scratch regs first, then leftover callee-saved
+            for r in range(fn.frame) {
+                if fn.vHasGpr[r] == 1 && fn.vlocGpr[r] == -999999 {
+                    if nextScratch < len(scratchPool) {
+                        fn.vlocGpr[r] = scratchPool[nextScratch]
+                        nextScratch += 1
+                    } else if nextCallee < len(calleePool) {
+                        phys = calleePool[nextCallee]
+                        nextCallee += 1
+                        fn.vlocGpr[r] = phys
+                        usedSaved.push(phys)
+                    } else {
+                        fn.vlocGpr[r] = -spills - 1
+                        spills += 1
+                    }
+                }
+            }
+        }
+
+        fltAcross = fn.liveAcrossCall & fn.fltAtCallMask
+        for r in range(fn.frame) {
+            if fn.vHasFlt[r] == 1 {
+                needCalleeFlt = !fn.isLeaf && (!fn.hasLiveness || (((fltAcross >> r) & 1) != 0))
+                if !needCalleeFlt && nextXmm < 14 {
+                    fn.vlocFlt[r] = nextXmm
+                    nextXmm += 1
+                } else {
+                    fn.vlocFlt[r] = -spills - 1
+                    spills += 1
+                }
+            }
+        }
+
+        # Hoist unique float constants into remaining spare XMM registers (leaf & non-leaf!)
+        fn.fconstRegs = listFill(len(this.ch.fconsts), -1)
+        fn.hasHoistedFconsts = false
+        if nextXmm < 14 {
+            for pc in range(fn.startPc, fn.endPc) {
+                if this.ch.ops[pc] == BcOp.LoadFloat {
+                    ci = this.ch.rb[pc]
+                    if ci >= 0 && ci < len(fn.fconstRegs) && fn.fconstRegs[ci] < 0 && nextXmm < 14 {
+                        fn.fconstRegs[ci] = nextXmm
+                        fn.hasHoistedFconsts = true
+                        nextXmm += 1
+                    }
+                }
+            }
+        }
+
+        fn.trackDepth = !this.hasSteps && !fn.isLeaf && fi != this.entryFi
+        fn.savedGprs = usedSaved
+        fn.spillCount = spills
+        fn.useRbp = spills > 0
+        k = len(usedSaved)
+        if fn.useRbp {
+            rawBytes = spills * 8
+            if ((k * 8 + rawBytes) % 16) != 0 { rawBytes += 8 }
+            fn.frameSub = rawBytes
+        } else if !fn.isLeaf {
+            if (k % 2) == 0 { fn.frameSub = 8 }
+        }
+    }
+
+    func spillDisp(fn: JitFuncInfo, loc: int) -> int {
+        slot = -loc - 1
+        return -8 * (len(fn.savedGprs) + slot + 1)
+    }
+
+    func loadGpr(fn: JitFuncInfo, v: int, tmp: int) -> int {
+        loc = fn.vlocGpr[v]
+        if loc >= 0 { return loc }
+        this.asm.movRM(tmp, RBP, this.spillDisp(fn, loc))
+        return tmp
+    }
+
+    func storeGpr(fn: JitFuncInfo, v: int, srcReg: int) -> nil {
+        loc = fn.vlocGpr[v]
+        if loc >= 0 {
+            this.asm.movRR(loc, srcReg)
+        } else {
+            this.asm.movMR(RBP, this.spillDisp(fn, loc), srcReg)
+        }
+    }
+
+    func dstGpr(fn: JitFuncInfo, v: int, fallback: int) -> int {
+        loc = fn.vlocGpr[v]
+        if loc >= 0 { return loc }
+        return fallback
+    }
+
+    func finishGpr(fn: JitFuncInfo, v: int, reg: int) -> nil {
+        if fn.vlocGpr[v] < 0 {
+            this.asm.movMR(RBP, this.spillDisp(fn, fn.vlocGpr[v]), reg)
+        }
+    }
+
+    func loadFlt(fn: JitFuncInfo, v: int, vTy: int, tmpX: int, fcReg: list<int>) -> int {
+        if vTy == JT_FLT {
+            if fcReg[v] >= 0 { return fcReg[v] }
+            loc = fn.vlocFlt[v]
+            if loc >= 0 { return loc }
+            this.asm.movsdXM(tmpX, RBP, this.spillDisp(fn, loc))
+            return tmpX
+        }
+        g = this.loadGpr(fn, v, RAX)
+        this.asm.cvtsi2sdXR(tmpX, g)
+        return tmpX
+    }
+
+    func storeFlt(fn: JitFuncInfo, v: int, srcX: int) -> nil {
+        loc = fn.vlocFlt[v]
+        if loc >= 0 {
+            this.asm.movsdXX(loc, srcX)
+        } else {
+            this.asm.movsdMX(RBP, this.spillDisp(fn, loc), srcX)
+        }
+    }
+
+    func emitReloadFconsts(fn: JitFuncInfo) -> nil {
+        if !fn.hasHoistedFconsts { return }
+        for ci in range(len(fn.fconstRegs)) {
+            xr = fn.fconstRegs[ci]
+            if xr >= 0 {
+                this.asm.movsdImm(xr, this.ch.fconsts[ci])
+            }
+        }
+    }
+
+    func needFconstReloadAfter(fn: JitFuncInfo, afterPc: int) -> bool {
+        if !fn.hasHoistedFconsts { return false }
+        for pc in range(afterPc + 1, fn.endPc) {
+            op = this.ch.ops[pc]
+            if op == BcOp.LoadFloat { return true }
+            if op == BcOp.ForStep { return true }
+            if op == BcOp.Jmp && this.ch.ra[pc] <= afterPc { return true }
+            if op == BcOp.JmpFalse && this.ch.rb[pc] <= afterPc { return true }
+        }
+        return false
+    }
+
+    func emitPrologue(fn: JitFuncInfo) -> nil {
+        if fn.trackDepth {
+            this.asm.decR(R15)
+            this.trapDepthPatches.push(this.asm.jccRel32(JCC_L))
+        }
+        if fn.useRbp {
+            this.asm.push(RBP)
+            this.asm.movRR(RBP, RSP)
+        }
+        for i in range(len(fn.savedGprs)) {
+            this.asm.push(fn.savedGprs[i])
+        }
+        if fn.frameSub > 0 {
+            this.asm.subRI(RSP, fn.frameSub)
+        }
+        argGprs = [RDI, RSI, RDX, RCX, R8, R9]
+        if fn.arity == 1 {
+            if fn.paramTy[0] == JT_FLT {
+                this.storeFlt(fn, 0, 0)
+            } else {
+                this.storeGpr(fn, 0, RDI)
+            }
+        } else if fn.arity > 1 {
+            intParamIdx = list<int>()
+            fltParamIdx = list<int>()
+            for pi in range(fn.arity) {
+                if fn.paramTy[pi] == JT_FLT {
+                    fltParamIdx.push(pi)
+                } else {
+                    intParamIdx.push(pi)
+                }
+            }
+            for k in range(len(intParamIdx)) {
+                this.asm.push(argGprs[k])
+            }
+            k = len(intParamIdx) - 1
+            while k >= 0 {
+                pi = intParamIdx[k]
+                this.asm.pop(RAX)
+                this.storeGpr(fn, pi, RAX)
+                k -= 1
+            }
+            k = len(fltParamIdx) - 1
+            while k >= 0 {
+                pi = fltParamIdx[k]
+                if fn.vlocFlt[pi] != k {
+                    this.asm.movsdXX(15, k)
+                    this.storeFlt(fn, pi, 15)
+                }
+                k -= 1
+            }
+        }
+        # Preload hoisted float constants into spare XMM registers
+        this.emitReloadFconsts(fn)
+    }
+
+    func emitEpilogue(fn: JitFuncInfo) -> nil {
+        if fn.frameSub > 0 {
+            this.asm.addRI(RSP, fn.frameSub)
+        }
+        i = len(fn.savedGprs) - 1
+        while i >= 0 {
+            this.asm.pop(fn.savedGprs[i])
+            i -= 1
+        }
+        if fn.useRbp {
+            this.asm.pop(RBP)
+        }
+        if fn.trackDepth {
+            this.asm.incR(R15)
+        }
+        this.asm.ret()
+    }
+
+    func emitConstMul(dst: int, src: int, k: int) -> nil {
+        if k == 0 {
+            this.asm.movRI(dst, 0)
+            return
+        }
+        if k == 1 {
+            this.asm.movRR(dst, src)
+            return
+        }
+        if k == -1 {
+            this.asm.movRR(dst, src)
+            this.asm.negR(dst)
+            return
+        }
+        if k == 2 {
+            this.asm.leaScale(dst, src, src, 0)
+            return
+        }
+        if k == 3 {
+            this.asm.leaScale(dst, src, src, 1)
+            return
+        }
+        if k == 5 {
+            this.asm.leaScale(dst, src, src, 2)
+            return
+        }
+        if k == 9 {
+            this.asm.leaScale(dst, src, src, 3)
+            return
+        }
+        if k > 0 && (k & (k - 1)) == 0 {
+            sh = 0
+            tmp = k
+            while tmp > 1 { tmp = tmp >> 1; sh += 1 }
+            this.asm.movRR(dst, src)
+            this.asm.shlRI(dst, sh)
+            return
+        }
+        this.asm.imulRRI(dst, src, k)
+    }
+
+    # Emit fast signed 64-bit constant division/modulo/floorDiv using magic multiplier (ZERO idiv!).
+    # mode: 0 = Mod (%), 1 = FloorDiv (//)
+    func emitConstDivMod(dst: int, rx: int, d: int, mode: int) -> nil {
+        xReg = rx
+        if xReg == RAX || xReg == RDX {
+            this.asm.movRR(RCX, rx)
+            xReg = RCX
+        }
+        if (d & (d - 1)) == 0 {
+            k = 0
+            tmpD = d
+            while tmpD > 1 { tmpD = tmpD >> 1; k += 1 }
+            if mode == 1 {
+                this.asm.movRR(dst, xReg)
+                this.asm.sarRI(dst, k)
+                return
+            }
+            this.asm.movRR(RAX, xReg)
+            this.asm.sarRI(RAX, 63)
+            this.asm.aluRI(4, RAX, d - 1)
+            this.asm.addRR(RAX, xReg)
+            this.asm.sarRI(RAX, k)
+            this.asm.shlRI(RAX, k)
+            this.asm.movRR(dst, xReg)
+            this.asm.subRR(dst, RAX)
+            return
+        }
+        mg = jitMagicSigned64(d)
+        this.asm.movAbs(RAX, mg.m)
+        this.asm.imul1R(xReg)
+        if mg.addFlag {
+            this.asm.addRR(RDX, xReg)
+        }
+        if mg.shift > 0 {
+            this.asm.sarRI(RDX, mg.shift)
+        }
+        this.asm.movRR(RAX, xReg)
+        this.asm.sarRI(RAX, 63)
+        this.asm.subRR(RDX, RAX)
+        if mode == 0 {
+            this.emitConstMul(RDX, RDX, d)
+            this.asm.movRR(dst, xReg)
+            this.asm.subRR(dst, RDX)
+        } else {
+            this.emitConstMul(RAX, RDX, d)
+            this.asm.movRR(RCX, xReg)
+            this.asm.subRR(RCX, RAX)
+            this.asm.sarRI(RCX, 63)
+            this.asm.addRR(RDX, RCX)
+            this.asm.movRR(dst, RDX)
+        }
+    }
+
+    func invJccForCmp(op: int) -> int {
+        if op == BcOp.Lt { return JCC_GE }
+        if op == BcOp.Le { return JCC_G }
+        if op == BcOp.Gt { return JCC_LE }
+        if op == BcOp.Ge { return JCC_L }
+        if op == BcOp.Eq { return JCC_NE }
+        return JCC_E
+    }
+
+    func emitIntCmpJmpFalse(op: int, fn: JitFuncInfo, rL: int, rR: int, cValid: list<int>, cVal: list<int>) -> int {
+        gL = this.loadGpr(fn, rL, RAX)
+        if cValid[rR] == 1 && cVal[rR] >= -2147483648 && cVal[rR] <= 2147483647 {
+            this.asm.cmpRI(gL, cVal[rR])
+        } else {
+            gR = this.loadGpr(fn, rR, RCX)
+            this.asm.cmpRR(gL, gR)
+        }
+        return this.asm.jccRel32(this.invJccForCmp(op))
+    }
+
+    func canElideLoadInt(fn: JitFuncInfo, pc: int, a: int, imm: int, isTarget: list<int>) -> bool {
+        if !fn.hasLiveness { return false }
+        if pc + 1 >= fn.endPc { return false }
+        relNext = (pc + 1) - fn.startPc
+        if isTarget[relNext] != 0 { return false }
+        if ((fn.liveOut[relNext] >> a) & 1) != 0 { return false }
+        nop = this.ch.ops[pc + 1]
+        nb = this.ch.rb[pc + 1]
+        nc = this.ch.rc[pc + 1]
+        if nop == BcOp.Add && this.pcDstTy[pc + 1] == JT_INT {
+            if ((nc == a && nb != a) || (nb == a && nc != a)) && imm >= -2147483648 && imm <= 2147483647 { return true }
+            return false
+        }
+        if nop == BcOp.Sub && this.pcDstTy[pc + 1] == JT_INT {
+            if nc == a && nb != a && imm >= -2147483647 && imm <= 2147483647 { return true }
+            return false
+        }
+        if nop == BcOp.Mul && this.pcDstTy[pc + 1] == JT_INT {
+            if ((nc == a && nb != a) || (nb == a && nc != a)) && imm >= -2147483648 && imm <= 2147483647 { return true }
+            return false
+        }
+        if nop == BcOp.Mod || nop == BcOp.FloorDiv {
+            if nc == a && nb != a && imm >= 2 { return true }
+            return false
+        }
+        if nop == BcOp.Lt || nop == BcOp.Le || nop == BcOp.Gt || nop == BcOp.Ge || nop == BcOp.Eq || nop == BcOp.Ne {
+            tb = this.pcBTy[pc + 1]
+            tc = this.pcCTy[pc + 1]
+            if tb != JT_FLT && tc != JT_FLT && tb != JT_STR && tc != JT_STR {
+                if nc == a && nb != a && imm >= -2147483648 && imm <= 2147483647 { return true }
+            }
+            return false
+        }
+        if nop == BcOp.Shl || nop == BcOp.Shr {
+            if nc == a && nb != a { return true }
+            return false
+        }
+        return false
+    }
+
+    func canElideLoadFloat(fn: JitFuncInfo, pc: int, a: int, isTarget: list<int>) -> bool {
+        if !fn.hasLiveness { return false }
+        if pc + 1 >= fn.endPc { return false }
+        relNext = (pc + 1) - fn.startPc
+        if isTarget[relNext] != 0 { return false }
+        if ((fn.liveOut[relNext] >> a) & 1) != 0 { return false }
+        nop = this.ch.ops[pc + 1]
+        if nop == BcOp.Add || nop == BcOp.Sub || nop == BcOp.Mul || nop == BcOp.Div || nop == BcOp.Lt || nop == BcOp.Le || nop == BcOp.Gt || nop == BcOp.Ge || nop == BcOp.Eq || nop == BcOp.Ne {
+            if this.ch.rb[pc + 1] == a || this.ch.rc[pc + 1] == a { return true }
+        }
+        return false
+    }
+
+    func emitFunc(fi: int) -> nil {
+        fn = this.funcs[fi]
+        fn.codeOff = this.asm.pos
+
+        fLen = fn.endPc - fn.startPc
+        isTarget = listFill(fLen + 1, 0)
+        isLoopHead = listFill(fLen + 1, 0)
+        for pc in range(fn.startPc, fn.endPc) {
+            op = this.ch.ops[pc]
+            t = -1
+            if op == BcOp.Jmp { t = this.ch.ra[pc] }
+            else if op == BcOp.JmpFalse { t = this.ch.rb[pc] }
+            else if op == BcOp.ForStep { t = this.ch.rc[pc] }
+            if t >= fn.startPc && t <= fn.endPc {
+                isTarget[t - fn.startPc] = 1
+                if t <= pc { isLoopHead[t - fn.startPc] = 1 }
+            }
+        }
+
+        pcOff = listFill(fLen + 1, 0)
+        brOffs = list<int>()
+        brTargets = list<int>()
+
+        # Fast recursive base-case shrink-wrapping:
+        # Pattern: LoadInt t1, K; Cmp t2, r0, t1; JmpFalse t2, nextPc; (Ret r0 | LoadInt rRet, K2; Ret rRet)
+        # Executes base-case returns in 4 instructions with ZERO prologue push/pop!
+        startEmitPc = fn.startPc
+        if !fn.isLeaf && fn.arity == 1 && fn.paramTy[0] == JT_INT && fn.retTy == JT_INT && fLen >= 4 && isTarget[0] == 0 && isTarget[1] == 0 && isTarget[2] == 0 && isTarget[3] == 0 {
+            p0 = fn.startPc
+            if this.ch.ops[p0] == BcOp.LoadInt {
+                kVal = this.ch.rb[p0]
+                t1 = this.ch.ra[p0]
+                op1 = this.ch.ops[p0 + 1]
+                isCmp = op1 == BcOp.Lt || op1 == BcOp.Le || op1 == BcOp.Gt || op1 == BcOp.Ge || op1 == BcOp.Eq || op1 == BcOp.Ne
+                if isCmp && t1 != 0 && kVal >= -2147483648 && kVal <= 2147483647 && this.ch.rb[p0 + 1] == 0 && this.ch.rc[p0 + 1] == t1 && this.ch.ops[p0 + 2] == BcOp.JmpFalse && this.ch.ra[p0 + 2] == this.ch.ra[p0 + 1] {
+                    jfTgt = this.ch.rb[p0 + 2]
+                    if jfTgt == p0 + 4 && this.ch.ops[p0 + 3] == BcOp.Ret && this.ch.ra[p0 + 3] == 0 {
+                        this.asm.cmpRI(RDI, kVal)
+                        jSlow = this.asm.jccRel32(this.invJccForCmp(op1))
+                        this.asm.movRR(RAX, RDI)
+                        this.asm.ret()
+                        this.asm.patchRel32(jSlow, this.asm.pos)
+                        startEmitPc = p0 + 4
+                    } else if fLen >= 5 && isTarget[4] == 0 && jfTgt == p0 + 5 && this.ch.ops[p0 + 3] == BcOp.Mov && this.ch.rb[p0 + 3] == 0 && this.ch.ops[p0 + 4] == BcOp.Ret && this.ch.ra[p0 + 4] == this.ch.ra[p0 + 3] {
+                        this.asm.cmpRI(RDI, kVal)
+                        jSlow = this.asm.jccRel32(this.invJccForCmp(op1))
+                        this.asm.movRR(RAX, RDI)
+                        this.asm.ret()
+                        this.asm.patchRel32(jSlow, this.asm.pos)
+                        startEmitPc = p0 + 5
+                    } else if fLen >= 5 && isTarget[4] == 0 && jfTgt == p0 + 5 && this.ch.ops[p0 + 3] == BcOp.LoadInt && this.ch.ops[p0 + 4] == BcOp.Ret && this.ch.ra[p0 + 4] == this.ch.ra[p0 + 3] {
+                        this.asm.cmpRI(RDI, kVal)
+                        jSlow = this.asm.jccRel32(this.invJccForCmp(op1))
+                        this.asm.movRI(RAX, this.ch.rb[p0 + 3])
+                        this.asm.ret()
+                        this.asm.patchRel32(jSlow, this.asm.pos)
+                        startEmitPc = p0 + 5
+                    }
+                }
+            }
+        }
+
+        this.emitPrologue(fn)
+
+        cValid = listFill(fn.frame, 0)
+        cVal = listFill(fn.frame, 0)
+        fcReg = listFill(fn.frame, -1)
+
+        pc = startEmitPc
+        while pc < fn.endPc {
+            relPc = pc - fn.startPc
+            if isLoopHead[relPc] == 1 {
+                this.asm.align16()
+            }
+            pcOff[relPc] = this.asm.pos
+            if isTarget[relPc] == 1 {
+                for ci in range(fn.frame) { cValid[ci] = 0; fcReg[ci] = -1 }
+            }
+
+            op = this.ch.ops[pc]
+            a = this.ch.ra[pc]
+            b = this.ch.rb[pc]
+            c = this.ch.rc[pc]
+
+            if op == BcOp.Halt {
+                this.emitEpilogue(fn)
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.LoadInt {
+                cValid[a] = 1
+                cVal[a] = b
+                fcReg[a] = -1
+                if !this.canElideLoadInt(fn, pc, a, b, isTarget) {
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.movRI(d, b)
+                    this.finishGpr(fn, a, d)
+                }
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.LoadFloat {
+                cValid[a] = 0
+                cx = -1
+                if b >= 0 && b < len(fn.fconstRegs) { cx = fn.fconstRegs[b] }
+                if cx >= 0 {
+                    fcReg[a] = cx
+                    if !this.canElideLoadFloat(fn, pc, a, isTarget) {
+                        this.storeFlt(fn, a, cx)
+                    }
+                } else {
+                    fcReg[a] = -1
+                    fv = this.ch.fconsts[b]
+                    if fn.vlocFlt[a] >= 0 {
+                        this.asm.movsdImm(fn.vlocFlt[a], fv)
+                    } else {
+                        this.asm.movsdImm(14, fv)
+                        this.storeFlt(fn, a, 14)
+                    }
+                }
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.LoadStr || op == BcOp.LoadBool {
+                d = this.dstGpr(fn, a, RAX)
+                this.asm.movRI(d, b)
+                this.finishGpr(fn, a, d)
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.LoadNil {
+                if fn.vHasGpr[a] == 1 {
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.movRI(d, 0)
+                    this.finishGpr(fn, a, d)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Mov {
+                if this.pcDstTy[pc] == JT_FLT {
+                    sx = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
+                    this.storeFlt(fn, a, sx)
+                    cValid[a] = 0; fcReg[a] = -1
+                } else {
+                    sb = this.loadGpr(fn, b, RAX)
+                    this.storeGpr(fn, a, sb)
+                    cValid[a] = cValid[b]
+                    cVal[a] = cVal[b]
+                    fcReg[a] = -1
+                }
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.AddImm || op == BcOp.SubImm {
+                delta = c
+                if op == BcOp.SubImm { delta = -c }
+                # Peephole: fuse AddImm/SubImm -> 1-arg int Call directly into RDI!
+                if fn.hasLiveness && !this.hasSteps && pc + 1 < fn.endPc && isTarget[relPc + 1] == 0 && this.ch.ops[pc + 1] == BcOp.Call && this.ch.rc[pc + 1] == a && ((fn.liveOut[relPc + 1] >> a) & 1) == 0 && delta >= -2147483648 && delta <= 2147483647 {
+                    calleeId = this.ch.rb[pc + 1]
+                    callee = this.funcs[calleeId]
+                    if callee.arity == 1 && callee.paramTy[0] != JT_FLT {
+                        sb = this.loadGpr(fn, b, RAX)
+                        this.asm.leaRM(RDI, sb, delta)
+                        this.callPatchesOff.push(this.asm.callRel32())
+                        this.callPatchesFid.push(calleeId)
+                        callDst = this.ch.ra[pc + 1]
+                        if callee.retTy == JT_FLT {
+                            this.storeFlt(fn, callDst, 0)
+                        } else {
+                            this.storeGpr(fn, callDst, RAX)
+                        }
+                        for ci in range(fn.frame) { fcReg[ci] = -1 }
+                        if this.needFconstReloadAfter(fn, pc + 1) { this.emitReloadFconsts(fn) }
+                        cValid[a] = 0
+                        cValid[callDst] = 0
+                        pc += 2
+                        continue
+                    }
+                }
+                sb = this.loadGpr(fn, b, RAX)
+                d = this.dstGpr(fn, a, RAX)
+                if d == sb {
+                    if op == BcOp.AddImm { this.asm.addRI(d, c) }
+                    else { this.asm.subRI(d, c) }
+                } else if delta >= -2147483648 && delta <= 2147483647 {
+                    this.asm.leaRM(d, sb, delta)
+                } else {
+                    this.asm.movRR(d, sb)
+                    if op == BcOp.AddImm { this.asm.addRI(d, c) }
+                    else { this.asm.subRI(d, c) }
+                }
+                this.finishGpr(fn, a, d)
+                if cValid[b] == 1 { cValid[a] = 1; cVal[a] = cVal[b] + delta }
+                else { cValid[a] = 0 }
+                fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ForStep {
+                ga = this.loadGpr(fn, a, RAX)
+                this.asm.incR(ga)
+                this.finishGpr(fn, a, ga)
+                gb = this.loadGpr(fn, b, RCX)
+                this.asm.cmpRR(ga, gb)
+                if this.hasSteps {
+                    jDone = this.asm.jccRel32(JCC_GE)
+                    this.asm.decR(R15)
+                    this.trapStepPatches.push(this.asm.jccRel32(JCC_LE))
+                    brOffs.push(this.asm.jmpRel32())
+                    brTargets.push(c)
+                    this.asm.patchRel32(jDone, this.asm.pos)
+                } else {
+                    brOffs.push(this.asm.jccRel32(JCC_L))
+                    brTargets.push(c)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Add {
+                ta = this.pcDstTy[pc]
+                tb = this.pcBTy[pc]
+                tc = this.pcCTy[pc]
+                if ta == JT_STR {
+                    if tb == JT_STR {
+                        gb = this.loadGpr(fn, b, RAX)
+                        this.asm.movRR(RSI, gb)
+                    } else {
+                        if tb == JT_FLT {
+                            xb = this.loadFlt(fn, b, tb, 14, fcReg)
+                            this.asm.movsdMX(R14, 120, xb)
+                            this.asm.movRI(RDX, 0)
+                        } else {
+                            gb = this.loadGpr(fn, b, RAX)
+                            this.asm.movRR(RDX, gb)
+                        }
+                        this.asm.movRR(RDI, R14)
+                        this.asm.movRI(RSI, tb)
+                        this.asm.callM(R14, 56)
+                        this.asm.movRR(RSI, RAX)
+                    }
+                    if tc == JT_STR {
+                        gc = this.loadGpr(fn, c, RAX)
+                        this.asm.movRR(RDX, gc)
+                        this.asm.movRR(RDI, R14)
+                        this.asm.callM(R14, 64)
+                    } else {
+                        this.asm.push(RSI)
+                        this.asm.subRI(RSP, 8)
+                        if tc == JT_FLT {
+                            xc = this.loadFlt(fn, c, tc, 14, fcReg)
+                            this.asm.movsdMX(R14, 120, xc)
+                            this.asm.movRI(RDX, 0)
+                        } else {
+                            gc = this.loadGpr(fn, c, RAX)
+                            this.asm.movRR(RDX, gc)
+                        }
+                        this.asm.movRR(RDI, R14)
+                        this.asm.movRI(RSI, tc)
+                        this.asm.callM(R14, 56)
+                        this.asm.addRI(RSP, 8)
+                        this.asm.pop(RSI)
+                        this.asm.movRR(RDX, RAX)
+                        this.asm.movRR(RDI, R14)
+                        this.asm.callM(R14, 64)
+                    }
+                    this.storeGpr(fn, a, RAX)
+                    for ci in range(fn.frame) { fcReg[ci] = -1 }
+                    if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                } else if ta == JT_FLT {
+                    xb = this.loadFlt(fn, b, tb, 14, fcReg)
+                    xc = this.loadFlt(fn, c, tc, 15, fcReg)
+                    dx = fn.vlocFlt[a]
+                    if dx >= 0 {
+                        if this.useAvx {
+                            this.asm.vaddsdXXX(dx, xb, xc)
+                        } else if dx == xb { this.asm.addsdXX(dx, xc) }
+                        else if dx == xc { this.asm.addsdXX(dx, xb) }
+                        else { this.asm.movsdXX(dx, xb); this.asm.addsdXX(dx, xc) }
+                    } else {
+                        if this.useAvx {
+                            this.asm.vaddsdXXX(14, xb, xc)
+                        } else {
+                            this.asm.movsdXX(14, xb)
+                            this.asm.addsdXX(14, xc)
+                        }
+                        this.storeFlt(fn, a, 14)
+                    }
+                } else {
+                    if cValid[c] == 1 && cVal[c] >= -2147483648 && cVal[c] <= 2147483647 {
+                        gb = this.loadGpr(fn, b, RAX)
+                        d = this.dstGpr(fn, a, RAX)
+                        if d == gb { this.asm.addRI(d, cVal[c]) }
+                        else { this.asm.leaRM(d, gb, cVal[c]) }
+                        this.finishGpr(fn, a, d)
+                    } else if cValid[b] == 1 && cVal[b] >= -2147483648 && cVal[b] <= 2147483647 {
+                        gc = this.loadGpr(fn, c, RAX)
+                        d = this.dstGpr(fn, a, RAX)
+                        if d == gc { this.asm.addRI(d, cVal[b]) }
+                        else { this.asm.leaRM(d, gc, cVal[b]) }
+                        this.finishGpr(fn, a, d)
+                    } else {
+                        gb = this.loadGpr(fn, b, RAX)
+                        gc = this.loadGpr(fn, c, RCX)
+                        d = this.dstGpr(fn, a, RAX)
+                        if d == gb { this.asm.addRR(d, gc) }
+                        else if d == gc { this.asm.addRR(d, gb) }
+                        else { this.asm.movRR(d, gb); this.asm.addRR(d, gc) }
+                        this.finishGpr(fn, a, d)
+                    }
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Sub {
+                if this.pcDstTy[pc] == JT_FLT {
+                    xb = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
+                    xc = this.loadFlt(fn, c, this.pcCTy[pc], 15, fcReg)
+                    dx = fn.vlocFlt[a]
+                    if dx >= 0 {
+                        if this.useAvx {
+                            this.asm.vsubsdXXX(dx, xb, xc)
+                        } else if dx != xc {
+                            this.asm.movsdXX(dx, xb)
+                            this.asm.subsdXX(dx, xc)
+                        } else {
+                            this.asm.movsdXX(14, xb)
+                            this.asm.subsdXX(14, xc)
+                            this.storeFlt(fn, a, 14)
+                        }
+                    } else {
+                        if this.useAvx {
+                            this.asm.vsubsdXXX(14, xb, xc)
+                        } else {
+                            this.asm.movsdXX(14, xb)
+                            this.asm.subsdXX(14, xc)
+                        }
+                        this.storeFlt(fn, a, 14)
+                    }
+                } else {
+                    if cValid[c] == 1 && cVal[c] >= -2147483647 && cVal[c] <= 2147483647 {
+                        gb = this.loadGpr(fn, b, RAX)
+                        d = this.dstGpr(fn, a, RAX)
+                        if d == gb { this.asm.subRI(d, cVal[c]) }
+                        else { this.asm.leaRM(d, gb, -cVal[c]) }
+                        this.finishGpr(fn, a, d)
+                    } else {
+                        gb = this.loadGpr(fn, b, RAX)
+                        gc = this.loadGpr(fn, c, RCX)
+                        d = this.dstGpr(fn, a, RAX)
+                        if d == gc && d != gb {
+                            this.asm.movRR(RDX, gc)
+                            this.asm.movRR(d, gb)
+                            this.asm.subRR(d, RDX)
+                        } else {
+                            this.asm.movRR(d, gb)
+                            this.asm.subRR(d, gc)
+                        }
+                        this.finishGpr(fn, a, d)
+                    }
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Mul {
+                if this.pcDstTy[pc] == JT_FLT {
+                    xb = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
+                    xc = this.loadFlt(fn, c, this.pcCTy[pc], 15, fcReg)
+                    dx = fn.vlocFlt[a]
+                    if dx >= 0 {
+                        if this.useAvx {
+                            this.asm.vmulsdXXX(dx, xb, xc)
+                        } else if dx == xb { this.asm.mulsdXX(dx, xc) }
+                        else if dx == xc { this.asm.mulsdXX(dx, xb) }
+                        else { this.asm.movsdXX(dx, xb); this.asm.mulsdXX(dx, xc) }
+                    } else {
+                        if this.useAvx {
+                            this.asm.vmulsdXXX(14, xb, xc)
+                        } else {
+                            this.asm.movsdXX(14, xb)
+                            this.asm.mulsdXX(14, xc)
+                        }
+                        this.storeFlt(fn, a, 14)
+                    }
+                } else {
+                    d = this.dstGpr(fn, a, RAX)
+                    if cValid[c] == 1 && cVal[c] >= -2147483648 && cVal[c] <= 2147483647 {
+                        gb = this.loadGpr(fn, b, RAX)
+                        this.emitConstMul(d, gb, cVal[c])
+                    } else if cValid[b] == 1 && cVal[b] >= -2147483648 && cVal[b] <= 2147483647 {
+                        gc = this.loadGpr(fn, c, RAX)
+                        this.emitConstMul(d, gc, cVal[b])
+                    } else {
+                        gb = this.loadGpr(fn, b, RAX)
+                        gc = this.loadGpr(fn, c, RCX)
+                        if d == gb { this.asm.imulRR(d, gc) }
+                        else if d == gc { this.asm.imulRR(d, gb) }
+                        else { this.asm.movRR(d, gb); this.asm.imulRR(d, gc) }
+                    }
+                    this.finishGpr(fn, a, d)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Div {
+                xb = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
+                xc = this.loadFlt(fn, c, this.pcCTy[pc], 15, fcReg)
+                # Check divisor == +/-0.0 via movq rax, xc; shl rax, 1; jz trap
+                this.asm.movqRX(RAX, xc)
+                this.asm.shlRI(RAX, 1)
+                this.trapDivPatches.push(this.asm.jccRel32(JCC_E))
+                dx = fn.vlocFlt[a]
+                if dx >= 0 {
+                    if this.useAvx {
+                        this.asm.vdivsdXXX(dx, xb, xc)
+                    } else if dx != xc {
+                        this.asm.movsdXX(dx, xb)
+                        this.asm.divsdXX(dx, xc)
+                    } else {
+                        this.asm.movsdXX(14, xb)
+                        this.asm.divsdXX(14, xc)
+                        this.storeFlt(fn, a, 14)
+                    }
+                } else {
+                    if this.useAvx {
+                        this.asm.vdivsdXXX(14, xb, xc)
+                    } else {
+                        this.asm.movsdXX(14, xb)
+                        this.asm.divsdXX(14, xc)
+                    }
+                    this.storeFlt(fn, a, 14)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Mod || op == BcOp.FloorDiv {
+                mode = 0
+                if op == BcOp.FloorDiv { mode = 1 }
+                d = this.dstGpr(fn, a, RAX)
+                if cValid[c] == 1 && cVal[c] >= 2 {
+                    gb = this.loadGpr(fn, b, RCX)
+                    this.emitConstDivMod(d, gb, cVal[c], mode)
+                    this.finishGpr(fn, a, d)
+                } else {
+                    gc = this.loadGpr(fn, c, RCX)
+                    if gc != RCX { this.asm.movRR(RCX, gc) }
+                    this.asm.testRR(RCX, RCX)
+                    if mode == 0 {
+                        this.trapModPatches.push(this.asm.jccRel32(JCC_E))
+                    } else {
+                        this.trapFdivPatches.push(this.asm.jccRel32(JCC_E))
+                    }
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.asm.movRR(RAX, gb)
+                    this.asm.cqo()
+                    this.asm.idivR(RCX)
+                    if mode == 0 {
+                        this.storeGpr(fn, a, RDX)
+                    } else {
+                        this.asm.testRR(RDX, RDX)
+                        jExact = this.asm.jccRel32(JCC_E)
+                        this.asm.xorRR(RDX, RCX)
+                        this.asm.sarRI(RDX, 63)
+                        this.asm.addRR(RAX, RDX)
+                        this.asm.patchRel32(jExact, this.asm.pos)
+                        this.storeGpr(fn, a, RAX)
+                    }
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Neg {
+                if this.pcDstTy[pc] == JT_FLT {
+                    xb = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
+                    if xb != 14 { this.asm.movsdXX(14, xb) }
+                    signBit = (-4611686018427387904) - 4611686018427387904
+                    this.asm.movAbs(RAX, signBit)
+                    this.asm.movqXR(15, RAX)
+                    this.asm.xorpdXX(14, 15)
+                    this.storeFlt(fn, a, 14)
+                } else {
+                    gb = this.loadGpr(fn, b, RAX)
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.movRR(d, gb)
+                    this.asm.negR(d)
+                    this.finishGpr(fn, a, d)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Abs {
+                if this.pcDstTy[pc] == JT_FLT {
+                    xb = this.loadFlt(fn, b, this.pcBTy[pc], 14, fcReg)
+                    if xb != 14 { this.asm.movsdXX(14, xb) }
+                    this.asm.movAbs(RAX, 0x7FFFFFFFFFFFFFFF)
+                    this.asm.movqXR(15, RAX)
+                    this.asm.andpdXX(14, 15)
+                    this.storeFlt(fn, a, 14)
+                } else {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.asm.movRR(RAX, gb)
+                    this.asm.cqo()
+                    this.asm.xorRR(RAX, RDX)
+                    this.asm.subRR(RAX, RDX)
+                    this.storeGpr(fn, a, RAX)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Not {
+                tb = this.pcBTy[pc]
+                if tb == JT_STR {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRR(RSI, gb)
+                    this.asm.callM(R14, 104)
+                    this.asm.testRR(RAX, RAX)
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.setccR(SET_E, d)
+                    this.finishGpr(fn, a, d)
+                } else if tb == JT_FLT {
+                    xb = this.loadFlt(fn, b, tb, 14, fcReg)
+                    this.asm.xorpdXX(15, 15)
+                    this.asm.ucomisdXX(xb, 15)
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.setccR(SET_E, d)
+                    this.finishGpr(fn, a, d)
+                } else {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.asm.testRR(gb, gb)
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.setccR(SET_E, d)
+                    this.finishGpr(fn, a, d)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor {
+                gb = this.loadGpr(fn, b, RAX)
+                gc = this.loadGpr(fn, c, RCX)
+                d = this.dstGpr(fn, a, RAX)
+                if d == gc && d != gb {
+                    this.asm.movRR(RDX, gc)
+                    this.asm.movRR(d, gb)
+                    if op == BcOp.BitAnd { this.asm.andRR(d, RDX) }
+                    else if op == BcOp.BitOr { this.asm.orRR(d, RDX) }
+                    else { this.asm.xorRR(d, RDX) }
+                } else {
+                    this.asm.movRR(d, gb)
+                    if op == BcOp.BitAnd { this.asm.andRR(d, gc) }
+                    else if op == BcOp.BitOr { this.asm.orRR(d, gc) }
+                    else { this.asm.xorRR(d, gc) }
+                }
+                this.finishGpr(fn, a, d)
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Shl || op == BcOp.Shr {
+                gb = this.loadGpr(fn, b, RAX)
+                d = this.dstGpr(fn, a, RAX)
+                if cValid[c] == 1 {
+                    this.asm.movRR(d, gb)
+                    if op == BcOp.Shl { this.asm.shlRI(d, cVal[c]) }
+                    else { this.asm.sarRI(d, cVal[c]) }
+                } else {
+                    gc = this.loadGpr(fn, c, RCX)
+                    if d == RCX {
+                        this.asm.movRR(RDX, gb)
+                        this.asm.movRR(RCX, gc)
+                        if op == BcOp.Shl { this.asm.shlCl(RDX) } else { this.asm.sarCl(RDX) }
+                        this.asm.movRR(d, RDX)
+                    } else {
+                        this.asm.movRR(RCX, gc)
+                        this.asm.movRR(d, gb)
+                        if op == BcOp.Shl { this.asm.shlCl(d) } else { this.asm.sarCl(d) }
+                    }
+                }
+                this.finishGpr(fn, a, d)
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne {
+                tb = this.pcBTy[pc]
+                tc = this.pcCTy[pc]
+                canFuse = (pc + 1 < fn.endPc) && (isTarget[relPc + 1] == 0) && (this.ch.ops[pc + 1] == BcOp.JmpFalse) && (this.ch.ra[pc + 1] == a)
+                if tb == JT_STR || tc == JT_STR {
+                    gb = this.loadGpr(fn, b, RAX)
+                    gc = this.loadGpr(fn, c, RCX)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRR(RSI, gb)
+                    this.asm.movRR(RDX, gc)
+                    this.asm.callM(R14, 80)
+                    if canFuse {
+                        this.asm.testRR(RAX, RAX)
+                        jcc = JCC_E
+                        if op == BcOp.Ne { jcc = JCC_NE }
+                        brOffs.push(this.asm.jccRel32(jcc))
+                        brTargets.push(this.ch.rb[pc + 1])
+                        cValid[a] = 0; fcReg[a] = -1
+                        pc += 2
+                        continue
+                    }
+                    if op == BcOp.Ne {
+                        this.asm.aluRI(6, RAX, 1)
+                    }
+                    this.storeGpr(fn, a, RAX)
+                    cValid[a] = 0; fcReg[a] = -1
+                    pc += 1
+                    continue
+                }
+                if tb == JT_FLT || tc == JT_FLT {
+                    xb = this.loadFlt(fn, b, tb, 14, fcReg)
+                    xc = this.loadFlt(fn, c, tc, 15, fcReg)
+                    this.asm.ucomisdXX(xb, xc)
+                    if canFuse {
+                        tgt = this.ch.rb[pc + 1]
+                        if op == BcOp.Lt {
+                            brOffs.push(this.asm.jccRel32(JCC_AE)); brTargets.push(tgt)
+                            brOffs.push(this.asm.jccRel32(JCC_P)); brTargets.push(tgt)
+                        } else if op == BcOp.Le {
+                            brOffs.push(this.asm.jccRel32(JCC_A)); brTargets.push(tgt)
+                            brOffs.push(this.asm.jccRel32(JCC_P)); brTargets.push(tgt)
+                        } else if op == BcOp.Gt {
+                            brOffs.push(this.asm.jccRel32(JCC_BE)); brTargets.push(tgt)
+                            brOffs.push(this.asm.jccRel32(JCC_P)); brTargets.push(tgt)
+                        } else if op == BcOp.Ge {
+                            brOffs.push(this.asm.jccRel32(JCC_B)); brTargets.push(tgt)
+                            brOffs.push(this.asm.jccRel32(JCC_P)); brTargets.push(tgt)
+                        } else if op == BcOp.Eq {
+                            brOffs.push(this.asm.jccRel32(JCC_NE)); brTargets.push(tgt)
+                            brOffs.push(this.asm.jccRel32(JCC_P)); brTargets.push(tgt)
+                        } else {
+                            jNan = this.asm.jccRel32(JCC_P)
+                            brOffs.push(this.asm.jccRel32(JCC_E)); brTargets.push(tgt)
+                            this.asm.patchRel32(jNan, this.asm.pos)
+                        }
+                        cValid[a] = 0; fcReg[a] = -1
+                        pc += 2
+                        continue
+                    }
+                    d = this.dstGpr(fn, a, RAX)
+                    so = SET_E
+                    if op == BcOp.Lt { so = SET_B }
+                    else if op == BcOp.Le { so = SET_BE }
+                    else if op == BcOp.Gt { so = SET_A }
+                    else if op == BcOp.Ge { so = SET_AE }
+                    else if op == BcOp.Ne { so = SET_NE }
+                    this.asm.setccR(so, d)
+                    this.finishGpr(fn, a, d)
+                    cValid[a] = 0; fcReg[a] = -1
+                    pc += 1
+                    continue
+                }
+                if canFuse {
+                    brOffs.push(this.emitIntCmpJmpFalse(op, fn, b, c, cValid, cVal))
+                    brTargets.push(this.ch.rb[pc + 1])
+                    cValid[a] = 0; fcReg[a] = -1
+                    pc += 2
+                    continue
+                }
+                gL = this.loadGpr(fn, b, RAX)
+                if cValid[c] == 1 && cVal[c] >= -2147483648 && cVal[c] <= 2147483647 {
+                    this.asm.cmpRI(gL, cVal[c])
+                } else {
+                    gR = this.loadGpr(fn, c, RCX)
+                    this.asm.cmpRR(gL, gR)
+                }
+                d = this.dstGpr(fn, a, RAX)
+                so = SET_E
+                if op == BcOp.Lt { so = SET_L }
+                else if op == BcOp.Le { so = SET_LE }
+                else if op == BcOp.Gt { so = SET_G }
+                else if op == BcOp.Ge { so = SET_GE }
+                else if op == BcOp.Ne { so = SET_NE }
+                this.asm.setccR(so, d)
+                this.finishGpr(fn, a, d)
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Jmp {
+                if a < pc && this.hasSteps {
+                    this.asm.decR(R15)
+                    this.trapStepPatches.push(this.asm.jccRel32(JCC_LE))
+                }
+                brOffs.push(this.asm.jmpRel32())
+                brTargets.push(a)
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.JmpFalse {
+                ta = this.pcBTy[pc]
+                if ta == JT_STR {
+                    ga = this.loadGpr(fn, a, RAX)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRR(RSI, ga)
+                    this.asm.callM(R14, 104)
+                    this.asm.testRR(RAX, RAX)
+                    brOffs.push(this.asm.jccRel32(JCC_E))
+                    brTargets.push(b)
+                } else if ta == JT_FLT {
+                    xa = this.loadFlt(fn, a, ta, 14, fcReg)
+                    this.asm.xorpdXX(15, 15)
+                    this.asm.ucomisdXX(xa, 15)
+                    brOffs.push(this.asm.jccRel32(JCC_E))
+                    brTargets.push(b)
+                } else {
+                    ga = this.loadGpr(fn, a, RAX)
+                    this.asm.testRR(ga, ga)
+                    brOffs.push(this.asm.jccRel32(JCC_E))
+                    brTargets.push(b)
+                }
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Call {
+                callee = this.funcs[b]
+                argGprs = [RDI, RSI, RDX, RCX, R8, R9]
+                intIdx = 0
+                fltIdx = 0
+                cOff = this.pcCallOff[pc]
+                for ai in range(callee.arity) {
+                    srcV = c + ai
+                    srcTy = this.callArgTys[cOff + ai]
+                    if callee.paramTy[ai] == JT_FLT {
+                        sx = this.loadFlt(fn, srcV, srcTy, 14, fcReg)
+                        this.asm.movsdXX(fltIdx, sx)
+                        fltIdx += 1
+                    } else {
+                        sg = this.loadGpr(fn, srcV, RAX)
+                        this.asm.movRR(argGprs[intIdx], sg)
+                        intIdx += 1
+                    }
+                }
+                if this.hasSteps {
+                    this.asm.decR(R15)
+                    this.trapStepPatches.push(this.asm.jccRel32(JCC_LE))
+                    this.asm.incM(R14, 8)
+                    this.asm.movRM(RAX, R14, 8)
+                    this.asm.movRM(RCX, R14, 16)
+                    this.asm.cmpRR(RAX, RCX)
+                    this.trapDepthPatches.push(this.asm.jccRel32(JCC_G))
+                }
+                this.callPatchesOff.push(this.asm.callRel32())
+                this.callPatchesFid.push(b)
+                if this.hasSteps {
+                    this.asm.decM(R14, 8)
+                }
+                if callee.retTy == JT_FLT {
+                    this.storeFlt(fn, a, 0)
+                } else {
+                    this.storeGpr(fn, a, RAX)
+                }
+                for ci in range(fn.frame) { fcReg[ci] = -1 }
+                if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                cValid[a] = 0
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Ret {
+                ta = this.pcBTy[pc]
+                if fn.retTy == JT_FLT {
+                    if ta == JT_NIL {
+                        this.asm.xorpdXX(0, 0)
+                    } else {
+                        xa = this.loadFlt(fn, a, ta, 0, fcReg)
+                        if xa != 0 { this.asm.movsdXX(0, xa) }
+                    }
+                } else {
+                    if ta == JT_NIL {
+                        this.asm.movRI(RAX, 0)
+                    } else {
+                        ga = this.loadGpr(fn, a, RAX)
+                        if ga != RAX { this.asm.movRR(RAX, ga) }
+                    }
+                }
+                this.emitEpilogue(fn)
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.Print {
+                this.asm.movRR(RDI, R14)
+                this.asm.callM(R14, 32)
+                pOff = this.pcPrintOff[pc]
+                for pi in range(b) {
+                    vr = a + pi
+                    vt = this.printArgTys[pOff + pi]
+                    if vt == JT_FLT {
+                        xv = this.loadFlt(fn, vr, vt, 14, fcReg)
+                        this.asm.movsdMX(R14, 120, xv)
+                        this.asm.movRI(RDX, 0)
+                    } else {
+                        gv = this.loadGpr(fn, vr, RAX)
+                        this.asm.movRR(RDX, gv)
+                    }
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRI(RSI, vt)
+                    this.asm.callM(R14, 40)
+                }
+                this.asm.movRR(RDI, R14)
+                this.asm.callM(R14, 48)
+                for ci in range(fn.frame) { fcReg[ci] = -1 }
+                if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ToStr {
+                tb = this.pcBTy[pc]
+                if tb == JT_STR {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.storeGpr(fn, a, gb)
+                } else {
+                    if tb == JT_FLT {
+                        xb = this.loadFlt(fn, b, tb, 14, fcReg)
+                        this.asm.movsdMX(R14, 120, xb)
+                        this.asm.movRI(RDX, 0)
+                    } else {
+                        gb = this.loadGpr(fn, b, RAX)
+                        this.asm.movRR(RDX, gb)
+                    }
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRI(RSI, tb)
+                    this.asm.callM(R14, 56)
+                    this.storeGpr(fn, a, RAX)
+                    for ci in range(fn.frame) { fcReg[ci] = -1 }
+                    if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ToInt {
+                tb = this.pcBTy[pc]
+                if tb == JT_FLT {
+                    xb = this.loadFlt(fn, b, tb, 14, fcReg)
+                    d = this.dstGpr(fn, a, RAX)
+                    this.asm.cvttsd2siRX(d, xb)
+                    this.finishGpr(fn, a, d)
+                } else if tb == JT_STR {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRR(RSI, gb)
+                    this.asm.callM(R14, 88)
+                    this.storeGpr(fn, a, RAX)
+                } else {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.storeGpr(fn, a, gb)
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.ToFloat {
+                tb = this.pcBTy[pc]
+                if tb == JT_FLT {
+                    xb = this.loadFlt(fn, b, tb, 14, fcReg)
+                    this.storeFlt(fn, a, xb)
+                } else if tb == JT_STR {
+                    gb = this.loadGpr(fn, b, RAX)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.movRR(RSI, gb)
+                    this.asm.callM(R14, 128)
+                    this.asm.movsdXM(14, R14, 120)
+                    this.storeFlt(fn, a, 14)
+                } else {
+                    gb = this.loadGpr(fn, b, RAX)
+                    dx = fn.vlocFlt[a]
+                    if dx >= 0 {
+                        this.asm.cvtsi2sdXR(dx, gb)
+                    } else {
+                        this.asm.cvtsi2sdXR(14, gb)
+                        this.storeFlt(fn, a, 14)
+                    }
+                }
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            if op == BcOp.StrLen {
+                gb = this.loadGpr(fn, b, RAX)
+                this.asm.movRR(RDI, R14)
+                this.asm.movRR(RSI, gb)
+                this.asm.callM(R14, 72)
+                this.storeGpr(fn, a, RAX)
+                cValid[a] = 0; fcReg[a] = -1
+                pc += 1
+                continue
+            }
+
+            pc += 1
+        }
+        pcOff[fLen] = this.asm.pos
+
+        for bi in range(len(brOffs)) {
+            t = brTargets[bi] - fn.startPc
+            if t >= 0 && t <= fLen {
+                this.asm.patchRel32(brOffs[bi], pcOff[t])
+            }
+        }
+    }
+
+    func compile() -> bool {
+        if !this.analyze() { return false }
+
+        # Entry stub at offset 0: SysV ABI (rdi = dummy closH, rsi = ctxPtr) -> rax = errCode
+        this.asm.push(RBP)
+        this.asm.movRR(RBP, RSP)
+        this.asm.push(RBX)
+        this.asm.push(R12)
+        this.asm.push(R13)
+        this.asm.push(R14)
+        this.asm.push(R15)
+        this.asm.subRI(RSP, 8)
+        this.asm.movRR(R14, RSI)
+        this.asm.movMR(R14, 96, RSP)
+        if this.hasSteps {
+            this.asm.movRM(R15, R14, 0)
+            this.asm.incR(R15)
+        } else {
+            this.asm.movRM(R15, R14, 16)
+        }
+        entryCallOff = this.asm.callRel32()
+        this.asm.movRI(RAX, 0)
+        exitLabel = this.asm.pos
+        this.asm.addRI(RSP, 8)
+        this.asm.pop(R15)
+        this.asm.pop(R14)
+        this.asm.pop(R13)
+        this.asm.pop(R12)
+        this.asm.pop(RBX)
+        this.asm.pop(RBP)
+        this.asm.ret()
+
+        for fi in range(len(this.funcs)) {
+            if !this.funcs[fi].isCalled { continue }
+            this.emitFunc(fi)
+            if this.asm.overflow { return false }
+        }
+
+        this.asm.patchRel32(entryCallOff, this.funcs[this.entryFi].codeOff)
+        for ci in range(len(this.callPatchesOff)) {
+            this.asm.patchRel32(this.callPatchesOff[ci], this.funcs[this.callPatchesFid[ci]].codeOff)
+        }
+
+        this.emitTrapStub(this.trapStepPatches, 1, exitLabel)
+        this.emitTrapStub(this.trapDepthPatches, 2, exitLabel)
+        this.emitTrapStub(this.trapDivPatches, 3, exitLabel)
+        this.emitTrapStub(this.trapModPatches, 4, exitLabel)
+        this.emitTrapStub(this.trapFdivPatches, 5, exitLabel)
+
+        return !this.asm.overflow
+    }
+
+    func emitTrapStub(patches: list<int>, code: int, exitLabel: int) -> nil {
+        if len(patches) == 0 { return }
+        off = this.asm.pos
+        for i in range(len(patches)) {
+            this.asm.patchRel32(patches[i], off)
+        }
+        this.asm.movRM(RSP, R14, 96)
+        this.asm.movRI(RAX, code)
+        jExit = this.asm.jmpRel32()
+        this.asm.patchRel32(jExit, exitLabel)
+    }
+}
+
+# Tiering gate: skip mmap/JIT overhead on tiny straight-line scripts with no loops or calls beyond main().
+func jitShouldCompile(ch: BcChunk) -> bool {
+    n = len(ch.ops)
+    if n >= 48 { return true }
+    calls = 0
+    for pc in range(n) {
+        op = ch.ops[pc]
+        if op == BcOp.ForStep { return true }
+        if op == BcOp.Jmp && ch.ra[pc] < pc { return true }
+        if op == BcOp.Call {
+            calls += 1
+            if calls >= 2 { return true }
+        }
+    }
+    return false
+}
+
+func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitResult {
+    if !pol.allowJit { return JitResult(false, "") }
+    if os.env("UPX_NO_JIT") == "1" { return JitResult(false, "") }
+    if !jitIsX86_64Linux() { return JitResult(false, "") }
+
+    useAvx = false
+    if jitChunkUsesFloat(ch) { useAvx = jitDetectAvx() }
+
+    codeSize = 65536
+    est = len(ch.ops) * 64 + 4096
+    if est > codeSize { codeSize = ((est + 4095) / 4096) * 4096 }
+
+    mem = jitSysMmap(c.null(), codeSize, 3, 34, -1, 0)
+    if mem.isNull() || mem.addr() == -1 { return JitResult(false, "") }
+
+    asm = JitAsm(mem, codeSize)
+    comp = JitCompiler(ch, pol, asm, useAvx)
+    if !comp.compile() {
+        _ = jitSysMunmap(mem, codeSize)
+        return JitResult(false, "")
+    }
+
+    if jitSysMprotect(mem, codeSize, 5) != 0 {
+        _ = jitSysMunmap(mem, codeSize)
+        return JitResult(false, "")
+    }
+
+    host = JitHost(ch.sconsts, outputs)
+    maxDepth = pol.maxCallDepth
+    if maxDepth <= 0 { maxDepth = 512 }
+
+    ctx = c.alloc(160)
+    ctx.writeI64(0, pol.maxSteps)
+    ctx.writeI64(8, 0)
+    ctx.writeI64(16, maxDepth)
+    ctx.writeI64(24, 0)
+    ctx.writePtr(32, c.fnPtr(jitCbPrintBegin))
+    ctx.writePtr(40, c.fnPtr(jitCbPrintArg))
+    ctx.writePtr(48, c.fnPtr(jitCbPrintEnd))
+    ctx.writePtr(56, c.fnPtr(jitCbToStr))
+    ctx.writePtr(64, c.fnPtr(jitCbStrConcat))
+    ctx.writePtr(72, c.fnPtr(jitCbStrLen))
+    ctx.writePtr(80, c.fnPtr(jitCbStrEq))
+    ctx.writePtr(88, c.fnPtr(jitCbStrToInt))
+    ctx.writeI64(96, 0)
+    ctx.writePtr(104, c.fnPtr(jitCbStrTruthy))
+    ctx.writeI64(112, c.handleOf(host).addr())
+    ctx.writeF64(120, 0.0)
+    ctx.writePtr(128, c.fnPtr(jitCbStrToFloat))
+
+    slot = list<int>()
+    slot.push(mem.addr())
+    jitFn = c.fromHandle<(Ptr) -> int>(c.handleOf(slot))
+    rc = jitFn(ctx.ptr())
+
+    _ = jitSysMunmap(mem, codeSize)
+
+    if rc == 1 { return JitResult(true, "E_SANDBOX: step budget exceeded (" + str(pol.maxSteps) + ")") }
+    if rc == 2 { return JitResult(true, "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")") }
+    if rc == 3 { return JitResult(true, "E_DIV_ZERO: division by zero") }
+    if rc == 4 { return JitResult(true, "E_DIV_ZERO: modulo by zero") }
+    if rc == 5 { return JitResult(true, "E_DIV_ZERO: division by zero") }
+    return JitResult(true, "")
+}
+
+func jitRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitResult {
+    if !jitShouldCompile(ch) { return JitResult(false, "") }
+    return jitRunDirect(ch, pol, outputs)
+}

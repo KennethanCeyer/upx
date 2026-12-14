@@ -1,37 +1,128 @@
 {
   "runtime": {
     "fib_loop": {
-      "up (LLVM -O3)": 3.23,
-      "upx (Bytecode VM)": 28.39,
-      "Node.js (V8)": 64.42,
-      "Node-TS": 81.06,
-      "Deno": 72.55,
-      "Bun": 29.04,
-      "LuaJIT": 8.99,
-      "Lua": 13.4,
-      "Python 3.13": 46.99
+      "up (LLVM -O3)": 3.79,
+      "upx (JIT)": 7.77,
+      "LuaJIT": 7.22,
+      "Lua": 13.72,
+      "Bun": 26.42,
+      "Node.js (V8)": 37.2,
+      "Node-TS": 68.07,
+      "Deno": 41.21,
+      "Python 3.13": 29.92
     },
     "data_pipeline": {
-      "up (LLVM -O3)": 3.22,
-      "upx (Bytecode VM)": 10.31,
-      "Node.js (V8)": 67.02,
-      "Node-TS": 87.03,
-      "Deno": 71.45,
-      "Bun": 29.12,
-      "LuaJIT": 9.54,
-      "Lua": 10.98,
-      "Python 3.13": 42.87
+      "up (LLVM -O3)": 4.06,
+      "upx (JIT)": 9.31,
+      "LuaJIT": 7.68,
+      "Lua": 9.89,
+      "Bun": 20.27,
+      "Node.js (V8)": 33.2,
+      "Node-TS": 64.33,
+      "Deno": 36.61,
+      "Python 3.13": 27.42
     },
     "startup": {
-      "up (LLVM -O3)": 4.16,
-      "upx (Bytecode VM)": 6.15,
-      "Node.js (V8)": 37.7,
-      "Node-TS": 77.5,
-      "Deno": 29.43,
-      "Bun": 18.89,
-      "LuaJIT": 6.23,
-      "Lua": 7.91,
-      "Python 3.13": 19.28
+      "up (LLVM -O3)": 4.69,
+      "upx (JIT)": 7.38,
+      "LuaJIT": 7.28,
+      "Lua": 9.21,
+      "Bun": 20.16,
+      "Node.js (V8)": 31.65,
+      "Node-TS": 68.93,
+      "Deno": 40.1,
+      "Python 3.13": 20.24
+    }
+  },
+  "compute": {
+    "fib34": {
+      "up (LLVM -O3)": 19.73,
+      "upx (JIT)": 28.78,
+      "LuaJIT": 53.02,
+      "Bun": 59.57,
+      "Node.js (V8)": 90.5,
+      "Deno": 97.1
+    },
+    "loop10m": {
+      "up (LLVM -O3)": 7.76,
+      "upx (JIT)": 18.54,
+      "LuaJIT": 21.85,
+      "Bun": 36.78,
+      "Node.js (V8)": 48.68,
+      "Deno": 51.29
+    },
+    "pipe2m": {
+      "up (LLVM -O3)": 5.08,
+      "upx (JIT)": 9.75,
+      "LuaJIT": 20.49,
+      "Bun": 29.08,
+      "Node.js (V8)": 36.02,
+      "Deno": 39.27
+    },
+    "fp5m": {
+      "up (LLVM -O3)": 26.54,
+      "upx (JIT)": 31.09,
+      "LuaJIT": 30.37,
+      "Bun": 50.87,
+      "Node.js (V8)": 59.14,
+      "Deno": 60.75
+    }
+  },
+  "memory": {
+    "fib_loop": {
+      "up (LLVM -O3)": 1.39,
+      "upx (JIT)": 3.38,
+      "LuaJIT": 2.32,
+      "Lua": 2.54,
+      "Bun": 28.5,
+      "Node.js (V8)": 50.67,
+      "Node-TS": 67.59,
+      "Deno": 35.37,
+      "Python 3.13": 9.14
+    },
+    "data_pipeline": {
+      "up (LLVM -O3)": 1.4,
+      "upx (JIT)": 3.42,
+      "LuaJIT": 2.41,
+      "Lua": 2.54,
+      "Bun": 24.41,
+      "Node.js (V8)": 46.61,
+      "Node-TS": 61.24,
+      "Deno": 32.22,
+      "Python 3.13": 9.19
+    },
+    "startup": {
+      "up (LLVM -O3)": 1.48,
+      "upx (JIT)": 3.18,
+      "LuaJIT": 2.38,
+      "Lua": 2.61,
+      "Bun": 22.9,
+      "Node.js (V8)": 46.36,
+      "Node-TS": 60.3,
+      "Deno": 31.97,
+      "Python 3.13": 9.07
+    }
+  },
+  "parallel_vm": {
+    "1": {
+      "wall_ms": 6.44,
+      "compute_ms": 1.73,
+      "peak_rss_mb": 3.18
+    },
+    "4": {
+      "wall_ms": 8.7,
+      "compute_ms": 2.39,
+      "peak_rss_mb": 4.12
+    },
+    "8": {
+      "wall_ms": 9.88,
+      "compute_ms": 3.71,
+      "peak_rss_mb": 8.41
+    },
+    "16": {
+      "wall_ms": 12.73,
+      "compute_ms": 5.65,
+      "peak_rss_mb": 4.6
     }
   }
 }

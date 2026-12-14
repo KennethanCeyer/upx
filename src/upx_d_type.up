@@ -38,6 +38,7 @@ class TypeRegistry {
     loadedMods: Map<str, int>
     # Loaded declaration file paths for diagnostics/inspection
     loadedFiles: list<str>
+    webAmbientLoaded: bool
 
     func init() {
         this.symbols = list<TypeSymbol>()
@@ -45,6 +46,7 @@ class TypeRegistry {
         this.members = Map<str, str>()
         this.loadedMods = Map<str, int>()
         this.loadedFiles = list<str>()
+        this.webAmbientLoaded = false
         this.registerCoreBuiltins()
     }
 
@@ -79,17 +81,31 @@ class TypeRegistry {
     }
 
     func hasSymbol(modSpec: str, symName: str) -> bool {
-        return this.modIndex.has(this.regKey(modSpec, symName))
+        k = this.regKey(modSpec, symName)
+        if this.modIndex.has(k) { return true }
+        if modSpec == "__global__" && !this.webAmbientLoaded {
+            this.ensureWebAmbient()
+            return this.modIndex.has(k)
+        }
+        return false
     }
 
     func getSymbol(modSpec: str, symName: str) -> TypeSymbol {
-        idx = this.modIndex[this.regKey(modSpec, symName)]
+        k = this.regKey(modSpec, symName)
+        if !this.modIndex.has(k) && modSpec == "__global__" && !this.webAmbientLoaded {
+            this.ensureWebAmbient()
+        }
+        idx = this.modIndex[k]
         return this.symbols[idx]
     }
 
     func lookupGlobal(symName: str) -> int {
         k = this.regKey("__global__", symName)
         if this.modIndex.has(k) { return this.modIndex[k] }
+        if !this.webAmbientLoaded {
+            this.ensureWebAmbient()
+            if this.modIndex.has(k) { return this.modIndex[k] }
+        }
         return -1
     }
 
@@ -102,11 +118,15 @@ class TypeRegistry {
     func lookupMember(ownerType: str, memberName: str) -> str {
         k = ownerType + "." + memberName
         if this.members.has(k) { return this.members[k] }
+        if !this.webAmbientLoaded {
+            this.ensureWebAmbient()
+            if this.members.has(k) { return this.members[k] }
+        }
         return ""
     }
 
     func registerCoreBuiltins() -> nil {
-        # UpScript + up core ambient functions & constructors
+        # Core `.up` ambient functions (always loaded; lightweight startup path)
         p1 = list<str>(); p1.push("x")
         t1 = list<str>(); t1.push("unknown")
         this.registerFunc("__global__", "print", p1, t1, "nil", "<builtin>")
@@ -126,7 +146,14 @@ class TypeRegistry {
         this.registerFunc("__global__", "assertNe", p1, t1, "nil", "<builtin>")
         this.registerFunc("__global__", "assertTrue", p1, t1, "nil", "<builtin>")
         this.registerFunc("__global__", "assertFalse", p1, t1, "nil", "<builtin>")
-        # Concurrency & JS/Web ambient globals
+    }
+
+    func ensureWebAmbient() -> nil {
+        if this.webAmbientLoaded { return }
+        this.webAmbientLoaded = true
+        p1 = list<str>(); p1.push("x")
+        t1 = list<str>(); t1.push("unknown")
+        # Concurrency & JS/Web ambient globals (loaded lazily when referenced)
         this.registerVar("__global__", "console", "Console", "<builtin>")
         this.registerVar("__global__", "Math", "Math", "<builtin>")
         this.registerVar("__global__", "JSON", "JSON", "<builtin>")

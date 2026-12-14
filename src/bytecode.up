@@ -50,6 +50,7 @@ enum BcOp {
     AddImm = 36      # r[a] = r[b] + c (int64 fast path)
     SubImm = 37      # r[a] = r[b] - c (int64 fast path)
     Nullish = 38     # r[a] = r[b] ?? r[c]
+    ToFloat = 39     # r[a] = float(r[b])
 }
 
 class BcChunk {
@@ -282,6 +283,11 @@ class BcCompiler {
             if fname == "int" && len(n.kids) == 1 {
                 if !this.compileExpr(n.kids[0], dst) { return false }
                 this.chunk.emit(BcOp.ToInt, dst, dst, 0)
+                return true
+            }
+            if fname == "float" && len(n.kids) == 1 {
+                if !this.compileExpr(n.kids[0], dst) { return false }
+                this.chunk.emit(BcOp.ToFloat, dst, dst, 0)
                 return true
             }
             if fname == "abs" && len(n.kids) == 1 {
@@ -577,7 +583,8 @@ func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
     fnFrame = ch.fnFrame
     fnArity = ch.fnArity
 
-    regCap = 4096
+    regCap = 64
+    if ch.entryFrame * 4 > regCap { regCap = ch.entryFrame * 4 }
     regsK = listFill(regCap, 0)
     regsI = listFill(regCap, 0)
     regsF = listFill(regCap, 0.0)
@@ -932,6 +939,16 @@ func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
             else if kb == 2 { regsI[ia] = int(regsF[ib]) }
             else if kb == 3 { regsI[ia] = regsS[ib].toInt() }
             else { regsI[ia] = 0 }
+            continue
+        }
+        if op == BcOp.ToFloat {
+            ia = fp + a; ib = fp + b
+            kb = regsK[ib]
+            regsK[ia] = 2
+            if kb == 2 { regsF[ia] = regsF[ib] }
+            else if kb == 1 || kb == 4 { regsF[ia] = float(regsI[ib]) }
+            else if kb == 3 { regsF[ia] = regsS[ib].toFloat() }
+            else { regsF[ia] = 0.0 }
             continue
         }
         if op == BcOp.Abs {

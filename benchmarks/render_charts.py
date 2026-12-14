@@ -17,7 +17,11 @@ def fmt_ms(v: float) -> str:
     return f"{v:.1f} ms"
 
 
-def render_svg(title: str, subtitle: str, panels: list, dark: bool, out_path: Path):
+def fmt_mb(v: float) -> str:
+    return f"{v:.1f} MB"
+
+
+def render_svg(title: str, subtitle: str, panels: list, dark: bool, out_path: Path, fmt_fn=fmt_ms):
     bg = "#0d1117" if dark else "#ffffff"
     fg = "#f3f4f6" if dark else "#111827"
     muted = "#9ca3af" if dark else "#6b7280"
@@ -79,7 +83,7 @@ def render_svg(title: str, subtitle: str, panels: list, dark: bool, out_path: Pa
             stroke = bar_hi if is_upx else bar_stroke
             lines.append(f'    <text x="{axis_x - 10}" y="{y + 10.5:.1f}" text-anchor="end" class="{lcls}">{xml_escape(name)}</text>')
             lines.append(f'    <rect x="{axis_x}" y="{y}" width="{w:.1f}" height="13.5" rx="4.5" ry="4.5" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
-            lines.append(f'    <text x="{axis_x + w + 8:.1f}" y="{y + 10.5:.1f}" class="{vcls}">{xml_escape(fmt_ms(val))}</text>')
+            lines.append(f'    <text x="{axis_x + w + 8:.1f}" y="{y + 10.5:.1f}" class="{vcls}">{xml_escape(fmt_fn(val))}</text>')
         lines.append("  </g>")
 
     lines.append("</svg>")
@@ -91,26 +95,39 @@ def render_svg(title: str, subtitle: str, panels: list, dark: bool, out_path: Pa
 def main():
     data = json.loads((ROOT / "results.json").read_text())
     rt = data["runtime"]
+    cmp = data["compute"]
+    mem = data["memory"]
+
     rt_panels = [
-        ("fib(22) + 50k loop (lower is faster)", list(rt["fib_loop"].items())),
-        ("data pipeline (lower is faster)", list(rt["data_pipeline"].items())),
-        ("cold startup latency (lower is faster)", list(rt["startup"].items())),
+        ("fib(34) recursion (lower is faster)", list(cmp["fib34"].items())),
+        ("10M int mod loop (lower is faster)", list(cmp["loop10m"].items())),
+        ("2M data pipeline (lower is faster)", list(cmp["pipe2m"].items())),
+        ("5M float loop (lower is faster)", list(cmp["fp5m"].items())),
     ]
-    render_svg(
-        "up & upx Runtime Benchmarks",
-        "Identical .up source across up (LLVM -O3) and upx (Bytecode VM) vs Bun, Node.js, Node-TS, Deno, LuaJIT, Lua, Python",
-        rt_panels,
-        dark=True,
-        out_path=ASSETS / "bench_runtime_dark.svg",
-    )
-    render_svg(
-        "up & upx Runtime Benchmarks",
-        "Identical .up source across up (LLVM -O3) and upx (Bytecode VM) vs Bun, Node.js, Node-TS, Deno, LuaJIT, Lua, Python",
-        rt_panels,
-        dark=False,
-        out_path=ASSETS / "bench_runtime_light.svg",
-    )
-    print("Rendered monochrome Light/Dark SVG runtime benchmark charts to", ASSETS)
+    for dark, suffix in ((True, "dark"), (False, "light")):
+        render_svg(
+            "upx Native x86-64 JIT Compute Benchmarks",
+            "Identical .up source on up (LLVM -O3) and upx (JIT) vs LuaJIT 2.1, Bun, Node.js (V8), and Deno",
+            rt_panels,
+            dark=dark,
+            out_path=ASSETS / f"bench_runtime_{suffix}.svg",
+            fmt_fn=fmt_ms,
+        )
+
+    mem_panels = [
+        ("peak RSS: fib_loop (lower is better)", list(mem["fib_loop"].items())),
+        ("peak RSS: cold startup (lower is better)", list(mem["startup"].items())),
+    ]
+    for dark, suffix in ((True, "dark"), (False, "light")):
+        render_svg(
+            "up & upx Peak Memory (RSS) Benchmarks",
+            "Process peak resident set size measured via /usr/bin/time -f %M across identical workloads",
+            mem_panels,
+            dark=dark,
+            out_path=ASSETS / f"bench_memory_{suffix}.svg",
+            fmt_fn=fmt_mb,
+        )
+    print("Rendered monochrome Light/Dark SVG runtime and memory charts to", ASSETS)
 
 
 if __name__ == "__main__":

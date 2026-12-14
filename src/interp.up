@@ -18,6 +18,7 @@ import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import BcChunk, bcCompileProgram, bcRun from bytecode
+import jitRun from jit
 
 enum ValKind {
     VNil = 0
@@ -547,10 +548,15 @@ class UsInterp {
         for i in range(len(this.p.stmts)) {
             this.hoistDecl(this.p.stmts[i], 0)
         }
-        # Fast path: execute eligible `.up` programs on the flat-register Bytecode VM!
+        # Fast path: execute eligible `.up` programs on the native x86-64 JIT (with Bytecode VM fallback)
         if this.file.endsWith(".up") {
             bc = bcCompileProgram(this.p, this.file)
             if bc.ok {
+                jr = jitRun(bc, this.policy, this.outputs)
+                if jr.supported {
+                    if jr.err != "" { this.raiseError(jr.err) }
+                    return vNil()
+                }
                 bcErr = bcRun(bc, this.policy, this.outputs)
                 if bcErr != "" { this.raiseError(bcErr) }
                 return vNil()

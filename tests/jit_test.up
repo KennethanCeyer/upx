@@ -1,0 +1,365 @@
+# Comprehensive tests for upx native x86-64 JIT compiler, magic div/mod strength
+# reduction, SSE2/AVX float codegen, string callbacks, sandbox trap enforcement,
+# fallback parity, and parallel multi-VM thread safety.
+
+import c
+import usParseSource from upx_parser
+import bcCompileProgram, bcRun from bytecode
+import jitMagicSigned64, jitIsX86_64Linux, jitShouldCompile, jitRun, jitRunDirect, JitAsm, JitCompiler from jit
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import UsInterp from interp
+
+func runJitVsVm(src: str, forceJit: bool) -> str {
+    p = usParseSource(src, "jit_test.up")
+    assertEq(len(p.errs), 0)
+    bc = bcCompileProgram(p, "jit_test.up")
+    assertTrue(bc.ok)
+
+    outsJit = list<str>()
+    polJit = sandboxTrusted()
+    jr = jitRun(bc, polJit, outsJit)
+    if forceJit {
+        outsJit = list<str>()
+        jr = jitRunDirect(bc, polJit, outsJit)
+    }
+    if jitIsX86_64Linux() {
+        assertTrue(jr.supported)
+    }
+    assertEq(jr.err, "")
+
+    outsVm = list<str>()
+    polVm = sandboxTrusted()
+    polVm.allowJit = false
+    vmErr = bcRun(bc, polVm, outsVm)
+    assertEq(vmErr, "")
+
+    assertEq(len(outsJit), len(outsVm))
+    joined = ""
+    for i in range(len(outsJit)) {
+        assertEq(outsJit[i], outsVm[i])
+        if i > 0 { joined = joined + "\n" }
+        joined = joined + outsJit[i]
+    }
+    return joined
+}
+
+test "jit magic signed64 div and mod parity" {
+    src = """func main() {
+    s = 0
+    f = 0
+    for i in range(200) {
+        x = i - 100
+        s += x % 2 + x % 3 + x % 4 + x % 5 + x % 7 + x % 13 + x % 97 + x % 1009
+        f += x // 2 + x // 3 + x // 4 + x // 5 + x // 7 + x // 13 + x // 97 + x // 1009
+    }
+    print(str(s) + ":" + str(f))
+}"""
+    res = runJitVsVm(src, false)
+    assertTrue(len(res) > 0)
+    mg3 = jitMagicSigned64(3)
+    assertTrue(mg3.shift >= 0)
+    mg97 = jitMagicSigned64(97)
+    assertTrue(mg97.shift >= 0)
+}
+
+test "jit recursive fib and shrink wrap" {
+    src = """func fib(n: int) -> int {
+    if n <= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+func fact(n: int) -> int {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+func main() {
+    print(fib(22))
+    print(fact(10))
+}"""
+    out = runJitVsVm(src, false)
+    assertEq(out, "17711\n3628800")
+}
+
+test "jit integer bitwise shifts neg abs and comparisons" {
+    src = """func main() {
+    a = 42
+    b = -17
+    c = (a & 15) | ((a ^ 7) << 2) | (a >> 1)
+    d = abs(b) + abs(a) + (-b)
+    ok1 = a > b && b < 0 && a >= 42 && b <= -17 && a != b && a == 42
+    ok2 = !false
+    r = 0
+    for i in range(10) {
+        if i == 3 { continue }
+        if i == 8 { break }
+        r += i * 2 + i * 3 + i * 5 + i * 9 + i * 8 + i * 1 + i * 0 + i * -1
+    }
+    print(c, d, ok1, ok2, r)
+}"""
+    out = runJitVsVm(src, false)
+    assertEq(out, "191 76 true true 675")
+}
+
+test "jit float arithmetic comparisons neg abs conversions" {
+    src = """func scale(v: float, k: float) -> float {
+    return (v * k + 0.5) / (k + 1.0)
+}
+func main() {
+    x = 1.0
+    s = 0.0
+    for i in range(1000) {
+        x = (x * 1.0001 + 0.0003) / (x + 1.0)
+        s = s + x
+    }
+    y = scale(float(4), 3.0)
+    z = abs(-3.5) + (-1.5)
+    cmp = (y > 1.0) && (z == 2.0) && (z >= 2.0) && (z <= 2.0) && (z != 3.0) && (1.0 < 2.0)
+    print(int(s), int(y * 100.0), int(z), cmp)
+}"""
+    out = runJitVsVm(src, false)
+    assertTrue(out.endsWith(" 312 2 true"))
+}
+
+test "jit string ops concat len eq toInt toFloat truthy" {
+    src = """func greet(name: str, n: int) -> str {
+    tag = "ok"
+    if name == "" { tag = "empty" }
+    if name != "world" { tag = "other" }
+    return "hi " + name + " #" + str(n) + " " + tag
+}
+func main() {
+    msg = greet("world", 7)
+    n1 = int("123")
+    f1 = float("4.5")
+    t = !""
+    f = !"abc"
+    flag = 0
+    if "nonempty" { flag = 1 }
+    if "" { flag = 2 }
+    print(msg, len(msg), n1 + int(f1 * 2.0), t, f, flag)
+}"""
+    out = runJitVsVm(src, true)
+    assertEq(out, "hi world #7 ok 14 132 true false 1")
+}
+
+test "jit dynamic div mod and floorDiv" {
+    src = """func calc(a: int, b: int) -> int {
+    return (a % b) + (a // b)
+}
+func main() {
+    print(calc(17, 5), calc(-17, 5), calc(20, 4))
+}"""
+    out = runJitVsVm(src, true)
+    assertEq(out, "5 -6 5")
+}
+
+test "jit sandbox step budget and call depth traps" {
+    # Step budget exceeded in loop
+    p1 = usParseSource("""func main() {
+    s = 0
+    for i in range(100000) { s += i }
+    print(s)
+}""", "step.up")
+    bc1 = bcCompileProgram(p1, "step.up")
+    pol1 = sandboxStrict()
+    pol1.maxSteps = 50
+    outs1 = list<str>()
+    r1 = jitRunDirect(bc1, pol1, outs1)
+    if jitIsX86_64Linux() {
+        assertTrue(r1.supported)
+        assertTrue(r1.err.contains("E_SANDBOX"))
+        assertTrue(r1.err.contains("step budget"))
+    }
+
+    # Max call depth exceeded in recursion
+    p2 = usParseSource("""func deep(n: int) -> int {
+    if n <= 0 { return 0 }
+    return 1 + deep(n - 1)
+}
+func main() {
+    print(deep(100))
+}""", "depth.up")
+    bc2 = bcCompileProgram(p2, "depth.up")
+    pol2 = sandboxTrusted()
+    pol2.maxCallDepth = 10
+    outs2 = list<str>()
+    r2 = jitRunDirect(bc2, pol2, outs2)
+    if jitIsX86_64Linux() {
+        assertTrue(r2.supported)
+        assertTrue(r2.err.contains("E_SANDBOX"))
+        assertTrue(r2.err.contains("call depth"))
+    }
+}
+
+test "jit div mod and floordiv by zero traps" {
+    cases = [
+        "func f(z: float) -> float { return 1.0 / z }\nfunc main() { print(f(0.0)) }",
+        "func f(z: int) -> int { return 10 % z }\nfunc main() { print(f(0)) }",
+        "func f(z: int) -> int { return 10 // z }\nfunc main() { print(f(0)) }",
+    ]
+    for ci in range(len(cases)) {
+        p = usParseSource(cases[ci], "div0.up")
+        bc = bcCompileProgram(p, "div0.up")
+        outs = list<str>()
+        r = jitRunDirect(bc, sandboxTrusted(), outs)
+        if jitIsX86_64Linux() {
+            assertTrue(r.supported)
+            assertTrue(r.err.contains("E_DIV_ZERO"))
+        }
+    }
+}
+
+test "jit tiering gate and allowJit toggle" {
+    pTiny = usParseSource("func main() { print(1 + 2 * 3) }", "tiny.up")
+    bcTiny = bcCompileProgram(pTiny, "tiny.up")
+    assertFalse(jitShouldCompile(bcTiny))
+
+    pLoop = usParseSource("func main() { s = 0; for i in range(10) { s += i }; print(s) }", "loop.up")
+    bcLoop = bcCompileProgram(pLoop, "loop.up")
+    assertTrue(jitShouldCompile(bcLoop))
+
+    polOff = sandboxTrusted()
+    polOff.allowJit = false
+    outs = list<str>()
+    rOff = jitRunDirect(bcLoop, polOff, outs)
+    assertFalse(rOff.supported)
+
+    # UsInterp end-to-end with JIT enabled and disabled
+    vm1 = UsInterp("func main() { s = 0; for i in range(100) { s += i }; print(s) }", "e2e.up", sandboxTrusted())
+    vm1.runProgram()
+    assertFalse(vm1.hasError)
+    assertEq(vm1.outputs[0], "4950")
+}
+
+func runOneParallelVm(seed: int) -> int {
+    src = """func work(base: int) -> int {
+    s = 0
+    for i in range(5000) {
+        s += ((i + base) * 3) % 97
+    }
+    return s
+}
+func main() {
+    print(work(""" + str(seed) + """))
+}"""
+    p = usParseSource(src, "par.up")
+    bc = bcCompileProgram(p, "par.up")
+    outs = list<str>()
+    jr = jitRun(bc, sandboxTrusted(), outs)
+    if !jr.supported {
+        _ = bcRun(bc, sandboxTrusted(), outs)
+    }
+    if len(outs) == 0 { return -1 }
+    return outs[0].toInt()
+}
+
+test "jit parallel multi-VM execution on lightweight threads" {
+    flows = list<upflow<int>>()
+    for k in range(8) {
+        flows.push(up runOneParallelVm(k))
+    }
+    total = 0
+    for k in range(8) {
+        v = down flows[k]
+        assertTrue(v > 0)
+        total += v
+    }
+    assertTrue(total > 1000000)
+}
+
+test "jit spills large immediates multi-arg and sse2 fallback" {
+    src = """func mix(a: int, b: float, c: int, d: float) -> float {
+    return float(a + c) + b * d
+}
+func spillWork(seed: int) -> int {
+    v0 = seed + 1
+    v1 = seed + 2
+    v2 = seed + 3
+    v3 = seed + 4
+    v4 = seed + 5
+    v5 = seed + 6
+    v6 = seed + 7
+    v7 = seed + 8
+    v8 = seed + 9
+    v9 = seed + 10
+    v10 = seed + 11
+    v11 = seed + 12
+    big = 5000000000
+    neg = -5000000000
+    sub1 = big - neg
+    sh1 = v0 << v1
+    sh2 = sub1 >> v0
+    res = v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + sh1 + (sh2 & 255)
+    print(res)
+    return res
+}
+func main() {
+    r = spillWork(1)
+    m = mix(3, 2.5, 4, 2.0)
+    b1 = 3 < 5
+    b2 = 3 <= 3
+    b3 = 5 > 3
+    b4 = 5 >= 5
+    b5 = 5 == 5
+    b6 = 5 != 4
+    f1 = 1.5 < 2.5
+    f2 = 2.5 <= 2.5
+    f3 = 3.5 > 2.5
+    f4 = 3.5 >= 3.5
+    f5 = 2.5 == 2.5
+    f6 = 2.5 != 3.5
+    s1 = "a" == "a"
+    s2 = "a" != "b"
+    nz = !0.0
+    if 0.0 { r = 0 }
+    if 0 { r = 0 }
+    print(int(m), b1, b2, b3, b4, b5, b6, f1, f2, f3, f4, f5, f6, s1, s2, nz)
+}"""
+    out = runJitVsVm(src, true)
+    assertTrue(out.contains("12 true true true true true true true true true true true true true true true"))
+
+    # Also compile explicitly with useAvx = false to verify SSE2-only codegen path
+    p = usParseSource(src, "sse2.up")
+    bc = bcCompileProgram(p, "sse2.up")
+    buf = c.alloc(16384)
+    asm = JitAsm(buf.ptr(), 16384)
+    comp = JitCompiler(bc, sandboxTrusted(), asm, false)
+    assertTrue(comp.compile())
+    assertTrue(asm.pos > 0)
+}
+
+test "jit string mixed concat while step budget and nullish fallback" {
+    src = """func main() {
+    a = "n=" + 42 + " f=" + 1.5 + " b=" + true
+    b = 7 + ":x"
+    c = 2.5 + ":y"
+    s = 0
+    i = 0
+    while i < 10 {
+        s += i
+        i += 1
+    }
+    print(a, b, c, s)
+}"""
+    out = runJitVsVm(src, true)
+    assertTrue(out.startsWith("n=42 f=1.5"))
+    assertTrue(out.endsWith("7:x 2.5:y 45"))
+
+    # Step budget enforced in while-loop backward Jmp
+    pW = usParseSource("func main() { i = 0; while i < 100000 { i += 1 }; print(i) }", "w.up")
+    bcW = bcCompileProgram(pW, "w.up")
+    polW = sandboxStrict()
+    polW.maxSteps = 40
+    outsW = list<str>()
+    rW = jitRunDirect(bcW, polW, outsW)
+    if jitIsX86_64Linux() {
+        assertTrue(rW.supported)
+        assertTrue(rW.err.contains("E_SANDBOX"))
+    }
+
+    # Nullish operator safely falls back to bcRun
+    pN = usParseSource("func main() { x = nil; print(x ?? 99) }", "n.up")
+    bcN = bcCompileProgram(pN, "n.up")
+    outsN = list<str>()
+    rN = jitRunDirect(bcN, sandboxTrusted(), outsN)
+    assertFalse(rN.supported)
+}
