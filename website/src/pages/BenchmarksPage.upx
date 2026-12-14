@@ -18,7 +18,7 @@ export func BenchmarksPage() {
                     lang="bash"
                     code={`git clone https://github.com/KennethanCeyer/upx.git
 cd upx
-python3 benchmarks/run.py && python3 benchmarks/render_charts.py`}
+up run benchmarks/run.up && up run benchmarks/render_charts.up`}
                 />
             </div>
         </div>

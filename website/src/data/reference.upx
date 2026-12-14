@@ -1,4 +1,5 @@
-// Structured API Reference for the upx Native JIT, Bytecode VM, and Sandbox Embedding Engine.
+// Complete structured API Reference for the upx Native x86-64 JIT, Bytecode VM,
+// Sandbox Embedding Host, Guest Language Runtime, CLI, and Error Codes.
 
 export const UPX_REF_MODULES = [
     {
@@ -12,19 +13,21 @@ export const UPX_REF_MODULES = [
                 kind: "class",
                 name: "UpEngine",
                 sig: "class UpEngine(src: str, filename: str, policy: SandboxPolicy)",
-                summary: "Compiles a .up script once into a persistent native x86-64 JitModule (falling back automatically to bytecode/AST on non-x86-64 hosts or --no-jit).",
+                summary: "Compiles a .up script once into a persistent native x86-64 JitModule (falling back automatically to the portable Bytecode VM on non-x86-64 hosts or when allowJit = false).",
                 params: [
                     { name: "src", desc: "Source code string of the guest .up script." },
-                    { name: "filename", desc: "Logical filename used in diagnostics." },
-                    { name: "policy", desc: "SandboxPolicy controlling capabilities, step budgets, and allowJit." }
+                    { name: "filename", desc: "Logical filename reported in compile and runtime diagnostics." },
+                    { name: "policy", desc: "SandboxPolicy controlling OS capabilities, step budgets, and JIT toggle." }
                 ],
                 methods: [
                     { sig: "func callInt0(name: str) -> int", desc: "Zero-allocation 0-arg integer callback into compiled JIT code." },
                     { sig: "func callInt(name: str, a0: int) -> int", desc: "Fast 1-arg integer host tick with inline slot cache (128.3 ns/tick)." },
                     { sig: "func callInt2(name: str, a0: int, a1: int) -> int", desc: "Fast 2-arg integer callback into compiled JIT code." },
                     { sig: "func callFloat(name: str, a0: float) -> float", desc: "Fast 1-arg IEEE 754 float callback." },
-                    { sig: "func call(name: str, args: list<UsVal>) -> UsVal", desc: "General boxed value call across JIT and interpreter." },
-                    { sig: "func close() -> nil", desc: "Unmaps W^X executable JIT pages and frees native list headers immediately." }
+                    { sig: "func call(name: str, args: List<UsVal>) -> UsVal", desc: "General boxed value call across JIT and interpreter backends." },
+                    { sig: "func output() -> List<str>", desc: "Returns captured stdout lines printed by the guest script." },
+                    { sig: "func lastError() -> str", desc: "Returns the most recent error code and message (empty on success)." },
+                    { sig: "func close() -> nil", desc: "Unmaps W^X executable JIT pages and frees native list buffers immediately." }
                 ],
                 example: `import UpEngine from interp\nimport sandboxStrict from sandbox\n\npol = sandboxStrict()\npol.maxSteps = 50000\neng = UpEngine("func onTick(dt: int) -> int => dt * 2", "ai.up", pol)\nprint(eng.callInt("onTick", 16))\neng.close()`
             }
@@ -35,18 +38,18 @@ export const UPX_REF_MODULES = [
         name: "SandboxPolicy",
         group: "Embedding API",
         source: "src/sandbox.up",
-        summary: "Deny-by-default capability guard and deterministic execution budget enforced across both native x86-64 JIT and Bytecode VM execution.",
+        summary: "Deny-by-default capability guard and deterministic execution budget enforced identically across the native x86-64 JIT, Bytecode VM, and AST interpreter.",
         symbols: [
             {
                 kind: "class",
                 name: "SandboxPolicy",
                 sig: "class SandboxPolicy",
-                summary: "Configures OS capability gates and per-call resource ceilings for untrusted plugins and mods.",
+                summary: "Configures OS capability gates and per-call resource ceilings for untrusted plugins, game mods, and multi-tenant user scripts.",
                 methods: [
                     { sig: "allowFs: bool", desc: "Permit filesystem reads and writes (default false in sandboxStrict)." },
                     { sig: "allowNet: bool", desc: "Permit outbound and inbound network sockets." },
-                    { sig: "allowProc: bool", desc: "Permit subprocess execution." },
-                    { sig: "allowEnv: bool", desc: "Permit reading host environment variables." },
+                    { sig: "allowProc: bool", desc: "Permit subprocess execution via process.exec / capture." },
+                    { sig: "allowEnv: bool", desc: "Permit reading host environment variables via os.env." },
                     { sig: "allowJit: bool", desc: "Enable native x86-64 JIT compilation (set false to force Bytecode VM)." },
                     { sig: "maxSteps: int", desc: "Maximum loop/instruction steps before trapping with E_STEP_LIMIT." },
                     { sig: "maxCallDepth: int", desc: "Maximum recursive call frames before trapping with E_CALL_DEPTH." }
@@ -54,17 +57,10 @@ export const UPX_REF_MODULES = [
             },
             {
                 kind: "func",
-                name: "sandboxStrict",
-                sig: "func sandboxStrict() -> SandboxPolicy",
-                summary: "Returns a deny-by-default policy blocking fs, net, proc, and env with bounded step and call-depth caps.",
-                returns: "Locked-down SandboxPolicy for untrusted guest scripts."
-            },
-            {
-                kind: "func",
-                name: "sandboxTrusted",
-                sig: "func sandboxTrusted() -> SandboxPolicy",
-                summary: "Returns a permissive policy for trusted local automation scripts while preserving bounds and div-by-zero safety.",
-                returns: "Permissive SandboxPolicy."
+                name: "sandboxStrict / sandboxTrusted",
+                sig: "func sandboxStrict() -> SandboxPolicy\nfunc sandboxTrusted() -> SandboxPolicy",
+                summary: "Factory presets for locked-down untrusted scripts (all OS capabilities denied, bounded step and stack caps) vs permissive local automation scripts (still enforcing bounds and div-by-zero traps).",
+                returns: "Configured SandboxPolicy instance."
             }
         ]
     },
@@ -73,87 +69,130 @@ export const UPX_REF_MODULES = [
         name: "JIT & Bytecode VM",
         group: "Runtime Internals",
         source: "src/jit.up, src/bytecode.up",
-        summary: "Direct native x86-64 method JIT compiler, W^X executable module cache, and portable 4-int register Bytecode VM.",
+        summary: "Direct native x86-64 method JIT compiler, W^X executable module cache, CPU feature detection (AVX/SSE2), and portable 4-int register Bytecode VM.",
         symbols: [
             {
                 kind: "func",
                 name: "bcCompileProgram",
                 sig: "func bcCompileProgram(p: UsParser, filePath: str) -> BcProgram",
-                summary: "Lowers a parsed and type-checked AST into flat 4-int register bytecode chunks with typed list<int>/list<float> opcodes.",
+                summary: "Lowers a parsed and type-checked AST into flat 4-int register bytecode chunks with specialized List<int> and List<float> opcodes.",
                 params: [
                     { name: "p", desc: "Parsed UsParser AST." },
                     { name: "filePath", desc: "Logical filename for diagnostics." }
                 ],
-                returns: "Compiled BcProgram ready for jitRun or bcRun."
+                returns: "Compiled BcProgram ready for jitRun, jitCompileModule, or bcRun."
             },
             {
                 kind: "func",
-                name: "jitRun",
-                sig: "func jitRun(prog: BcProgram, pol: SandboxPolicy, outs: list<str>) -> JitResult",
-                summary: "Compiles hot functions to x86-64 machine code on Linux x86_64 (checking uname and cpuid/xgetbv for AVX vs SSE2) and executes main(). Automatically reports supported=false on non-x86-64 hosts so the caller falls back to bcRun.",
+                name: "jitRun / jitCompileModule",
+                sig: "func jitRun(prog: BcProgram, pol: SandboxPolicy, outs: List<str>) -> JitResult\nfunc jitCompileModule(prog: BcProgram, pol: SandboxPolicy) -> JitModule",
+                summary: "Compiles hot functions directly to x86-64 machine code on Linux x86-64 (probing uname + cpuid/xgetbv for AVX vs SSE2) into W^X mprotect pages with 0/1/2-arg SysV entry trampolines. Reports supported=false on non-x86-64 hosts so callers fall back seamlessly to bcRun.",
                 params: [
                     { name: "prog", desc: "Compiled BcProgram." },
-                    { name: "pol", desc: "SandboxPolicy enforcing step budgets and allowJit." },
+                    { name: "pol", desc: "SandboxPolicy enforcing step budgets, call depth, and allowJit." },
                     { name: "outs", desc: "Output sink receiving captured print() lines." }
                 ],
-                returns: "JitResult with supported flag and runtime error string (empty on success)."
-            },
-            {
-                kind: "func",
-                name: "jitCompileModule",
-                sig: "func jitCompileModule(prog: BcProgram, pol: SandboxPolicy) -> JitModule",
-                summary: "Compiles a BcProgram once into a reusable W^X executable page with 0/1/2-arg SysV entry trampolines and per-call inline slot caching.",
-                returns: "Reusable JitModule (free with .close())."
+                returns: "JitResult (supported + error string) or reusable JitModule (release with .close())."
             },
             {
                 kind: "func",
                 name: "bcRun",
-                sig: "func bcRun(prog: BcProgram, pol: SandboxPolicy, outs: list<str>) -> str",
+                sig: "func bcRun(prog: BcProgram, pol: SandboxPolicy, outs: List<str>) -> str",
                 summary: "Portable register Bytecode VM fallback executing identically on ARM64, Apple Silicon, RISC-V, macOS, Windows, and Linux.",
-                returns: "Empty string on success, or diagnostic error code (E_STEP_LIMIT, E_BOUNDS, E_DIV_ZERO)."
+                returns: "Empty string on success, or error diagnostic (E_STEP_LIMIT, E_CALL_DEPTH, E_BOUNDS, E_DIV_ZERO)."
+            }
+        ]
+    },
+    {
+        slug: "values-types",
+        name: "UsVal & Static Checker",
+        group: "Runtime Internals",
+        source: "src/upx_types.up, src/upx_d_type.up, src/interp.up",
+        summary: "Strict static type checker, .up.d.type declaration loader, and boxed runtime value model shared between host embeddings and guest scripts.",
+        symbols: [
+            {
+                kind: "class",
+                name: "UsVal",
+                sig: "class UsVal (ValKind: VInt, VFloat, VBool, VStr, VNil, VList, VMap, VObj, VFn, VFlow, VPipe)",
+                summary: "Tagged value representation passed across UpEngine.call() boundaries when invoking dynamic guest entrypoints.",
+                methods: [
+                    { sig: "vInt(n) / vFloat(f) / vBool(b) / vStr(s) / vNil()", desc: "Constructors for boxed scalar values." },
+                    { sig: "vListRef(id) / vMapRef(id) / vObjRef(id)", desc: "Arena-indexed handles for heap collections and class instances." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "TypeRegistry & up.d.type",
+                sig: "class TypeRegistry",
+                summary: "Loads native .up.d.type ambient declaration files and enforces strict static typing (rejecting dynamic any with E_DYNAMIC_TYPE) before bytecode or JIT execution begins.",
+                methods: [
+                    { sig: "func registerFunc(mod, name, params, types, ret, file)", desc: "Registers a typed host or ambient function signature." },
+                    { sig: "func checkProgram(p: UsParser) -> List<Diag>", desc: "Validates types, arity, receivers, freeze immutability, and linear UpFlow<T> settlement." }
+                ]
             }
         ]
     },
     {
         slug: "builtins",
-        name: "Guest Builtins",
+        name: "Guest Builtins & Collections",
         group: "Guest Language",
-        source: "src/upx_d_type.up, src/upx_types.up",
-        summary: "Core built-in functions, native list primitives, and static checks available to every guest .up script running on upx.",
+        source: "src/upx_d_type.up, src/upx_types.up, src/interp.up",
+        summary: "Core types, built-in functions, native JIT-accelerated List<T>, Map<K, V>, Set<T>, Array[T|N], Bytes, and concurrency primitives available to guest scripts.",
+        symbols: [
+            {
+                kind: "class",
+                name: "List<T>, Map<K, V>, Set<T>, Array[T|N], Bytes",
+                sig: "xs: List<int> = List<int>()\nm: Map<str, int> = Map<str, int>()\ns: Set<int> = Set<int>()\narr: Array[int|4] = [1, 2, 3, 4]\nb: Bytes = \"hi\".toBytes()",
+                summary: "Canonical PascalCase container types (with legacy lowercase aliases list/array/bytes accepted for backward compatibility). List<int> and List<float> compile to inline bounds-checked x86-64 memory loads and stores in JIT mode.",
+                methods: [
+                    { sig: "List: push, pop, len, slice, join, map, filter, reduce, reverse, sort, readN", desc: "Contiguous dynamic sequence operations." },
+                    { sig: "Map: has, get, getOr, set, delete, keys, values, len, clear", desc: "Hash map operations." },
+                    { sig: "Set: add, has, delete, len, clear, union, intersect, diff", desc: "Unique element set operations." }
+                ]
+            },
+            {
+                kind: "func",
+                name: "listFill / len / range / print / abs / min / max / clamp",
+                sig: "func listFill<T>(n: int, value: T) -> List<T>\nfunc len(x) -> int\nfunc range(end: int) / range(start: int, end: int)\nfunc abs(x: int | float) -> int | float\nfunc min(a, b) / max(a, b) / clamp(x, lo, hi)",
+                summary: "JIT-inlined core builtins lowered directly to native x86-64 instructions without interpreter dispatch overhead.",
+                example: `func main() {\n    sieve: List<int> = listFill(10, 1)\n    sieve[0] = 0\n    sieve[1] = 0\n    print(len(sieve), sieve[2])\n}`
+            },
+            {
+                kind: "func",
+                name: "weak / freeze / UpFlow<T> / Pipe<T> / FlowGroup / Side<T>",
+                sig: "w = weak(obj)\nf = freeze(xs)\nh: UpFlow<int> = up compute(10)\nres = down h",
+                summary: "Full concurrency and ownership parity with native up: real M:N lightweight threads (up/down), bounded Pipe<T>, structured FlowGroup, stackful Side<T> coroutines, Weak<T> references, and compile-time Frozen<T> immutability."
+            }
+        ]
+    },
+    {
+        slug: "cli-errors",
+        name: "CLI & Error Codes",
+        group: "Guest Language",
+        source: "src/main.up, src/upx_types.up, src/jit.up",
+        summary: "Standalone upx CLI commands, execution flags, and complete static/runtime diagnostic codes.",
         symbols: [
             {
                 kind: "func",
-                name: "listFill",
-                sig: "func listFill<T>(n: int, value: T) -> list<T>",
-                summary: "Allocates a contiguous native list<int> or list<float> pre-filled with value, compiled to inline bounds-checked x86-64 memory loads and stores in JIT mode.",
-                params: [
-                    { name: "n", desc: "Element count." },
-                    { name: "value", desc: "Fill value." }
-                ],
-                returns: "Native list<T> with length n.",
-                example: `func main() {\n    sieve = listFill(10, 1)\n    sieve[0] = 0\n    sieve[1] = 0\n    print(len(sieve), sieve[2])\n}`
-            },
-            {
-                kind: "func",
-                name: "abs",
-                sig: "func abs(x: int | float) -> int | float",
-                summary: "Returns the absolute value of an integer or IEEE 754 float (lowered to branchless x86-64 instructions in JIT mode).",
-                params: [{ name: "x", desc: "Numeric input." }],
-                returns: "Non-negative magnitude."
-            },
-            {
-                kind: "func",
-                name: "weak",
-                sig: "func weak<T>(obj: T) -> Weak<T>",
-                summary: "Creates a non-owning weak reference compatible with both native up and uptrans (lowered to ES2021 WeakRef in web builds).",
-                params: [{ name: "obj", desc: "Reference to an object instance." }],
-                returns: "Weak<T> handle."
+                name: "upx CLI commands",
+                sig: "upx                                                      # Interactive REPL\nupx run [--sandbox] [--max-steps N] [--no-jit] <file.up>\nupx eval [--sandbox] [--no-jit] \"<code>\"\nupx check <file.up|dir>\nupx test [paths...]\nupx version",
+                summary: "Runs .up scripts immediately via the native x86-64 JIT or portable Bytecode VM, with optional capability sandboxing and step-budget caps. Also integrated directly into `up --script <file.up>`."
             },
             {
                 kind: "class",
-                name: "E_FLOW_UNHANDLED",
-                sig: "error[E_FLOW_UNHANDLED]: unsettled upflow<T> leaving scope",
-                summary: "Compile-time static check enforced by upx_types.up guaranteeing every spawned upflow<T> handle is joined via down before its enclosing lexical scope exits."
+                name: "Static & Runtime Error Codes",
+                sig: "compile-time & sandbox trap codes",
+                summary: "Deterministic diagnostic codes raised by the static checker, sandbox policy, JIT, and Bytecode VM.",
+                methods: [
+                    { sig: "E_DYNAMIC_TYPE", desc: "Dynamic `any` type rejected in upx strict static mode." },
+                    { sig: "E_TYPE_MISMATCH / E_ARITY_MISMATCH", desc: "Static type or argument count error." },
+                    { sig: "E_FLOW_UNHANDLED", desc: "Spawned UpFlow<T> left lexical scope without down / wait / detach." },
+                    { sig: "E_FROZEN_MUT", desc: "Attempted mutation on a Frozen<T> container or object." },
+                    { sig: "E_SANDBOX", desc: "Blocked OS capability (fs, net, proc, env) under SandboxPolicy." },
+                    { sig: "E_STEP_LIMIT", desc: "Guest script exceeded policy.maxSteps instruction budget." },
+                    { sig: "E_CALL_DEPTH", desc: "Guest recursion exceeded policy.maxCallDepth stack cap." },
+                    { sig: "E_BOUNDS / E_DIV_ZERO", desc: "Out-of-bounds list index or integer division/modulo by zero." }
+                ]
             }
         ]
     }

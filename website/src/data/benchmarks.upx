@@ -6,7 +6,7 @@ export const UPX_BENCH_ENV = {
         "Strict byte-for-byte stdout parity verified across all runtimes before recording times.",
         "Every runtime executes identical algorithms with zero cross-run caching.",
         "Non-x86-64 hosts or --no-jit automatically fall back to the portable register Bytecode VM.",
-        "Reproduce locally via python3 benchmarks/run.py && python3 benchmarks/render_charts.py."
+        "Reproduce locally via up run benchmarks/run.up && up run benchmarks/render_charts.up."
     ]
 }
 
@@ -16,7 +16,7 @@ export const UPX_BENCH_SUITES = [
         label: "fib(34)",
         title: "fib(34) Recursive Compute Latency",
         unit: "ms",
-        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
         note: "31.16 ms on upx native x86-64 JIT (1.70x faster than LuaJIT, 2.04x faster than Bun, 3.58x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 19.37, highlight: true },
@@ -32,7 +32,7 @@ export const UPX_BENCH_SUITES = [
         label: "2M pipeline",
         title: "2M Data Pipeline Latency",
         unit: "ms",
-        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
         note: "14.56 ms on upx JIT with hoisted 64-bit magic-multiplier strength reduction (1.56x faster than LuaJIT, 1.85x faster than Bun).",
         rows: [
             { name: "up (LLVM -O3)", val: 7.28, highlight: true },
@@ -48,7 +48,7 @@ export const UPX_BENCH_SUITES = [
         label: "10M int mod",
         title: "10M Integer Modulo Loop Latency",
         unit: "ms",
-        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
         note: "20.15 ms on upx JIT (ahead of LuaJIT 20.96 ms, 1.76x faster than Bun, 2.62x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 10.49, highlight: true },
@@ -64,7 +64,7 @@ export const UPX_BENCH_SUITES = [
         label: "5M float",
         title: "5M Floating-Point Loop Latency",
         unit: "ms",
-        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
         note: "33.11 ms with AVX 3-operand float codegen and constant non-zero divisor zero-check elision (matching LuaJIT 33.13 ms).",
         rows: [
             { name: "up (LLVM -O3)", val: 27.96, highlight: true },
@@ -80,7 +80,7 @@ export const UPX_BENCH_SUITES = [
         label: "1M sieve",
         title: "1M Sieve of Eratosthenes (list<int>)",
         unit: "ms",
-        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
         note: "16.50 ms using inline bounds-checked native list<int> JIT instructions (1.56x faster than Bun, 2.58x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 8.92, highlight: true },
@@ -96,7 +96,7 @@ export const UPX_BENCH_SUITES = [
         label: "Cold Startup",
         title: "Process Cold Startup",
         unit: "ms",
-        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
         note: "8.52 ms single-binary boot via tiered Bytecode VM fast path (ahead of LuaJIT 9.46 ms, 2.7x faster than Bun, 4.0x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 4.37, highlight: true },
@@ -115,7 +115,7 @@ export const UPX_BENCH_SUITES = [
         label: "Peak RSS",
         title: "Cold Startup Peak Memory (RSS)",
         unit: "MB",
-        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.py",
+        sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
         note: "3.20 MB peak RSS with zero tracing GC heap reserve (7.1x smaller than Bun, 10.0x smaller than Deno, 13.9x smaller than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 1.49, highlight: true },
