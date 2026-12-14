@@ -43,13 +43,13 @@ func usStripOpt(t: str) -> str {
 
 func usListElemType(t: str) -> str {
     st = usStripOpt(t)
-    if st.startsWith("list<") && st.endsWith(">") {
+    if (st.startsWith("List<") || st.startsWith("list<")) && st.endsWith(">") {
         return st.readN(5, len(st) - 6).toStr()
     }
     if st.startsWith("Array<") && st.endsWith(">") {
         return st.readN(6, len(st) - 7).toStr()
     }
-    if st.startsWith("array[") && st.endsWith("]") {
+    if (st.startsWith("Array[") || st.startsWith("array[")) && st.endsWith("]") {
         p = st.indexOf("|")
         if p > 6 { return st.readN(6, p - 6).toStr() }
     }
@@ -58,7 +58,7 @@ func usListElemType(t: str) -> str {
 
 func usTypeContainsAny(t: str) -> bool {
     if t == "any" { return true }
-    if t.startsWith("any ") || t.endsWith(" any") || t.contains("<any>") || t.contains(", any") || t.contains("any,") || t.contains("| any") || t.contains("any |") || t.contains("list<any>") {
+    if t.startsWith("any ") || t.endsWith(" any") || t.contains("<any>") || t.contains(", any") || t.contains("any,") || t.contains("| any") || t.contains("any |") || t.contains("List<any>") {
         return true
     }
     return false
@@ -123,7 +123,7 @@ class UsTypeChecker {
 
     func trackFlow(name: str, ty: str, nid: int) -> nil {
         nt = usNormalizeType(ty)
-        if nt.startsWith("upflow<") {
+        if nt.startsWith("UpFlow<") {
             top = this.flowScopes[len(this.flowScopes) - 1]
             if !top.has(name) {
                 this.flowScopeNames[len(this.flowScopeNames) - 1].push(name)
@@ -258,8 +258,8 @@ class UsTypeChecker {
             return this.isAssignable(e, this.typeAliases[a])
         }
         # List / Array covariance when inner matches or empty list
-        eIsList = e.startsWith("list<") || e.startsWith("Array<") || e.startsWith("ReadonlyArray<")
-        aIsList = a.startsWith("list<") || a.startsWith("Array<")
+        eIsList = e.startsWith("List<") || e.startsWith("Array<") || e.startsWith("ReadonlyArray<")
+        aIsList = a.startsWith("List<") || a.startsWith("Array<")
         if eIsList && aIsList {
             ea = usListElemType(a)
             if ea == "unknown" { return true }
@@ -406,8 +406,8 @@ class UsTypeChecker {
             if (n.i1 & usFlagAsync()) != 0 && rt != "" && !rt.startsWith("Promise<") {
                 rt = "Promise<" + rt + ">"
             }
-            if (n.i1 & usFlagSide()) != 0 && rt != "" && !rt.startsWith("side<") {
-                rt = "side<" + rt + ">"
+            if (n.i1 & usFlagSide()) != 0 && rt != "" && !rt.startsWith("Side<") {
+                rt = "Side<" + rt + ">"
             }
             if rt == "" { rt = "unknown" }
             ptypes = list<str>()
@@ -657,7 +657,9 @@ class UsTypeChecker {
         if ownerCls != "" {
             this.bindVar("this", ownerCls)
         } else if (fn.i1 & usFlagRecv()) != 0 && fn.b >= 0 {
-            this.bindVar("this", usNormalizeType(this.p.nodes[fn.b].s1))
+            recvT = usNormalizeType(this.p.nodes[fn.b].s1)
+            this.bindVar("it", recvT)
+            this.bindVar("this", recvT)
         }
         for i in range(len(fn.kids)) {
             pn = this.p.nodes[fn.kids[i]]
@@ -763,23 +765,23 @@ class UsTypeChecker {
         }
         if k == NodeKind.UpFlow {
             inner = this.checkExpr(n.a)
-            return "upflow<" + inner + ">"
+            return "UpFlow<" + inner + ">"
         }
         if k == NodeKind.DownFlow {
             this.settleExpr(n.a)
             inner = this.checkExpr(n.a)
-            if inner.startsWith("upflow<") && inner.endsWith(">") {
+            if inner.startsWith("UpFlow<") && inner.endsWith(">") {
                 return inner.readN(7, len(inner) - 8).toStr()
             }
-            if inner.startsWith("side<") && inner.endsWith(">") {
+            if inner.startsWith("Side<") && inner.endsWith(">") {
                 return inner.readN(5, len(inner) - 6).toStr()
             }
             return inner
         }
         if k == NodeKind.SideCall {
             inner = this.checkExpr(n.a)
-            if inner.startsWith("side<") { return inner }
-            return "side<" + inner + ">"
+            if inner.startsWith("Side<") { return inner }
+            return "Side<" + inner + ">"
         }
         if k == NodeKind.Unary {
             sub = this.checkExpr(n.a)
@@ -836,7 +838,7 @@ class UsTypeChecker {
         if k == UsNode.RangeExpr {
             this.checkExpr(n.a)
             this.checkExpr(n.b)
-            return "list<int>"
+            return "List<int>"
         }
         if k == UsNode.AssignExpr {
             lt = this.checkExpr(n.a)
@@ -861,7 +863,7 @@ class UsTypeChecker {
                 }
                 if elemT == "unknown" { elemT = et }
             }
-            return "list<" + elemT + ">"
+            return "List<" + elemT + ">"
         }
         if k == NodeKind.TupleLit {
             sb = StrBuf()
@@ -991,7 +993,7 @@ class UsTypeChecker {
             # Builtin / up shared canonical method types
             canon = upCanonBuiltin(mname)
             if canon == "slice" {
-                if recvT == "str" || recvT.startsWith("list<") || recvT.startsWith("Array<") { return recvT }
+                if recvT == "str" || recvT.startsWith("List<") || recvT.startsWith("Array<") { return recvT }
                 return "unknown"
             }
             if canon == "to_str" || canon == "trim" || canon == "to_upper" || canon == "to_lower" || canon == "join" || canon == "replace" {
@@ -1004,7 +1006,7 @@ class UsTypeChecker {
             if canon == "starts_with" || canon == "ends_with" || canon == "is_empty" || mname == "includes" || mname == "contains" || mname == "has" {
                 return "bool"
             }
-            if mname == "split" { return "list<str>" }
+            if mname == "split" { return "List<str>" }
             # Registry member lookup (from .us.d.type or .d.ts plugin)
             memT = this.reg.lookupMember(recvT, mname)
             if memT != "" {
@@ -1034,14 +1036,14 @@ class UsTypeChecker {
                 if k == UsNode.OptField { return ft + "?" }
                 return ft
             }
-            if n.s1 == "length" && (recvT == "str" || recvT.startsWith("list<")) { return "int" }
+            if n.s1 == "length" && (recvT == "str" || recvT.startsWith("List<")) { return "int" }
             return "unknown"
         }
         if k == NodeKind.Index || k == UsNode.OptIndex {
             ct = this.checkExpr(n.a)
             this.checkExpr(n.b)
             if ct == "str" { return "str" }
-            if ct.startsWith("list<") || ct.startsWith("array[") {
+            if ct.startsWith("List<") || ct.startsWith("Array[") {
                 et = usListElemType(ct)
                 if k == UsNode.OptIndex { return et + "?" }
                 return et
@@ -1058,7 +1060,7 @@ class UsTypeChecker {
             }
             projT = this.checkExpr(n.c)
             this.popScope()
-            return "list<" + projT + ">"
+            return "List<" + projT + ">"
         }
         if k == NodeKind.MatchStmt {
             this.checkExpr(n.a)

@@ -281,7 +281,7 @@ class UsParser {
                 this.adv()
                 if this.curTok.kind == TokKind.RBracket {
                     this.adv()
-                    base = "list<" + base + ">"
+                    base = "List<" + base + ">"
                 } else {
                     idxT = this.parseTypeExpr()
                     this.expect(TokKind.RBracket)
@@ -507,7 +507,7 @@ class UsParser {
             this.adv()
             if this.curTok.kind == TokKind.RBracket {
                 this.adv()
-                return "list<unknown>"
+                return "List<unknown>"
             }
             elems = list<str>()
             while this.curTok.kind != TokKind.RBracket && this.curTok.kind != TokKind.EOF {
@@ -518,7 +518,7 @@ class UsParser {
             }
             this.expect(TokKind.RBracket)
             if len(elems) == 1 && !elems[0].startsWith("...") {
-                return "list<" + elems[0] + ">"
+                return "List<" + elems[0] + ">"
             }
             sb = StrBuf()
             sb.append("(")
@@ -584,23 +584,27 @@ class UsParser {
             this.adv()
             name = name + "." + this.expectIdentName().val
         }
-        # `array[T|N]` fixed-length up array
-        if name == "array" && this.curTok.kind == TokKind.LBracket {
+        # `Array[T|N]` (and legacy `array[T|N]`) fixed-length up array
+        if (name == "Array" || name == "array") && this.curTok.kind == TokKind.LBracket {
             this.adv()
             elem = this.parseTypeExpr()
             if this.curTok.kind == TokKind.Pipe {
                 this.adv()
                 sz = this.adv().val
                 this.expect(TokKind.RBracket)
-                return "array[" + elem + "|" + sz + "]"
+                return "Array[" + elem + "|" + sz + "]"
             }
             this.expect(TokKind.RBracket)
-            return "list<" + elem + ">"
+            return "List<" + elem + ">"
         }
         if this.curTok.kind == TokKind.Lt {
+            if name == "list" { name = "List" }
+            else if name == "upflow" { name = "UpFlow" }
+            else if name == "side" { name = "Side" }
             args = this.parseTypeArgList()
             return name + args
         }
+        if name == "bytes" { name = "Bytes" }
         return name
     }
 
@@ -2941,10 +2945,11 @@ class UsParser {
             return this.parseObjectLit()
         }
 
-        # Generic container constructor `list<T>()`, `Map<K, V>()`, `Set<T>()`
-        if t.kind == TokKind.Ident && (t.val == "list" || t.val == "Map" || t.val == "Set") && this.peekKind() == TokKind.Lt {
+        # Generic container constructor `List<T>()`, `list<T>()`, `Map<K, V>()`, `Set<T>()`
+        if t.kind == TokKind.Ident && (t.val == "List" || t.val == "list" || t.val == "Map" || t.val == "Set") && this.peekKind() == TokKind.Lt {
             st = this.save()
             cname = this.adv().val
+            if cname == "list" { cname = "List" }
             ta = this.parseTypeArgList()
             if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
                 this.adv()

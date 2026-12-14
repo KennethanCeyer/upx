@@ -613,7 +613,7 @@ class UsInterp {
                 if rt == "string" { rt = "str" }
                 if rt == "number" { rt = "float" }
                 if rt == "boolean" { rt = "bool" }
-                if rt.startsWith("list<") || rt.startsWith("[") { rt = "list" }
+                if rt.startsWith("List<") || rt.startsWith("list<") || rt.startsWith("[") { rt = "list" }
                 this.recvFuncs[rt + "." + rn.s2] = fid
             } else {
                 this.envDefine(envId, n.s1, vFuncRef(fid, n.s1))
@@ -1181,7 +1181,7 @@ class UsInterp {
             return vObjRef(oid, "")
         }
         if k == NodeKind.NewGen {
-            if n.s1 == "list" { return vListRef(this.newList()) }
+            if n.s1 == "List" || n.s1 == "list" { return vListRef(this.newList()) }
             return vObjRef(this.newObj(n.s1), n.s1)
         }
         if k == UsNode.ArrowFunc || k == UsNode.FuncExpr {
@@ -1830,6 +1830,9 @@ class UsInterp {
         fenv = this.newEnv(fb.envId)
         if thisVal.kind != ValKind.VNil {
             this.envDefine(fenv, "this", thisVal)
+            if (fn.i1 & usFlagRecv()) != 0 {
+                this.envDefine(fenv, "it", thisVal)
+            }
         }
         for pi in range(len(fn.kids)) {
             pn = this.p.nodes[fn.kids[pi]]

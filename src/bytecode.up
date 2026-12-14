@@ -65,8 +65,8 @@ func bcTypeHint(t: str) -> int {
     if s == "str" || s == "string" { return 3 }
     if s == "bool" || s == "boolean" { return 4 }
     if s == "nil" || s == "void" { return 5 }
-    if s == "list<int>" { return 6 }
-    if s == "list<float>" || s == "list<number>" { return 7 }
+    if s == "List<int>" || s == "list<int>" { return 6 }
+    if s == "List<float>" || s == "List<number>" || s == "list<float>" || s == "list<number>" { return 7 }
     return 0
 }
 
@@ -350,7 +350,7 @@ class BcCompiler {
             return false
         }
         if k == NodeKind.NewGen {
-            if n.s1 == "list" {
+            if n.s1 == "List" || n.s1 == "list" {
                 inner = n.s2.trim()
                 if inner == "int" {
                     this.chunk.emit(BcOp.ListNew, dst, 0, 0)
