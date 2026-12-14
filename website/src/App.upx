@@ -38,7 +38,7 @@ export func getRouteMeta(route) {
     if p === "/playground" {
         return {
             title: "Playground | upx",
-            description: "Run .up scripts in a browser Bytecode VM simulator with --sandbox capability guards and --max-steps budgets."
+            description: "Run .up scripts on the real upx Bytecode VM via Vercel Serverless with --sandbox capability guards and --max-steps budgets."
         }
     }
     if p === "/reference" || p.startsWith("/reference/") {

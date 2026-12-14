@@ -1,4 +1,4 @@
-// Runnable client-side Bytecode VM & Sandbox presets for upx.uplang.dev
+// Runnable Bytecode VM & Sandbox presets for upx.uplang.dev
 
 export const UPX_PRESETS = [
     {
@@ -30,10 +30,12 @@ func main() {
         label: "Sandbox",
         defaultSandbox: true,
         defaultMaxSteps: 50000,
-        code: `# Toggle --sandbox above to block or allow host filesystem reads
+        code: `# Under --sandbox, importing host filesystem modules fails with E_SANDBOX
+import file
+
 func main() {
     print("requesting host file...")
-    data = fs.read("/etc/hosts")
+    data = file.readAll("/etc/hosts")
     print(data)
 }`
     },
@@ -42,18 +44,17 @@ func main() {
         label: "Step Budget",
         defaultSandbox: true,
         defaultMaxSteps: 10000,
-        code: `# Lower --max-steps to trigger E_STEP_LIMIT deterministically
-func fib(n: int) -> int {
-    if n <= 1 { return n }
-    return fib(n - 1) + fib(n - 2)
+        code: `# Lower --max-steps to 100 to trigger E_STEP_LIMIT deterministically
+func sumLoop(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += (i * 7) // 3
+    }
+    return acc
 }
 
 func main() {
-    total = 0
-    for i in range(1, 16) {
-        total += fib(i)
-    }
-    print("sum fib(1..15) =", total)
+    print("sumLoop(500) =", sumLoop(500))
 }`
     },
     {
@@ -83,14 +84,14 @@ class Entity {
         return this.x
     }
 
-    func label() -> str => \`x={this.x} state={this.state}\`
+    func label() -> str => \`x=\${this.x} state=\${this.state}\`
 }
 
 func main() {
     player = Entity(0, 4)
     for frame in range(1, 6) {
         _ = player.onTick(1)
-        print(\`frame {frame}: {player.label()}\`)
+        print(\`frame \${frame}: \${player.label()}\`)
     }
 }`
     },
@@ -99,10 +100,21 @@ func main() {
         label: "Tests",
         defaultSandbox: true,
         defaultMaxSteps: 50000,
-        code: `# Executes test blocks like upx test
+        code: `# Runs assertions on upx run and test blocks on upx test
 func int.cube() -> int => this * this * this
 
 func floorDiv(a: int, b: int) -> int => a // b
+
+func testExtension() {
+    assertEq((4).cube(), 64)
+    print("PASS extension method")
+}
+
+func testFloorDiv() {
+    assertEq(floorDiv(22, 3), 7)
+    assertTrue(floorDiv(100, 7) == 14)
+    print("PASS floor division")
+}
 
 test "extension method" {
     assertEq((4).cube(), 64)
@@ -111,6 +123,12 @@ test "extension method" {
 test "floor division" {
     assertEq(floorDiv(22, 3), 7)
     assertTrue(floorDiv(100, 7) == 14)
+}
+
+func main() {
+    testExtension()
+    testFloorDiv()
+    print("upx test: 2 passed, 0 failed")
 }`
     }
 ]

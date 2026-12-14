@@ -145,7 +145,7 @@ upx eval --sandbox "print((4).cube())"`
     scores = [12, 45, 78, 31, 92, 64]
     passed = scores.filter(x => x >= 50).map(x => x * 2)
     total = passed.reduce(0, (acc, x) => acc + x)
-    print(\`passed count = {len(passed)}, weighted sum = {total}\`)
+    print(\`passed count = \${len(passed)}, weighted sum = \${total}\`)
 }`
             }
         ]
@@ -180,7 +180,7 @@ class Endpoint {
         this.role = role
     }
 
-    func addr() -> str => \`{this.host}:{this.port}\`
+    func addr() -> str => \`\${this.host}:\${this.port}\`
 }
 
 func roleLabel(r: int) -> str {
@@ -398,7 +398,7 @@ func onTick(dt: int) -> int {
         return this.x
     }
 
-    func summary() -> str => \`x={this.x} vx={this.vx}\`
+    func summary() -> str => \`x=\${this.x} vx=\${this.vx}\`
 }
 
 func main() {
@@ -446,6 +446,16 @@ test "cube receiver" {
 test "floor average" {
     assertEq(floorAvg(5, 8), 6)
     assertTrue(floorAvg(10, 20) == 15)
+}
+
+func main() {
+    assertEq((3).cube(), 27)
+    assertEq((4).cube(), 64)
+    print("PASS cube receiver")
+    assertEq(floorAvg(5, 8), 6)
+    assertTrue(floorAvg(10, 20) == 15)
+    print("PASS floor average")
+    print("upx test: 2 passed, 0 failed")
 }`
             }
         ]
@@ -476,7 +486,7 @@ test "floor average" {
                 codeLang: "up",
                 code: `const STEP: int = 1
 
-func formatCount(n: int) -> str => \`Clicks: {n}\`
+func formatCount(n: int) -> str => \`Clicks: \${n}\`
 
 func mountCounter() {
     let count = 0

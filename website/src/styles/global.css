@@ -1239,9 +1239,43 @@ pre {
 }
 
 .code-run-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-tertiary);
+}
+
+.vm-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.pg-sandbox-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: calc(-1 * var(--space-2)) 0 var(--space-5);
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+}
+
+.pg-sandbox-note code {
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
 }
 
 .code-run-pre {
@@ -2176,6 +2210,12 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   background-color: var(--bg-subtle);
 }
 
+.pg-run-bar:disabled,
+.code-action-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .pg-run-bar-main {
   display: inline-flex;
   align-items: center;
@@ -2226,9 +2266,16 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding-top: var(--space-4);
   margin-bottom: var(--space-3);
+}
+
+.impact-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .impact-caption {
@@ -2284,6 +2331,25 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   color: var(--text-secondary);
 }
 
+.impact-tag-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.impact-tag-link:hover {
+  color: var(--text-primary);
+  border-bottom-color: var(--border-strong);
+}
+
+.impact-tag-link i {
+  font-size: 13px;
+  opacity: 0.7;
+}
+
 .impact-sub {
   margin: 0;
   font-size: 12.5px;
@@ -2300,7 +2366,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 
 .mini-bar-row {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) 52px;
+  grid-template-columns: 44px minmax(0, 1fr) 56px;
   align-items: center;
   gap: 8px;
 }

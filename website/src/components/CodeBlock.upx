@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { runUpInBrowser } from '../lib/upRunner.upx'
+import { runUpRemote } from '../lib/upRunner.upx'
 
 const UP_KEYWORDS = new Set([
     "func", "class", "interface", "enum", "type", "import", "from", "as", "export",
@@ -92,6 +92,7 @@ func highlightLine(line, lang, lineIdx) {
 
 export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) {
     const [copied, setCopied] = useState(false)
+    const [running, setRunning] = useState(false)
     const [runResult, setRunResult] = useState(null)
     const lines = code.split("\n")
     const openPg = onOpenPlayground || onRun
@@ -104,8 +105,15 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
         setTimeout(() => setCopied(false), 1600)
     }
 
-    const handleInlineRun = () => {
-        setRunResult(runUpInBrowser(code, { sandbox: false, maxSteps: 200000, measureTime: true }))
+    const handleInlineRun = async () => {
+        if running { return }
+        setRunning(true)
+        try {
+            const res = await runUpRemote(code, { sandbox: true, maxSteps: 50000 })
+            setRunResult(res)
+        } finally {
+            setRunning(false)
+        }
     }
 
     return <div className="code-block">
@@ -115,9 +123,9 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
                 <span>{title || lang || "up"}</span>
             </span>
             <div className="code-actions">
-                {runnable && <button type="button" className="code-action-btn" onClick={handleInlineRun}>
-                    <i className="ri-play-fill" aria-hidden="true" />
-                    <span>Run</span>
+                {runnable && <button type="button" className="code-action-btn" onClick={handleInlineRun} disabled={running}>
+                    <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
+                    <span>{running ? "Running..." : "Run"}</span>
                 </button>}
                 {runnable && openPg && <button type="button" className="code-action-btn" onClick={() => openPg(code)} title="Open in Playground">
                     <i className="ri-terminal-box-line" aria-hidden="true" />
@@ -133,7 +141,11 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
         {runResult && <div className="code-run-output">
             <div className="code-run-bar">
                 <span className="code-run-meta tnum">
-                    {runResult.ok ? "ok" : "error"}, {runResult.steps} steps{runResult.elapsedMs !== null ? ", " + runResult.elapsedMs + " ms" : ""}
+                    <span className="vm-engine-badge">{runResult.engine || "upx VM"}</span>
+                    <span>
+                        {runResult.ok ? "ok" : (runResult.blockedCapability ? "blocked" : "error")}
+                        {runResult.elapsedMs !== null ? ", " + runResult.elapsedMs + " ms" : ""}
+                    </span>
                 </span>
                 <button type="button" className="code-action-btn" onClick={() => setRunResult(null)} aria-label="Clear output">
                     <i className="ri-close-line" aria-hidden="true" />

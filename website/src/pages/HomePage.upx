@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
 import { UpxBenchmarkChart } from '../components/UpxBenchmarkChart.upx'
 import { Accordion } from '../components/Accordion.upx'
 import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
 import { UPX_HOME_CAST } from '../data/casts.upx'
-import { runUpInBrowser } from '../lib/upRunner.upx'
+import { runUpRemote } from '../lib/upRunner.upx'
 
 const HERO_TABS = [
     {
@@ -33,9 +33,11 @@ func main() {
         file: "untrusted.up",
         sandbox: true,
         maxSteps: 50000,
-        code: `func main() {
+        code: `import file
+
+func main() {
     print("reading /etc/hosts under --sandbox...")
-    data = fs.read("/etc/hosts")
+    data = file.readAll("/etc/hosts")
     print(data)
 }`
     },
@@ -146,7 +148,9 @@ const INSTALL_CMD = "curl -fsSL https://github.com/KennethanCeyer/upx/releases/d
 export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const [copied, setCopied] = useState(false)
     const [heroTabId, setHeroTabId] = useState(HERO_TABS[0].id)
+    const [heroRunning, setHeroRunning] = useState(false)
     const [heroResult, setHeroResult] = useState(null)
+    const heroRunSeq = useRef(0)
     const [animReady, setAnimReady] = useState(false)
     const [replayTick, setReplayTick] = useState(0)
 
@@ -182,16 +186,29 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
     }
 
     const selectHeroTab = (id) => {
+        heroRunSeq.current = heroRunSeq.current + 1
         setHeroTabId(id)
+        setHeroRunning(false)
         setHeroResult(null)
     }
 
-    const runHero = () => {
-        setHeroResult(runUpInBrowser(activeHero.code, {
-            sandbox: activeHero.sandbox,
-            maxSteps: activeHero.maxSteps,
-            measureTime: true
-        }))
+    const runHero = async () => {
+        const seq = heroRunSeq.current + 1
+        heroRunSeq.current = seq
+        setHeroRunning(true)
+        try {
+            const res = await runUpRemote(activeHero.code, {
+                sandbox: activeHero.sandbox,
+                maxSteps: activeHero.maxSteps
+            })
+            if heroRunSeq.current === seq {
+                setHeroResult(res)
+            }
+        } finally {
+            if heroRunSeq.current === seq {
+                setHeroRunning(false)
+            }
+        }
     }
 
     return <div>
@@ -253,13 +270,19 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
                         <pre className="hero-runner-code"><code>{activeHero.code}</code></pre>
 
-                        <button type="button" className="pg-run-bar" onClick={runHero}>
+                        <button type="button" className="pg-run-bar" onClick={runHero} disabled={heroRunning}>
                             <span className="pg-run-bar-main">
-                                <i className="ri-play-fill" aria-hidden="true" />
-                                <span>Run {activeHero.file}</span>
+                                <i className={heroRunning ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
+                                <span>{heroRunning ? "Running..." : "Run " + activeHero.file}</span>
                             </span>
                             <span className="pg-run-bar-kbd tnum">
-                                {heroResult ? (heroResult.ok ? "ok - " + heroResult.steps + " steps" : (heroResult.blockedCapability ? "blocked" : "error")) : "--sandbox ON"}
+                                <span className="vm-engine-badge">{heroResult ? (heroResult.engine || "upx VM") : "upx VM"}</span>
+                                {" "}
+                                {heroRunning
+                                    ? "executing"
+                                    : (heroResult
+                                        ? (heroResult.ok ? "ok" : (heroResult.blockedCapability ? "blocked" : "error")) + (heroResult.elapsedMs !== null ? ", " + heroResult.elapsedMs + " ms" : "")
+                                        : "--sandbox ON")}
                             </span>
                         </button>
 
@@ -275,78 +298,116 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
         <section className="container">
             <div className="impact-head">
                 <span className="impact-caption">Measured Native JIT & VM characteristics</span>
-                <button type="button" className="code-action-btn" onClick={replayMetrics} aria-label="Replay metric bars">
-                    <i className="ri-restart-line" aria-hidden="true" />
-                    <span>Replay</span>
-                </button>
+                <div className="impact-head-actions">
+                    <a
+                        href="https://github.com/KennethanCeyer/upx/tree/main/benchmarks"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="code-action-btn"
+                    >
+                        <span>Benchmark source</span>
+                        <i className="ri-arrow-right-up-line" aria-hidden="true" />
+                    </a>
+                    <button type="button" className="code-action-btn" onClick={replayMetrics} aria-label="Replay metric bars">
+                        <i className="ri-restart-line" aria-hidden="true" />
+                        <span>Replay</span>
+                    </button>
+                </div>
             </div>
             <div className="impact-grid">
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">31.2 ms</span>
-                        <span className="impact-tag">fib(34) JIT</span>
+                        <span className="impact-num tnum">6.15 ms</span>
+                        <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
+                            <span>Cold start</span>
+                            <i className="ri-arrow-right-up-line" aria-hidden="true" />
+                        </a>
                     </div>
-                    <p className="impact-sub">Recursive workload on native x86-64 JIT</p>
-                    <div className="mini-bars">
-                        <div className="mini-bar-row">
-                            <span className="mini-bar-lbl is-up">JIT</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "31%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">31.2 ms</span>
-                        </div>
-                        <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">start</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "12%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">6.15 ms</span>
-                        </div>
-                    </div>
-                </div>
-
-                <div className="impact-card">
-                    <div className="impact-top">
-                        <span className="impact-num tnum">14.6 ms</span>
-                        <span className="impact-tag">2M pipeline</span>
-                    </div>
-                    <p className="impact-sub">Flat 4-int register VM over 2M records</p>
-                    <div className="mini-bars">
-                        <div className="mini-bar-row">
-                            <span className="mini-bar-lbl is-up">pipe</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "36%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">14.6 ms</span>
-                        </div>
-                        <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">tick</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "10%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">128 ns</span>
-                        </div>
-                    </div>
-                </div>
-
-                <div className="impact-card">
-                    <div className="impact-top">
-                        <span className="impact-num tnum">3.4 MB</span>
-                        <span className="impact-tag">peak RSS</span>
-                    </div>
-                    <p className="impact-sub">Arena-backed memory with 0 GC heap reserve</p>
+                    <p className="impact-sub">Process boot to script execution</p>
                     <div className="mini-bars">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">upx</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "18%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">3.4 MB</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "16%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">6.15 ms</span>
                         </div>
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">script</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "32%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">6.5 MB</span>
+                            <span className="mini-bar-lbl">Bun</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "50%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">18.89 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Node</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">37.70 ms</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">7.8M/s</span>
-                        <span className="impact-tag">sandboxed ticks</span>
+                        <span className="impact-num tnum">10.31 ms</span>
+                        <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
+                            <span>data_pipeline</span>
+                            <i className="ri-arrow-right-up-line" aria-hidden="true" />
+                        </a>
                     </div>
-                    <p className="impact-sub">Persistent UpEngine JIT (128 ns/tick, 0 GC)</p>
+                    <p className="impact-sub">Register VM pipeline workload</p>
+                    <div className="mini-bars">
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl is-up">upx</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "15%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">10.31 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Bun</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "43%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">29.12 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Node</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">67.02 ms</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div className="impact-card">
+                    <div className="impact-top">
+                        <span className="impact-num tnum">28.39 ms</span>
+                        <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
+                            <span>fib(22) + 50k</span>
+                            <i className="ri-arrow-right-up-line" aria-hidden="true" />
+                        </a>
+                    </div>
+                    <p className="impact-sub">Recursive + loop execution</p>
+                    <div className="mini-bars">
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl is-up">upx</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "44%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">28.39 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Python</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "73%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">46.99 ms</span>
+                        </div>
+                        <div className="mini-bar-row">
+                            <span className="mini-bar-lbl">Node</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">64.42 ms</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div className="impact-card">
+                    <div className="impact-top">
+                        <span className="impact-num tnum">0 ms</span>
+                        <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
+                            <span>GC pause</span>
+                            <i className="ri-arrow-right-up-line" aria-hidden="true" />
+                        </a>
+                    </div>
+                    <p className="impact-sub">Arena-backed memory with 3.4 MB peak RSS</p>
                     <svg className="gc-spark" viewBox="0 0 180 34" aria-hidden="true">
                         <path className={animReady ? "gc-spark-up is-drawn" : "gc-spark-up"} d="M2 22 L178 22" fill="none" strokeWidth="2" />
                     </svg>

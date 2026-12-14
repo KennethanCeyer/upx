@@ -697,12 +697,12 @@ export func transpileUpToJs(source) {
     const header = receivers.length > 0 ? receivers.join("\n") + "\n\n" : ""
     let testFooter = ""
     if testEntries.length > 0 {
-        testFooter = "\nlet __passed = 0;\n"
+        testFooter = "\nif (typeof main !== \"function\") {\nlet __passed = 0;\n"
         for (let t = 0; t < testEntries.length; t = t + 1) {
             const te = testEntries[t]
             testFooter = testFooter + te.fn + "(); print(\"PASS " + te.name + "\"); __passed += 1;\n"
         }
-        testFooter = testFooter + "print(\"upx test: \" + __passed + \" passed, 0 failed\");\n"
+        testFooter = testFooter + "print(\"upx test: \" + __passed + \" passed, 0 failed\");\n}\n"
     }
     const footer = "\nif (typeof main === \"function\") { main(); }\n" + testFooter
     return header + out.join("\n") + footer
@@ -895,6 +895,8 @@ export func runUpInBrowser(source, options) {
             steps: steps,
             maxSteps: maxSteps,
             sandbox: sandbox,
+            sandboxed: sandbox,
+            engine: "browser fallback",
             blockedCapability: "",
             error: ""
         }
@@ -907,8 +909,54 @@ export func runUpInBrowser(source, options) {
             steps: steps,
             maxSteps: maxSteps,
             sandbox: sandbox,
+            sandboxed: sandbox,
+            engine: "browser fallback",
             blockedCapability: blockedCap,
             error: err && err.message ? err.message : String(err)
         }
     }
+}
+
+export async func runUpRemote(source, options) {
+    const opts = options || {}
+    const rawSteps = typeof opts.maxSteps === "number" ? opts.maxSteps : 50000
+    const maxSteps = Math.min(200000, Math.max(100, Math.trunc(rawSteps)))
+    const sandbox = opts.sandbox !== false
+
+    if typeof fetch === "function" {
+        try {
+            const resp = await fetch("/api/run", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ code: source, maxSteps: maxSteps })
+            })
+            const ct = (resp.headers && resp.headers.get("content-type")) || ""
+            if ct.indexOf("application/json") >= 0 {
+                const data = await resp.json()
+                if data && typeof data.ok === "boolean" {
+                    const outText = typeof data.output === "string" ? data.output : ""
+                    return {
+                        ok: data.ok,
+                        output: outText !== "" ? outText : (data.ok ? "(completed with no output)" : ""),
+                        error: typeof data.error === "string" ? data.error : "",
+                        elapsedMs: typeof data.elapsedMs === "number" ? data.elapsedMs : null,
+                        engine: data.engine || "upx VM",
+                        sandboxed: data.sandboxed !== false,
+                        sandbox: data.sandboxed !== false,
+                        maxSteps: typeof data.maxSteps === "number" ? data.maxSteps : maxSteps,
+                        blockedCapability: typeof data.blockedCapability === "string" ? data.blockedCapability : "",
+                        steps: null
+                    }
+                }
+            }
+        } catch (_err) {
+            // Fall back to local browser simulator only when /api/run is unreachable offline
+        }
+    }
+
+    return runUpInBrowser(source, {
+        sandbox: sandbox,
+        maxSteps: maxSteps,
+        measureTime: true
+    })
 }

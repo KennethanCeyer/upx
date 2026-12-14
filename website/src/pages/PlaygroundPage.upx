@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { UPX_PRESETS } from '../data/presets.upx'
-import { runUpInBrowser } from '../lib/upRunner.upx'
+import { runUpRemote } from '../lib/upRunner.upx'
 import { PlaygroundEditor } from '../components/PlaygroundEditor.upx'
 
 const STEP_MARKS = [100, 500, 1000, 5000, 10000, 50000, 100000, 200000]
@@ -30,58 +30,69 @@ export func PlaygroundPage({ initialCode }) {
     const startCode = initialCode || UPX_PRESETS[0].code
     const [presetId, setPresetId] = useState(initialCode ? "custom" : UPX_PRESETS[0].id)
     const [code, setCode] = useState(startCode)
-    const [sandbox, setSandbox] = useState(true)
     const [maxSteps, setMaxSteps] = useState(UPX_PRESETS[0].defaultMaxSteps)
+    const [running, setRunning] = useState(false)
     const [result, setResult] = useState(null)
+    const runSeq = useRef(0)
 
     useEffect(() => {
         if initialCode {
+            runSeq.current = runSeq.current + 1
             setPresetId("custom")
             setCode(initialCode)
+            setRunning(false)
             setResult(null)
         }
     }, [initialCode])
 
-    const execute = (src, sb, limit) => {
-        setResult(runUpInBrowser(src, { sandbox: sb, maxSteps: limit, measureTime: true }))
+    const execute = async (src, limit) => {
+        const seq = runSeq.current + 1
+        runSeq.current = seq
+        setRunning(true)
+        try {
+            const res = await runUpRemote(src, { sandbox: true, maxSteps: limit })
+            if runSeq.current === seq {
+                setResult(res)
+            }
+        } finally {
+            if runSeq.current === seq {
+                setRunning(false)
+            }
+        }
     }
 
     const handleRun = () => {
-        execute(code, sandbox, maxSteps)
-    }
-
-    const toggleSandbox = () => {
-        const next = !sandbox
-        setSandbox(next)
-        if result { execute(code, next, maxSteps) }
+        execute(code, maxSteps)
     }
 
     const handleStepSlide = (e) => {
         const idx = Number(e.target.value)
         const nextLimit = STEP_MARKS[idx] || 50000
         setMaxSteps(nextLimit)
-        if result { execute(code, sandbox, nextLimit) }
     }
 
     const selectPreset = (preset) => {
+        runSeq.current = runSeq.current + 1
         setPresetId(preset.id)
         setCode(preset.code)
-        setSandbox(preset.defaultSandbox)
         setMaxSteps(preset.defaultMaxSteps)
+        setRunning(false)
         setResult(null)
     }
 
-    const cliPreview = "upx run " + (sandbox ? "--sandbox " : "") + "--max-steps " + String(maxSteps) + " script.up"
-    const statusLabel = !result
-        ? "ready"
-        : (result.ok ? "ok · " + result.steps + " / " + result.maxSteps + " steps" + (result.elapsedMs !== null ? " · " + result.elapsedMs + " ms" : "")
-            : (result.blockedCapability !== "" ? "blocked" : "error") + " · " + result.steps + " steps")
+    const cliPreview = "upx run --sandbox --max-steps " + String(maxSteps) + " script.up"
+    const statusText = running
+        ? "Running..."
+        : (!result
+            ? "ready"
+            : (result.ok ? "ok" : (result.blockedCapability !== "" ? "blocked" : "error"))
+                + (result.elapsedMs !== null ? ", " + result.elapsedMs + " ms" : ""))
 
     return <div className="section-tight">
         <div className="container">
             <h1 className="section-title">upx Playground</h1>
             <p className="section-lead" style={{ marginBottom: "20px" }}>
-                Test .up scripts locally with --sandbox guards, --max-steps budgets, and live IntelliSense. Choose a tab, then click Run.
+                Execute .up scripts on the real upx Bytecode VM via Vercel Serverless. Public runs always enforce --sandbox; adjust --max-steps below to control the VM step budget directly.
             </p>
 
             <div className="pg-presets-bar pg-tabs-bar">
@@ -100,15 +111,13 @@ export func PlaygroundPage({ initialCode }) {
             </div>
 
             <div className="pg-controls">
-                <button
-                    type="button"
-                    className={sandbox ? "sandbox-toggle is-on" : "sandbox-toggle"}
-                    aria-pressed={sandbox}
-                    onClick={toggleSandbox}
+                <span
+                    className="sandbox-toggle is-on"
+                    title="Public Vercel serverless executions always enforce --sandbox"
                 >
-                    <i className={sandbox ? "ri-lock-line" : "ri-lock-unlock-line"} aria-hidden="true" />
-                    <span>{sandbox ? "--sandbox ON" : "--sandbox OFF"}</span>
-                </button>
+                    <i className="ri-lock-line" aria-hidden="true" />
+                    <span>--sandbox ON</span>
+                </span>
 
                 <label className="step-control">
                     <span className="step-label">--max-steps</span>
@@ -128,6 +137,11 @@ export func PlaygroundPage({ initialCode }) {
                 <code className="pg-cli-preview">{cliPreview}</code>
             </div>
 
+            <p className="pg-sandbox-note">
+                <i className="ri-shield-check-line" aria-hidden="true" />
+                <span>Public serverless runs always enforce <code>--sandbox</code> on Vercel. Install the local <code>upx</code> CLI for trusted filesystem or network access.</span>
+            </p>
+
             <div className="pg-shell">
                 <div className="pg-pane">
                     <div className="pg-bar">
@@ -135,7 +149,7 @@ export func PlaygroundPage({ initialCode }) {
                             <i className="ri-file-code-line" aria-hidden="true" />
                             <span>script.up</span>
                         </span>
-                        <span className="pg-bar-hint">Ctrl+Space · IntelliSense</span>
+                        <span className="pg-bar-hint">Ctrl+Space for IntelliSense</span>
                     </div>
                     <PlaygroundEditor
                         value={code}
@@ -143,10 +157,10 @@ export func PlaygroundPage({ initialCode }) {
                         onRun={handleRun}
                         ariaLabel="upx source editor"
                     />
-                    <button type="button" className="pg-run-bar" onClick={handleRun}>
+                    <button type="button" className="pg-run-bar" onClick={handleRun} disabled={running}>
                         <span className="pg-run-bar-main">
-                            <i className="ri-play-fill" aria-hidden="true" />
-                            <span>Run</span>
+                            <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
+                            <span>{running ? "Running..." : "Run"}</span>
                         </span>
                         <span className="pg-run-bar-kbd">Ctrl+Enter</span>
                     </button>
@@ -158,19 +172,22 @@ export func PlaygroundPage({ initialCode }) {
                             <i className="ri-terminal-line" aria-hidden="true" />
                             <span>VM Output</span>
                         </span>
-                        <span className="chart-unit tnum">{statusLabel}</span>
+                        <span className="code-run-meta tnum">
+                            <span className="vm-engine-badge">{result ? (result.engine || "upx VM") : "upx VM"}</span>
+                            <span>{statusText}</span>
+                        </span>
                     </div>
 
                     {result && result.blockedCapability !== "" && <div className="pg-sandbox-banner">
                         <i className="ri-shield-cross-line" aria-hidden="true" />
                         <span>
-                            SandboxPolicy blocked <code>{result.blockedCapability}</code>. Toggle <code>--sandbox</code> off to test trusted mode.
+                            SandboxPolicy blocked <code>{result.blockedCapability}</code>. Public serverless runs always enforce <code>--sandbox</code>.
                         </span>
                     </div>}
 
                     {!result ? <div className="pg-idle">
-                        <i className="ri-terminal-line" aria-hidden="true" />
-                        <span>Click <strong>Run</strong> or press <code>Ctrl+Enter</code> to execute in the VM.</span>
+                        <i className={running ? "ri-loader-4-line" : "ri-terminal-line"} aria-hidden="true" />
+                        <span>{running ? "Running on upx VM..." : <>Click <strong>Run</strong> or press <code>Ctrl+Enter</code> to execute on the upx VM.</>}</span>
                     </div> : <pre className="pg-output">
                         {result.output}
                         {!result.ok && <div className="pg-error">{result.output ? "\n" : ""}Error: {result.error}</div>}
