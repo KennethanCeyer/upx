@@ -1,0 +1,253 @@
+##! Pure-up monochrome Light/Dark SVG benchmark chart generator for upx matching up's visual design.
+
+import os
+import file
+import json
+
+class ChartPanel {
+    title: str
+    names: list<str>
+    vals: list<float>
+
+    func init(title: str, names: list<str>, vals: list<float>) {
+        this.title = title
+        this.names = names
+        this.vals = vals
+    }
+}
+
+## Escapes XML special characters for safe SVG text embedding.
+func xmlEscape(s: str) -> str {
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+## Formats a millisecond value with automatic second scaling for >= 1000 ms.
+func fmtMs(v: float) -> str {
+    if v >= 1000.0 {
+        return (v / 1000.0).toFloat(2) + " s"
+    }
+    return v.toFloat(1) + " ms"
+}
+
+## Formats a megabyte value to one decimal place.
+func fmtMb(v: float) -> str {
+    return v.toFloat(1) + " MB"
+}
+
+## Formats a metric value according to the selected unit mode (`ms` or `mb`).
+func fmtVal(v: float, unitMode: str) -> str {
+    if unitMode == "mb" { return fmtMb(v) }
+    return fmtMs(v)
+}
+
+## Extracts panel bar entries from a JSON object, optionally capping item count (`maxCount > 0`).
+func panelFromJson(title: str, obj: Json, maxCount: int) -> ChartPanel {
+    names = list<str>()
+    vals = list<float>()
+    ks = obj.keys()
+    limit = len(ks)
+    if maxCount > 0 && limit > maxCount { limit = maxCount }
+    for i in range(limit) {
+        k = ks[i]
+        names.push(k)
+        vals.push(obj.get(k).asFloat())
+    }
+    return ChartPanel(title, names, vals)
+}
+
+## Renders a standalone monochrome Light or Dark multi-panel SVG chart and writes it to `outPath`.
+func renderSvg(title: str, subtitle: str, panels: list<ChartPanel>, dark: bool, outPath: str, unitMode: str) -> nil {
+    bg = "#ffffff"
+    fg = "#111827"
+    muted = "#6b7280"
+    grid = "#e5e7eb"
+    axis = "#111827"
+    barHi = "#111827"
+    barBg1 = "#f3f4f6"
+    barBg2 = "#e5e7eb"
+    barStroke = "#374151"
+
+    if dark {
+        bg = "#0d1117"
+        fg = "#f3f4f6"
+        muted = "#9ca3af"
+        grid = "#1f2937"
+        axis = "#e5e7eb"
+        barHi = "#f3f4f6"
+        barBg1 = "#161b22"
+        barBg2 = "#1c2128"
+        barStroke = "#d1d5db"
+    }
+
+    cols = 1
+    if len(panels) > 1 { cols = 2 }
+    rows = (len(panels) + cols - 1) / cols
+    width = 972
+    panelW = (width - 48 - (cols - 1) * 24) / cols
+    maxItems = 5
+    if len(panels) > 0 {
+        maxItems = 0
+        for i in range(len(panels)) {
+            if len(panels[i].names) > maxItems {
+                maxItems = len(panels[i].names)
+            }
+        }
+    }
+    panelH = 44 + maxItems * 23
+    if panelH < 130 { panelH = 130 }
+    height = 84 + rows * panelH
+
+    headerTmpl = """<svg xmlns="http://www.w3.org/2000/svg" width="__W__" height="__H__" viewBox="0 0 __W__ __H__">
+  <style>
+    .title { font: 700 18px 'Gilroy', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: __FG__; }
+    .sub { font: 400 12px 'Gilroy', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: __MUTED__; }
+    .panel { font: 700 13px 'Gilroy', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: __FG__; }
+    .lbl { font: 500 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: __MUTED__; }
+    .lbl-hi { font: 700 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: __FG__; }
+    .val { font: 500 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: __MUTED__; }
+    .val-hi { font: 700 11px 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: __FG__; }
+  </style>
+  <rect width="__W__" height="__H__" rx="12" fill="__BG__"/>
+  <text x="24" y="34" class="title">__TITLE__</text>
+  <text x="24" y="54" class="sub">__SUB__</text>
+"""
+    hdr = headerTmpl.replace("__W__", str(width))
+        .replace("__H__", str(height))
+        .replace("__FG__", fg)
+        .replace("__MUTED__", muted)
+        .replace("__BG__", bg)
+        .replace("__TITLE__", xmlEscape(title))
+        .replace("__SUB__", xmlEscape(subtitle))
+
+    sb = StrBuf()
+    sb.append(hdr)
+
+    gridFracs = [0.25, 0.5, 0.75, 1.0]
+    for idx in range(len(panels)) {
+        p = panels[idx]
+        c = idx % cols
+        r = idx / cols
+        tx = 24 + c * (panelW + 24)
+        ty = 76 + r * panelH
+        maxV = 1.0
+        if len(p.vals) > 0 {
+            maxV = p.vals[0]
+            for vi in range(1, len(p.vals)) {
+                if p.vals[vi] > maxV { maxV = p.vals[vi] }
+            }
+        }
+        if maxV <= 0.0 { maxV = 1.0 }
+
+        axisX = 138
+        barMax = float(panelW - axisX - 86)
+        yEnd = 26 + len(p.names) * 23
+
+        sb.append("  <g transform=\"translate(" + str(tx) + "," + str(ty) + ")\">\n" +
+            "    <text x=\"0\" y=\"14\" class=\"panel\">" + xmlEscape(p.title) + "</text>\n")
+        for gi in range(len(gridFracs)) {
+            gx = float(axisX) + gridFracs[gi] * barMax
+            sb.append("    <line x1=\"" + gx.toFloat(1) + "\" y1=\"24\" x2=\"" + gx.toFloat(1) + "\" y2=\"" + str(yEnd) + "\" stroke=\"" + grid + "\" stroke-width=\"1\"/>\n")
+        }
+        sb.append("    <line x1=\"" + str(axisX) + "\" y1=\"24\" x2=\"" + str(axisX) + "\" y2=\"" + str(yEnd) + "\" stroke=\"" + axis + "\" stroke-width=\"2\" stroke-linecap=\"round\"/>\n")
+
+        for bi in range(len(p.names)) {
+            name = p.names[bi]
+            val = p.vals[bi]
+            y = 30 + bi * 23
+            w = (val / maxV) * barMax
+            if w < 4.0 { w = 4.0 }
+            low = name.toLower()
+            isUpx = low.startsWith("upx") || low.startsWith("up ")
+            lcls = "lbl"
+            vcls = "val"
+            fill = barBg2
+            if (bi % 2) == 0 { fill = barBg1 }
+            stroke = barStroke
+            if isUpx {
+                lcls = "lbl-hi"
+                vcls = "val-hi"
+                fill = barHi
+                stroke = barHi
+            }
+            yTxt = (float(y) + 10.5).toFloat(1)
+            valX = (float(axisX) + w + 8.0).toFloat(1)
+            sb.append("    <text x=\"" + str(axisX - 10) + "\" y=\"" + yTxt + "\" text-anchor=\"end\" class=\"" + lcls + "\">" + xmlEscape(name) + "</text>\n" +
+                "    <rect x=\"" + str(axisX) + "\" y=\"" + str(y) + "\" width=\"" + w.toFloat(1) + "\" height=\"13.5\" rx=\"4.5\" ry=\"4.5\" fill=\"" + fill + "\" stroke=\"" + stroke + "\" stroke-width=\"1.5\"/>\n" +
+                "    <text x=\"" + valX + "\" y=\"" + yTxt + "\" class=\"" + vcls + "\">" + xmlEscape(fmtVal(val, unitMode)) + "</text>\n")
+        }
+        sb.append("  </g>\n")
+    }
+
+    sb.append("</svg>\n")
+    file.writeAll(outPath, sb.str())
+}
+
+func main() {
+    cwd = os.cwd()
+    repoDir = cwd
+    if !file.exists(repoDir + "/benchmarks/results.json") && file.exists(cwd + "/results.json") {
+        repoDir = cwd + "/.."
+    }
+    resPath = repoDir + "/benchmarks/results.json"
+    assetsDir = repoDir + "/docs/assets"
+    file.mkdirAll(assetsDir)
+
+    rawJson = file.readAll(resPath)
+    data = json.parse(rawJson)
+    if !data.isValid() {
+        print("Error: invalid results.json at " + resPath)
+        os.exit(1)
+    }
+
+    rt = data.get("runtime")
+    cmp = data.get("compute")
+    mem = data.get("memory")
+
+    rtPanels = list<ChartPanel>()
+    rtPanels.push(panelFromJson("fib(34) recursion (lower is faster)", cmp.get("fib34"), 0))
+    rtPanels.push(panelFromJson("10M int mod loop (lower is faster)", cmp.get("loop10m"), 0))
+    rtPanels.push(panelFromJson("2M data pipeline (lower is faster)", cmp.get("pipe2m"), 0))
+    rtPanels.push(panelFromJson("5M float loop (lower is faster)", cmp.get("fp5m"), 0))
+    rtPanels.push(panelFromJson("1M sieve list<int> (lower is faster)", cmp.get("sieve1m"), 0))
+    rtPanels.push(panelFromJson("cold startup latency (lower is faster)", rt.get("startup"), 6))
+
+    renderSvg(
+        "upx Native x86-64 JIT Compute Benchmarks",
+        "Identical .up source on up (LLVM -O3) and upx (JIT) vs LuaJIT 2.1, Bun, Node.js (V8), and Deno",
+        rtPanels,
+        true,
+        assetsDir + "/bench_runtime_dark.svg",
+        "ms"
+    )
+    renderSvg(
+        "upx Native x86-64 JIT Compute Benchmarks",
+        "Identical .up source on up (LLVM -O3) and upx (JIT) vs LuaJIT 2.1, Bun, Node.js (V8), and Deno",
+        rtPanels,
+        false,
+        assetsDir + "/bench_runtime_light.svg",
+        "ms"
+    )
+
+    memPanels = list<ChartPanel>()
+    memPanels.push(panelFromJson("peak RSS: fib_loop (lower is better)", mem.get("fib_loop"), 0))
+    memPanels.push(panelFromJson("peak RSS: cold startup (lower is better)", mem.get("startup"), 0))
+
+    renderSvg(
+        "up & upx Peak Memory (RSS) Benchmarks",
+        "Process peak resident set size measured via /usr/bin/time -f %M across identical workloads",
+        memPanels,
+        true,
+        assetsDir + "/bench_memory_dark.svg",
+        "mb"
+    )
+    renderSvg(
+        "up & upx Peak Memory (RSS) Benchmarks",
+        "Process peak resident set size measured via /usr/bin/time -f %M across identical workloads",
+        memPanels,
+        false,
+        assetsDir + "/bench_memory_light.svg",
+        "mb"
+    )
+
+    print("Rendered monochrome Light/Dark SVG runtime and memory charts to " + assetsDir)
+}

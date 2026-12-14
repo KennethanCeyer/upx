@@ -191,7 +191,7 @@ Every runtime below executes identical workloads with verified stdout parity on 
 Reproduce all benchmarks and regenerate the charts locally from [`benchmarks/`](./benchmarks/):
 
 ```bash
-python3 benchmarks/run.py && python3 benchmarks/render_charts.py
+up run benchmarks/run.up && up run benchmarks/render_charts.up
 ```
 
 </details>

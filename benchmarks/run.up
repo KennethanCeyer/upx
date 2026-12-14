@@ -1,0 +1,566 @@
+##! Pure-up transparent, reproducible runtime, peak memory (RSS), and parallel multi-VM benchmark runner for upx.
+##! Compares up (LLVM -O3) and upx (Native JIT) against LuaJIT, Lua, Bun, Node.js (V8), Node-TS, Deno, and Python 3 with strict stdout parity verification.
+
+import os
+import io
+import file
+import time
+import process
+
+class MeasureResult {
+    medianMs: float
+    rssMb: float
+    output: str
+
+    func init(medianMs: float, rssMb: float, output: str) {
+        this.medianMs = medianMs
+        this.rssMb = rssMb
+        this.output = output
+    }
+}
+
+class Candidate {
+    name: str
+    cmd: str
+
+    func init(name: str, cmd: str) {
+        this.name = name
+        this.cmd = cmd
+    }
+}
+
+class MetricMap {
+    keys: list<str>
+    vals: list<float>
+
+    func init() {
+        this.keys = list<str>()
+        this.vals = list<float>()
+    }
+
+    func put(k: str, v: float) -> nil {
+        this.keys.push(k)
+        this.vals.push(v)
+    }
+}
+
+class SuiteRecord {
+    name: str
+    metrics: MetricMap
+
+    func init(name: str, metrics: MetricMap) {
+        this.name = name
+        this.metrics = metrics
+    }
+}
+
+class ParallelVmRecord {
+    workers: int
+    wallMs: float
+    computeMs: float
+    peakRssMb: float
+
+    func init(workers: int, wallMs: float, computeMs: float, peakRssMb: float) {
+        this.workers = workers
+        this.wallMs = wallMs
+        this.computeMs = computeMs
+        this.peakRssMb = peakRssMb
+    }
+}
+
+class HeavySpec {
+    name: str
+    upCode: str
+    jsCode: str
+    tsCode: str
+    luaCode: str
+    pyCode: str
+
+    func init(name: str, upCode: str, jsCode: str, tsCode: str, luaCode: str, pyCode: str) {
+        this.name = name
+        this.upCode = upCode
+        this.jsCode = jsCode
+        this.tsCode = tsCode
+        this.luaCode = luaCode
+        this.pyCode = pyCode
+    }
+}
+
+## Shell-quotes an argument safely with single quotes.
+func shQuote(s: str) -> str {
+    return "'" + s.replace("'", "'\\''") + "'"
+}
+
+## Resolves an executable on PATH or returns an empty string if unavailable.
+func findExe(name: str) -> str {
+    return process.capture("command -v " + shQuote(name) + " 2>/dev/null").trim()
+}
+
+## Escapes a string literal for JSON output.
+func jsonStr(s: str) -> str {
+    esc = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return "\"" + esc + "\""
+}
+
+## Pads a string on the right with spaces to reach `width`.
+func alignLeft(s: str, width: int) -> str {
+    if len(s) >= width { return s }
+    return s + " ".repeat(width - len(s))
+}
+
+## Pads a string on the left with spaces to reach `width`.
+func alignRight(s: str, width: int) -> str {
+    if len(s) >= width { return s }
+    return " ".repeat(width - len(s)) + s
+}
+
+## Returns true if every character in a non-empty string is an ASCII digit.
+func isDigits(s: str) -> bool {
+    if len(s) == 0 { return false }
+    for i in range(len(s)) {
+        b = s.byteAt(i)
+        if b < 48 || b > 57 { return false }
+    }
+    return true
+}
+
+## Splits a string on ASCII spaces/tabs/newlines, skipping empty tokens.
+func splitWords(s: str) -> list<str> {
+    res = list<str>()
+    raw = s.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ")
+    for i in range(len(raw)) {
+        tok = raw[i].trim()
+        if tok != "" { res.push(tok) }
+    }
+    return res
+}
+
+## Computes the median of a non-empty list of floats.
+func medianFloat(vals: list<float>) -> float {
+    n = len(vals)
+    if n == 0 { return 0.0 }
+    arr = list<float>()
+    for i in range(n) { arr.push(vals[i]) }
+    for i in range(1, n) {
+        key = arr[i]
+        j = i - 1
+        while j >= 0 && arr[j] > key {
+            arr[j + 1] = arr[j]
+            j -= 1
+        }
+        arr[j + 1] = key
+    }
+    mid = n / 2
+    if (n % 2) == 1 { return arr[mid] }
+    return (arr[mid - 1] + arr[mid]) / 2.0
+}
+
+## Executes a command, returning trimmed stdout or exiting on non-zero exit code.
+func runChecked(cmd: str, envPrefix: str, outFile: str, errFile: str) -> str {
+    fullCmd = "NO_COLOR=1 " + envPrefix + cmd + " >" + shQuote(outFile) + " 2>" + shQuote(errFile)
+    rc = process.exec(fullCmd)
+    out = ""
+    if file.exists(outFile) { out = file.readAll(outFile).trim() }
+    if rc != 0 {
+        err = ""
+        if file.exists(errFile) { err = file.readAll(errFile).trim() }
+        print("Error: command failed (rc=" + str(rc) + "): " + cmd)
+        if out != "" { print(out) }
+        if err != "" { print(err) }
+        os.exit(1)
+    }
+    return out
+}
+
+## Measures median wall-clock time (ms) and peak RSS (MB) for `cmd`.
+func measure(cmd: str, runs: int, warmup: int, timeBin: str, tmpDir: str) -> MeasureResult {
+    outFile = tmpDir + "/_stdout.txt"
+    errFile = tmpDir + "/_stderr.txt"
+    out0 = ""
+    for _ in range(warmup) {
+        out0 = runChecked(cmd, "", outFile, errFile)
+    }
+    times = list<float>()
+    for _ in range(runs) {
+        t0 = time.nowNs()
+        out = runChecked(cmd, "", outFile, errFile)
+        dt = float(time.nowNs() - t0) / 1000000.0
+        if out0 == "" { out0 = out }
+        times.push(dt)
+    }
+    rssKb = 0
+    if timeBin != "" && file.exists(timeBin) {
+        rssErr = tmpDir + "/_rss.txt"
+        _ = process.exec("NO_COLOR=1 " + shQuote(timeBin) + " -f %M " + cmd + " >/dev/null 2>" + shQuote(rssErr))
+        if file.exists(rssErr) {
+            lines = file.readAll(rssErr).trim().split("\n")
+            idx = len(lines) - 1
+            while idx >= 0 {
+                ln = lines[idx].trim()
+                if isDigits(ln) {
+                    rssKb = ln.toInt()
+                    break
+                }
+                idx -= 1
+            }
+        }
+    }
+    return MeasureResult(medianFloat(times), float(rssKb) / 1024.0, out0)
+}
+
+## Compiles the native up binary and constructs the ordered list of runtime candidates.
+func buildCandidates(td: str, name: str, upSrc: str, jsSrc: str, tsSrc: str, luaSrc: str, pySrc: str, upBin: str, upxBin: str, heavyOnly: bool) -> list<Candidate> {
+    upOut = td + "/" + name + "_up_native"
+    runChecked(shQuote(upBin) + " build -O3 -o " + shQuote(upOut) + " " + shQuote(upSrc), "", td + "/_bld_out.txt", td + "/_bld_err.txt")
+
+    cands = list<Candidate>()
+    cands.push(Candidate("up (LLVM -O3)", shQuote(upOut)))
+    cands.push(Candidate("upx (JIT)", shQuote(upxBin) + " run " + shQuote(upSrc)))
+    if findExe("luajit") != "" {
+        cands.push(Candidate("LuaJIT", "luajit " + shQuote(luaSrc)))
+    }
+    if !heavyOnly && findExe("lua") != "" {
+        cands.push(Candidate("Lua", "lua " + shQuote(luaSrc)))
+    }
+    if findExe("bun") != "" {
+        cands.push(Candidate("Bun", "bun run " + shQuote(tsSrc)))
+    }
+    cands.push(Candidate("Node.js (V8)", "node " + shQuote(jsSrc)))
+    if !heavyOnly {
+        cands.push(Candidate("Node-TS", "node --experimental-strip-types " + shQuote(tsSrc)))
+    }
+    if findExe("deno") != "" {
+        cands.push(Candidate("Deno", "deno run --quiet " + shQuote(tsSrc)))
+    }
+    if !heavyOnly && findExe("python3") != "" {
+        cands.push(Candidate("Python 3.13", "python3 " + shQuote(pySrc)))
+    }
+    return cands
+}
+
+## Benchmarks running N isolated upx JIT VMs concurrently on up's M:N lightweight thread pool.
+func runParallelVmBenchmark(td: str, repoDir: str, upBin: str, timeBin: str) -> list<ParallelVmRecord> {
+    benchSrc = td + "/parallel_vm_bench.up"
+    benchBin = td + "/parallel_vm_bench"
+    srcCode = """import time
+import os
+import usParseSource from upx_parser
+import bcCompileProgram, bcRun from bytecode
+import jitRun from jit
+import sandboxTrusted from sandbox
+
+func runWorker(seed: int) -> int {
+    src = "func work(base: int) -> int {\\n" +
+        "    s = 0\\n" +
+        "    for i in range(1000000) {\\n" +
+        "        s += ((i + base) * 3) % 97\\n" +
+        "    }\\n" +
+        "    return s\\n" +
+        "}\\n" +
+        "func main() {\\n" +
+        "    print(work(" + str(seed) + "))\\n" +
+        "}\\n"
+    p = usParseSource(src, "w.up")
+    bc = bcCompileProgram(p, "w.up")
+    outs = list<str>()
+    jr = jitRun(bc, sandboxTrusted(), outs)
+    if !jr.supported { _ = bcRun(bc, sandboxTrusted(), outs) }
+    return outs[0].toInt()
+}
+
+func main() {
+    args = os.args()
+    n = 1
+    if len(args) >= 2 { n = args[1].toInt() }
+    t0 = time.nowNs()
+    flows = list<upflow<int>>()
+    for k in range(n) {
+        flows.push(up runWorker(k))
+    }
+    total = 0
+    for k in range(len(flows)) {
+        total += down flows[k]
+    }
+    ms = float(time.nowNs() - t0) / 1000000.0
+    print(str(n) + " " + str(total) + " " + str(ms))
+}
+"""
+    file.writeAll(benchSrc, srcCode)
+    upPath = repoDir + "/src:" + repoDir + "/../src"
+    runChecked(shQuote(upBin) + " build -O3 -o " + shQuote(benchBin) + " " + shQuote(benchSrc), "UP_PATH=" + shQuote(upPath) + " ", td + "/_bld_out.txt", td + "/_bld_err.txt")
+
+    counts = [1, 4, 8, 16]
+    records = list<ParallelVmRecord>()
+    for i in range(len(counts)) {
+        n = counts[i]
+        m = measure(shQuote(benchBin) + " " + str(n), 5, 1, timeBin, td)
+        parts = splitWords(m.output)
+        innerMs = m.medianMs
+        if len(parts) >= 3 { innerMs = parts[2].toFloat() }
+        records.push(ParallelVmRecord(n, m.medianMs, innerMs, m.rssMb))
+        print("[parallel_vm] " + alignRight(str(n), 2) + " isolated JIT VMs: wall=" + alignRight(m.medianMs.toFloat(2), 6) + " ms, compute=" + alignRight(innerMs.toFloat(2), 6) + " ms, total_rss=" + alignRight(m.rssMb.toFloat(2), 5) + " MB")
+        io.flush()
+    }
+    return records
+}
+
+## Formats a list of SuiteRecord entries as a JSON object block.
+func appendSuiteRecordsJson(sb: StrBuf, records: list<SuiteRecord>) -> nil {
+    for si in range(len(records)) {
+        rec = records[si]
+        if si > 0 { sb.append(",\n") }
+        sb.append("    " + jsonStr(rec.name) + ": {\n")
+        for ki in range(len(rec.metrics.keys)) {
+            if ki > 0 { sb.append(",\n") }
+            sb.append("      " + jsonStr(rec.metrics.keys[ki]) + ": " + rec.metrics.vals[ki].toFloat(2))
+        }
+        sb.append("\n    }")
+    }
+}
+
+## Builds the five steady-state compute benchmark specifications.
+func buildHeavySpecs() -> list<HeavySpec> {
+    specs = list<HeavySpec>()
+    specs.push(HeavySpec(
+        "fib34",
+        "func fib(n: int) -> int {\n    if n <= 1 { return n }\n    return fib(n - 1) + fib(n - 2)\n}\nfunc main() {\n    print(fib(34))\n}\n",
+        "function fib(n) { return n <= 1 ? n : fib(n - 1) + fib(n - 2); }\nconsole.log(fib(34));\n",
+        "function fib(n: number): number { return n <= 1 ? n : fib(n - 1) + fib(n - 2); }\nconsole.log(fib(34));\n",
+        "local function fib(n)\n  if n <= 1 then return n end\n  return fib(n - 1) + fib(n - 2)\nend\nprint(fib(34))\n",
+        "def fib(n):\n    return n if n <= 1 else fib(n - 1) + fib(n - 2)\nprint(fib(34))\n"
+    ))
+    specs.push(HeavySpec(
+        "loop10m",
+        "func main() {\n    s = 0\n    for i in range(10000000) {\n        s = s + (i * 3) % 97\n    }\n    print(s)\n}\n",
+        "let s = 0;\nfor (let i = 0; i < 10000000; i++) { s += (i * 3) % 97; }\nconsole.log(s);\n",
+        "let s: number = 0;\nfor (let i = 0; i < 10000000; i++) { s += (i * 3) % 97; }\nconsole.log(s);\n",
+        "local s = 0\nfor i = 0, 9999999 do\n  s = s + (i * 3) % 97\nend\nprint(s)\n",
+        "s = 0\nfor i in range(10000000):\n    s += (i * 3) % 97\nprint(s)\n"
+    ))
+    specs.push(HeavySpec(
+        "pipe2m",
+        "func main() {\n    acc = 0\n    kept = 0\n    for i in range(2000000) {\n        if i % 3 == 0 {\n            acc = acc + (i * 7 + 13) % 1009\n            kept = kept + 1\n        }\n    }\n    print(acc + kept)\n}\n",
+        "let acc = 0, kept = 0;\nfor (let i = 0; i < 2000000; i++) { if (i % 3 === 0) { acc += (i * 7 + 13) % 1009; kept++; } }\nconsole.log(acc + kept);\n",
+        "let acc: number = 0, kept: number = 0;\nfor (let i = 0; i < 2000000; i++) { if (i % 3 === 0) { acc += (i * 7 + 13) % 1009; kept++; } }\nconsole.log(acc + kept);\n",
+        "local acc, kept = 0, 0\nfor i = 0, 1999999 do\n  if i % 3 == 0 then\n    acc = acc + (i * 7 + 13) % 1009\n    kept = kept + 1\n  end\nend\nprint(acc + kept)\n",
+        "acc = 0\nkept = 0\nfor i in range(2000000):\n    if i % 3 == 0:\n        acc += (i * 7 + 13) % 1009\n        kept += 1\nprint(acc + kept)\n"
+    ))
+    specs.push(HeavySpec(
+        "fp5m",
+        "func main() {\n    x = 1.0\n    s = 0.0\n    for i in range(5000000) {\n        x = (x * 1.0000001 + 0.0000003) / (x + 1.0)\n        s = s + x\n    }\n    print(int(s))\n}\n",
+        "let x = 1.0, s = 0.0;\nfor (let i = 0; i < 5000000; i++) { x = (x * 1.0000001 + 0.0000003) / (x + 1.0); s += x; }\nconsole.log(Math.trunc(s));\n",
+        "let x: number = 1.0, s: number = 0.0;\nfor (let i = 0; i < 5000000; i++) { x = (x * 1.0000001 + 0.0000003) / (x + 1.0); s += x; }\nconsole.log(Math.trunc(s));\n",
+        "local x, s = 1.0, 0.0\nfor i = 0, 4999999 do\n  x = (x * 1.0000001 + 0.0000003) / (x + 1.0)\n  s = s + x\nend\nprint(math.floor(s))\n",
+        "x, s = 1.0, 0.0\nfor i in range(5000000):\n    x = (x * 1.0000001 + 0.0000003) / (x + 1.0)\n    s += x\nprint(int(s))\n"
+    ))
+    specs.push(HeavySpec(
+        "sieve1m",
+        "func sieve(n: int) -> int {\n    flags = listFill(n, 1)\n    flags[0] = 0\n    flags[1] = 0\n    p = 2\n    while p * p < n {\n        if flags[p] == 1 {\n            j = p * p\n            while j < n {\n                flags[j] = 0\n                j += p\n            }\n        }\n        p += 1\n    }\n    cnt = 0\n    for i in range(n) { cnt += flags[i] }\n    return cnt\n}\nfunc main() {\n    print(sieve(1000000))\n}\n",
+        "function sieve(n) {\n  const flags = new Int32Array(n).fill(1);\n  flags[0] = 0; flags[1] = 0;\n  for (let p = 2; p * p < n; p++) {\n    if (flags[p] === 1) { for (let j = p * p; j < n; j += p) flags[j] = 0; }\n  }\n  let cnt = 0;\n  for (let i = 0; i < n; i++) cnt += flags[i];\n  return cnt;\n}\nconsole.log(sieve(1000000));\n",
+        "function sieve(n: number): number {\n  const flags = new Int32Array(n).fill(1);\n  flags[0] = 0; flags[1] = 0;\n  for (let p = 2; p * p < n; p++) {\n    if (flags[p] === 1) { for (let j = p * p; j < n; j += p) flags[j] = 0; }\n  }\n  let cnt = 0;\n  for (let i = 0; i < n; i++) cnt += flags[i];\n  return cnt;\n}\nconsole.log(sieve(1000000));\n",
+        "local function sieve(n)\n  local flags = {}\n  for i = 0, n - 1 do flags[i] = 1 end\n  flags[0] = 0; flags[1] = 0\n  local p = 2\n  while p * p < n do\n    if flags[p] == 1 then\n      for j = p * p, n - 1, p do flags[j] = 0 end\n    end\n    p = p + 1\n  end\n  local cnt = 0\n  for i = 0, n - 1 do cnt = cnt + flags[i] end\n  return cnt\nend\nprint(sieve(1000000))\n",
+        "def sieve(n):\n    flags = [1] * n\n    flags[0] = 0; flags[1] = 0\n    p = 2\n    while p * p < n:\n        if flags[p] == 1:\n            for j in range(p * p, n, p): flags[j] = 0\n        p += 1\n    return sum(flags)\nprint(sieve(1000000))\n"
+    ))
+    return specs
+}
+
+func main() {
+    cwd = os.cwd()
+    repoDir = cwd
+    if !file.exists(repoDir + "/benchmarks/run.up") && file.exists(cwd + "/run.up") {
+        repoDir = cwd + "/.."
+    }
+    benchDir = repoDir + "/benchmarks"
+
+    upxBin = findExe("upx")
+    if upxBin == "" { upxBin = os.env("HOME") + "/.local/bin/upx" }
+    upBin = findExe("up")
+    if upBin == "" { upBin = os.env("HOME") + "/.local/bin/up" }
+    timeBin = "/usr/bin/time"
+    if !file.exists(timeBin) {
+        foundTime = findExe("time")
+        if foundTime.startsWith("/") { timeBin = foundTime }
+        else { timeBin = "" }
+    }
+
+    td = "/tmp/upx_bench_" + str(os.pid()) + "_" + str(time.nowMs())
+    file.mkdirAll(td)
+
+    runtimeRecs = list<SuiteRecord>()
+    memoryRecs = list<SuiteRecord>()
+    computeRecs = list<SuiteRecord>()
+
+    stdSuites = ["fib_loop", "data_pipeline"]
+    for si in range(len(stdSuites)) {
+        suite = stdSuites[si]
+        sdir = benchDir + "/" + suite
+        upSrc = td + "/" + suite + ".up"
+        jsSrc = td + "/" + suite + ".mjs"
+        tsSrc = td + "/" + suite + ".ts"
+        luaSrc = td + "/" + suite + ".lua"
+        pySrc = td + "/" + suite + ".py"
+        file.writeAll(upSrc, file.readAll(sdir + "/main.up"))
+        file.writeAll(jsSrc, file.readAll(sdir + "/main.mjs"))
+        file.writeAll(tsSrc, file.readAll(sdir + "/main.ts"))
+        file.writeAll(luaSrc, file.readAll(sdir + "/main.lua"))
+        file.writeAll(pySrc, file.readAll(sdir + "/main.py"))
+
+        cands = buildCandidates(td, suite, upSrc, jsSrc, tsSrc, luaSrc, pySrc, upBin, upxBin, false)
+        expected = ""
+        hasExpected = false
+        suiteRt = MetricMap()
+        suiteMem = MetricMap()
+        for ci in range(len(cands)) {
+            cand = cands[ci]
+            m = measure(cand.cmd, 7, 2, timeBin, td)
+            if !hasExpected {
+                expected = m.output
+                hasExpected = true
+            } else if m.output != expected {
+                print("Error: parity mismatch in " + suite + " for " + cand.name + ": got " + m.output + ", expected " + expected)
+                _ = process.exec("rm -rf " + shQuote(td))
+                os.exit(1)
+            }
+            suiteRt.put(cand.name, m.medianMs)
+            suiteMem.put(cand.name, m.rssMb)
+            print("[" + alignLeft(suite, 13) + "] " + alignLeft(cand.name, 16) + ": " + alignRight(m.medianMs.toFloat(2), 7) + " ms | " + alignRight(m.rssMb.toFloat(2), 5) + " MB (out=" + m.output + ")")
+            io.flush()
+        }
+        runtimeRecs.push(SuiteRecord(suite, suiteRt))
+        memoryRecs.push(SuiteRecord(suite, suiteMem))
+    }
+
+    # Cold startup
+    stUp = td + "/start.up"
+    stJs = td + "/start.mjs"
+    stTs = td + "/start.ts"
+    stLua = td + "/start.lua"
+    stPy = td + "/start.py"
+    file.writeAll(stUp, "func main() {\n    print(1 + 2 * 3)\n}\n")
+    file.writeAll(stJs, "console.log(1 + 2 * 3);\n")
+    file.writeAll(stTs, "const v: number = 1 + 2 * 3; console.log(v);\n")
+    file.writeAll(stLua, "print(1 + 2 * 3)\n")
+    file.writeAll(stPy, "print(1 + 2 * 3)\n")
+
+    stCands = buildCandidates(td, "startup", stUp, stJs, stTs, stLua, stPy, upBin, upxBin, false)
+    stRt = MetricMap()
+    stMem = MetricMap()
+    for ci in range(len(stCands)) {
+        cand = stCands[ci]
+        m = measure(cand.cmd, 9, 2, timeBin, td)
+        if m.output != "7" {
+            print("Error: startup mismatch for " + cand.name + ": " + m.output)
+            _ = process.exec("rm -rf " + shQuote(td))
+            os.exit(1)
+        }
+        stRt.put(cand.name, m.medianMs)
+        stMem.put(cand.name, m.rssMb)
+        print("[" + alignLeft("startup", 13) + "] " + alignLeft(cand.name, 16) + ": " + alignRight(m.medianMs.toFloat(2), 7) + " ms | " + alignRight(m.rssMb.toFloat(2), 5) + " MB")
+        io.flush()
+    }
+    runtimeRecs.push(SuiteRecord("startup", stRt))
+    memoryRecs.push(SuiteRecord("startup", stMem))
+
+    # Steady-state compute suites
+    heavySpecs = buildHeavySpecs()
+    for hi in range(len(heavySpecs)) {
+        sp = heavySpecs[hi]
+        uf = td + "/" + sp.name + ".up"
+        jf = td + "/" + sp.name + ".mjs"
+        tf = td + "/" + sp.name + ".ts"
+        lf = td + "/" + sp.name + ".lua"
+        pf = td + "/" + sp.name + ".py"
+        file.writeAll(uf, sp.upCode)
+        file.writeAll(jf, sp.jsCode)
+        file.writeAll(tf, sp.tsCode)
+        file.writeAll(lf, sp.luaCode)
+        file.writeAll(pf, sp.pyCode)
+
+        hcands = buildCandidates(td, sp.name, uf, jf, tf, lf, pf, upBin, upxBin, true)
+        expected = ""
+        hasExpected = false
+        cRt = MetricMap()
+        for ci in range(len(hcands)) {
+            cand = hcands[ci]
+            m = measure(cand.cmd, 7, 2, timeBin, td)
+            if !hasExpected {
+                expected = m.output
+                hasExpected = true
+            } else if m.output != expected {
+                print("Error: parity mismatch in " + sp.name + " for " + cand.name + ": got " + m.output + ", expected " + expected)
+                _ = process.exec("rm -rf " + shQuote(td))
+                os.exit(1)
+            }
+            cRt.put(cand.name, m.medianMs)
+            print("[" + alignLeft(sp.name, 13) + "] " + alignLeft(cand.name, 16) + ": " + alignRight(m.medianMs.toFloat(2), 7) + " ms | " + alignRight(m.rssMb.toFloat(2), 5) + " MB (out=" + m.output + ")")
+            io.flush()
+        }
+        computeRecs.push(SuiteRecord(sp.name, cRt))
+    }
+
+    parRecs = runParallelVmBenchmark(td, repoDir, upBin, timeBin)
+
+    # UpEngine persistent JIT tick throughput (1,000,000 sandboxed ticks)
+    tickSrc = td + "/upengine_ticks.up"
+    tickBin = td + "/upengine_ticks"
+    tickCode = """import time
+import UpEngine from interp
+import sandboxStrict from sandbox
+
+func main() {
+    pol = sandboxStrict()
+    pol.maxSteps = 50000
+    eng = UpEngine("func onTick(dt: int) -> int { return (dt * 3 + 7) % 97 }", "ai.up", pol)
+    t0 = time.nowNs()
+    acc = 0
+    for i in range(1000000) {
+        acc += eng.callInt("onTick", i)
+    }
+    ns = time.nowNs() - t0
+    eng.close()
+    ms = float(ns) / 1000000.0
+    nsPer = float(ns) / 1000000.0
+    print(str(acc) + " " + str(ms) + " " + str(nsPer))
+}
+"""
+    file.writeAll(tickSrc, tickCode)
+    upPath = repoDir + "/src:" + repoDir + "/../src"
+    runChecked(shQuote(upBin) + " build -O3 -o " + shQuote(tickBin) + " " + shQuote(tickSrc), "UP_PATH=" + shQuote(upPath) + " ", td + "/_bld_out.txt", td + "/_bld_err.txt")
+    tRes = measure(shQuote(tickBin), 5, 1, timeBin, td)
+    tParts = splitWords(tRes.output)
+    tickMs = tRes.medianMs
+    if len(tParts) >= 2 { tickMs = tParts[1].toFloat() }
+    nsPerTick = tickMs
+    print("[upengine_tick] 1M sandboxed persistent JIT ticks: " + tickMs.toFloat(2) + " ms (" + nsPerTick.toFloat(1) + " ns/tick, rss=" + tRes.rssMb.toFloat(2) + " MB)")
+    io.flush()
+
+    # Serialize results.json
+    sb = StrBuf()
+    sb.append("{\n  \"runtime\": {\n")
+    appendSuiteRecordsJson(sb, runtimeRecs)
+    sb.append("\n  },\n  \"compute\": {\n")
+    appendSuiteRecordsJson(sb, computeRecs)
+    sb.append("\n  },\n  \"memory\": {\n")
+    appendSuiteRecordsJson(sb, memoryRecs)
+    sb.append("\n  },\n  \"parallel_vm\": {\n")
+    for pi in range(len(parRecs)) {
+        pr = parRecs[pi]
+        if pi > 0 { sb.append(",\n") }
+        sb.append("    " + jsonStr(str(pr.workers)) + ": {\n" +
+            "      \"wall_ms\": " + pr.wallMs.toFloat(2) + ",\n" +
+            "      \"compute_ms\": " + pr.computeMs.toFloat(2) + ",\n" +
+            "      \"peak_rss_mb\": " + pr.peakRssMb.toFloat(2) + "\n" +
+            "    }")
+    }
+    sb.append("\n  },\n  \"upengine_ticks\": {\n" +
+        "    \"ticks\": 1000000,\n" +
+        "    \"compute_ms\": " + tickMs.toFloat(2) + ",\n" +
+        "    \"ns_per_tick\": " + nsPerTick.toFloat(1) + ",\n" +
+        "    \"peak_rss_mb\": " + tRes.rssMb.toFloat(2) + "\n" +
+        "  }\n}\n")
+
+    outJson = benchDir + "/results.json"
+    file.writeAll(outJson, sb.str())
+    _ = process.exec("rm -rf " + shQuote(td))
+    print("\nSaved benchmark results to " + outJson)
+}
