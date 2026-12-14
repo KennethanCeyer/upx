@@ -8,11 +8,59 @@ export const UPX_DOC_GROUPS = [
 
 export const UPX_DOC_CHAPTERS = [
     {
+        slug: "quick-start",
+        group: "Bytecode VM",
+        title: "Quick Start",
+        shortDesc: "Install upx, run a .up script, evaluate inline code, and enforce --sandbox.",
+        description: "Run `.up` programs directly on the flat-register Bytecode VM and guard untrusted plugins with `--sandbox` and `--max-steps`.",
+        sections: [
+            {
+                id: "quick-steps",
+                heading: "Four Steps to Run Sandboxed Scripts",
+                body: "`upx` executes standard `.up` code immediately without invoking LLVM code generation, making it ideal for CLI scripts, plugin hosts, and mod sandboxes.",
+                steps: [
+                    { title: "Build or install upx", text: "Install `~/.local/bin/upx` via the prebuilt release or build from source inside `up/upx` with `up build -O3`." },
+                    { title: "Run a .up file directly", text: "Execute any `.up` file with `upx run calc.up` or delegate from the main compiler via `up --script calc.up`." },
+                    { title: "Evaluate one-liners", text: "Test expressions inline with `upx eval \"range(1, 6)\"` without creating temporary files." },
+                    { title: "Enable capability isolation", text: "Add `--sandbox --max-steps 50000` to block filesystem, network, process, and runaway loops deterministically." }
+                ],
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `upx run calc.up
+upx eval "range(1, 6)"
+upx run --sandbox --max-steps 50000 plugin.up`
+            },
+            {
+                id: "live-demo",
+                heading: "Live VM & Sandbox Demo",
+                body: "Watch `upx` run a `.up` script, evaluate an inline expression, and deny unauthorized filesystem access under `--sandbox`.",
+                demo: {
+                    dark: "/assets/demo_dark.svg",
+                    light: "/assets/demo_light.svg",
+                    alt: "upx Bytecode VM and sandbox CLI recording",
+                    caption: "Recorded with `termrec`: running `upx run`, `upx eval`, and `upx run --sandbox` capability denial."
+                }
+            },
+            {
+                id: "key-commands",
+                heading: "Essential CLI Commands",
+                body: "Every command shares the same static frontend and diagnostics as `up`.",
+                bullets: [
+                    "`upx run <file.up>`: parses, type-checks, compiles to bytecode, and executes `func main()`.",
+                    "`upx eval \"<expr>\"`: evaluates a single expression or statement block inline.",
+                    "`upx check <path>`: runs static type and `.up.d.type` checks without executing.",
+                    "`upx test <dir>`: discovers and runs `test \"...\"` blocks inside `.up` files."
+                ],
+                note: "Need JavaScript transpilation, `.upx` JSX compilation, or web bundling instead? Use `uptrans` at **uptrans.uplang.dev**."
+            }
+        ]
+    },
+    {
         slug: "overview",
         group: "Bytecode VM",
         title: "VM Architecture & Execution",
         shortDesc: "Flat-register bytecode compiler, arena values, and zero-GC dispatch.",
-        description: "How upx compiles .up source into compact register instructions and executes with predictable latency.",
+        description: "How `upx` compiles `.up` source into compact register instructions and executes with predictable latency.",
         sections: [
             {
                 id: "pipeline",
@@ -191,7 +239,12 @@ func main() {
             {
                 id: "sandbox-flag",
                 heading: "Strict CLI Sandbox Mode",
-                body: "Pass --sandbox to upx run or upx eval to switch from sandboxTrusted() to sandboxStrict(), blocking filesystem, network, process, and environment access.",
+                body: "Pass `--sandbox` to `upx run` or `upx eval` to switch from `sandboxTrusted()` to `sandboxStrict()`, blocking filesystem, network, process, and environment access.",
+                bullets: [
+                    "Denied imports such as `import fs` or `import net` fail immediately with `E_SANDBOX`.",
+                    "Pure computation modules (`math`, `strings`, `json`, `time`) remain available by default.",
+                    "Combine `--sandbox` with `--max-steps <N>` to guarantee bounded CPU time for every untrusted script."
+                ],
                 codeTitle: "shell",
                 codeLang: "bash",
                 code: `upx run --sandbox mod_script.up

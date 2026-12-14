@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { UPX_PRESETS } from '../data/presets.upx'
 import { runUpInBrowser } from '../lib/upRunner.upx'
+import { PlaygroundEditor } from '../components/PlaygroundEditor.upx'
 
 const STEP_MARKS = [100, 500, 1000, 5000, 10000, 50000, 100000, 200000]
 
@@ -92,7 +93,7 @@ export func PlaygroundPage({ initialCode }) {
             <p className="section-eyebrow">Bytecode VM & Sandbox Runner</p>
             <h1 className="section-title">upx Playground</h1>
             <p className="section-lead" style={{ marginBottom: "20px" }}>
-                Execute .up scripts locally with --sandbox capability guards and --max-steps execution budgets.
+                Execute .up scripts locally with live IntelliSense, --sandbox capability guards, and --max-steps execution budgets.
             </p>
 
             <div className="pg-presets-bar">
@@ -153,13 +154,11 @@ export func PlaygroundPage({ initialCode }) {
                             </button>
                         </div>
                     </div>
-                    <textarea
-                        className="pg-editor"
+                    <PlaygroundEditor
                         value={code}
-                        onChange={(e) => setCode(e.target.value)}
-                        onKeyDown={onKeyDown}
-                        spellCheck={false}
-                        aria-label="upx source editor"
+                        onChange={(next) => setCode(next)}
+                        onRun={handleRun}
+                        ariaLabel="upx source editor"
                     />
                 </div>
 
