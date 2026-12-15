@@ -52,7 +52,7 @@ upx run --sandbox --max-steps 50000 plugin.up`
                     "`upx check <path>`: runs static type and `.up.d.type` checks without executing.",
                     "`upx test <dir>`: discovers and runs `test \"...\"` blocks inside `.up` files."
                 ],
-                note: "Need JavaScript transpilation, `.upx` JSX compilation, or web bundling instead? Use `uptrans` at **uptrans.uplang.dev**."
+                note: "Need JavaScript transpilation, `.upx` JSX compilation, or web bundling instead? Use [uptrans](https://uptrans.uplang.dev)."
             }
         ]
     },
@@ -102,9 +102,9 @@ func main() {
             {
                 id: "scope-split",
                 heading: "Scope of upx vs uptrans",
-                body: "upx focuses exclusively on running and embedding .up scripts via its Bytecode VM and capability sandbox. For JavaScript transpilation, .upx JSX compilation, and web bundling, use uptrans at uptrans.uplang.dev.",
+                body: "upx focuses exclusively on running and embedding .up scripts via its Bytecode VM and capability sandbox. For JavaScript transpilation, .upx JSX compilation, and web bundling, use uptrans.",
                 externalLink: {
-                    label: "Visit uptrans.uplang.dev",
+                    label: "Open uptrans",
                     href: "https://uptrans.uplang.dev"
                 }
             }
@@ -489,7 +489,7 @@ func main() {
                     title: "Powered by uptrans (Companion Web Transpiler & Bundler)",
                     body: "`upx` itself is strictly the native JIT, Bytecode VM, and sandbox runtime. The web examples below compile the exact same `.up` and `.upx` syntax into ES2022 browser JavaScript and production bundles using the companion [uptrans](https://uptrans.uplang.dev) tool (`uptrans emit-js` and `uptrans web bundle`).",
                     href: "https://uptrans.uplang.dev",
-                    linkLabel: "Open uptrans.uplang.dev"
+                    linkLabel: "Open uptrans"
                 },
                 body: "Because `upx` and `uptrans` share the same static parser, type checker, and `.up.d.type` declaration layer, domain logic you test under `upx --sandbox` runs unchanged in browser bundles emitted by `uptrans`."
             },
@@ -646,7 +646,7 @@ upx debug --trace --no-stop-entry -b compute \\
                 heading: "Companion Tools",
                 body: "Need native ahead-of-time LLVM builds? Use [up](https://uplang.dev). Need JavaScript transpilation, `.upx` JSX compilation, or web bundling? Use [uptrans](https://uptrans.uplang.dev).",
                 externalLink: {
-                    label: "Open uptrans.uplang.dev",
+                    label: "Open uptrans",
                     href: "https://uptrans.uplang.dev"
                 }
             }
