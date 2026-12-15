@@ -65,7 +65,7 @@ jobs:
           New-Item -ItemType Directory -Path $ZigDir -Force | Out-Null
           $ZipPath = Join-Path $ZigDir "zig.zip"
           Invoke-WebRequest -Uri "https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip" -OutFile $ZipPath -UseBasicParsing
-          Expand-Archive -Path $ZipPath -DestinationPath $ZigDir -Force
+          tar.exe -xf $ZipPath -C $ZigDir
           $ZigBin = Join-Path $ZigDir "zig-windows-x86_64-0.13.0"
           Add-Content -Path $env:GITHUB_PATH -Value $ZigBin
           & (Join-Path $ZigBin "zig.exe") version
@@ -83,7 +83,8 @@ jobs:
             BOOT_ARGS="--target ${{ matrix.bootstrap_target }}"
           fi
           up build -O2 --no-cache $BOOT_ARGS -o "${RUNNER_TEMP:-/tmp}/up-stage1" src/main.up
-          mv -f "${RUNNER_TEMP:-/tmp}/up-stage1" "$HOME/.local/bin/up"
+          "${RUNNER_TEMP:-/tmp}/up-stage1" build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage2" src/main.up
+          mv -f "${RUNNER_TEMP:-/tmp}/up-stage2" "$HOME/.local/bin/up"
           chmod +x "$HOME/.local/bin/up"
           rm -rf "$HOME/.local/share/up/runtime" "$HOME/.local/share/up/docs"
           mkdir -p "$HOME/.local/share/up"
@@ -115,14 +116,21 @@ jobs:
           $env:UP_CACHE_DIR = Join-Path $env:RUNNER_TEMP "up-boot-cache"
 
           $Stage1 = Join-Path $env:RUNNER_TEMP "up-stage1.exe"
+          $Stage2 = Join-Path $env:RUNNER_TEMP "up-stage2.exe"
           & (Join-Path $UpBinDir "up.exe") build -O2 --no-cache --target x86_64-windows-gnu -o $Stage1 src/main.up
           if (-not (Test-Path $Stage1)) {
             $CachedExe = Get-ChildItem -Path $env:UP_CACHE_DIR -Filter "bin_*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($CachedExe) { Copy-Item -Path $CachedExe.FullName -Destination $Stage1 -Force }
           }
-          if (-not (Test-Path $Stage1)) { throw "Failed to bootstrap up compiler (exit $LASTEXITCODE)" }
+          if (-not (Test-Path $Stage1)) { throw "Failed to bootstrap up stage1 compiler (exit $LASTEXITCODE)" }
 
-          Copy-Item -Path $Stage1 -Destination (Join-Path $UpBinDir "up.exe") -Force
+          $env:PATH = "$UpBinDir;$OrigPath"
+          Remove-Item Env:\UP_NO_SPLIT -ErrorAction SilentlyContinue
+          $env:UP_CACHE_DIR = Join-Path $env:RUNNER_TEMP "up-native-cache"
+          & $Stage1 build -O2 --no-cache -o $Stage2 src/main.up
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Stage2)) { throw "Failed to build native Windows up stage2 compiler (exit $LASTEXITCODE)" }
+
+          Copy-Item -Path $Stage2 -Destination (Join-Path $UpBinDir "up.exe") -Force
           $RtDst = Join-Path $UpRoot "runtime"
           if (Test-Path $RtDst) { Remove-Item -Path $RtDst -Recurse -Force }
           Copy-Item -Path "runtime" -Destination $RtDst -Recurse -Force
@@ -130,8 +138,6 @@ jobs:
           if (Test-Path $DocsDst) { Remove-Item -Path $DocsDst -Recurse -Force }
           Copy-Item -Path "docs" -Destination $DocsDst -Recurse -Force
 
-          $env:PATH = "$UpBinDir;$OrigPath"
-          Remove-Item Env:\UP_NO_SPLIT -ErrorAction SilentlyContinue
           & (Join-Path $UpBinDir "up.exe") version
 
       - name: Build upx binary (-O3) (Unix)
