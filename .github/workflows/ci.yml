@@ -9,7 +9,27 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    name: Build & Test (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            os: ubuntu-latest
+            zig_arch: linux-x86_64
+            bootstrap_target: ""
+            coverage_gate: true
+          - label: macOS arm64
+            os: macos-latest
+            zig_arch: macos-aarch64
+            bootstrap_target: "aarch64-macos"
+            coverage_gate: false
+          - label: Windows x86_64
+            os: windows-latest
+            zig_arch: windows-x86_64
+            bootstrap_target: "x86_64-windows-gnu"
+            coverage_gate: false
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout up compiler core
         uses: actions/checkout@v4
@@ -22,36 +42,112 @@ jobs:
         with:
           path: up/upx
 
-      - name: Install Zig 0.13.0 (LLVM 18 driver)
+      - name: Install Zig 0.13.0 (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
           mkdir -p "$HOME/.local/opt" "$HOME/.local/bin"
-          curl -fsSL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz \
+          curl -fsSL "https://ziglang.org/download/0.13.0/zig-${{ matrix.zig_arch }}-0.13.0.tar.xz" \
             | tar -xJ -C "$HOME/.local/opt"
-          ln -sf "$HOME/.local/opt/zig-linux-x86_64-0.13.0/zig" "$HOME/.local/bin/zig"
+          ln -sf "$HOME/.local/opt/zig-${{ matrix.zig_arch }}-0.13.0/zig" "$HOME/.local/bin/zig"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/zig" version
 
-      - name: Bootstrap and build up compiler from core
-        working-directory: up
+      - name: Install Zig 0.13.0 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
+          $ZigDir = Join-Path $env:RUNNER_TEMP "zig"
+          New-Item -ItemType Directory -Path $ZigDir -Force | Out-Null
+          $ZipPath = Join-Path $ZigDir "zig.zip"
+          Invoke-WebRequest -Uri "https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip" -OutFile $ZipPath -UseBasicParsing
+          Expand-Archive -Path $ZipPath -DestinationPath $ZigDir -Force
+          $ZigBin = Join-Path $ZigDir "zig-windows-x86_64-0.13.0"
+          Add-Content -Path $env:GITHUB_PATH -Value $ZigBin
+          & (Join-Path $ZigBin "zig.exe") version
+
+      - name: Bootstrap and build up compiler from core (Unix)
+        if: runner.os != 'Windows'
+        working-directory: up
+        shell: bash
+        run: |
+          set -euo pipefail
           sh ./install.sh
-          up build -O2 --no-cache -o /tmp/up-stage1 src/main.up
-          mv -f /tmp/up-stage1 "$HOME/.local/bin/up"
+          export UP_RUNTIME_DIR="$PWD/runtime"
+          BOOT_ARGS=""
+          if [ -n "${{ matrix.bootstrap_target }}" ]; then
+            BOOT_ARGS="--target ${{ matrix.bootstrap_target }}"
+          fi
+          up build -O2 --no-cache $BOOT_ARGS -o "${RUNNER_TEMP:-/tmp}/up-stage1" src/main.up
+          mv -f "${RUNNER_TEMP:-/tmp}/up-stage1" "$HOME/.local/bin/up"
+          chmod +x "$HOME/.local/bin/up"
           rm -rf "$HOME/.local/share/up/runtime" "$HOME/.local/share/up/docs"
           mkdir -p "$HOME/.local/share/up"
           cp -R runtime "$HOME/.local/share/up/runtime"
           cp -R docs "$HOME/.local/share/up/docs"
           up version
 
-      - name: Build upx binary (-O3)
+      - name: Bootstrap and build up compiler from core (Windows)
+        if: runner.os == 'Windows'
+        working-directory: up
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          pwsh -NoProfile -File .\install.ps1
+          $UpRoot = Join-Path $env:LOCALAPPDATA "up"
+          $UpBinDir = Join-Path $UpRoot "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $UpBinDir
+
+          $OrigPath = $env:PATH
+          $env:PATH = "C:\Program Files\Git\usr\bin;$UpBinDir;$OrigPath"
+          $env:UP_RUNTIME_DIR = (Resolve-Path "runtime").Path
+          $env:UP_NO_SPLIT = "1"
+          $env:UP_CACHE_DIR = Join-Path $env:RUNNER_TEMP "up-boot-cache"
+
+          $Stage1 = Join-Path $env:RUNNER_TEMP "up-stage1.exe"
+          & (Join-Path $UpBinDir "up.exe") build -O2 --no-cache --target x86_64-windows-gnu -o $Stage1 src/main.up
+          if ($LASTEXITCODE -ne 0) { throw "Failed to bootstrap up compiler (exit $LASTEXITCODE)" }
+
+          Copy-Item -Path $Stage1 -Destination (Join-Path $UpBinDir "up.exe") -Force
+          $RtDst = Join-Path $UpRoot "runtime"
+          if (Test-Path $RtDst) { Remove-Item -Path $RtDst -Recurse -Force }
+          Copy-Item -Path "runtime" -Destination $RtDst -Recurse -Force
+          $DocsDst = Join-Path $UpRoot "docs"
+          if (Test-Path $DocsDst) { Remove-Item -Path $DocsDst -Recurse -Force }
+          Copy-Item -Path "docs" -Destination $DocsDst -Recurse -Force
+
+          $env:PATH = "$UpBinDir;$OrigPath"
+          Remove-Item Env:\UP_NO_SPLIT -ErrorAction SilentlyContinue
+          & (Join-Path $UpBinDir "up.exe") version
+
+      - name: Build upx binary (-O3) (Unix)
+        if: runner.os != 'Windows'
         working-directory: up/upx
+        shell: bash
         run: |
           UP_PATH=src:../src up build -O3 --no-cache -o "$HOME/.local/bin/upx" src/main.up
           upx version
 
-      - name: Run full upx test suite with coverage gate (>= 93%)
+      - name: Build upx binary (-O3) (Windows)
+        if: runner.os == 'Windows'
         working-directory: up/upx
+        shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $env:UP_PATH = "src;../src"
+          $UpxOut = Join-Path $env:LOCALAPPDATA "up\bin\upx.exe"
+          & up.exe build -O3 --no-cache -o $UpxOut src/main.up
+          if ($LASTEXITCODE -ne 0) { throw "Failed to build upx.exe (exit $LASTEXITCODE)" }
+          & upx.exe version
+
+      - name: Run full upx test suite with coverage gate (>= 93%) (Linux)
+        if: matrix.coverage_gate
+        working-directory: up/upx
+        shell: bash
+        run: |
+          set -o pipefail
           UP_PATH=src:../src up test --coverage --cov-profile /tmp/upx.cov tests/ | tee /tmp/upx_test.log
           python3 - <<'PY'
           import re, pathlib
@@ -63,8 +159,27 @@ jobs:
           assert cov >= 93.0, f"Coverage {cov:.1f}% is below 93.0% gate"
           PY
 
-      - name: Verify isomorphic .up parity across up, upx, and up --script
+      - name: Run full upx test suite (macOS)
+        if: runner.os == 'macOS'
         working-directory: up/upx
+        shell: bash
+        run: |
+          UP_PATH=src:../src up test --no-cache tests/
+
+      - name: Run full upx test suite (Windows)
+        if: runner.os == 'Windows'
+        working-directory: up/upx
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:UP_PATH = "src;../src"
+          & up.exe test --no-cache tests/
+          if ($LASTEXITCODE -ne 0) { throw "upx test suite failed on Windows (exit $LASTEXITCODE)" }
+
+      - name: Verify isomorphic .up parity across up, upx, and up --script (Unix)
+        if: runner.os != 'Windows'
+        working-directory: up/upx
+        shell: bash
         run: |
           out_up=$(up run benchmarks/data_pipeline/main.up)
           out_upx=$(upx run benchmarks/data_pipeline/main.up)
@@ -73,3 +188,17 @@ jobs:
           test "$out_up" = "626016"
           test "$out_upx" = "626016"
           test "$out_script" = "626016"
+
+      - name: Verify isomorphic .up parity across up, upx, and up --script (Windows)
+        if: runner.os == 'Windows'
+        working-directory: up/upx
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out_up = (& up.exe run benchmarks/data_pipeline/main.up | Out-String).Trim()
+          $out_upx = (& upx.exe run benchmarks/data_pipeline/main.up | Out-String).Trim()
+          $out_script = (& up.exe --script benchmarks/data_pipeline/main.up | Out-String).Trim()
+          Write-Host "up=$out_up upx=$out_upx script=$out_script"
+          if ($out_up -ne "626016") { throw "up parity mismatch: $out_up" }
+          if ($out_upx -ne "626016") { throw "upx parity mismatch: $out_upx" }
+          if ($out_script -ne "626016") { throw "up --script parity mismatch: $out_script" }
