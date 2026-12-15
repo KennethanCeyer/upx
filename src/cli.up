@@ -212,6 +212,31 @@ func upxCheckOneFile(fp: str, reg: TypeRegistry) -> int {
     return 0
 }
 
+func upxWalkFiles(dir: str, testsOnly: bool, out: list<str>) {
+    entries = file.listDir(dir)
+    for i in range(len(entries)) {
+        name = entries[i]
+        if name == "" || name == "node_modules" || name == ".git" { continue }
+        full = dir + "/" + name
+        if file.isDir(full) {
+            upxWalkFiles(full, testsOnly, out)
+        } else if testsOnly {
+            if name.endsWith("_test.up") || name.endsWith("_test.us") { out.push(full) }
+        } else {
+            if name.endsWith(".up") || name.endsWith(".us") { out.push(full) }
+        }
+    }
+}
+
+func upxDiscoverFiles(target: str, testsOnly: bool) -> list<str> {
+    out = list<str>()
+    t = target.replace("\\", "/")
+    while len(t) > 1 && t.endsWith("/") { t = t.slice(0, len(t) - 1) }
+    if file.isDir(t) { upxWalkFiles(t, testsOnly, out) }
+    out.sort()
+    return out
+}
+
 func upxCmdCheck(args: list<str>) -> int {
     if len(args) < 3 {
         io.eprintln("upx check: specify a .up file or directory")
@@ -220,14 +245,11 @@ func upxCmdCheck(args: list<str>) -> int {
     target = args[2]
     reg = TypeRegistry()
     if file.isDir(target) {
-        found = process.capture("find '" + target + "' \\( -name '*.up' -o -name '*.us' \\) -not -path '*/node_modules/*' | sort")
-        lines = found.split("\n")
+        files = upxDiscoverFiles(target, false)
         checked = 0
         errs = 0
-        for i in range(len(lines)) {
-            fp = lines[i].trim()
-            if fp == "" { continue }
-            if upxCheckOneFile(fp, reg) != 0 { errs += 1 }
+        for i in range(len(files)) {
+            if upxCheckOneFile(files[i], reg) != 0 { errs += 1 }
             checked += 1
         }
         if errs > 0 { return 1 }
@@ -246,12 +268,7 @@ func upxCmdTest(args: list<str>) -> int {
     if (target.endsWith(".up") || target.endsWith(".us")) && file.exists(target) {
         files.push(target)
     } else {
-        found = process.capture("find '" + target + "' \\( -name '*_test.up' -o -name '*_test.us' \\) -not -path '*/node_modules/*' | sort")
-        lines = found.split("\n")
-        for i in range(len(lines)) {
-            ln = lines[i].trim()
-            if ln != "" { files.push(ln) }
-        }
+        files = upxDiscoverFiles(target, true)
     }
     passed = 0
     failed = 0

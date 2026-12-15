@@ -1,3 +1,4 @@
+import os
 import file
 import process
 import sandboxTrusted from sandbox
@@ -31,8 +32,13 @@ test "upx CLI dispatches version, help, eval, run, check, and test" {
     aeSand = list<str>(); aeSand.push("upx"); aeSand.push("eval"); aeSand.push("--sandbox"); aeSand.push("file.readAll('/etc/passwd')")
     assertEq(upxRunCli(aeSand), 1)
 
-    tmpDir = "/tmp/upx_cli_test"
-    process.exec("rm -rf '" + tmpDir + "'")
+    td = file.tempDir().replace("\\", "/")
+    tmpDir = td + "/upx_cli_test"
+    if os.platform() == "windows" {
+        process.exec("rmdir /S /Q \"" + tmpDir.replace("/", "\\") + "\" >NUL 2>&1")
+    } else {
+        process.exec("rm -rf '" + tmpDir + "'")
+    }
     file.mkdirAll(tmpDir + "/src")
     file.writeAll(tmpDir + "/src/hello.up", """
 func double(x: int) -> int => x * 2
@@ -143,10 +149,11 @@ test "upx REPL helper commands, declarations, statements, and expressions" {
     assertTrue(upxReplHandleLine("print(inc(x))", decls, stmts, pol))
     assertTrue(upxReplHandleLine("1 / 0", decls, stmts, pol))
 
-    tmpLoad = "/tmp/upx_repl_load.up"
+    td2 = file.tempDir().replace("\\", "/")
+    tmpLoad = td2 + "/upx_repl_load.up"
     file.writeAll(tmpLoad, "func triple(v: int) -> int => v * 3\n")
     assertTrue(upxReplHandleLine(":load " + tmpLoad, decls, stmts, pol))
-    assertTrue(upxReplHandleLine(":load /tmp/upx_repl_missing_xyz.up", decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":load " + td2 + "/upx_repl_missing_xyz.up", decls, stmts, pol))
     built = upxReplBuildSource(decls, stmts, "triple(2)")
     assertTrue(built.contains("triple(2)"))
 

@@ -79,12 +79,13 @@ jobs:
           set -euo pipefail
           sh ./install.sh
           export UP_RUNTIME_DIR="$PWD/runtime"
-          BOOT_ARGS=""
           if [ -n "${{ matrix.bootstrap_target }}" ]; then
-            BOOT_ARGS="--target ${{ matrix.bootstrap_target }}"
+            UP_NO_SPLIT=1 up build -O2 --no-cache --target ${{ matrix.bootstrap_target }} -o "${RUNNER_TEMP:-/tmp}/up-stage1" src/main.up
+            UP_NO_SPLIT=1 "${RUNNER_TEMP:-/tmp}/up-stage1" build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage2" src/main.up
+          else
+            up build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage1" src/main.up
+            "${RUNNER_TEMP:-/tmp}/up-stage1" build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage2" src/main.up
           fi
-          up build -O2 --no-cache $BOOT_ARGS -o "${RUNNER_TEMP:-/tmp}/up-stage1" src/main.up
-          "${RUNNER_TEMP:-/tmp}/up-stage1" build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage2" src/main.up
           mv -f "${RUNNER_TEMP:-/tmp}/up-stage2" "$HOME/.local/bin/up"
           chmod +x "$HOME/.local/bin/up"
           rm -rf "$HOME/.local/share/up/runtime" "$HOME/.local/share/up/docs"

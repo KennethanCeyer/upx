@@ -1,5 +1,6 @@
 # Targeted branch-coverage tests driving upx core VM and frontend past 95% line coverage.
 
+import os
 import file
 import process
 import UsParser, usParseSource, usParseSourceWithOpts from upx_parser
@@ -222,8 +223,12 @@ func badCases() -> nil {
 }
 
 test "edge: cli error and flag branches + d_type missing file" {
-    tmpB = "/tmp/upx_cli_edge"
-    process.exec("rm -rf '" + tmpB + "'")
+    tmpB = file.tempDir().replace("\\", "/") + "/upx_cli_edge"
+    if os.platform() == "windows" {
+        process.exec("rmdir /S /Q \"" + tmpB.replace("/", "\\") + "\" >NUL 2>&1")
+    } else {
+        process.exec("rm -rf '" + tmpB + "'")
+    }
     file.mkdirAll(tmpB + "/src")
     file.writeAll(tmpB + "/src/bad_parse.up", "func ( {")
     file.writeAll(tmpB + "/src/bad_type.up", "const x: any = 1")

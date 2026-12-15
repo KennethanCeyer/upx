@@ -117,15 +117,17 @@ func main() {
     print(total, len(xs))
 }
 """
+    tdDbg = file.tempDir().replace("\\", "/")
+    trJson = tdDbg + "/upx_vm_tr_test.json"
     vm = UsInterp(code, "demo.up", sandboxTrusted())
     vm.dbg.enabled = true
     vm.dbg.captureOnly = true
-    vm.dbg.loadBatch("h; l; trace status; trace on; b compute; b 13 if i == 3; bl; c; bt; lv; trace tree; jcmd; jcmd vm; jcmd stack; c; lv; p acc + i; fin; lv; p pr.a * pr.b; trace tree; trace events 5; trace export /tmp/upx_vm_tr_test.json; trace off; trace reset; mem; mem scopes; mem leaks; mem mark; w total; wl; n; mem; bd 1; wd 1; clear; c")
+    vm.dbg.loadBatch("h; l; trace status; trace on; b compute; b 13 if i == 3; bl; c; bt; lv; trace tree; jcmd; jcmd vm; jcmd stack; c; lv; p acc + i; fin; lv; p pr.a * pr.b; trace tree; trace events 5; trace export " + trJson + "; trace off; trace reset; mem; mem scopes; mem leaks; mem mark; w total; wl; n; mem; bd 1; wd 1; clear; c")
     _ = vm.runProgram()
 
     assertFalse(vm.hasError)
-    assertTrue(file.exists("/tmp/upx_vm_tr_test.json") && file.readAll("/tmp/upx_vm_tr_test.json").contains("compute"))
-    process.exec("rm -f /tmp/upx_vm_tr_test.json")
+    assertTrue(file.exists(trJson) && file.readAll(trJson).contains("compute"))
+    file.remove(trJson)
     joined = StrBuf()
     for i in range(len(vm.dbg.logs)) {
         joined.append(vm.dbg.logs[i])
@@ -148,15 +150,16 @@ test "upx CLI debug subcommand handles flags, batch execution, and error paths" 
     assertEq(upxRunCli(["upx", "debug", "--help"]), 0)
     assertEq(upxRunCli(["upx", "debug"]), 1)
     assertEq(upxRunCli(["upx", "debug", "--bad-flag"]), 1)
-    assertEq(upxRunCli(["upx", "debug", "/tmp/no_such_upx_dbg_file.up"]), 1)
+    tdCli = file.tempDir().replace("\\", "/")
+    assertEq(upxRunCli(["upx", "debug", tdCli + "/no_such_upx_dbg_file.up"]), 1)
 
-    tmpDir = "/tmp/upx-dbg-cli-test"
-    file.mkdir(tmpDir)
+    tmpDir = tdCli + "/upx-dbg-cli-test"
+    file.mkdirAll(tmpDir)
     f = tmpDir + "/prog.up"
     file.writeAll(f, "func main() {\n    x = 7\n    y = x * 6\n    print(y)\n}\n")
 
     rc = upxRunCli(["upx", "debug", "--trace", "--no-stop-entry", "-b", "3", "--batch", "lv; p x * 6; trace status; jcmd vm; mem; c", f])
     assertEq(rc, 0)
 
-    process.exec("rm -rf '" + tmpDir + "'")
+    file.remove(f)
 }

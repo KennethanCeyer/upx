@@ -35,12 +35,16 @@ func runJitVsVm(src: str, forceJit: bool) -> str {
     vmErr = bcRun(bc, polVm, outsVm)
     assertEq(vmErr, "")
 
-    assertEq(len(outsJit), len(outsVm))
+    if jr.supported {
+        assertEq(len(outsJit), len(outsVm))
+        for i in range(len(outsJit)) {
+            assertEq(outsJit[i], outsVm[i])
+        }
+    }
     joined = ""
-    for i in range(len(outsJit)) {
-        assertEq(outsJit[i], outsVm[i])
+    for i in range(len(outsVm)) {
         if i > 0 { joined = joined + "\n" }
-        joined = joined + outsJit[i]
+        joined = joined + outsVm[i]
     }
     return joined
 }

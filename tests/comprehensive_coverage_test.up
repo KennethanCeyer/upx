@@ -472,9 +472,14 @@ console.log("OK", sum)
     assertTrue(vmUndef.hasError)
 
     # Trusted file I/O in interpreter
-    file.writeAll("/tmp/upx_interp_io.txt", "hello-io")
-    vmIo = UsInterp("assertTrue(file.exists('/tmp/upx_interp_io.txt'))\nfile.writeAll('/tmp/upx_interp_io2.txt', file.readAll('/tmp/upx_interp_io.txt'))", "io.us", sandboxTrusted())
+    tdIo = file.tempDir().replace("\\", "/")
+    pIo1 = tdIo + "/upx_interp_io.txt"
+    pIo2 = tdIo + "/upx_interp_io2.txt"
+    file.writeAll(pIo1, "hello-io")
+    vmIo = UsInterp("assertTrue(file.exists('" + pIo1 + "'))\nfile.writeAll('" + pIo2 + "', file.readAll('" + pIo1 + "'))", "io.us", sandboxTrusted())
     vmIo.runProgram()
     assertFalse(vmIo.hasError)
-    assertEq(file.readAll("/tmp/upx_interp_io2.txt"), "hello-io")
+    assertEq(file.readAll(pIo2), "hello-io")
+    file.remove(pIo1)
+    file.remove(pIo2)
 }
