@@ -1000,6 +1000,107 @@ class UsInterp {
                 this.dbgShowScopes(envId)
             } else if head == "ml" {
                 this.dbgShowLeaks(envId)
+            } else if head == "trace" {
+                if rest == "on" {
+                    this.dbg.traceEnabled = true
+                    if this.dbg.traceT0 == 0 { this.dbg.traceT0 = time.nowNs() }
+                    this.dbg.emit("Exact VM function tracing enabled.")
+                } else if rest == "off" {
+                    this.dbg.traceEnabled = false
+                    this.dbg.emit("Exact VM function tracing paused.")
+                } else if rest == "reset" {
+                    this.dbg.resetTrace(time.nowNs())
+                    this.dbg.emit("VM trace buffer cleared.")
+                } else if rest == "" || rest == "status" {
+                    stOn = "0"
+                    if this.dbg.traceEnabled { stOn = "1" }
+                    this.dbg.emit("VM trace enabled=" + stOn + ", events=" + str(len(this.dbg.trKind)))
+                } else if rest == "tree" || rest == "top" {
+                    cnt = len(this.dbg.trKind)
+                    this.dbg.emit("Live VM Call-Tree Trace (events=" + str(cnt) + "):")
+                    if cnt == 0 {
+                        this.dbg.emit("  (no trace events recorded; run 'trace on' first)")
+                    } else {
+                        fnNames = list<str>()
+                        fnCalls = list<int>()
+                        fnIncl = list<int>()
+                        fnSelf = list<int>()
+                        fnIdx = Map<str, int>()
+                        sIdx = list<int>()
+                        sTs = list<int>()
+                        sCh = list<int>()
+                        for ti in range(cnt) {
+                            tk = this.dbg.trKind[ti]
+                            tts = this.dbg.trTs[ti]
+                            tfn = this.dbg.trFn[ti]
+                            if tk == 1 {
+                                if !fnIdx.has(tfn) {
+                                    fnIdx[tfn] = len(fnNames)
+                                    fnNames.push(tfn); fnCalls.push(0); fnIncl.push(0); fnSelf.push(0)
+                                }
+                                fi = fnIdx[tfn]
+                                fnCalls[fi] = fnCalls[fi] + 1
+                                sIdx.push(fi); sTs.push(tts); sCh.push(0)
+                            } else if tk == 2 && len(sIdx) > 0 {
+                                tp = len(sIdx) - 1
+                                fi = sIdx[tp]
+                                dur = tts - sTs[tp]
+                                if dur < 0 { dur = 0 }
+                                sf = dur - sCh[tp]
+                                if sf < 0 { sf = 0 }
+                                fnIncl[fi] = fnIncl[fi] + dur
+                                fnSelf[fi] = fnSelf[fi] + sf
+                                sIdx.pop(); sTs.pop(); sCh.pop()
+                                if len(sCh) > 0 { sCh[len(sCh) - 1] = sCh[len(sCh) - 1] + dur }
+                            }
+                        }
+                        for fi in range(len(fnNames)) {
+                            ims = format("{:.3f}", float(fnIncl[fi]) / 1000000.0)
+                            sms = format("{:.3f}", float(fnSelf[fi]) / 1000000.0)
+                            this.dbg.emit("  " + fnNames[fi] + "()  calls=" + str(fnCalls[fi]) + "  incl=" + ims + "ms  self=" + sms + "ms")
+                        }
+                    }
+                } else if rest == "events" {
+                    cnt = len(this.dbg.trKind)
+                    this.dbg.emit("Exact VM Trace Events (" + str(cnt) + " recorded):")
+                    for ti in range(cnt) {
+                        kn = "fn.enter"
+                        if this.dbg.trKind[ti] == 2 { kn = "fn.exit" }
+                        tms = format("{:.3f}", float(this.dbg.trTs[ti]) / 1000000.0)
+                        this.dbg.emit("  #" + str(ti + 1) + " " + tms + "ms " + kn + " d=" + str(this.dbg.trDepth[ti]) + " " + this.dbg.trFn[ti] + "() :" + str(this.dbg.trLine[ti]))
+                    }
+                } else if rest.startsWith("export ") {
+                    ep = rest.slice(7, len(rest)).trim()
+                    if ep == "" { this.dbg.emit("usage: trace export <path.json>") }
+                    else {
+                        file.writeAll(ep, this.dbg.exportTraceJson())
+                        this.dbg.emit("Exported " + str(len(this.dbg.trKind)) + " Perfetto VM trace events to " + ep)
+                    }
+                } else {
+                    this.dbg.emit("usage: trace [on|off|reset|status|tree|events|export <path.json>]")
+                }
+            } else if head == "jcmd" || head == "diag" {
+                if rest == "" || rest == "vm" {
+                    this.dbg.emit("jcmd VM.info (upx VM, PID=" + str(os.pid()) + "):")
+                    this.dbg.emit("  steps        : " + str(this.steps))
+                    this.dbg.emit("  process RSS  : " + str(os.rssBytes() / 1024) + " KiB")
+                    this.dbg.emit("  call depth   : " + str(depth) + ", arena envs: " + str(len(this.envs)))
+                    this.dbg.emit("  trace events : " + str(len(this.dbg.trKind)))
+                }
+                if rest == "" || rest == "mem" {
+                    this.dbgShowMem()
+                    this.dbgShowScopes(envId)
+                }
+                if rest == "" || rest == "stack" {
+                    this.dbg.emit("jcmd Thread.print (upx VM):")
+                    fi = depth - 1
+                    num = 0
+                    while fi >= 0 {
+                        this.dbg.emit("  #" + str(num) + " " + this.dbg.stackFn[fi] + "() at " + upxDbgBaseName(this.file) + ":" + str(this.dbg.stackLine[fi]))
+                        fi -= 1
+                        num += 1
+                    }
+                }
             } else if head == "h" || head == "help" {
                 hlines = upxDbgHelpLines()
                 for hi in range(len(hlines)) { this.dbg.emit(hlines[hi]) }
@@ -2557,6 +2658,9 @@ class UsInterp {
             this.dbg.stackLine.push(fn.line)
             this.dbg.stackEnv.push(fenv)
             this.dbg.justEntered = true
+            if this.dbg.traceEnabled {
+                this.dbg.recordTrace(1, time.nowNs(), fb.name, fn.line, len(this.dbg.stackFn), len(this.lists), len(this.objs))
+            }
         }
         if fn.kind == UsNode.ArrowFunc && fn.i1 == 1 {
             res = this.evalExpr(fn.a, fenv)
@@ -2569,6 +2673,9 @@ class UsInterp {
             }
         }
         if pushedDbg {
+            if this.dbg.traceEnabled {
+                this.dbg.recordTrace(2, time.nowNs(), fb.name, fn.line, len(this.dbg.stackFn), len(this.lists), len(this.objs))
+            }
             if len(this.dbg.stackFn) > 0 { this.dbg.stackFn.pop() }
             if len(this.dbg.stackLine) > 0 { this.dbg.stackLine.pop() }
             if len(this.dbg.stackEnv) > 0 { this.dbg.stackEnv.pop() }

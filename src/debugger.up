@@ -53,6 +53,15 @@ class UpxDbgState {
     prevLists: int
     prevObjs: int
     prevEnvs: int
+    traceEnabled: bool
+    traceT0: int
+    trKind: list<int>
+    trTs: list<int>
+    trFn: list<str>
+    trLine: list<int>
+    trDepth: list<int>
+    trLists: list<int>
+    trObjs: list<int>
     logs: list<str>
 
     func init() {
@@ -87,7 +96,55 @@ class UpxDbgState {
         this.prevLists = 0
         this.prevObjs = 0
         this.prevEnvs = 0
+        this.traceEnabled = false
+        this.traceT0 = 0
+        this.trKind = list<int>()
+        this.trTs = list<int>()
+        this.trFn = list<str>()
+        this.trLine = list<int>()
+        this.trDepth = list<int>()
+        this.trLists = list<int>()
+        this.trObjs = list<int>()
         this.logs = list<str>()
+    }
+
+    func recordTrace(kind: int, nowNs: int, fnName: str, ln: int, depth: int, nLists: int, nObjs: int) -> nil {
+        if !this.traceEnabled { return }
+        if this.traceT0 == 0 { this.traceT0 = nowNs }
+        rel = nowNs - this.traceT0
+        if rel < 0 { rel = 0 }
+        this.trKind.push(kind)
+        this.trTs.push(rel)
+        this.trFn.push(fnName)
+        this.trLine.push(ln)
+        this.trDepth.push(depth)
+        this.trLists.push(nLists)
+        this.trObjs.push(nObjs)
+    }
+
+    func resetTrace(nowNs: int) -> nil {
+        this.traceT0 = nowNs
+        this.trKind = list<int>()
+        this.trTs = list<int>()
+        this.trFn = list<str>()
+        this.trLine = list<int>()
+        this.trDepth = list<int>()
+        this.trLists = list<int>()
+        this.trObjs = list<int>()
+    }
+
+    func exportTraceJson() -> str {
+        sb = StrBuf()
+        sb.append("{\n  \"displayTimeUnit\": \"ms\",\n  \"traceEvents\": [\n")
+        for i in range(len(this.trKind)) {
+            if i > 0 { sb.append(",\n") }
+            ph = "B"
+            if this.trKind[i] == 2 { ph = "E" }
+            tsUs = format("{:.3f}", float(this.trTs[i]) / 1000.0)
+            sb.append("    {\"name\": \"" + this.trFn[i] + "\", \"cat\": \"upx.fn\", \"ph\": \"" + ph + "\", \"ts\": " + tsUs + ", \"pid\": 1, \"tid\": 1, \"args\": {\"line\": " + str(this.trLine[i]) + ", \"lists\": " + str(this.trLists[i]) + ", \"objs\": " + str(this.trObjs[i]) + "}}")
+        }
+        sb.append("\n  ]\n}\n")
+        return sb.str()
     }
 
     func emit(msg: str) -> nil {
@@ -159,20 +216,23 @@ class UpxDbgState {
         if this.captureOnly { return "q" }
         io.print("udb(vm)> ")
         io.flush()
-        sb = StrBuf()
-        gotAny = false
-        while true {
+        raw = list<int>()
+        b = io.readByte()
+        while b >= 0 && b != 10 {
+            raw.push(b)
             b = io.readByte()
-            if b < 0 {
-                if !gotAny { return "__EOF__" }
-                break
-            }
-            gotAny = true
-            if b == 10 { break }
-            if b != 13 { sb.appendByte(byte(b)) }
         }
-        return sb.str()
+        return upxDbgDecodeLine(raw, b < 0)
     }
+}
+
+func upxDbgDecodeLine(bytes: list<int>, eof: bool) -> str {
+    if eof && len(bytes) == 0 { return "__EOF__" }
+    sb = StrBuf()
+    for i in range(len(bytes)) {
+        if bytes[i] != 13 { sb.appendByte(byte(bytes[i])) }
+    }
+    return sb.str()
 }
 
 func upxDbgIsDigits(s: str) -> bool {
@@ -297,6 +357,8 @@ func upxDbgHelpLines() -> list<str> {
         "  p <expr> | print <expr>              Evaluate arbitrary up expression in live VM",
         "  w <var> | wl | wd <id>               Add, list, or delete watchpoints",
         "  mem [stats|scopes|leaks|mark]        Inspect VM arena lists, objects, envs, and leaks",
+        "  trace [on|off|reset|status|tree|events|export <file.json>]  Exact VM call-tree trace",
+        "  jcmd | diag [vm|mem|stack]           jcmd-style VM runtime diagnostic snapshot",
         "  h | help | q | quit                  Help or exit debugger"
     ]
 }

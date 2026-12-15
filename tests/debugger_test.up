@@ -6,7 +6,7 @@ import file
 import process
 import sandboxTrusted from sandbox
 import UsInterp from interp
-import UpxBreakSpec, UpxDbgState, upxDbgIsDigits, upxDbgBaseName, upxDbgFileMatch, upxDbgDelta, upxDbgPadLeft, upxDbgParseBreak, upxDbgFormatSource, upxDbgHelpLines from debugger
+import UpxBreakSpec, UpxDbgState, upxDbgIsDigits, upxDbgBaseName, upxDbgFileMatch, upxDbgDelta, upxDbgPadLeft, upxDbgParseBreak, upxDbgFormatSource, upxDbgHelpLines, upxDbgDecodeLine from debugger
 import upxRunCli from cli
 
 test "upx debugger pure helpers and breakpoint/watchpoint state" {
@@ -55,10 +55,16 @@ test "upx debugger pure helpers and breakpoint/watchpoint state" {
     assertTrue(st.deleteWatchpoint(1))
     assertFalse(st.deleteWatchpoint(1))
 
+    st.loadBatch("")
     st.loadBatch("l; c")
     assertEq(st.nextCommand(), "l")
     assertEq(st.nextCommand(), "c")
     assertEq(st.nextCommand(), "q")
+    st2 = UpxDbgState()
+    st2.captureOnly = true
+    assertEq(st2.nextCommand(), "q")
+    st2.captureOnly = false
+    st2.emit("dbg-check")
 
     _ = st.addBreakpoint(upxDbgParseBreak("app.up:2", "app.up"))
     _ = st.addBreakpoint(upxDbgParseBreak("app.up:3", "app.up"))
@@ -66,7 +72,23 @@ test "upx debugger pure helpers and breakpoint/watchpoint state" {
     assertTrue(len(lines) == 3)
     assertTrue(lines[0].contains(" * ") && lines[1].contains("*->"))
     assertFalse(upxDbgParseBreak("foo bar", "app.up").valid)
+    assertEq(upxDbgDecodeLine(list<int>(), true), "__EOF__")
+    assertEq(upxDbgDecodeLine([108, 13], false), "l")
+    assertEq(upxDbgDecodeLine([99], true), "c")
     assertTrue(len(upxDbgHelpLines()) >= 10)
+
+    # Direct coverage for UpxDbgState trace recording, reset, and Perfetto JSON export
+    st.traceEnabled = false
+    st.recordTrace(1, 1000, "skip", 1, 1, 0, 0)
+    assertEq(len(st.trKind), 0)
+    st.traceEnabled = true
+    st.recordTrace(1, 5000, "work", 10, 1, 1, 2)
+    st.recordTrace(2, 9000, "work", 10, 1, 1, 2)
+    assertEq(len(st.trKind), 2)
+    tj = st.exportTraceJson()
+    assertTrue(tj.contains("\"ph\": \"B\"") && tj.contains("\"ph\": \"E\"") && tj.contains("work"))
+    st.resetTrace(10000)
+    assertEq(len(st.trKind), 0)
 }
 
 test "upx VM debugger end-to-end stepping, conditional breakpoints, watchpoints, and memory stats" {
@@ -98,10 +120,12 @@ func main() {
     vm = UsInterp(code, "demo.up", sandboxTrusted())
     vm.dbg.enabled = true
     vm.dbg.captureOnly = true
-    vm.dbg.loadBatch("h; l; b compute; b 13 if i == 3; bl; c; bt; lv; c; lv; p acc + i; fin; lv; p pr.a * pr.b; mem; mem scopes; mem leaks; mem mark; w total; wl; n; mem; bd 1; wd 1; clear; c")
+    vm.dbg.loadBatch("h; l; trace status; trace on; b compute; b 13 if i == 3; bl; c; bt; lv; jcmd; jcmd vm; jcmd stack; c; lv; p acc + i; fin; lv; p pr.a * pr.b; trace tree; trace events; trace export /tmp/upx_vm_tr_test.json; trace off; trace reset; mem; mem scopes; mem leaks; mem mark; w total; wl; n; mem; bd 1; wd 1; clear; c")
     _ = vm.runProgram()
 
     assertFalse(vm.hasError)
+    assertTrue(file.exists("/tmp/upx_vm_tr_test.json") && file.readAll("/tmp/upx_vm_tr_test.json").contains("compute"))
+    process.exec("rm -f /tmp/upx_vm_tr_test.json")
     joined = StrBuf()
     for i in range(len(vm.dbg.logs)) {
         joined.append(vm.dbg.logs[i])
@@ -131,7 +155,7 @@ test "upx CLI debug subcommand handles flags, batch execution, and error paths" 
     f = tmpDir + "/prog.up"
     file.writeAll(f, "func main() {\n    x = 7\n    y = x * 6\n    print(y)\n}\n")
 
-    rc = upxRunCli(["upx", "debug", "--no-stop-entry", "-b", "3", "--batch", "lv; p x * 6; mem; c", f])
+    rc = upxRunCli(["upx", "debug", "--trace", "--no-stop-entry", "-b", "3", "--batch", "lv; p x * 6; trace status; jcmd vm; mem; c", f])
     assertEq(rc, 0)
 
     process.exec("rm -rf '" + tmpDir + "'")

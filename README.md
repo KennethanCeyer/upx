@@ -44,7 +44,7 @@ upx                                # interactive REPL (type exit() to quit)
 upx run app.up
 upx run --no-jit app.up
 upx debug app.up                   # interactive VM debugger (udb --vm)
-upx debug -b compute --batch "c; bt; lv; mem; q" app.up
+upx debug --trace -b compute --batch "c; bt; lv; trace tree; jcmd vm; mem; q" app.up
 upx eval "range(1, 6)"
 upx check src/
 upx run --sandbox --max-steps 50000 mod_script.up

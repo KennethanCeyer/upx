@@ -408,6 +408,7 @@ func upxCmdRepl(args: list<str>) -> int {
 func upxCmdDebug(args: list<str>) -> int {
     useSandbox = false
     noStopEntry = false
+    traceOn = false
     maxSteps = 0
     batchCmds = ""
     filePath = ""
@@ -416,10 +417,11 @@ func upxCmdDebug(args: list<str>) -> int {
     while i < len(args) {
         a = args[i]
         if a == "-h" || a == "--help" {
-            print("Usage: upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>")
+            print("Usage: upx debug [-b spec] [--batch cmds] [--trace] [--no-stop-entry] [--sandbox] <file.up>")
             return 0
         } else if a == "--sandbox" { useSandbox = true }
         else if a == "--no-stop-entry" { noStopEntry = true }
+        else if a == "--trace" { traceOn = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
         else if (a == "-b" || a == "--break") && i + 1 < len(args) { i += 1; initBreaks.push(args[i]) }
         else if a == "--batch" && i + 1 < len(args) { i += 1; batchCmds = args[i] }
@@ -459,6 +461,7 @@ func upxCmdDebug(args: list<str>) -> int {
     vm = UsInterp(src, filePath, pol)
     vm.dbg.enabled = true
     vm.dbg.stopOnEntry = !noStopEntry
+    if traceOn { vm.dbg.traceEnabled = true }
     for bi in range(len(initBreaks)) {
         spec = upxDbgParseBreak(initBreaks[bi], filePath)
         if spec.valid {
