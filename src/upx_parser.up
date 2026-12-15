@@ -56,6 +56,7 @@ class UsParser {
     emptyT: list<str>
     allowJsx: bool
     noIn: bool
+    noAs: bool
 
     func init(src: str, file: str) {
         this.sc = UsScanner(src, file)
@@ -80,6 +81,7 @@ class UsParser {
         this.emptyT = list<str>()
         this.allowJsx = false
         this.noIn = false
+        this.noAs = false
     }
 
     func cur() -> Tok { return this.cloneTok(this.curTok) }
@@ -1711,7 +1713,10 @@ class UsParser {
         }
         if t.kind == TokKind.KwWith {
             this.adv()
+            prevNoAs = this.noAs
+            this.noAs = true
             re = this.parseAssignExpr()
+            this.noAs = prevNoAs
             vname = ""
             if this.curTok.kind == TokKind.KwAs {
                 this.adv()
@@ -2320,10 +2325,21 @@ class UsParser {
                 left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
                 continue
             }
-            if k == TokKind.KwAs {
+            if k == TokKind.KwIs {
                 t = this.adv()
                 ts = this.parseTypeExpr()
-                left = this.addNode(NodeKind.CastExpr, ts, "", 0, left, -1, -1, t)
+                left = this.addNode(NodeKind.IsExpr, ts, "", 0, left, -1, -1, t)
+                continue
+            }
+            if k == TokKind.KwAs && !this.noAs {
+                t = this.adv()
+                isSafe = 0
+                if this.curTok.kind == TokKind.Question {
+                    this.adv()
+                    isSafe = 1
+                }
+                ts = this.parseTypeExpr()
+                left = this.addNode(NodeKind.CastExpr, ts, "", isSafe, left, -1, -1, t)
                 continue
             }
             if k == UsTok.KwSatisfies {
@@ -2632,6 +2648,23 @@ class UsParser {
             if t.kind == TokKind.Bang && t.line == this.prevTok.line {
                 this.adv()
                 expr = this.addNode(UsNode.NonNull, "", "", 0, expr, -1, -1, t)
+                continue
+            }
+            # Explicit cast `expr as T` or safe cast `expr as? T`
+            if t.kind == TokKind.KwAs && !this.noAs {
+                this.adv()
+                isSafe = 0
+                if this.curTok.kind == TokKind.Question {
+                    this.adv()
+                    isSafe = 1
+                }
+                if isSafe == 0 && this.curTok.kind == TokKind.Ident && this.curTok.val == "record" {
+                    this.adv()
+                    expr = this.addNode(NodeKind.CastExpr, "record", "", 0, expr, -1, -1, t)
+                } else {
+                    ts = this.parseTypeExpr()
+                    expr = this.addNode(NodeKind.CastExpr, ts, "", isSafe, expr, -1, -1, t)
+                }
                 continue
             }
             break

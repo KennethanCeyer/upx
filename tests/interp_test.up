@@ -167,3 +167,98 @@ func onTick(dt: float) -> float {
     assertEq(len(eng.vm.hostLog), 2)
     assertEq(eng.vm.hostLog[0], "spawnParticle(spark,5)")
 }
+
+test "interpreter executes explicit casts (as/as?), is checks, inheritance downcast, and json boundary" {
+    src = """
+class Animal {
+    name: str
+    func init(name: str) { this.name = name }
+}
+class Dog : Animal {
+    breed: str
+    func init(name: str, breed: str) {
+        this.name = name
+        this.breed = breed
+    }
+    func bark() -> str => this.name + ":" + this.breed
+}
+class Cat : Animal {
+    func init(name: str) { this.name = name }
+}
+func main() {
+    # Numeric & scalar casts
+    f = (7 as float) + 0.5
+    ti = 3.9 as int
+    u8 = 300 as uint8
+    u4 = 21 as uint4
+    u16 = 70000 as uint16
+    s1 = 42 as str
+    b1 = 1 as bool
+    bi = true as int
+    bf = true as float
+    pi = "123" as int
+    pf = "3.5" as float
+    badI = "nope" as? int
+    badF = "nope" as? float
+    caughtStr = false
+    try { _ = "nope" as int } catch e { caughtStr = true }
+    caughtNil = false
+    try { _ = nil as int } catch e { caughtNil = true }
+
+    # Inheritance is / as / as?
+    pet: Animal = Dog("Milo", "Lab")
+    cat: Animal = Cat("Nori")
+    isD = pet is Dog
+    isA = pet is Animal
+    isC = pet is Cat
+    d = pet as Dog
+    maybeD = pet as? Dog
+    notD = cat as? Dog
+    caughtCls = false
+    try { _ = cat as Dog } catch e { caughtCls = true }
+
+    # JSON boundary
+    doc = json.parse('{"app":"upx","port":8080,"rate":1.5,"ok":true,"none":null,"arr":[10,20]}')
+    app = doc["app"] as str
+    port = doc["port"] as int
+    rate = doc["rate"] as float
+    ok = doc["ok"] as bool
+    isStr = doc["app"] is str
+    isInt = doc["port"] is int
+    isFlt = doc["rate"] is float
+    isBool = doc["ok"] is bool
+    isNull = doc["none"] is nil
+    a0 = doc["arr"][0] as int
+    badJ = doc["app"] as? int
+    badJF = doc["app"] as? float
+    badJS = doc["port"] as? str
+    badJB = doc["port"] as? bool
+    caughtJ = false
+    try { _ = doc["app"] as int } catch e { caughtJ = true }
+
+    out = json.object()
+    out["k"] = "v"
+    out["n"] = 5
+    out["r"] = 2.5
+    out["b"] = true
+    arr = json.array()
+    arr.push(1)
+    arr.push("x")
+    arr.push(1.5)
+    arr.push(false)
+    out.set("list", arr)
+    ks = out.keys()
+    sOut = json.stringify(out)
+    print(f, ti, u8, u4, u16, s1, b1, bi, bf, pi, pf, badI == nil, badF == nil, caughtStr, caughtNil)
+    print(isD, isA, isC, d.bark(), maybeD != nil, notD == nil, caughtCls)
+    print(app, port, rate, ok, isStr, isInt, isFlt, isBool, isNull, a0, badJ == nil, badJF == nil, badJS == nil, badJB == nil, caughtJ, len(ks), sOut.contains("list"))
+}
+"""
+    vm = UsInterp(src, "cast_rt.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 3)
+    assertEq(vm.outputs[0], "7.5 3 44 5 4464 42 true 1 1 123 3.5 true true true true")
+    assertEq(vm.outputs[1], "true true false Milo:Lab true true true")
+    assertEq(vm.outputs[2], "upx 8080 1.5 true true true true true true 10 true true true true true 5 true")
+}

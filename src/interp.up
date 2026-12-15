@@ -7,6 +7,7 @@
 import file
 import os
 import time
+import json
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
@@ -15,7 +16,7 @@ import UsTok from upx_tok
 import UsNode, usFlagRecv, usFlagSide, usFlagStatic from upx_ast
 import UsParser, usParseSource from upx_parser
 import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import usCheckProgram, usNormalizeType, usStripOpt, usIsIntType, usIsFloatType from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import BcChunk, bcCompileProgram, bcRun from bytecode
 import JitModule, jitRun, jitCompileModule, JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit
@@ -33,6 +34,7 @@ enum ValKind {
     VSide
     VPipe
     VFlowGroup
+    VJson
 }
 
 class UsVal {
@@ -67,6 +69,10 @@ func vFlowRef(id: int) -> UsVal { return UsVal(ValKind.VFlow, 0, 0.0, "", true, 
 func vSideRef(id: int) -> UsVal { return UsVal(ValKind.VSide, 0, 0.0, "", true, id) }
 func vPipeRef(id: int) -> UsVal { return UsVal(ValKind.VPipe, 0, 0.0, "", true, id) }
 func vGroupRef(id: int) -> UsVal { return UsVal(ValKind.VFlowGroup, 0, 0.0, "", true, id) }
+
+func vJsonRef(id: int) -> UsVal {
+    return UsVal(ValKind.VJson, 0, 0.0, "Json", false, id)
+}
 
 func vClone(v: UsVal) -> UsVal {
     c = UsVal(v.kind, v.iv, v.fv, v.sv, v.bv, v.refId)
@@ -268,6 +274,7 @@ class UsInterp {
     sides: list<UsSideBox>
     pipes: list<UsPipeBox>
     groups: list<UsGroupBox>
+    jsons: list<Json>
     # Receiver methods: "TypeName.methodName" -> funcId
     recvFuncs: Map<str, int>
     # Class declarations: clsName -> nodeId
@@ -300,6 +307,7 @@ class UsInterp {
         this.sides = list<UsSideBox>()
         this.pipes = list<UsPipeBox>()
         this.groups = list<UsGroupBox>()
+        this.jsons = list<Json>()
         this.recvFuncs = Map<str, int>()
         this.clsDecls = Map<str, int>()
         this.hostFns = Map<str, int>()
@@ -326,6 +334,7 @@ class UsInterp {
         this.envDefine(0, "math", vObjRef(mathId, "Math"))
         this.envDefine(0, "console", vObjRef(this.newObj("Console"), "Console"))
         this.envDefine(0, "JSON", vObjRef(this.newObj("JSON"), "JSON"))
+        this.envDefine(0, "json", vObjRef(this.newObj("JSON"), "JSON"))
         this.envDefine(0, "Object", vObjRef(this.newObj("Object"), "Object"))
         this.envDefine(0, "Array", vObjRef(this.newObj("Array"), "Array"))
         this.envDefine(0, "file", vObjRef(this.newObj("FileMod"), "FileMod"))
@@ -767,6 +776,14 @@ class UsInterp {
                     if ob.vals.has(ks) { cur = ob.vals[ks] }
                     ob.setKey(ks, this.applyCompoundOp(n.i1, cur, rhs))
                 }
+            } else if cont.kind == ValKind.VJson && cont.refId >= 0 {
+                jv = this.jsons[cont.refId]
+                ks = this.valToStr(idx)
+                if rhs.kind == ValKind.VStr { jv.setStr(ks, rhs.sv) }
+                else if rhs.kind == ValKind.VInt { jv.setInt(ks, rhs.iv) }
+                else if rhs.kind == ValKind.VFloat { jv.setFloat(ks, rhs.fv) }
+                else if rhs.kind == ValKind.VBool { jv.setBool(ks, rhs.bv) }
+                else if rhs.kind == ValKind.VJson && rhs.refId >= 0 { jv.set(ks, this.jsons[rhs.refId]) }
             }
             return rhs
         }
@@ -1115,7 +1132,18 @@ class UsInterp {
         if k == NodeKind.NilLit { return vNil() }
         if k == UsNode.RegexLit { return vStr(n.s1) }
         if k == NodeKind.Ident { return this.envGet(envId, n.s1) }
-        if k == NodeKind.CastExpr || k == UsNode.SatisfiesExpr || k == UsNode.NonNull || k == UsNode.AwaitExpr {
+        if k == NodeKind.CastExpr {
+            v = this.evalExpr(n.a, envId)
+            if this.sigKind != 0 { return vNil() }
+            if n.s1 == "record" { return v }
+            return this.evalCast(v, n.s1, n.i1 == 1)
+        }
+        if k == NodeKind.IsExpr {
+            v = this.evalExpr(n.a, envId)
+            if this.sigKind != 0 { return vNil() }
+            return vBool(this.evalIs(v, n.s1))
+        }
+        if k == UsNode.SatisfiesExpr || k == UsNode.NonNull || k == UsNode.AwaitExpr {
             return this.evalExpr(n.a, envId)
         }
         if k == NodeKind.FreezeExpr {
@@ -1266,6 +1294,18 @@ class UsInterp {
                 if this.objs[cont.refId].vals.has(ks) {
                     return vClone(this.objs[cont.refId].vals[ks])
                 }
+            }
+            if cont.kind == ValKind.VJson && cont.refId >= 0 {
+                jv = this.jsons[cont.refId]
+                sub = json.object()
+                if idx.kind == ValKind.VInt {
+                    sub = jv.at(idx.iv)
+                } else {
+                    sub = jv.get(this.valToStr(idx))
+                }
+                jid = len(this.jsons)
+                this.jsons.push(sub)
+                return vJsonRef(jid)
             }
             return vNil()
         }
@@ -1669,6 +1709,157 @@ class UsInterp {
         }
     }
 
+    func isSubclassRuntime(sub: str, sup: str) -> bool {
+        if sub == sup { return true }
+        cur = sub
+        steps = 0
+        while cur != "" && this.clsDecls.has(cur) && steps < 16 {
+            cn = this.p.nodes[this.clsDecls[cur]]
+            if cn.s2 == sup { return true }
+            cur = cn.s2
+            steps += 1
+        }
+        return false
+    }
+
+    func evalIs(v: UsVal, target: str) -> bool {
+        db = usStripOpt(usNormalizeType(target))
+        if db == "nil" {
+            if v.kind == ValKind.VNil { return true }
+            if v.kind == ValKind.VJson && v.refId >= 0 {
+                k = this.jsons[v.refId].kind()
+                return k == "null" || k == "invalid"
+            }
+            return false
+        }
+        if v.kind == ValKind.VNil { return false }
+        if v.kind == ValKind.VJson && v.refId >= 0 {
+            if db == "Json" { return true }
+            k = this.jsons[v.refId].kind()
+            if usIsIntType(db) { return k == "int" }
+            if usIsFloatType(db) { return k == "float" }
+            if db == "str" { return k == "string" }
+            if db == "bool" { return k == "bool" }
+            return false
+        }
+        if usIsIntType(db) { return v.kind == ValKind.VInt }
+        if usIsFloatType(db) { return v.kind == ValKind.VFloat }
+        if db == "str" { return v.kind == ValKind.VStr }
+        if db == "bool" { return v.kind == ValKind.VBool }
+        if v.kind == ValKind.VObj && v.refId >= 0 {
+            return this.isSubclassRuntime(this.objs[v.refId].clsName, db)
+        }
+        return false
+    }
+
+    func evalCast(v: UsVal, target: str, isSafe: bool) -> UsVal {
+        dt = usNormalizeType(target)
+        db = usStripOpt(dt)
+        if v.kind == ValKind.VNil {
+            if isSafe || dt.endsWith("?") || db == "nil" { return vNil() }
+            this.sigKind = 4
+            this.sigVal = vStr("bad cast: cannot cast nil to " + dt)
+            return vNil()
+        }
+        if v.kind == ValKind.VJson && v.refId >= 0 && db != "Json" {
+            jv = this.jsons[v.refId]
+            jk = jv.kind()
+            if usIsIntType(db) {
+                if jk == "int" { return vInt(jv.asInt()) }
+                if isSafe { return vNil() }
+                this.sigKind = 4
+                this.sigVal = vStr("bad cast: expected Json integer for 'as " + db + "'")
+                return vNil()
+            }
+            if usIsFloatType(db) {
+                if jk == "float" || jk == "int" { return vFloat(jv.asFloat()) }
+                if isSafe { return vNil() }
+                this.sigKind = 4
+                this.sigVal = vStr("bad cast: expected Json number for 'as " + db + "'")
+                return vNil()
+            }
+            if db == "str" {
+                if jk == "string" { return vStr(jv.asStr()) }
+                if isSafe { return vNil() }
+                this.sigKind = 4
+                this.sigVal = vStr("bad cast: expected Json string for 'as str'")
+                return vNil()
+            }
+            if db == "bool" {
+                if jk == "bool" { return vBool(jv.asBool()) }
+                if isSafe { return vNil() }
+                this.sigKind = 4
+                this.sigVal = vStr("bad cast: expected Json bool for 'as bool'")
+                return vNil()
+            }
+        }
+        if usIsFloatType(db) {
+            if v.kind == ValKind.VFloat { return v }
+            if v.kind == ValKind.VInt { return vFloat(float(v.iv)) }
+            if v.kind == ValKind.VBool { if v.bv { return vFloat(1.0) }; return vFloat(0.0) }
+            if v.kind == ValKind.VStr {
+                pf = v.sv as? float
+                if pf.isSome() { return vFloat(pf ?: 0.0) }
+                if isSafe { return vNil() }
+                this.sigKind = 4
+                this.sigVal = vStr("bad cast: cannot parse str as " + db)
+                return vNil()
+            }
+        }
+        if usIsIntType(db) {
+            iv = 0
+            hasIv = false
+            if v.kind == ValKind.VInt { iv = v.iv; hasIv = true }
+            else if v.kind == ValKind.VFloat {
+                if isFinite(v.fv) {
+                    iv = int(v.fv)
+                    hasIv = true
+                } else if isSafe {
+                    return vNil()
+                } else {
+                    iv = int(v.fv)
+                    hasIv = true
+                }
+            } else if v.kind == ValKind.VBool {
+                if v.bv { iv = 1 } else { iv = 0 }
+                hasIv = true
+            } else if v.kind == ValKind.VStr {
+                pi = v.sv as? int
+                if pi.isSome() { iv = pi ?: 0; hasIv = true }
+                else if isSafe { return vNil() }
+                else {
+                    this.sigKind = 4
+                    this.sigVal = vStr("bad cast: cannot parse str as " + db)
+                    return vNil()
+                }
+            }
+            if hasIv {
+                if db == "uint8" || db == "byte" { iv = iv & 255 }
+                else if db == "uint16" { iv = iv & 65535 }
+                else if db == "uint32" { iv = iv & 4294967295 }
+                else if db == "uint4" { iv = iv & 15 }
+                return vInt(iv)
+            }
+        }
+        if db == "str" {
+            if v.kind == ValKind.VStr { return v }
+            return vStr(this.valToStr(v))
+        }
+        if db == "bool" {
+            return vBool(vIsTruthy(v))
+        }
+        if this.clsDecls.has(db) {
+            if v.kind == ValKind.VObj && v.refId >= 0 && this.isSubclassRuntime(this.objs[v.refId].clsName, db) {
+                return v
+            }
+            if isSafe { return vNil() }
+            this.sigKind = 4
+            this.sigVal = vStr("bad cast: cannot cast value to " + db)
+            return vNil()
+        }
+        return v
+    }
+
     func findClassMethod(clsName: str, methodName: str) -> int {
         cur = clsName
         steps = 0
@@ -1954,6 +2145,29 @@ class UsInterp {
                 if ob.clsName == "TimeMod" {
                     if canon == "now_ms" { return vInt(time.nowMs()) }
                 }
+                if ob.clsName == "JSON" {
+                    if mname == "parse" && len(args) >= 1 {
+                        jid = len(this.jsons)
+                        this.jsons.push(json.parse(this.valToStr(args[0])))
+                        return vJsonRef(jid)
+                    }
+                    if mname == "object" {
+                        jid = len(this.jsons)
+                        this.jsons.push(json.object())
+                        return vJsonRef(jid)
+                    }
+                    if mname == "array" {
+                        jid = len(this.jsons)
+                        this.jsons.push(json.array())
+                        return vJsonRef(jid)
+                    }
+                    if mname == "stringify" && len(args) >= 1 {
+                        if args[0].kind == ValKind.VJson && args[0].refId >= 0 {
+                            return vStr(this.jsons[args[0].refId].stringify())
+                        }
+                        return vStr(this.valToStr(args[0]))
+                    }
+                }
                 if ob.clsName == "Map" || ob.clsName == "" {
                     if mname == "set" && len(args) >= 2 { ob.setKey(this.valToStr(args[0]), args[1]); return recv }
                     if mname == "get" && len(args) >= 1 {
@@ -1980,6 +2194,60 @@ class UsInterp {
             }
         }
         # 3. Concurrency object methods (`upflow`, `side`, `Pipe`, `FlowGroup`)
+        if recv.kind == ValKind.VJson && recv.refId >= 0 {
+            jv = this.jsons[recv.refId]
+            if canon == "is_valid" { return vBool(jv.isValid()) }
+            if canon == "kind" { return vStr(jv.kind()) }
+            if canon == "is_null" { return vBool(jv.isNull()) }
+            if canon == "len" { return vInt(jv.len()) }
+            if canon == "as_str" { return vStr(jv.asStr()) }
+            if canon == "as_int" { return vInt(jv.asInt()) }
+            if canon == "as_float" { return vFloat(jv.asFloat()) }
+            if canon == "as_bool" { return vBool(jv.asBool()) }
+            if canon == "stringify" { return vStr(jv.stringify()) }
+            if canon == "has" && len(args) >= 1 { return vBool(jv.has(this.valToStr(args[0]))) }
+            if canon == "get" && len(args) >= 1 {
+                jid = len(this.jsons)
+                this.jsons.push(jv.get(this.valToStr(args[0])))
+                return vJsonRef(jid)
+            }
+            if canon == "at" && len(args) >= 1 {
+                jid = len(this.jsons)
+                this.jsons.push(jv.at(args[0].iv))
+                return vJsonRef(jid)
+            }
+            if canon == "keys" {
+                ks = jv.keys()
+                lid = this.newList()
+                for ki in range(len(ks)) { this.lists[lid].items.push(vStr(ks[ki])) }
+                return vListRef(lid)
+            }
+            if canon == "set_str" && len(args) >= 2 { jv.setStr(this.valToStr(args[0]), this.valToStr(args[1])); return recv }
+            if canon == "set_int" && len(args) >= 2 { jv.setInt(this.valToStr(args[0]), args[1].iv); return recv }
+            if canon == "set_float" && len(args) >= 2 { jv.setFloat(this.valToStr(args[0]), vNum(args[1])); return recv }
+            if canon == "set_bool" && len(args) >= 2 { jv.setBool(this.valToStr(args[0]), vIsTruthy(args[1])); return recv }
+            if canon == "set" && len(args) >= 2 {
+                k = this.valToStr(args[0])
+                v = args[1]
+                if v.kind == ValKind.VStr { jv.setStr(k, v.sv) }
+                else if v.kind == ValKind.VInt { jv.setInt(k, v.iv) }
+                else if v.kind == ValKind.VFloat { jv.setFloat(k, v.fv) }
+                else if v.kind == ValKind.VBool { jv.setBool(k, v.bv) }
+                else if v.kind == ValKind.VJson && v.refId >= 0 { jv.set(k, this.jsons[v.refId]) }
+                return recv
+            }
+            if canon == "push_str" && len(args) >= 1 { jv.pushStr(this.valToStr(args[0])); return recv }
+            if canon == "push_int" && len(args) >= 1 { jv.pushInt(args[0].iv); return recv }
+            if canon == "push" && len(args) >= 1 {
+                v = args[0]
+                if v.kind == ValKind.VStr { jv.pushStr(v.sv) }
+                else if v.kind == ValKind.VInt { jv.pushInt(v.iv) }
+                else if v.kind == ValKind.VFloat { jv.push(v.fv) }
+                else if v.kind == ValKind.VBool { jv.push(v.bv) }
+                else if v.kind == ValKind.VJson && v.refId >= 0 { jv.push(this.jsons[v.refId]) }
+                return recv
+            }
+        }
         if recv.kind == ValKind.VFlow && recv.refId >= 0 {
             if mname == "down" || mname == "wait" { return this.joinFlow(recv.refId) }
             if canon == "is_done" { return vBool(this.flows[recv.refId].done) }

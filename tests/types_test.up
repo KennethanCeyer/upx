@@ -119,3 +119,82 @@ test "parser and checker reject trailing same-line tokens, undefined identifiers
     dValid = usCheckProgram(pValid, reg)
     assertEq(len(dValid), 0)
 }
+
+test "domain-strong family-fluid type boundaries, casting (as/as?/is), inheritance, and Json" {
+    reg = TypeRegistry()
+
+    # Valid: fluid int/float families, explicit int<->float cast, upcast, checked/safe downcast, is narrowing, Json
+    goodSrc = """
+class Animal {
+    name: str
+    func init(name: str) { this.name = name }
+}
+class Dog : Animal {
+    breed: str
+    func init(name: str, breed: str) { this.name = name; this.breed = breed }
+    func bark() -> str => this.name
+}
+class Cat : Animal {
+    func init(name: str) { this.name = name }
+}
+func run() -> float {
+    a: int = 10
+    b: uint8 = a
+    c: int4 = b
+    f32: float32 = 1.5
+    f64: float = f32
+    mixed: float = (c as float) + f64
+    pet: Animal = Dog("Rex", "Lab")
+    if pet is Dog {
+        _ = pet.bark()
+    }
+    d = pet as Dog
+    opt = pet as? Dog
+    _ = d.breed
+    _ = opt
+    doc = json.parse("{\\\"n\\\":1}")
+    n: int = doc["n"] as int
+    optN = doc["n"] as? int
+    _ = n
+    _ = optN
+    return mixed
+}
+"""
+    pGood = usParseSource(goodSrc, "cast_good.up")
+    assertEq(len(pGood.diags), 0)
+    dGood = usCheckProgram(pGood, reg)
+    assertEq(len(dGood), 0)
+
+    # Reject: implicit int->float, implicit float->int, int+float mix, implicit downcast, unrelated class cast & is
+    badSrc = """
+class A { x: int = 1 }
+class B { y: int = 2 }
+class Base { v: int = 1 }
+class Sub : Base { k: int = 2 }
+func bad() {
+    f: float = 42
+    i: int = 3.14
+    m = 1 + 2.5
+    base: Base = Sub()
+    sub: Sub = base
+    a = A()
+    b1 = a as B
+    b2 = a is B
+    xs = [1, 2]
+    badC = xs as int
+    doc = json.object()
+    rawN: int = doc["k"]
+}
+"""
+    pBad = usParseSource(badSrc, "cast_bad.up")
+    assertEq(len(pBad.diags), 0)
+    dBad = usCheckProgram(pBad, reg)
+    hasMis = 0
+    hasInv = 0
+    for i in range(len(dBad)) {
+        if dBad[i].code == "E_TYPE_MISMATCH" { hasMis += 1 }
+        if dBad[i].code == "E_INVALID_CAST" { hasInv += 1 }
+    }
+    assertTrue(hasMis >= 5)
+    assertTrue(hasInv >= 3)
+}

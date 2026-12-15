@@ -24,9 +24,21 @@ func usNormalizeType(t: str) -> str {
     }
 }
 
-func usIsNumericType(t: str) -> bool {
+func usIsIntType(t: str) -> bool {
     nt = usNormalizeType(t)
-    return nt == "int" || nt == "float" || nt == "byte" || nt == "number"
+    match nt {
+        "int", "byte", "int4", "uint4", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "uint" => return true
+        _ => return false
+    }
+}
+
+func usIsFloatType(t: str) -> bool {
+    nt = usNormalizeType(t)
+    return nt == "float" || nt == "float32" || nt == "float64"
+}
+
+func usIsNumericType(t: str) -> bool {
+    return usIsIntType(t) || usIsFloatType(t)
 }
 
 func usStripOpt(t: str) -> str {
@@ -231,25 +243,19 @@ class UsTypeChecker {
             }
             return false
         }
-        # int widens to float cleanly
-        if e == "float" && a == "int" { return true }
-        if e == "int" && a == "byte" { return true }
+        # Same-family integer & float types are fluid; cross-domain int <-> float requires explicit cast
+        if usIsIntType(e) && usIsIntType(a) { return true }
+        if usIsFloatType(e) && usIsFloatType(a) { return true }
+        if (usIsIntType(e) && usIsFloatType(a)) || (usIsFloatType(e) && usIsIntType(a)) { return false }
+        if e == "Json" || a == "Json" { return e == a }
         # NodeJS / DOM timer & signal interop types
         if (e == "NodeJS.Timeout" || e.startsWith("ReturnType<")) && a == "int" { return true }
         if e == "NodeJS.Signals" && a == "str" { return true }
         # Function / callback type compatibility
         if (e.contains("->") || e.contains("=>")) && a == "func" { return true }
-        # Class inheritance
-        if this.clsParents.has(a) {
-            cur = this.clsParents[a]
-            steps = 0
-            while cur != "" && steps < 16 {
-                if cur == e { return true }
-                if !this.clsParents.has(cur) { break }
-                cur = this.clsParents[cur]
-                steps += 1
-            }
-        }
+        # Class inheritance (implicit upcast only; downcast requires explicit `as` / `as?`)
+        if this.isSubclass(a, e) { return true }
+        if this.clsParents.has(e) || this.clsParents.has(a) { return false }
         # Type alias resolution
         if this.typeAliases.has(e) {
             return this.isAssignable(this.typeAliases[e], a)
@@ -290,6 +296,50 @@ class UsTypeChecker {
             return true
         }
         return false
+    }
+
+    func isSubclass(sub: str, sup: str) -> bool {
+        if sub == sup { return true }
+        if !this.clsParents.has(sub) { return false }
+        cur = this.clsParents[sub]
+        steps = 0
+        while cur != "" && steps < 16 {
+            if cur == sup { return true }
+            if !this.clsParents.has(cur) { break }
+            cur = this.clsParents[cur]
+            steps += 1
+        }
+        return false
+    }
+
+    func classifyCast(src: str, dst: str) -> str {
+        s = usNormalizeType(src)
+        d = usNormalizeType(dst)
+        if s == "" || d == "" || s == "unknown" || d == "unknown" || s == "any" || d == "any" || s == "object" || d == "object" { return "dynamic" }
+        sb = usStripOpt(s)
+        db = usStripOpt(d)
+        if sb == db || s == "nil" { return "identity" }
+        if sb.contains("|") || db.contains("|") || sb.startsWith("Promise<") || db.startsWith("Promise<") { return "dynamic" }
+        if sb == "Json" {
+            if usIsIntType(db) || usIsFloatType(db) || db == "str" || db == "bool" || db == "Json" { return "json" }
+            return "invalid"
+        }
+        if usIsNumericType(sb) && usIsNumericType(db) { return "numeric" }
+        if (usIsNumericType(sb) || sb == "bool") && db == "str" { return "convert" }
+        if sb == "str" && (usIsNumericType(db) || db == "bool") { return "convert" }
+        if usIsNumericType(sb) && db == "bool" { return "convert" }
+        if sb == "bool" && usIsNumericType(db) { return "convert" }
+        if this.clsParents.has(sb) && this.clsParents.has(db) {
+            if this.isSubclass(sb, db) { return "upcast" }
+            if this.isSubclass(db, sb) { return "downcast" }
+            return "invalid"
+        }
+        if (sb.startsWith("List<") || sb.startsWith("Array[")) && (db.startsWith("List<") || db.startsWith("Array[") || db.startsWith("Span<")) {
+            return "container"
+        }
+        if this.typeAliases.has(sb) { return this.classifyCast(this.typeAliases[sb], dst) }
+        if this.typeAliases.has(db) { return this.classifyCast(src, this.typeAliases[db]) }
+        return "invalid"
     }
 
     func checkProgram() -> nil {
@@ -578,7 +628,24 @@ class UsTypeChecker {
         }
         if k == NodeKind.IfStmt {
             this.checkExpr(n.a)
-            this.checkStmt(n.b)
+            narrowVar = ""
+            if n.a >= 0 {
+                cn = this.p.nodes[n.a]
+                if cn.kind == NodeKind.IsExpr && cn.a >= 0 {
+                    vn = this.p.nodes[cn.a]
+                    if vn.kind == NodeKind.Ident {
+                        narrowVar = vn.s1
+                    }
+                }
+            }
+            if narrowVar != "" {
+                this.pushScope()
+                this.bindVar(narrowVar, usNormalizeType(this.p.nodes[n.a].s1))
+                this.checkStmt(n.b)
+                this.popScope()
+            } else {
+                this.checkStmt(n.b)
+            }
             if n.c >= 0 { this.checkStmt(n.c) }
             return
         }
@@ -827,9 +894,33 @@ class UsTypeChecker {
             return "Frozen<" + et + ">"
         }
         if k == NodeKind.CastExpr {
+            if n.s1 == "record" {
+                return this.checkExpr(n.a)
+            }
             this.rejectAnyType(n.s1, n)
-            this.checkExpr(n.a)
-            return usNormalizeType(n.s1)
+            srcT = this.checkExpr(n.a)
+            dstT = usNormalizeType(n.s1)
+            ck = this.classifyCast(srcT, dstT)
+            if ck == "invalid" {
+                opS = "as"
+                if n.i1 == 1 { opS = "as?" }
+                this.addErr("E_INVALID_CAST", "cannot cast value of type " + srcT + " to " + dstT + " using '" + opS + "'", "casts are allowed across numeric/scalar conversions, class inheritance hierarchies, optionals, and Json values", n)
+            }
+            if n.i1 == 1 {
+                if dstT.endsWith("?") { return dstT }
+                return dstT + "?"
+            }
+            return dstT
+        }
+        if k == NodeKind.IsExpr {
+            this.rejectAnyType(n.s1, n)
+            srcT = this.checkExpr(n.a)
+            sb = usStripOpt(usNormalizeType(srcT))
+            db = usStripOpt(usNormalizeType(n.s1))
+            if this.clsParents.has(sb) && this.clsParents.has(db) && !this.isSubclass(sb, db) && !this.isSubclass(db, sb) {
+                this.addErr("E_INVALID_CAST", "value of type " + srcT + " can never be an instance of unrelated class " + db, "`is` checks require an inheritance relationship between classes", n)
+            }
+            return "bool"
         }
         if k == UsNode.SatisfiesExpr {
             this.rejectAnyType(n.s1, n)
@@ -888,6 +979,11 @@ class UsTypeChecker {
             lt = this.checkExpr(n.a)
             rt = this.checkExpr(n.b)
             op = n.i1
+            lb = usStripOpt(usNormalizeType(lt))
+            rb = usStripOpt(usNormalizeType(rt))
+            if (usIsIntType(lb) && usIsFloatType(rb)) || (usIsFloatType(lb) && usIsIntType(rb)) {
+                this.addErr("E_TYPE_MISMATCH", "cannot mix " + lt + " and " + rt + " without explicit cast", "cast explicitly with `as float` or `as int`", n)
+            }
             if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge || op == UsTok.KwInstanceof || op == TokKind.KwIn {
                 return "bool"
             }
@@ -900,14 +996,14 @@ class UsTypeChecker {
             }
             if op == TokKind.Plus {
                 if lt == "str" || rt == "str" { return "str" }
-                if lt == "float" || rt == "float" { return "float" }
-                if lt == "int" && rt == "int" { return "int" }
+                if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
+                if usIsIntType(lb) && usIsIntType(rb) { return "int" }
                 return lt
             }
             if op == TokKind.FloorDiv { return "int" }
             if op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent || op == TokKind.Pow {
-                if lt == "float" || rt == "float" { return "float" }
-                if lt == "int" && rt == "int" { return "int" }
+                if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
+                if usIsIntType(lb) && usIsIntType(rb) { return "int" }
                 return "float"
             }
             return "int"
@@ -1090,6 +1186,17 @@ class UsTypeChecker {
             if this.clsMethods.has(rkey) { return this.clsMethods[rkey] }
             # Builtin / up shared canonical method types
             canon = upCanonBuiltin(mname)
+            if recvT == "module:json" || (n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.p.nodes[n.a].s1 == "json") {
+                if mname == "parse" || mname == "object" || mname == "array" { return "Json" }
+            }
+            if recvT == "Json" {
+                if canon == "is_valid" || canon == "has" || canon == "as_bool" || canon == "is_null" { return "bool" }
+                if canon == "kind" || canon == "as_str" || canon == "stringify" { return "str" }
+                if canon == "len" || canon == "as_int" { return "int" }
+                if canon == "as_float" { return "float" }
+                if canon == "get" || canon == "at" || canon == "set" || canon == "set_str" || canon == "set_int" || canon == "set_float" || canon == "set_bool" || canon == "push" || canon == "push_str" || canon == "push_int" { return "Json" }
+                if canon == "keys" { return "List<str>" }
+            }
             if canon == "slice" {
                 if recvT == "str" || recvT.startsWith("List<") || recvT.startsWith("Array<") { return recvT }
                 return "unknown"
@@ -1138,9 +1245,10 @@ class UsTypeChecker {
             return "unknown"
         }
         if k == NodeKind.Index || k == UsNode.OptIndex {
-            ct = this.checkExpr(n.a)
+            ct = usStripOpt(this.checkExpr(n.a))
             this.checkExpr(n.b)
             if ct == "str" { return "str" }
+            if ct == "Json" { return "Json" }
             if ct.startsWith("List<") || ct.startsWith("Array[") {
                 et = usListElemType(ct)
                 if k == UsNode.OptIndex { return et + "?" }
