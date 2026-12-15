@@ -137,7 +137,7 @@ func runBatch() -> int {
 
 ## Benchmarks
 
-Every runtime below executes identical workloads with verified stdout parity on AMD Ryzen 9 3900X (Linux 5.15 WSL2, median of 7 runs after 2 warmups; Peak RSS measured with `/usr/bin/time -f %M`). `up (LLVM -O3)` and `upx (JIT)` run the same `.up` source file.
+Every runtime below executes identical workloads with verified stdout parity on an isolated, fixed-spec **GCP `n2-standard-8` (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04 LTS, Linux 7.0)** with OS page caches dropped (`sync && /proc/sys/vm/drop_caches`) before the suite (median of 7 runs after 2 warmups; Peak RSS measured via `/usr/bin/time -f %M`). Toolchains: `up 0.1.0` (LLVM 18 `-O3`), `upx` (x86-64 JIT), LuaJIT 2.1, Lua 5.4.6, Bun 1.4.5, Node.js v24.24.0, Deno 2.9.9, and Python 3.12.3. `up (LLVM -O3)` and `upx (JIT)` execute the exact same `.up` source file.
 
 <p align="center">
   <img src="./docs/assets/bench_runtime_dark.svg#gh-dark-mode-only" width="860" alt="upx native x86-64 JIT compute benchmarks" />
@@ -151,12 +151,12 @@ Every runtime below executes identical workloads with verified stdout parity on 
 
 | Runtime | `fib(34)` (ms) | `10M int mod` (ms) | `2M pipeline` (ms) | `5M float` (ms) | `1M sieve` (ms) | Peak RSS (MB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `up` (LLVM -O3) | 19.37 | 10.49 | 7.28 | 27.96 | 8.92 | 1.4 - 1.5 |
-| `upx` (JIT) | 31.16 | 20.15 | 14.56 | 33.11 | 16.50 | 3.2 - 3.5 |
-| LuaJIT 2.1 | 52.84 | 20.96 | 22.66 | 33.13 | 12.66 | 2.3 - 2.5 |
-| Bun | 63.53 | 35.49 | 26.88 | 45.98 | 25.66 | 22.8 - 28.3 |
-| Node.js (V8) | 111.66 | 52.88 | 36.07 | 63.93 | 42.60 | 44.6 - 50.5 |
-| Deno | 107.22 | 57.83 | 46.20 | 67.32 | 46.41 | 31.9 - 35.2 |
+| `up` (LLVM -O3) | 17.27 | 5.96 | 2.92 | 34.17 | 7.64 | 1.4 - 9.1 |
+| `upx` (JIT) | 28.06 | 14.29 | 4.63 | 35.40 | 10.10 | 3.4 - 11.1 |
+| LuaJIT 2.1 | 51.20 | 15.97 | 6.83 | 35.03 | 10.74 | 2.5 - 10.5 |
+| Bun 1.4.5 | 46.39 | 21.89 | 9.20 | 39.39 | 12.56 | 27.2 - 33.4 |
+| Node.js v24 (V8) | 89.82 | 46.26 | 30.39 | 62.73 | 35.96 | 49.3 - 54.0 |
+| Deno 2.9.9 | 73.10 | 34.12 | 18.65 | 48.61 | 23.32 | 30.3 - 37.3 |
 
 <details>
 <summary>Cold startup, short-script latency, persistent UpEngine ticks, and parallel multi-VM scaling tables</summary>
@@ -165,32 +165,32 @@ Every runtime below executes identical workloads with verified stdout parity on 
 
 | Runtime | `fib(22) + 50k` (ms) | `data_pipeline` (ms) | Cold Startup (ms) | Startup RSS (MB) |
 | --- | ---: | ---: | ---: | ---: |
-| `up` (LLVM -O3) | 3.52 | 3.69 | 4.37 | 1.49 |
-| `upx` (JIT) | 7.32 | 8.38 | 8.52 | 3.20 |
-| LuaJIT 2.1 | 7.50 | 7.12 | 9.46 | 2.32 |
-| Lua | 11.94 | 9.09 | 12.24 | 2.55 |
-| Bun | 22.83 | 26.26 | 23.14 | 22.77 |
-| Python 3.13 | 34.08 | 24.20 | 25.35 | 9.18 |
-| Node.js (V8) | 41.58 | 37.53 | 34.32 | 44.58 |
-| Deno | 39.11 | 38.87 | 42.22 | 31.92 |
-| Node-TS (`--experimental-strip-types`) | 70.85 | 67.00 | 70.66 | 60.01 |
+| `up` (LLVM -O3) | 1.08 | 1.00 | 0.99 | 1.43 |
+| `upx` (JIT) | 2.22 | 1.92 | 1.39 | 3.29 |
+| LuaJIT 2.1 | 1.69 | 1.29 | 1.18 | 2.39 |
+| Lua 5.4.6 | 2.94 | 1.39 | 1.28 | 2.55 |
+| Bun 1.4.5 | 5.92 | 4.58 | 3.97 | 19.64 |
+| Python 3.12.3 | 22.60 | 15.84 | 15.08 | 10.01 |
+| Node.js v24 (V8) | 25.65 | 25.35 | 24.26 | 43.80 |
+| Deno 2.9.9 | 16.30 | 14.46 | 13.84 | 26.45 |
+| Node-TS (`--experimental-strip-types`) | 61.24 | 62.68 | 58.51 | 58.34 |
 
 ### Persistent `UpEngine` Host Callbacks (Compile Once, Call Per Tick)
 
 | Workload | Total Calls | Compute Time (ms) | Latency / Call | Peak RSS (MB) |
 | --- | ---: | ---: | ---: | ---: |
-| Sandboxed `eng.callInt("onTick", i)` | 1,000,000 | 128.28 | 128.3 ns (7.8M ticks/sec) | 3.70 |
+| Sandboxed `eng.callInt("onTick", i)` | 1,000,000 | 109.54 | 109.5 ns (9.1M ticks/sec) | 3.66 |
 
 ### Parallel Isolated JIT VMs (1M-iter loop per VM on M:N `upflow` threads)
 
 | Concurrent Isolated VMs | Total Loop Iterations | In-Process Compute (ms) | Process Wall Time (ms) | Total Peak RSS (MB) |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1,000,000 | 1.67 | 7.57 | 3.16 |
-| 4 | 4,000,000 | 3.61 | 10.94 | 3.78 |
-| 8 | 8,000,000 | 5.52 | 14.03 | 6.14 |
-| 16 | 16,000,000 | 7.42 | 16.80 | 4.68 |
+| 1 | 1,000,000 | 2.18 | 3.22 | 3.11 |
+| 4 | 4,000,000 | 4.24 | 4.12 | 3.98 |
+| 8 | 8,000,000 | 5.80 | 5.91 | 4.23 |
+| 16 | 16,000,000 | 8.28 | 9.75 | 4.48 |
 
-Reproduce all benchmarks and regenerate the charts locally from [`benchmarks/`](./benchmarks/):
+Hardware metadata, toolchain versions, and raw results are checked into [`benchmarks/results.json`](./benchmarks/results.json). Reproduce all benchmarks and regenerate the charts locally from [`benchmarks/`](./benchmarks/):
 
 ```bash
 up run benchmarks/run.up && up run benchmarks/render_charts.up

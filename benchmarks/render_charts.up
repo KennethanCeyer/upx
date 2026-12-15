@@ -49,7 +49,9 @@ func panelFromJson(title: str, obj: Json, maxCount: int) -> ChartPanel {
     if maxCount > 0 && limit > maxCount { limit = maxCount }
     for i in range(limit) {
         k = ks[i]
-        names.push(k)
+        lbl = k
+        if lbl == "Python 3.13" { lbl = "Python 3" }
+        names.push(lbl)
         vals.push(obj.get(k).asFloat())
     }
     return ChartPanel(title, names, vals)
@@ -68,15 +70,15 @@ func renderSvg(title: str, subtitle: str, panels: list<ChartPanel>, dark: bool, 
     barStroke = "#374151"
 
     if dark {
-        bg = "#0d1117"
-        fg = "#f3f4f6"
-        muted = "#9ca3af"
-        grid = "#1f2937"
-        axis = "#e5e7eb"
-        barHi = "#f3f4f6"
-        barBg1 = "#161b22"
-        barBg2 = "#1c2128"
-        barStroke = "#d1d5db"
+        bg = "#000000"
+        fg = "#ffffff"
+        muted = "#a3a3a3"
+        grid = "#242424"
+        axis = "#e5e5e5"
+        barHi = "#ffffff"
+        barBg1 = "#141414"
+        barBg2 = "#1f1f1f"
+        barStroke = "#a3a3a3"
     }
 
     cols = 1
@@ -211,9 +213,18 @@ func main() {
     rtPanels.push(panelFromJson("1M sieve list<int> (lower is faster)", cmp.get("sieve1m"), 0))
     rtPanels.push(panelFromJson("cold startup latency (lower is faster)", rt.get("startup"), 6))
 
+    envSub = "Isolated GCP n2-standard-8 (Intel Ice Lake, 8 vCPU, 31.3 GiB RAM, clean OS cache)"
+    envObj = data.get("environment")
+    if envObj.isValid() {
+        envInst = envObj.get("instance")
+        if envInst.isValid() && len(envInst.asStr()) > 0 {
+            envSub = "Isolated " + envInst.asStr() + " (clean OS cache, verified stdout parity)"
+        }
+    }
+
     renderSvg(
         "upx Native x86-64 JIT Compute Benchmarks",
-        "Identical .up source on up (LLVM -O3) and upx (JIT) vs LuaJIT 2.1, Bun, Node.js (V8), and Deno",
+        envSub,
         rtPanels,
         true,
         assetsDir + "/bench_runtime_dark.svg",
@@ -221,7 +232,7 @@ func main() {
     )
     renderSvg(
         "upx Native x86-64 JIT Compute Benchmarks",
-        "Identical .up source on up (LLVM -O3) and upx (JIT) vs LuaJIT 2.1, Bun, Node.js (V8), and Deno",
+        envSub,
         rtPanels,
         false,
         assetsDir + "/bench_runtime_light.svg",
@@ -234,7 +245,7 @@ func main() {
 
     renderSvg(
         "up & upx Peak Memory (RSS) Benchmarks",
-        "Process peak resident set size measured via /usr/bin/time -f %M across identical workloads",
+        "Peak RSS (/usr/bin/time -f %M) | " + envSub,
         memPanels,
         true,
         assetsDir + "/bench_memory_dark.svg",
@@ -242,7 +253,7 @@ func main() {
     )
     renderSvg(
         "up & upx Peak Memory (RSS) Benchmarks",
-        "Process peak resident set size measured via /usr/bin/time -f %M across identical workloads",
+        "Peak RSS (/usr/bin/time -f %M) | " + envSub,
         memPanels,
         false,
         assetsDir + "/bench_memory_light.svg",
