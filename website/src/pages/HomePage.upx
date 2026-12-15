@@ -3,6 +3,7 @@ import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
 import { UpxBenchmarkChart } from '../components/UpxBenchmarkChart.upx'
 import { Accordion } from '../components/Accordion.upx'
 import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
+import { highlightCode } from '../components/CodeBlock.upx'
 import { UPX_HOME_CAST } from '../data/casts.upx'
 import { runUpRemote } from '../lib/upRunner.upx'
 
@@ -272,7 +273,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                             </button>
                         </div>
 
-                        <pre className="hero-runner-code"><code>{activeHero.code}</code></pre>
+                        <pre className="hero-runner-code"><code>{highlightCode(activeHero.code, "up")}</code></pre>
 
                         <button type="button" className="pg-run-bar" onClick={runHero} disabled={heroRunning}>
                             <span className="pg-run-bar-main">
