@@ -995,6 +995,8 @@ pre {
   inset: 0;
   margin: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   overflow: hidden;
 }
 
