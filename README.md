@@ -25,7 +25,7 @@
   <sub>Running a <code>.up</code> script, evaluating inline code, and blocking unauthorized file access with <code>--sandbox</code>. Recorded with <a href="https://github.com/KennethanCeyer/termrec">termrec</a>.</sub>
 </p>
 
-`upx` runs [up](https://github.com/KennethanCeyer/up) programs directly without ahead-of-time native compilation. On Linux x86-64, hot loops and functions compile to native machine code through a pure `.up` method JIT (with W^X `mmap`/`mprotect` pages, SSE2 or AVX scalar float codegen, signed 64-bit magic-multiplier strength reduction, and hardware register allocation). On non-x86-64 CPUs (ARM64, Apple Silicon, RISC-V), non-Linux hosts, or when `--no-jit` / `UPX_NO_JIT=1` is passed, `upx` falls back automatically to its portable register Bytecode VM with identical output and sandbox checks.
+`upx` runs [up](https://github.com/KennethanCeyer/up) programs directly without ahead-of-time native compilation. On Linux x86-64, hot loops and functions compile to native machine code through a pure `.up` method JIT (with W^X `mmap`/`mprotect` pages, SSE2 or AVX scalar float codegen, signed 64 bit magic-multiplier strength reduction, and hardware register allocation). On non-x86-64 CPUs (ARM64, Apple Silicon, RISC-V), non-Linux hosts, or when `--no-jit` / `UPX_NO_JIT=1` is passed, `upx` falls back automatically to its portable register Bytecode VM with identical output and sandbox checks.
 
 For ES2022 JavaScript transpiling, `.upx` JSX compilation, and web bundling, see [uptrans](https://github.com/KennethanCeyer/uptrans).
 
@@ -55,7 +55,7 @@ upx run --sandbox --max-steps 50000 mod_script.up
 <details>
 <summary>CPU portability, tiering, and sandbox guarantees</summary>
 
-- **Automatic architecture fallback:** `jitIsX86_64Linux()` checks `uname` before emitting x86-64 code, and float workloads check `cpuid`/`xgetbv` before emitting 3-operand AVX instructions. Unsupported hosts run on the portable register Bytecode VM (`bcRun`) with zero configuration.
+- **Automatic architecture fallback:** `jitIsX86_64Linux()` checks `uname` before emitting x86-64 code, and float workloads check `cpuid`/`xgetbv` before emitting 3 operand AVX instructions. Unsupported hosts run on the portable register Bytecode VM (`bcRun`) with zero configuration.
 - **Tiered entry gate:** Tiny straight-line scripts without loops or helper calls execute directly on the Bytecode VM, avoiding `mmap`/`mprotect` overhead on cold startup.
 - **Enforced limits in JIT and VM:** Both the JIT and Bytecode VM enforce `SandboxPolicy` step budgets, maximum call depth, and division/modulo-by-zero traps, alongside filesystem, network, and process capability blocks.
 - **Zero shared mutable globals:** Each `jitRun` / `UpEngine` invocation owns its own host context and executable page, allowing multiple isolated VMs to run concurrently across `up` lightweight threads.
@@ -181,7 +181,7 @@ Every runtime below executes identical workloads with verified stdout parity on 
 | --- | ---: | ---: | ---: | ---: |
 | Sandboxed `eng.callInt("onTick", i)` | 1,000,000 | 109.54 | 109.5 ns (9.1M ticks/sec) | 3.66 |
 
-### Parallel Isolated JIT VMs (1M-iter loop per VM on M:N `upflow` threads)
+### Parallel Isolated JIT VMs (1M iteration loop per VM on M:N `upflow` threads)
 
 | Concurrent Isolated VMs | Total Loop Iterations | In-Process Compute (ms) | Process Wall Time (ms) | Total Peak RSS (MB) |
 | ---: | ---: | ---: | ---: | ---: |
