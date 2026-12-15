@@ -27,7 +27,7 @@
 
 `upx` runs [up](https://github.com/KennethanCeyer/up) programs directly without ahead-of-time native compilation. On Linux x86-64, hot loops and functions compile to native machine code through a pure `.up` method JIT (with W^X `mmap`/`mprotect` pages, SSE2 or AVX scalar float codegen, signed 64 bit magic-multiplier strength reduction, and hardware register allocation). On non-x86-64 CPUs (ARM64, Apple Silicon, RISC-V), non-Linux hosts, or when `--no-jit` / `UPX_NO_JIT=1` is passed, `upx` falls back automatically to its portable register Bytecode VM with identical output and sandbox checks.
 
-For ES2022 JavaScript transpiling, `.upx` JSX compilation, and web bundling, see [uptrans](https://github.com/KennethanCeyer/uptrans). For VS Code syntax highlighting and LSP support (`kennethanceyer.up-lang`), see the [VS Code Extension Guide](https://github.com/KennethanCeyer/up/blob/main/docs/editors/vscode.md).
+For ES2022 JavaScript transpiling, `.upx` JSX compilation, and web bundling, see [uptrans](https://github.com/KennethanCeyer/uptrans). For VS Code syntax highlighting and LSP support (`kennethceyer.up-lang`), see the [VS Code Extension Guide](https://github.com/KennethanCeyer/up/blob/main/docs/editors/vscode.md).
 
 ## Quick Start
 
