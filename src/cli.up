@@ -12,6 +12,7 @@ import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
+import upxDbgParseBreak from debugger
 import bcCompileProgram, bcRun from bytecode
 import jitRun from jit
 
@@ -71,6 +72,7 @@ Usage:
   upx                                                       Start interactive REPL
   upx repl [--sandbox] [--max-steps N] [--no-jit]           Start interactive REPL
   upx run [--sandbox] [--max-steps N] [--no-jit] <file.up>  Type-check and run (JIT + Bytecode VM)
+  upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>  Interactive VM debugger (udb)
   upx eval [--sandbox] [--no-jit] "<code>"                  Evaluate an inline .up snippet
   upx check <file.up|dir>                                   Strict static type-check
   upx test [paths...]                                       Run `test "..."` blocks in .up files
@@ -403,6 +405,80 @@ func upxCmdRepl(args: list<str>) -> int {
     return 0
 }
 
+func upxCmdDebug(args: list<str>) -> int {
+    useSandbox = false
+    noStopEntry = false
+    maxSteps = 0
+    batchCmds = ""
+    filePath = ""
+    initBreaks = list<str>()
+    i = 2
+    while i < len(args) {
+        a = args[i]
+        if a == "-h" || a == "--help" {
+            print("Usage: upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>")
+            return 0
+        } else if a == "--sandbox" { useSandbox = true }
+        else if a == "--no-stop-entry" { noStopEntry = true }
+        else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
+        else if (a == "-b" || a == "--break") && i + 1 < len(args) { i += 1; initBreaks.push(args[i]) }
+        else if a == "--batch" && i + 1 < len(args) { i += 1; batchCmds = args[i] }
+        else if !a.startsWith("-") && filePath == "" { filePath = a }
+        else {
+            io.eprintln("upx debug: unknown option: " + a)
+            return 1
+        }
+        i += 1
+    }
+    if filePath == "" {
+        io.eprintln("Usage: upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>")
+        return 1
+    }
+    rr = upxTryReadFile(filePath)
+    if !rr.ok {
+        io.eprintln("upx debug: file not found: " + filePath)
+        return 1
+    }
+    src = rr.text
+    p = usParseSource(src, filePath)
+    if len(p.errs) > 0 {
+        srcs = Map<str, str>(); srcs[filePath] = src
+        upxPrintDiags(p.diags, srcs)
+        return 1
+    }
+    reg = TypeRegistry()
+    td = usCheckProgram(p, reg)
+    if len(td) > 0 {
+        srcs = Map<str, str>(); srcs[filePath] = src
+        upxPrintDiags(td, srcs)
+        return 1
+    }
+    pol = sandboxTrusted()
+    if useSandbox { pol = sandboxStrict() }
+    if maxSteps > 0 { pol.maxSteps = maxSteps }
+    vm = UsInterp(src, filePath, pol)
+    vm.dbg.enabled = true
+    vm.dbg.stopOnEntry = !noStopEntry
+    for bi in range(len(initBreaks)) {
+        spec = upxDbgParseBreak(initBreaks[bi], filePath)
+        if spec.valid {
+            _ = vm.dbg.addBreakpoint(spec)
+        }
+    }
+    if batchCmds != "" {
+        vm.dbg.loadBatch(batchCmds)
+    }
+    vm.runProgram()
+    for oi in range(len(vm.outputs)) {
+        print(vm.outputs[oi])
+    }
+    if vm.hasError && !vm.dbg.quitRequested {
+        io.eprintln("runtime error: " + vm.errMsg)
+        return 1
+    }
+    return 0
+}
+
 func upxRunCli(args: list<str>) -> int {
     if len(args) < 2 {
         return upxCmdRepl(args)
@@ -418,6 +494,7 @@ func upxRunCli(args: list<str>) -> int {
     }
     if cmd == "repl" { return upxCmdRepl(args) }
     if cmd == "run" { return upxCmdRun(args) }
+    if cmd == "debug" || cmd == "udb" { return upxCmdDebug(args) }
     if cmd == "eval" { return upxCmdEval(args) }
     if cmd == "check" { return upxCmdCheck(args) }
     if cmd == "test" { return upxCmdTest(args) }

@@ -1,0 +1,138 @@
+# Comprehensive unit and end-to-end tests for upx VM debugger (`upx/src/debugger.up` + `UsInterp`)
+# Covers breakpoint/watchpoint state, spec parsing, stepping (step/next/finish/until),
+# live VM expression evaluation, backtrace, locals, and VM arena memory/scope/leak inspection.
+
+import file
+import process
+import sandboxTrusted from sandbox
+import UsInterp from interp
+import UpxBreakSpec, UpxDbgState, upxDbgIsDigits, upxDbgBaseName, upxDbgFileMatch, upxDbgDelta, upxDbgPadLeft, upxDbgParseBreak, upxDbgFormatSource, upxDbgHelpLines from debugger
+import upxRunCli from cli
+
+test "upx debugger pure helpers and breakpoint/watchpoint state" {
+    assertTrue(upxDbgIsDigits("42"))
+    assertFalse(upxDbgIsDigits(""))
+    assertFalse(upxDbgIsDigits("4x"))
+
+    assertEq(upxDbgBaseName("/a/b/demo.up"), "demo.up")
+    assertEq(upxDbgBaseName("demo.up"), "demo.up")
+
+    assertTrue(upxDbgFileMatch("", "/x/demo.up"))
+    assertTrue(upxDbgFileMatch("demo.up", "/x/demo.up"))
+    assertTrue(upxDbgFileMatch("sub/demo.up", "/x/demo.up"))
+    assertFalse(upxDbgFileMatch("other.up", "/x/demo.up"))
+
+    assertEq(upxDbgDelta(9, 4), "+5")
+    assertEq(upxDbgDelta(1, 5), "-4")
+    assertEq(upxDbgPadLeft("8", 4), "   8")
+    assertEq(upxDbgPadLeft("12345", 4), "12345")
+
+    b1 = upxDbgParseBreak("12", "app.up")
+    assertTrue(b1.valid && b1.line == 12 && b1.file == "app.up" && b1.cond == "")
+    b2 = upxDbgParseBreak("app.up:20 if x == 3", "app.up")
+    assertTrue(b2.valid && b2.line == 20 && b2.cond == "x == 3")
+    b3 = upxDbgParseBreak("work if n > 0", "app.up")
+    assertTrue(b3.valid && b3.fn == "work" && b3.cond == "n > 0")
+
+    assertFalse(upxDbgParseBreak("", "app.up").valid)
+    assertFalse(upxDbgParseBreak(" if x", "app.up").valid)
+    assertFalse(upxDbgParseBreak("0", "app.up").valid)
+    assertFalse(upxDbgParseBreak("app.up:xyz", "app.up").valid)
+    assertFalse(upxDbgParseBreak("app.up:0", "app.up").valid)
+
+    st = UpxDbgState()
+    st.captureOnly = true
+    id1 = st.addBreakpoint(b1)
+    assertEq(id1, 1)
+    assertTrue(st.deleteBreakpoint(1))
+    assertFalse(st.deleteBreakpoint(1))
+    assertFalse(st.deleteBreakpoint(99))
+    _ = st.addBreakpoint(b2)
+    st.clearBreakpoints()
+
+    w1 = st.addWatchpoint("acc", "0")
+    assertEq(w1, 1)
+    assertTrue(st.deleteWatchpoint(1))
+    assertFalse(st.deleteWatchpoint(1))
+
+    st.loadBatch("l; c")
+    assertEq(st.nextCommand(), "l")
+    assertEq(st.nextCommand(), "c")
+    assertEq(st.nextCommand(), "q")
+
+    _ = st.addBreakpoint(upxDbgParseBreak("app.up:2", "app.up"))
+    _ = st.addBreakpoint(upxDbgParseBreak("app.up:3", "app.up"))
+    lines = upxDbgFormatSource("a\nb\nc\nd\ne", 3, 3, 1, st, "app.up")
+    assertTrue(len(lines) == 3)
+    assertTrue(lines[0].contains(" * ") && lines[1].contains("*->"))
+    assertFalse(upxDbgParseBreak("foo bar", "app.up").valid)
+    assertTrue(len(upxDbgHelpLines()) >= 10)
+}
+
+test "upx VM debugger end-to-end stepping, conditional breakpoints, watchpoints, and memory stats" {
+    code = """class Pair {
+    a: int
+    b: int
+    func init(a: int, b: int) {
+        this.a = a
+        this.b = b
+    }
+}
+
+func compute(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += i * 3
+    }
+    return acc
+}
+
+func main() {
+    xs = [10, 20, 30]
+    pr = Pair(4, 5)
+    total = compute(5)
+    total = total + pr.a + pr.b
+    print(total, len(xs))
+}
+"""
+    vm = UsInterp(code, "demo.up", sandboxTrusted())
+    vm.dbg.enabled = true
+    vm.dbg.captureOnly = true
+    vm.dbg.loadBatch("h; l; b compute; b 13 if i == 3; bl; c; bt; lv; c; lv; p acc + i; fin; lv; p pr.a * pr.b; mem; mem scopes; mem leaks; mem mark; w total; wl; n; mem; bd 1; wd 1; clear; c")
+    _ = vm.runProgram()
+
+    assertFalse(vm.hasError)
+    joined = StrBuf()
+    for i in range(len(vm.dbg.logs)) {
+        joined.append(vm.dbg.logs[i])
+        joined.append("\n")
+    }
+    out = joined.str()
+    assertTrue(out.contains("udb (upx VM debugger) attached"))
+    assertTrue(out.contains("Breakpoint 1 (hits=1)"))
+    assertTrue(out.contains("Breakpoint 2 (hits=1)"))
+    assertTrue(out.contains("acc + i = 12"))
+    assertTrue(out.contains("pr.a * pr.b = 20"))
+    assertTrue(out.contains("Memory stats (upx VM arena):"))
+    assertTrue(out.contains("VM lexical scope chain"))
+    assertTrue(out.contains("Watchpoint 1 triggered"))
+    assertTrue(len(vm.outputs) == 1)
+    assertTrue(vm.outputs[0].contains("39"))
+}
+
+test "upx CLI debug subcommand handles flags, batch execution, and error paths" {
+    assertEq(upxRunCli(["upx", "debug", "--help"]), 0)
+    assertEq(upxRunCli(["upx", "debug"]), 1)
+    assertEq(upxRunCli(["upx", "debug", "--bad-flag"]), 1)
+    assertEq(upxRunCli(["upx", "debug", "/tmp/no_such_upx_dbg_file.up"]), 1)
+
+    tmpDir = "/tmp/upx-dbg-cli-test"
+    file.mkdir(tmpDir)
+    f = tmpDir + "/prog.up"
+    file.writeAll(f, "func main() {\n    x = 7\n    y = x * 6\n    print(y)\n}\n")
+
+    rc = upxRunCli(["upx", "debug", "--no-stop-entry", "-b", "3", "--batch", "lv; p x * 6; mem; c", f])
+    assertEq(rc, 0)
+
+    process.exec("rm -rf '" + tmpDir + "'")
+}

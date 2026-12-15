@@ -20,6 +20,7 @@ import usCheckProgram, usNormalizeType, usStripOpt, usIsIntType, usIsFloatType f
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import BcChunk, bcCompileProgram, bcRun from bytecode
 import JitModule, jitRun, jitCompileModule, JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit
+import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
 
 enum ValKind {
     VNil = 0
@@ -173,11 +174,13 @@ class UsFuncBox {
 
 class UsEnv {
     parent: int
+    keys: list<str>
     vars: Map<str, UsVal>
     frozen: Map<str, int>
 
     func init(parent: int) {
         this.parent = parent
+        this.keys = list<str>()
         this.vars = Map<str, UsVal>()
         this.frozen = Map<str, int>()
     }
@@ -294,6 +297,7 @@ class UsInterp {
     # Active `side` coroutine yield collector (-1 if not inside side func)
     activeSideId: int
     callArgNames: list<str>
+    dbg: UpxDbgState
 
     func init(src: str, file: str, policy: SandboxPolicy) {
         this.src = src
@@ -322,6 +326,7 @@ class UsInterp {
         this.errMsg = ""
         this.activeSideId = -1
         this.callArgNames = list<str>()
+        this.dbg = UpxDbgState()
         # Root global environment (id = 0)
         this.envs.push(UsEnv(-1))
         this.initGlobals()
@@ -381,6 +386,9 @@ class UsInterp {
     }
 
     func envDefine(envId: int, name: str, val: UsVal) -> nil {
+        if !this.envs[envId].vars.has(name) {
+            this.envs[envId].keys.push(name)
+        }
         this.envs[envId].vars[name] = vClone(val)
     }
 
@@ -560,7 +568,7 @@ class UsInterp {
             this.hoistDecl(this.p.stmts[i], 0)
         }
         # Fast path: execute eligible `.up` programs on the native x86-64 JIT (with Bytecode VM fallback)
-        if this.file.endsWith(".up") {
+        if !this.dbg.enabled && this.file.endsWith(".up") {
             bc = bcCompileProgram(this.p, this.file)
             if bc.ok {
                 jr = jitRun(bc, this.policy, this.outputs)
@@ -579,13 +587,431 @@ class UsInterp {
             last = this.execStmt(this.p.stmts[i], 0)
         }
         # In isomorphic `.up` mode, automatically invoke `func main()` if defined!
-        if !this.hasError && this.file.endsWith(".up") && this.envHas(0, "main") {
+        if !this.hasError && !this.dbg.quitRequested && this.file.endsWith(".up") && this.envHas(0, "main") {
             mv = this.envGet(0, "main")
             if mv.kind == ValKind.VFunc {
                 last = this.invokeFunc(mv.refId, list<UsVal>(), vNil())
             }
         }
         return last
+    }
+
+    func dbgValType(v: UsVal) -> str {
+        if v.kind == ValKind.VNil { return "nil" }
+        if v.kind == ValKind.VBool { return "bool" }
+        if v.kind == ValKind.VInt { return "int" }
+        if v.kind == ValKind.VFloat { return "float" }
+        if v.kind == ValKind.VStr { return "str" }
+        if v.kind == ValKind.VList { return "list" }
+        if v.kind == ValKind.VObj {
+            if v.sv != "" { return v.sv }
+            return "object"
+        }
+        if v.kind == ValKind.VFunc { return "func" }
+        if v.kind == ValKind.VJson { return "Json" }
+        return "val"
+    }
+
+    func dbgFmtVal(v: UsVal) -> str {
+        if v.kind == ValKind.VStr { return "\"" + v.sv + "\"" }
+        if v.kind == ValKind.VList && v.refId >= 0 && v.refId < len(this.lists) {
+            return "[len=" + str(len(this.lists[v.refId].items)) + "] " + this.valToStr(v)
+        }
+        if v.kind == ValKind.VObj && v.refId >= 0 && v.refId < len(this.objs) {
+            ob = this.objs[v.refId]
+            sb = StrBuf()
+            sb.append(ob.clsName + "{")
+            for ki in range(len(ob.keys)) {
+                if ki > 0 { sb.append(", ") }
+                kn = ob.keys[ki]
+                sb.append(kn + ": " + this.valToStr(ob.vals[kn]))
+            }
+            sb.append("}")
+            return sb.str()
+        }
+        return this.valToStr(v)
+    }
+
+    func dbgEvalInEnv(exprSrc: str, envId: int) -> UsVal {
+        ep = usParseSource(exprSrc, "<udb>")
+        if len(ep.errs) > 0 || len(ep.stmts) == 0 {
+            return vStr("<parse error>")
+        }
+        base = len(this.p.nodes)
+        for ni in range(len(ep.nodes)) {
+            nd = ep.nodes[ni]
+            na = nd.a
+            nb = nd.b
+            nc = nd.c
+            if na >= 0 { na += base }
+            if nb >= 0 { nb += base }
+            if nc >= 0 { nc += base }
+            nk = list<int>()
+            for ki in range(len(nd.kids)) {
+                kv = nd.kids[ki]
+                if kv >= 0 { kv += base }
+                nk.push(kv)
+            }
+            ns = list<str>()
+            for si in range(len(nd.slist)) { ns.push(nd.slist[si]) }
+            nt = list<str>()
+            for ti in range(len(nd.tlist)) { nt.push(nd.tlist[ti]) }
+            this.p.nodes.push(Node(nd.kind, nd.s1, nd.s2, nd.i1, na, nb, nc, nd.line, nd.file, nk, ns, nt))
+        }
+        savedErr = this.hasError
+        savedMsg = this.errMsg
+        savedSig = this.sigKind
+        savedSigV = vClone(this.sigVal)
+        savedAct = this.dbg.active
+        this.dbg.active = true
+        this.hasError = false
+        this.errMsg = ""
+        this.sigKind = 0
+        rootId = ep.stmts[0] + base
+        sn = this.p.nodes[rootId]
+        res = vNil()
+        if sn.kind == NodeKind.ExprStmt && sn.a >= 0 {
+            res = this.evalExpr(sn.a, envId)
+        } else {
+            res = this.execStmt(rootId, envId)
+        }
+        hadErr = this.hasError
+        errStr = this.errMsg
+        this.hasError = savedErr
+        this.errMsg = savedMsg
+        this.sigKind = savedSig
+        this.sigVal = savedSigV
+        this.dbg.active = savedAct
+        if hadErr { return vStr("<error: " + errStr + ">") }
+        return res
+    }
+
+    func dbgEvalCond(cond: str, envId: int) -> bool {
+        if cond.trim() == "" { return true }
+        rv = this.dbgEvalInEnv(cond, envId)
+        if rv.kind == ValKind.VStr && rv.sv.startsWith("<") { return false }
+        return vIsTruthy(rv)
+    }
+
+    func dbgShowMem() -> nil {
+        nl = len(this.lists)
+        nObj = len(this.objs)
+        ne = len(this.envs)
+        tot = nl + nObj + ne
+        baseTot = this.dbg.baseLists + this.dbg.baseObjs + this.dbg.baseEnvs
+        prevTot = this.dbg.prevLists + this.dbg.prevObjs + this.dbg.prevEnvs
+        rssKb = os.rssBytes() / 1024
+        this.dbg.emit("Memory stats (upx VM arena):")
+        this.dbg.emit("  lists        : " + str(nl) + " (step " + upxDbgDelta(nl, this.dbg.prevLists) + ", baseline " + upxDbgDelta(nl, this.dbg.baseLists) + ")")
+        this.dbg.emit("  objects      : " + str(nObj) + " (step " + upxDbgDelta(nObj, this.dbg.prevObjs) + ", baseline " + upxDbgDelta(nObj, this.dbg.baseObjs) + ")")
+        this.dbg.emit("  scopes/envs  : " + str(ne) + " (step " + upxDbgDelta(ne, this.dbg.prevEnvs) + ", baseline " + upxDbgDelta(ne, this.dbg.baseEnvs) + ")")
+        this.dbg.emit("  arena total  : " + str(tot) + " (step " + upxDbgDelta(tot, prevTot) + ", baseline " + upxDbgDelta(tot, baseTot) + ")")
+        this.dbg.emit("  vm steps     : " + str(this.steps))
+        this.dbg.emit("  process RSS  : " + str(rssKb) + " KiB")
+    }
+
+    func dbgShowScopes(envId: int) -> nil {
+        chain = list<int>()
+        cur = envId
+        while cur >= 0 {
+            chain.push(cur)
+            cur = this.envs[cur].parent
+        }
+        this.dbg.emit("VM lexical scope chain (depth=" + str(len(chain)) + "):")
+        idx = len(chain) - 1
+        lvl = 0
+        while idx >= 0 {
+            eid = chain[idx]
+            tag = "env[" + str(eid) + "]"
+            if eid == 0 { tag = tag + " (global)" }
+            else if idx == 0 { tag = tag + " (current)" }
+            this.dbg.emit("  level " + str(lvl) + " " + tag + ": bindings=" + str(len(this.envs[eid].keys)))
+            idx -= 1
+            lvl += 1
+        }
+    }
+
+    func dbgShowLeaks(envId: int) -> nil {
+        dl = len(this.lists) - this.dbg.baseLists
+        doCnt = len(this.objs) - this.dbg.baseObjs
+        de = len(this.envs) - this.dbg.baseEnvs
+        if dl <= 0 && doCnt <= 0 && de <= 0 {
+            this.dbg.emit("Leak report: CLEAN (0 new lists, 0 new objects, 0 new envs above baseline)")
+        } else {
+            this.dbg.emit("Leak report: ACTIVE ALLOCATIONS (" + upxDbgDelta(len(this.lists), this.dbg.baseLists) + " lists, " + upxDbgDelta(len(this.objs), this.dbg.baseObjs) + " objects, " + upxDbgDelta(len(this.envs), this.dbg.baseEnvs) + " envs above baseline)")
+            this.dbgShowScopes(envId)
+        }
+    }
+
+    func dbgOnStmt(curLine: int, envId: int) -> nil {
+        if this.dbg.active || this.dbg.quitRequested { return }
+        this.dbg.active = true
+        depth = len(this.dbg.stackFn)
+        if depth > 0 {
+            this.dbg.stackLine[depth - 1] = curLine
+            this.dbg.stackEnv[depth - 1] = envId
+        }
+        curFn = "<top>"
+        if depth > 0 { curFn = this.dbg.stackFn[depth - 1] }
+        justEnt = this.dbg.justEntered
+        this.dbg.justEntered = false
+
+        shouldStop = false
+        reason = ""
+        if !this.dbg.inited {
+            this.dbg.inited = true
+            this.dbg.baseLists = len(this.lists)
+            this.dbg.baseObjs = len(this.objs)
+            this.dbg.baseEnvs = len(this.envs)
+            this.dbg.prevLists = len(this.lists)
+            this.dbg.prevObjs = len(this.objs)
+            this.dbg.prevEnvs = len(this.envs)
+            if this.dbg.stopOnEntry {
+                this.dbg.emit("udb (upx VM debugger) attached to " + upxDbgBaseName(this.file))
+                shouldStop = true
+                reason = "Entry"
+            } else {
+                this.dbg.mode = 0
+            }
+        }
+
+        if !shouldStop {
+            if this.dbg.mode == 1 { shouldStop = true; reason = "Step" }
+            else if this.dbg.mode == 2 && depth <= this.dbg.targetDepth { shouldStop = true; reason = "Next" }
+            else if this.dbg.mode == 3 && depth < this.dbg.targetDepth { shouldStop = true; reason = "Finish" }
+            else if this.dbg.mode == 4 && (depth < this.dbg.targetDepth || (curLine == this.dbg.untilLine && depth <= this.dbg.targetDepth)) { shouldStop = true; reason = "Until" }
+        }
+
+        for bi in range(len(this.dbg.bpActive)) {
+            if this.dbg.bpActive[bi] == 0 { continue }
+            bl = this.dbg.bpLine[bi]
+            matched = false
+            if bl > 0 {
+                if bl == curLine && upxDbgFileMatch(this.dbg.bpFile[bi], this.file) { matched = true }
+            } else if justEnt {
+                if this.dbg.bpFn[bi] == curFn { matched = true }
+            }
+            if matched && this.dbgEvalCond(this.dbg.bpCond[bi], envId) {
+                this.dbg.bpHits[bi] = this.dbg.bpHits[bi] + 1
+                shouldStop = true
+                reason = "Breakpoint " + str(bi + 1) + " (hits=" + str(this.dbg.bpHits[bi]) + ")"
+            }
+        }
+
+        for wi in range(len(this.dbg.wpActive)) {
+            if this.dbg.wpActive[wi] == 0 { continue }
+            wv = this.dbg.wpVar[wi]
+            if this.envHas(envId, wv) {
+                curS = this.dbgFmtVal(this.envGet(envId, wv))
+                oldS = this.dbg.wpLast[wi]
+                if oldS == "" {
+                    this.dbg.wpLast[wi] = curS
+                } else if oldS != curS {
+                    this.dbg.wpLast[wi] = curS
+                    this.dbg.emit("Watchpoint " + str(wi + 1) + " triggered: " + wv + " changed " + oldS + " -> " + curS)
+                    shouldStop = true
+                    if reason == "" { reason = "Watchpoint " + str(wi + 1) }
+                }
+            }
+        }
+
+        if !shouldStop {
+            this.dbg.active = false
+            return
+        }
+
+        nl = len(this.lists)
+        nObj = len(this.objs)
+        ne = len(this.envs)
+        dL = upxDbgDelta(nl, this.dbg.prevLists)
+        dO = upxDbgDelta(nObj, this.dbg.prevObjs)
+        this.dbg.emit("[" + reason + "] " + curFn + "() at " + upxDbgBaseName(this.file) + ":" + str(curLine) + "  [vm: " + str(nl) + " lists (" + dL + "), " + str(nObj) + " objs (" + dO + "), " + str(ne) + " envs]")
+        slines = this.src.split("\n")
+        if curLine >= 1 && curLine <= len(slines) {
+            this.dbg.emit(" -> " + upxDbgPadLeft(str(curLine), 4) + " | " + slines[curLine - 1])
+        }
+
+        while true {
+            rawCmd = this.dbg.nextCommand()
+            if rawCmd == "__EOF__" {
+                this.dbg.quitRequested = true
+                this.sigKind = 1
+                break
+            }
+            cmdLine = rawCmd.trim()
+            if cmdLine == "" {
+                cmdLine = this.dbg.lastCmd
+                if cmdLine == "" { continue }
+            } else {
+                this.dbg.lastCmd = cmdLine
+            }
+            sp = cmdLine.indexOf(" ")
+            head = cmdLine
+            rest = ""
+            if sp >= 0 {
+                head = cmdLine.slice(0, sp).trim()
+                rest = cmdLine.slice(sp + 1, len(cmdLine)).trim()
+            }
+            if head == "q" || head == "quit" || head == "exit" {
+                this.dbg.emit("udb(vm) session ended.")
+                this.dbg.quitRequested = true
+                this.sigKind = 1
+                break
+            } else if head == "c" || head == "continue" || head == "r" || head == "run" {
+                this.dbg.mode = 0
+                break
+            } else if head == "s" || head == "step" {
+                this.dbg.mode = 1
+                break
+            } else if head == "n" || head == "next" {
+                this.dbg.mode = 2
+                this.dbg.targetDepth = depth
+                break
+            } else if head == "fin" || head == "finish" {
+                this.dbg.mode = 3
+                this.dbg.targetDepth = depth
+                break
+            } else if head == "u" || head == "until" {
+                if !upxDbgIsDigits(rest) {
+                    this.dbg.emit("usage: until <line>")
+                    continue
+                }
+                this.dbg.mode = 4
+                this.dbg.targetDepth = depth
+                this.dbg.untilLine = rest.toInt()
+                break
+            } else if head == "b" || head == "break" {
+                spec = upxDbgParseBreak(rest, this.file)
+                if !spec.valid {
+                    this.dbg.emit(spec.err)
+                } else {
+                    bid = this.dbg.addBreakpoint(spec)
+                    loc = spec.fn + "()"
+                    if spec.line > 0 { loc = upxDbgBaseName(spec.file) + ":" + str(spec.line) }
+                    ex = ""
+                    if spec.cond != "" { ex = " if " + spec.cond }
+                    this.dbg.emit("Breakpoint " + str(bid) + " set at " + loc + ex)
+                }
+            } else if head == "bl" || (head == "info" && (rest == "b" || rest == "breakpoints")) {
+                shown = 0
+                for bi in range(len(this.dbg.bpActive)) {
+                    if this.dbg.bpActive[bi] == 0 { continue }
+                    shown += 1
+                    bl = this.dbg.bpLine[bi]
+                    loc = this.dbg.bpFn[bi] + "()"
+                    if bl > 0 { loc = upxDbgBaseName(this.dbg.bpFile[bi]) + ":" + str(bl) }
+                    cs = ""
+                    if this.dbg.bpCond[bi] != "" { cs = " if " + this.dbg.bpCond[bi] }
+                    this.dbg.emit("  #" + str(bi + 1) + " " + loc + cs + " (hits=" + str(this.dbg.bpHits[bi]) + ")")
+                }
+                if shown == 0 { this.dbg.emit("No active breakpoints.") }
+            } else if head == "bd" || head == "delete" || head == "d" {
+                if !upxDbgIsDigits(rest) {
+                    this.dbg.emit("usage: bd <id>")
+                } else if this.dbg.deleteBreakpoint(rest.toInt()) {
+                    this.dbg.emit("Deleted breakpoint #" + rest)
+                } else {
+                    this.dbg.emit("No active breakpoint #" + rest)
+                }
+            } else if head == "clear" {
+                this.dbg.clearBreakpoints()
+                this.dbg.emit("Cleared all breakpoints.")
+            } else if head == "l" || head == "list" {
+                ctr = curLine
+                if upxDbgIsDigits(rest) { ctr = rest.toInt() }
+                wlines = upxDbgFormatSource(this.src, curLine, ctr, 3, this.dbg, this.file)
+                for wi in range(len(wlines)) {
+                    this.dbg.emit(wlines[wi])
+                }
+            } else if head == "bt" || head == "backtrace" || head == "where" {
+                if depth == 0 {
+                    this.dbg.emit("  #0 <top>() at " + upxDbgBaseName(this.file) + ":" + str(curLine))
+                } else {
+                    fi = depth - 1
+                    num = 0
+                    while fi >= 0 {
+                        this.dbg.emit("  #" + str(num) + " " + this.dbg.stackFn[fi] + "() at " + upxDbgBaseName(this.file) + ":" + str(this.dbg.stackLine[fi]))
+                        fi -= 1
+                        num += 1
+                    }
+                }
+            } else if head == "lv" || head == "locals" || (head == "info" && rest == "locals") {
+                seen = Map<str, int>()
+                curE = envId
+                lcnt = 0
+                while curE > 0 {
+                    ek = this.envs[curE].keys
+                    for ki in range(len(ek)) {
+                        vn = ek[ki]
+                        if seen.has(vn) { continue }
+                        seen[vn] = 1
+                        vv = this.envs[curE].vars[vn]
+                        this.dbg.emit("  " + vn + ": " + this.dbgValType(vv) + " = " + this.dbgFmtVal(vv))
+                        lcnt += 1
+                    }
+                    curE = this.envs[curE].parent
+                }
+                if lcnt == 0 { this.dbg.emit("  (no local variables)") }
+            } else if head == "p" || head == "print" {
+                if rest == "" {
+                    this.dbg.emit("usage: p <expr>")
+                } else {
+                    ev = this.dbgEvalInEnv(rest, envId)
+                    this.dbg.emit("  " + rest + " = " + this.dbgFmtVal(ev))
+                }
+            } else if head == "w" || head == "watch" {
+                if rest == "" {
+                    this.dbg.emit("usage: watch <var>")
+                } else {
+                    ivS = ""
+                    if this.envHas(envId, rest) { ivS = this.dbgFmtVal(this.envGet(envId, rest)) }
+                    wid = this.dbg.addWatchpoint(rest, ivS)
+                    this.dbg.emit("Watchpoint " + str(wid) + " set on " + rest)
+                }
+            } else if head == "wl" || (head == "info" && rest == "watch") {
+                wshown = 0
+                for wi in range(len(this.dbg.wpActive)) {
+                    if this.dbg.wpActive[wi] == 0 { continue }
+                    wshown += 1
+                    this.dbg.emit("  #" + str(wi + 1) + " watch " + this.dbg.wpVar[wi] + " (last=" + this.dbg.wpLast[wi] + ")")
+                }
+                if wshown == 0 { this.dbg.emit("No active watchpoints.") }
+            } else if head == "wd" {
+                if !upxDbgIsDigits(rest) {
+                    this.dbg.emit("usage: wd <id>")
+                } else if this.dbg.deleteWatchpoint(rest.toInt()) {
+                    this.dbg.emit("Deleted watchpoint #" + rest)
+                } else {
+                    this.dbg.emit("No active watchpoint #" + rest)
+                }
+            } else if head == "mem" {
+                if rest == "" || rest == "stats" { this.dbgShowMem() }
+                else if rest == "scopes" { this.dbgShowScopes(envId) }
+                else if rest == "leaks" { this.dbgShowLeaks(envId) }
+                else if rest == "mark" || rest == "baseline" {
+                    this.dbg.baseLists = len(this.lists)
+                    this.dbg.baseObjs = len(this.objs)
+                    this.dbg.baseEnvs = len(this.envs)
+                    this.dbg.emit("Memory baseline updated: lists=" + str(this.dbg.baseLists) + ", objects=" + str(this.dbg.baseObjs) + ", envs=" + str(this.dbg.baseEnvs))
+                } else {
+                    this.dbg.emit("usage: mem [stats | scopes | leaks | mark]")
+                }
+            } else if head == "ms" {
+                this.dbgShowScopes(envId)
+            } else if head == "ml" {
+                this.dbgShowLeaks(envId)
+            } else if head == "h" || head == "help" {
+                hlines = upxDbgHelpLines()
+                for hi in range(len(hlines)) { this.dbg.emit(hlines[hi]) }
+            } else {
+                this.dbg.emit("unknown udb command: " + head + " (type 'help' for commands)")
+            }
+        }
+
+        this.dbg.prevLists = len(this.lists)
+        this.dbg.prevObjs = len(this.objs)
+        this.dbg.prevEnvs = len(this.envs)
+        this.dbg.active = false
     }
 
     func callByName(fnName: str, args: list<UsVal>) -> UsVal {
@@ -706,6 +1132,10 @@ class UsInterp {
                 oi -= 1
             }
             return last
+        }
+        if this.dbg.enabled && !this.dbg.active && !this.dbg.quitRequested && n.line > 0 {
+            this.dbgOnStmt(n.line, envId)
+            if this.dbg.quitRequested { return vNil() }
         }
         if k == UsNode.VarDecl {
             val = vNil()
@@ -2120,6 +2550,14 @@ class UsInterp {
             }
         }
         res = vNil()
+        pushedDbg = false
+        if this.dbg.enabled && !this.dbg.active {
+            pushedDbg = true
+            this.dbg.stackFn.push(fb.name)
+            this.dbg.stackLine.push(fn.line)
+            this.dbg.stackEnv.push(fenv)
+            this.dbg.justEntered = true
+        }
         if fn.kind == UsNode.ArrowFunc && fn.i1 == 1 {
             res = this.evalExpr(fn.a, fenv)
         } else {
@@ -2129,6 +2567,11 @@ class UsInterp {
                 this.sigKind = 0
                 this.sigVal = vNil()
             }
+        }
+        if pushedDbg {
+            if len(this.dbg.stackFn) > 0 { this.dbg.stackFn.pop() }
+            if len(this.dbg.stackLine) > 0 { this.dbg.stackLine.pop() }
+            if len(this.dbg.stackEnv) > 0 { this.dbg.stackEnv.pop() }
         }
         this.callDepth -= 1
         return res

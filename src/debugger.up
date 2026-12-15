@@ -1,0 +1,302 @@
+# upx Bytecode VM & Interpreter Debugger (`udb --vm` / `upx debug`)
+# Pure debugger state, breakpoint/watchpoint spec parsing, source formatting, and REPL I/O.
+
+import io
+
+class UpxBreakSpec {
+    file: str
+    line: int
+    fn: str
+    cond: str
+    valid: bool
+    err: str
+
+    func init(file: str, line: int, fn: str, cond: str, valid: bool, err: str) {
+        this.file = file
+        this.line = line
+        this.fn = fn
+        this.cond = cond
+        this.valid = valid
+        this.err = err
+    }
+}
+
+class UpxDbgState {
+    enabled: bool
+    active: bool
+    inited: bool
+    stopOnEntry: bool
+    quitRequested: bool
+    captureOnly: bool
+    mode: int           # 0=continue, 1=step, 2=next, 3=finish, 4=until
+    targetDepth: int
+    untilLine: int
+    justEntered: bool
+    stackFn: list<str>
+    stackLine: list<int>
+    stackEnv: list<int>
+    bpActive: list<int>
+    bpLine: list<int>
+    bpFile: list<str>
+    bpFn: list<str>
+    bpCond: list<str>
+    bpHits: list<int>
+    wpActive: list<int>
+    wpVar: list<str>
+    wpLast: list<str>
+    scriptCmds: list<str>
+    scriptIdx: int
+    lastCmd: str
+    baseLists: int
+    baseObjs: int
+    baseEnvs: int
+    prevLists: int
+    prevObjs: int
+    prevEnvs: int
+    logs: list<str>
+
+    func init() {
+        this.enabled = false
+        this.active = false
+        this.inited = false
+        this.stopOnEntry = true
+        this.quitRequested = false
+        this.captureOnly = false
+        this.mode = 1
+        this.targetDepth = 0
+        this.untilLine = 0
+        this.justEntered = false
+        this.stackFn = list<str>()
+        this.stackLine = list<int>()
+        this.stackEnv = list<int>()
+        this.bpActive = list<int>()
+        this.bpLine = list<int>()
+        this.bpFile = list<str>()
+        this.bpFn = list<str>()
+        this.bpCond = list<str>()
+        this.bpHits = list<int>()
+        this.wpActive = list<int>()
+        this.wpVar = list<str>()
+        this.wpLast = list<str>()
+        this.scriptCmds = list<str>()
+        this.scriptIdx = 0
+        this.lastCmd = ""
+        this.baseLists = 0
+        this.baseObjs = 0
+        this.baseEnvs = 0
+        this.prevLists = 0
+        this.prevObjs = 0
+        this.prevEnvs = 0
+        this.logs = list<str>()
+    }
+
+    func emit(msg: str) -> nil {
+        this.logs.push(msg)
+        if !this.captureOnly {
+            print(msg)
+        }
+    }
+
+    func loadBatch(script: str) -> nil {
+        if script.trim() == "" { return }
+        parts = script.split(";")
+        for i in range(len(parts)) {
+            this.scriptCmds.push(parts[i].trim())
+        }
+    }
+
+    func addBreakpoint(spec: UpxBreakSpec) -> int {
+        this.bpActive.push(1)
+        this.bpLine.push(spec.line)
+        this.bpFile.push(spec.file)
+        this.bpFn.push(spec.fn)
+        this.bpCond.push(spec.cond)
+        this.bpHits.push(0)
+        return len(this.bpActive)
+    }
+
+    func deleteBreakpoint(id: int) -> bool {
+        idx = id - 1
+        if idx < 0 || idx >= len(this.bpActive) || this.bpActive[idx] == 0 {
+            return false
+        }
+        this.bpActive[idx] = 0
+        return true
+    }
+
+    func clearBreakpoints() -> nil {
+        for i in range(len(this.bpActive)) {
+            this.bpActive[i] = 0
+        }
+    }
+
+    func addWatchpoint(varName: str, initVal: str) -> int {
+        this.wpActive.push(1)
+        this.wpVar.push(varName)
+        this.wpLast.push(initVal)
+        return len(this.wpActive)
+    }
+
+    func deleteWatchpoint(id: int) -> bool {
+        idx = id - 1
+        if idx < 0 || idx >= len(this.wpActive) || this.wpActive[idx] == 0 {
+            return false
+        }
+        this.wpActive[idx] = 0
+        return true
+    }
+
+    func nextCommand() -> str {
+        if len(this.scriptCmds) > 0 {
+            if this.scriptIdx < len(this.scriptCmds) {
+                cmd = this.scriptCmds[this.scriptIdx]
+                this.scriptIdx += 1
+                this.emit("udb(vm)> " + cmd)
+                return cmd
+            }
+            return "q"
+        }
+        if this.captureOnly { return "q" }
+        io.print("udb(vm)> ")
+        io.flush()
+        sb = StrBuf()
+        gotAny = false
+        while true {
+            b = io.readByte()
+            if b < 0 {
+                if !gotAny { return "__EOF__" }
+                break
+            }
+            gotAny = true
+            if b == 10 { break }
+            if b != 13 { sb.appendByte(byte(b)) }
+        }
+        return sb.str()
+    }
+}
+
+func upxDbgIsDigits(s: str) -> bool {
+    if len(s) == 0 { return false }
+    for i in range(len(s)) {
+        b = s.byteAt(i)
+        if b < 48 || b > 57 { return false }
+    }
+    return true
+}
+
+func upxDbgBaseName(p: str) -> str {
+    n = len(p)
+    i = n - 1
+    while i >= 0 {
+        if p.byteAt(i) == 47 { return p.slice(i + 1, n) }
+        i -= 1
+    }
+    return p
+}
+
+func upxDbgFileMatch(bpFile: str, curFile: str) -> bool {
+    if bpFile == "" || bpFile == curFile { return true }
+    if curFile.endsWith("/" + bpFile) { return true }
+    return upxDbgBaseName(bpFile) == upxDbgBaseName(curFile)
+}
+
+func upxDbgDelta(cur: int, prev: int) -> str {
+    d = cur - prev
+    if d >= 0 { return "+" + str(d) }
+    return str(d)
+}
+
+func upxDbgPadLeft(s: str, width: int) -> str {
+    if len(s) >= width { return s }
+    sb = StrBuf()
+    for i in range(width - len(s)) { sb.append(" ") }
+    sb.append(s)
+    return sb.str()
+}
+
+func upxDbgParseBreak(rawArg: str, defaultFile: str) -> UpxBreakSpec {
+    s = rawArg.trim()
+    if s == "" {
+        return UpxBreakSpec("", 0, "", "", false, "usage: break <line | file:line | func> [if <cond>]")
+    }
+    cond = ""
+    ifPos = s.indexOf(" if ")
+    if ifPos >= 0 {
+        cond = s.slice(ifPos + 4, len(s)).trim()
+        s = s.slice(0, ifPos).trim()
+    }
+    if s == "" || s.startsWith("if ") {
+        return UpxBreakSpec("", 0, "", "", false, "missing breakpoint location")
+    }
+    if upxDbgIsDigits(s) {
+        ln = s.toInt()
+        if ln <= 0 {
+            return UpxBreakSpec("", 0, "", "", false, "line number must be positive")
+        }
+        return UpxBreakSpec(defaultFile, ln, "", cond, true, "")
+    }
+    cp = s.indexOf(":")
+    if cp >= 0 {
+        fPart = s.slice(0, cp).trim()
+        lPart = s.slice(cp + 1, len(s)).trim()
+        if fPart == "" || !upxDbgIsDigits(lPart) {
+            return UpxBreakSpec("", 0, "", "", false, "invalid file:line breakpoint: " + s)
+        }
+        ln = lPart.toInt()
+        if ln <= 0 {
+            return UpxBreakSpec("", 0, "", "", false, "line number must be positive")
+        }
+        return UpxBreakSpec(fPart, ln, "", cond, true, "")
+    }
+    if s.contains(" ") {
+        return UpxBreakSpec("", 0, "", "", false, "invalid breakpoint target: " + s)
+    }
+    return UpxBreakSpec("", 0, s, cond, true, "")
+}
+
+func upxDbgFormatSource(src: str, curLine: int, centerLine: int, radius: int, dbg: UpxDbgState, curFile: str) -> list<str> {
+    out = list<str>()
+    lines = src.split("\n")
+    total = len(lines)
+    st = centerLine - radius
+    if st < 1 { st = 1 }
+    en = centerLine + radius
+    if en > total { en = total }
+    ln = st
+    while ln <= en {
+        isBp = false
+        for bi in range(len(dbg.bpActive)) {
+            if dbg.bpActive[bi] != 0 && dbg.bpLine[bi] == ln && upxDbgFileMatch(dbg.bpFile[bi], curFile) {
+                isBp = true
+            }
+        }
+        mark = "   "
+        if ln == curLine && isBp { mark = "*->" }
+        else if ln == curLine { mark = " ->" }
+        else if isBp { mark = " * " }
+        out.push(mark + " " + upxDbgPadLeft(str(ln), 4) + " | " + lines[ln - 1])
+        ln += 1
+    }
+    return out
+}
+
+func upxDbgHelpLines() -> list<str> {
+    return [
+        "udb (upx VM debugger) commands:",
+        "  b <line|file:line|func> [if <cond>]  Set breakpoint",
+        "  bl | info breakpoints                List breakpoints",
+        "  bd <id> | clear                      Delete one or all breakpoints",
+        "  r | c | continue                     Run / continue execution",
+        "  n | next                             Step over (same or outer frame)",
+        "  s | step                             Step into next statement",
+        "  fin | finish                         Step out of current function",
+        "  u <line> | until <line>              Run until line in current frame",
+        "  l [line] | list                      Show source around current line",
+        "  bt | backtrace                       Show VM call stack",
+        "  lv | locals                          Show local variables in active scope",
+        "  p <expr> | print <expr>              Evaluate arbitrary up expression in live VM",
+        "  w <var> | wl | wd <id>               Add, list, or delete watchpoints",
+        "  mem [stats|scopes|leaks|mark]        Inspect VM arena lists, objects, envs, and leaks",
+        "  h | help | q | quit                  Help or exit debugger"
+    ]
+}
