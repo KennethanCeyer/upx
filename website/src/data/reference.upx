@@ -180,9 +180,26 @@ export const UPX_REF_MODULES = [
         symbols: [
             {
                 kind: "func",
-                name: "upx CLI commands",
-                sig: "upx                                                      # Interactive REPL\nupx run [--sandbox] [--max-steps N] [--no-jit] <file.up>\nupx debug [--trace] [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>\nupx eval [--sandbox] [--no-jit] \"<code>\"\nupx check <file.up|dir>\nupx test [paths...]\nupx version",
-                summary: "Runs .up scripts immediately via the native x86-64 JIT or portable Bytecode VM, or launches the interactive `udb --vm` debugger (`upx debug`) with breakpoints, stepping, live expression evaluation, arena memory inspection, call-tree tracing, and `jcmd` diagnostics. Also integrated directly into `up --script <file.up>` and `up debug --vm <file.up>`."
+                name: "upx run / eval / repl",
+                sig: "upx                                                       # Interactive REPL\nupx repl [--sandbox] [--max-steps N] [--no-jit]           # Configured REPL\nupx run [--sandbox] [--max-steps N] [--no-jit] <file.up>  # Type-check & run\nupx eval [--sandbox] [--no-jit] \"<code>\"                  # Inline snippet",
+                summary: "Executes .up scripts and inline snippets immediately via the native x86-64 JIT or portable register Bytecode VM (also invoked via `up --script <file.up>`). Set `UPX_NO_JIT=1` or pass `--no-jit` to force the portable Bytecode VM.",
+                params: [
+                    { name: "--sandbox", desc: "Deny filesystem, network, subprocess, and env access (E_SANDBOX)." },
+                    { name: "--max-steps <N>", desc: "Halt guest execution cleanly with E_STEP_LIMIT after N loop/instruction steps." },
+                    { name: "--no-jit", desc: "Disable native x86-64 JIT and execute on the portable Bytecode VM." }
+                ],
+                example: `upx run --sandbox --max-steps 50000 script.up\nupx eval 'print((4).cube())'`
+            },
+            {
+                kind: "func",
+                name: "upx check / test / debug / version",
+                sig: "upx check <file.up|dir>\nupx test [paths...]\nupx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>\nupx version",
+                summary: "Runs strict static checking, executes inline `test \"...\"` suites under the JIT/VM, launches the interactive `udb --vm` debugger, or prints the runtime version.",
+                params: [
+                    { name: "-b <spec>", desc: "Set initial breakpoint by line, file:line, or function name." },
+                    { name: "--batch <cmds>", desc: "Run semicolon-separated debugger commands non-interactively." },
+                    { name: "--no-stop-entry", desc: "Run immediately until the first breakpoint instead of pausing at main()." }
+                ]
             },
             {
                 kind: "class",
