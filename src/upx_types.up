@@ -1127,12 +1127,18 @@ class UsTypeChecker {
             if this.fnParamTypes.has(fname) {
                 pts = this.fnParamTypes[fname]
                 minA = this.fnMinArity[fname]
-                if len(argTypes) < minA {
-                    this.addErr("E_ARITY_MISMATCH", "'" + fname + "' expects at least " + str(minA) + " argument(s), got " + str(len(argTypes)), "", n)
+                hasNamedA = false
+                for si in range(len(n.slist)) {
+                    if n.slist[si] != "" { hasNamedA = true; break }
                 }
-                for ai in range(len(argTypes)) {
-                    if ai < len(pts) && pts[ai] != "" && !this.isAssignable(pts[ai], argTypes[ai]) {
-                        this.addErr("E_TYPE_MISMATCH", "argument " + str(ai + 1) + " of '" + fname + "' expects " + pts[ai] + ", got " + argTypes[ai], "", n)
+                if !hasNamedA {
+                    if len(argTypes) < minA {
+                        this.addErr("E_ARITY_MISMATCH", "'" + fname + "' expects at least " + str(minA) + " argument(s), got " + str(len(argTypes)), "", n)
+                    }
+                    for ai in range(len(argTypes)) {
+                        if ai < len(pts) && pts[ai] != "" && !this.isAssignable(pts[ai], argTypes[ai]) {
+                            this.addErr("E_TYPE_MISMATCH", "argument " + str(ai + 1) + " of '" + fname + "' expects " + pts[ai] + ", got " + argTypes[ai], "", n)
+                        }
                     }
                 }
             }

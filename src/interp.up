@@ -293,6 +293,7 @@ class UsInterp {
     errMsg: str
     # Active `side` coroutine yield collector (-1 if not inside side func)
     activeSideId: int
+    callArgNames: list<str>
 
     func init(src: str, file: str, policy: SandboxPolicy) {
         this.src = src
@@ -320,6 +321,7 @@ class UsInterp {
         this.hasError = false
         this.errMsg = ""
         this.activeSideId = -1
+        this.callArgNames = list<str>()
         # Root global environment (id = 0)
         this.envs.push(UsEnv(-1))
         this.initGlobals()
@@ -1314,19 +1316,30 @@ class UsInterp {
         }
         if k == NodeKind.Call {
             args = this.evalArgs(n.kids, envId)
-            return this.callNamed(n.s1, args, envId)
+            this.callArgNames = n.slist
+            resC = this.callNamed(n.s1, args, envId)
+            this.callArgNames = list<str>()
+            return resC
         }
         if k == UsNode.CallExpr || k == UsNode.OptCall {
             fv = this.evalExpr(n.a, envId)
             if k == UsNode.OptCall && fv.kind == ValKind.VNil { return vNil() }
             args = this.evalArgs(n.kids, envId)
-            if fv.kind == ValKind.VFunc { return this.invokeFunc(fv.refId, args, vNil()) }
+            if fv.kind == ValKind.VFunc {
+                this.callArgNames = n.slist
+                resCe = this.invokeFunc(fv.refId, args, vNil())
+                this.callArgNames = list<str>()
+                return resCe
+            }
             return vNil()
         }
         if k == NodeKind.MethodCall {
             recv = this.evalExpr(n.a, envId)
             args = this.evalArgs(n.kids, envId)
-            return this.callMethod(recv, n.s1, args)
+            this.callArgNames = n.slist
+            resM = this.callMethod(recv, n.s1, args)
+            this.callArgNames = list<str>()
+            return resM
         }
         if k == NodeKind.UpFlow {
             return this.evalUpFlow(n.a, envId)
@@ -1976,6 +1989,11 @@ class UsInterp {
             if vIsTruthy(args[0]) { this.raiseError("assertFalse failed") }
             return vNil()
         }
+        if name == "StrBuf" {
+            oid = this.newObj("StrBuf")
+            this.objs[oid].setKey("_buf", vStr(""))
+            return vObjRef(oid, "StrBuf")
+        }
         if name == "Pipe" {
             cap = 16
             if len(args) > 0 { cap = args[0].iv }
@@ -2018,12 +2036,60 @@ class UsInterp {
         }
         this.callDepth += 1
         fn = this.p.nodes[fb.nodeId]
+        argNames = this.callArgNames
+        this.callArgNames = list<str>()
         fenv = this.newEnv(fb.envId)
         if thisVal.kind != ValKind.VNil {
             this.envDefine(fenv, "this", thisVal)
             if (fn.i1 & usFlagRecv()) != 0 {
                 this.envDefine(fenv, "it", thisVal)
             }
+        }
+        # Reorder named arguments and trailing lambda into parameter slots if present
+        hasNamedOrTrail = false
+        for ni in range(len(argNames)) {
+            if argNames[ni] != "" { hasNamedOrTrail = true; break }
+        }
+        boundArgs = args
+        boundHas = list<int>()
+        if hasNamedOrTrail && len(fn.kids) > 0 {
+            nP = len(fn.kids)
+            reord = list<UsVal>()
+            for pj in range(nP) {
+                reord.push(vNil())
+                boundHas.push(0)
+            }
+            posI = 0
+            for ai in range(len(args)) {
+                anm = ""
+                if ai < len(argNames) { anm = argNames[ai] }
+                if anm == "__trailing__" {
+                    tSlot = nP - 1
+                    if boundHas[tSlot] == 0 {
+                        reord[tSlot] = args[ai]
+                        boundHas[tSlot] = 1
+                    } else {
+                        while posI < nP && boundHas[posI] == 1 { posI += 1 }
+                        if posI < nP { reord[posI] = args[ai]; boundHas[posI] = 1 }
+                    }
+                } else if anm != "" {
+                    for pj in range(nP) {
+                        if this.p.nodes[fn.kids[pj]].s1 == anm {
+                            reord[pj] = args[ai]
+                            boundHas[pj] = 1
+                            break
+                        }
+                    }
+                } else {
+                    while posI < nP && boundHas[posI] == 1 { posI += 1 }
+                    if posI < nP {
+                        reord[posI] = args[ai]
+                        boundHas[posI] = 1
+                        posI += 1
+                    }
+                }
+            }
+            boundArgs = reord
         }
         for pi in range(len(fn.kids)) {
             pn = this.p.nodes[fn.kids[pi]]
@@ -2039,8 +2105,14 @@ class UsInterp {
                 break
             }
             av = vNil()
-            if pi < len(args) { av = args[pi] }
-            else if pn.b >= 0 { av = this.evalExpr(pn.b, fenv) }
+            if hasNamedOrTrail && pi < len(boundHas) {
+                if boundHas[pi] == 1 { av = boundArgs[pi] }
+                else if pn.b >= 0 { av = this.evalExpr(pn.b, fenv) }
+            } else if pi < len(boundArgs) {
+                av = boundArgs[pi]
+            } else if pn.b >= 0 {
+                av = this.evalExpr(pn.b, fenv)
+            }
             if pn.a >= 0 {
                 this.assignPattern(pn.a, av, fenv, true)
             } else {
@@ -2085,7 +2157,25 @@ class UsInterp {
         if recv.kind == ValKind.VObj && recv.refId >= 0 {
             ob = this.objs[recv.refId]
             if ob.clsName != "" {
-                # Builtin module namespaces (`Console`, `Math`, `FileMod`, `OsMod`, `TimeMod`)
+                # Builtin module namespaces (`Console`, `Math`, `FileMod`, `OsMod`, `TimeMod`, `StrBuf`)
+                if ob.clsName == "StrBuf" {
+                    curS = ""
+                    if ob.vals.has("_buf") { curS = ob.vals["_buf"].sv }
+                    if mname == "append" && len(args) >= 1 {
+                        ob.setKey("_buf", vStr(curS + this.valToStr(args[0])))
+                        return recv
+                    }
+                    if canon == "append_byte" && len(args) >= 1 {
+                        ob.setKey("_buf", vStr(curS + chr(args[0].iv)))
+                        return recv
+                    }
+                    if mname == "str" || canon == "to_str" { return vStr(curS) }
+                    if mname == "len" { return vInt(len(curS)) }
+                    if mname == "clear" {
+                        ob.setKey("_buf", vStr(""))
+                        return vNil()
+                    }
+                }
                 if ob.clsName == "Console" {
                     if mname == "log" || mname == "info" || mname == "warn" || mname == "error" {
                         return this.callNamed("print", args, 0)
