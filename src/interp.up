@@ -3126,12 +3126,14 @@ class UpEngine {
     reg: TypeRegistry
     checkDiags: list<Diag>
     jitMod: JitModule
+    vmReady: bool
 
     func init(src: str, file: str, policy: SandboxPolicy) {
         this.reg = TypeRegistry()
         this.vm = UsInterp(src, file, policy)
         this.checkDiags = usCheckProgram(this.vm.p, this.reg)
         this.jitMod = JitModule(policy, this.vm.outputs)
+        this.vmReady = false
         if len(this.checkDiags) == 0 && len(this.vm.p.errs) == 0 {
             bc = bcCompileProgram(this.vm.p, file)
             if bc.ok {
@@ -3151,6 +3153,7 @@ class UpEngine {
             this.vm.raiseError(this.checkDiags[0].code + ": " + this.checkDiags[0].msg)
             return vNil()
         }
+        this.vmReady = true
         return this.vm.runProgram()
     }
 
@@ -3251,6 +3254,11 @@ class UpEngine {
                     return this.wrapJitRet(rt, raw)
                 }
             }
+        }
+        if !this.vmReady {
+            this.vmReady = true
+            _ = this.vm.runProgram()
+            this.vm.steps = 0
         }
         return this.vm.callByName(fnName, args)
     }

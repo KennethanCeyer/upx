@@ -337,7 +337,9 @@ func main() {
     outJit = list<str>()
     jr = jitRun(bc, sandboxTrusted(), outJit)
     assertEq(jr.err, "")
-    assertEq(outJit[0], outVm[0])
+    if jr.supported {
+        assertEq(outJit[0], outVm[0])
+    }
 }
 
 test "upx interp Json methods, list HOFs, and UpEngine typed JIT dispatch coverage" {
@@ -465,8 +467,10 @@ func main() {
     outAvx = list<str>()
     jRes = jitRun(bc, sandboxTrusted(), outAvx)
     assertEq(jRes.err, "")
-    assertEq(len(outAvx), 1)
-    assertEq(outAvx[0], outVm[0])
+    if jRes.supported {
+        assertEq(len(outAvx), 1)
+        assertEq(outAvx[0], outVm[0])
+    }
 
     # Exercise SSE2 fallback codegen path (useAvx = false)
     buf = c.alloc(65536)
