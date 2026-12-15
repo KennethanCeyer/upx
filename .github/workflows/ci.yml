@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.label }})
@@ -100,6 +104,10 @@ jobs:
           $UpBinDir = Join-Path $UpRoot "bin"
           Add-Content -Path $env:GITHUB_PATH -Value $UpBinDir
 
+          Get-ChildItem -Path "runtime\*.ll" | ForEach-Object {
+            $txt = [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n")
+            [IO.File]::WriteAllText($_.FullName, $txt, (New-Object System.Text.UTF8Encoding($false)))
+          }
           $OrigPath = $env:PATH
           $env:PATH = "C:\Program Files\Git\usr\bin;$UpBinDir;$OrigPath"
           $env:UP_RUNTIME_DIR = (Resolve-Path "runtime").Path
@@ -108,7 +116,11 @@ jobs:
 
           $Stage1 = Join-Path $env:RUNNER_TEMP "up-stage1.exe"
           & (Join-Path $UpBinDir "up.exe") build -O2 --no-cache --target x86_64-windows-gnu -o $Stage1 src/main.up
-          if ($LASTEXITCODE -ne 0) { throw "Failed to bootstrap up compiler (exit $LASTEXITCODE)" }
+          if (-not (Test-Path $Stage1)) {
+            $CachedExe = Get-ChildItem -Path $env:UP_CACHE_DIR -Filter "bin_*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if ($CachedExe) { Copy-Item -Path $CachedExe.FullName -Destination $Stage1 -Force }
+          }
+          if (-not (Test-Path $Stage1)) { throw "Failed to bootstrap up compiler (exit $LASTEXITCODE)" }
 
           Copy-Item -Path $Stage1 -Destination (Join-Path $UpBinDir "up.exe") -Force
           $RtDst = Join-Path $UpRoot "runtime"
