@@ -72,7 +72,7 @@ test "upx debugger pure helpers and breakpoint/watchpoint state" {
     assertTrue(len(lines) == 3)
     assertTrue(lines[0].contains(" * ") && lines[1].contains("*->"))
     assertFalse(upxDbgParseBreak("foo bar", "app.up").valid)
-    assertEq(upxDbgDecodeLine(list<int>(), true), "__EOF__")
+    assertEq(upxDbgDecodeLine(List<int>(), true), "__EOF__")
     assertEq(upxDbgDecodeLine([108, 13], false), "l")
     assertEq(upxDbgDecodeLine([99], true), "c")
     assertTrue(len(upxDbgHelpLines()) >= 10)

@@ -12,7 +12,7 @@ class SandboxPolicy {
     maxCallDepth: int
     maxObjects: int
     allowJit: bool
-    allowedModules: list<str>
+    allowedModules: List<str>
 
     func init(allowFs: bool, allowNet: bool, allowProcess: bool, allowEnv: bool, allowThreads: bool, maxSteps: int, maxCallDepth: int, maxObjects: int) {
         this.allowFs = allowFs
@@ -24,7 +24,7 @@ class SandboxPolicy {
         this.maxCallDepth = maxCallDepth
         this.maxObjects = maxObjects
         this.allowJit = true
-        this.allowedModules = list<str>()
+        this.allowedModules = List<str>()
         this.allowedModules.push("math")
         this.allowedModules.push("strings")
         this.allowedModules.push("json")

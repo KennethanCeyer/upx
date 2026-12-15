@@ -54,7 +54,7 @@ func main() {
     assert(len(p.errs) == 0)
     ch = bcCompileProgram(p, "bc_full.up")
     assert(ch.ok)
-    outs = list<str>()
+    outs = List<str>()
     err = bcRun(ch, sandboxTrusted(), outs)
     assert(err == "")
     assert(len(outs) == 2)
@@ -74,7 +74,7 @@ test "bytecode VM enforces SandboxPolicy step budget, call depth, and div-by-zer
     assert(cInf.ok)
     pol = sandboxStrict()
     pol.maxSteps = 50
-    e1 = bcRun(cInf, pol, list<str>())
+    e1 = bcRun(cInf, pol, List<str>())
     assert(e1.contains("E_SANDBOX"))
 
     pRec = usParseSource("func rec(n: int) -> int => rec(n + 1)\nfunc main() { rec(0) }", "rec.up")
@@ -82,19 +82,19 @@ test "bytecode VM enforces SandboxPolicy step budget, call depth, and div-by-zer
     assert(cRec.ok)
     polD = sandboxStrict()
     polD.maxCallDepth = 16
-    e2 = bcRun(cRec, polD, list<str>())
+    e2 = bcRun(cRec, polD, List<str>())
     assert(e2.contains("E_SANDBOX"))
 
     pDiv = usParseSource("func main() { x = 1 / 0 }", "div.up")
-    e3 = bcRun(bcCompileProgram(pDiv, "div.up"), sandboxTrusted(), list<str>())
+    e3 = bcRun(bcCompileProgram(pDiv, "div.up"), sandboxTrusted(), List<str>())
     assert(e3.contains("E_DIV_ZERO"))
 
     pMod = usParseSource("func main() { x = 1 % 0 }", "mod.up")
-    e4 = bcRun(bcCompileProgram(pMod, "mod.up"), sandboxTrusted(), list<str>())
+    e4 = bcRun(bcCompileProgram(pMod, "mod.up"), sandboxTrusted(), List<str>())
     assert(e4.contains("E_DIV_ZERO"))
 
     pFdiv = usParseSource("func main() { x = 1 // 0 }", "fdiv.up")
-    e5 = bcRun(bcCompileProgram(pFdiv, "fdiv.up"), sandboxTrusted(), list<str>())
+    e5 = bcRun(bcCompileProgram(pFdiv, "fdiv.up"), sandboxTrusted(), List<str>())
     assert(e5.contains("E_DIV_ZERO"))
 }
 
@@ -133,7 +133,7 @@ func main() {
     p = usParseSource(src, "bc_extra.up")
     ch = bcCompileProgram(p, "bc_extra.up")
     assert(ch.ok)
-    outs = list<str>()
+    outs = List<str>()
     pol = sandboxTrusted()
     pol.maxCallDepth = 800
     err = bcRun(ch, pol, outs)

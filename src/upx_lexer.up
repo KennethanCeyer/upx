@@ -23,7 +23,7 @@ class UsScanner {
     pos: int
     line: int
     col: int
-    diags: list<Diag>
+    diags: List<Diag>
 
     func init(src: str, file: str) {
         this.src = src
@@ -33,18 +33,18 @@ class UsScanner {
         this.pos = 0
         this.line = 1
         this.col = 1
-        this.diags = list<Diag>()
+        this.diags = List<Diag>()
     }
 
-    func saveState() -> list<int> {
-        st = list<int>()
+    func saveState() -> List<int> {
+        st = List<int>()
         st.push(this.pos)
         st.push(this.line)
         st.push(this.col)
         return st
     }
 
-    func restoreState(st: list<int>) -> nil {
+    func restoreState(st: List<int>) -> nil {
         this.pos = st[0]
         this.line = st[1]
         this.col = st[2]
@@ -254,7 +254,7 @@ class UsScanner {
     }
 
     # Scan a template literal chunk starting at opening `` ` `` (isHead=true)
-    # or resuming immediately after `}` of `${expr}` (isHead=false).
+    # or resuming immediately after `}` of `{expr}` / `${expr}` (isHead=false).
     func scanTemplateChunk(isHead: bool) -> Tok {
         sl = this.line
         sc = this.col
@@ -262,6 +262,7 @@ class UsScanner {
         if isHead {
             this.advByte()
         }
+        isUpInterp = !this.file.endsWith(".upx") && !this.file.endsWith(".usx") && !this.file.endsWith(".jsx") && !this.file.endsWith(".tsx") && !this.file.endsWith(".js") && !this.file.endsWith(".ts")
         sb = StrBuf()
         while this.pos < this.n {
             c = this.src.byteAt(this.pos)
@@ -271,8 +272,26 @@ class UsScanner {
                 if isHead { k = UsTok.TmplFull }
                 return Tok(k, sb.str(), sl, sc, st, this.pos, this.file)
             }
-            if c == 36 && this.peekByte(1) == 123 {
+            if isUpInterp && c == 123 && this.peekByte(1) == 123 {
                 this.advByte()
+                this.advByte()
+                sb.appendByte(byte(123))
+                continue
+            }
+            if isUpInterp && c == 125 && this.peekByte(1) == 125 {
+                this.advByte()
+                this.advByte()
+                sb.appendByte(byte(125))
+                continue
+            }
+            if c == 36 && this.peekByte(1) == 123 && !(isUpInterp && this.peekByte(2) == 123) {
+                this.advByte()
+                this.advByte()
+                k = UsTok.TmplMid
+                if isHead { k = UsTok.TmplHead }
+                return Tok(k, sb.str(), sl, sc, st, this.pos, this.file)
+            }
+            if isUpInterp && c == 123 {
                 this.advByte()
                 k = UsTok.TmplMid
                 if isHead { k = UsTok.TmplHead }

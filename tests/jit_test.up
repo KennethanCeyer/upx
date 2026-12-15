@@ -17,11 +17,11 @@ func runJitVsVm(src: str, forceJit: bool) -> str {
     bc = bcCompileProgram(p, "jit_test.up")
     assertTrue(bc.ok)
 
-    outsJit = list<str>()
+    outsJit = List<str>()
     polJit = sandboxTrusted()
     jr = jitRun(bc, polJit, outsJit)
     if forceJit {
-        outsJit = list<str>()
+        outsJit = List<str>()
         jr = jitRunDirect(bc, polJit, outsJit)
     }
     if jitIsX86_64Linux() {
@@ -29,7 +29,7 @@ func runJitVsVm(src: str, forceJit: bool) -> str {
     }
     assertEq(jr.err, "")
 
-    outsVm = list<str>()
+    outsVm = List<str>()
     polVm = sandboxTrusted()
     polVm.allowJit = false
     vmErr = bcRun(bc, polVm, outsVm)
@@ -168,7 +168,7 @@ test "jit sandbox step budget and call depth traps" {
     bc1 = bcCompileProgram(p1, "step.up")
     pol1 = sandboxStrict()
     pol1.maxSteps = 50
-    outs1 = list<str>()
+    outs1 = List<str>()
     r1 = jitRunDirect(bc1, pol1, outs1)
     if jitIsX86_64Linux() {
         assertTrue(r1.supported)
@@ -187,7 +187,7 @@ func main() {
     bc2 = bcCompileProgram(p2, "depth.up")
     pol2 = sandboxTrusted()
     pol2.maxCallDepth = 10
-    outs2 = list<str>()
+    outs2 = List<str>()
     r2 = jitRunDirect(bc2, pol2, outs2)
     if jitIsX86_64Linux() {
         assertTrue(r2.supported)
@@ -205,7 +205,7 @@ test "jit div mod and floordiv by zero traps" {
     for ci in range(len(cases)) {
         p = usParseSource(cases[ci], "div0.up")
         bc = bcCompileProgram(p, "div0.up")
-        outs = list<str>()
+        outs = List<str>()
         r = jitRunDirect(bc, sandboxTrusted(), outs)
         if jitIsX86_64Linux() {
             assertTrue(r.supported)
@@ -225,7 +225,7 @@ test "jit tiering gate and allowJit toggle" {
 
     polOff = sandboxTrusted()
     polOff.allowJit = false
-    outs = list<str>()
+    outs = List<str>()
     rOff = jitRunDirect(bcLoop, polOff, outs)
     assertFalse(rOff.supported)
 
@@ -249,7 +249,7 @@ func main() {
 }"""
     p = usParseSource(src, "par.up")
     bc = bcCompileProgram(p, "par.up")
-    outs = list<str>()
+    outs = List<str>()
     jr = jitRun(bc, sandboxTrusted(), outs)
     if !jr.supported {
         _ = bcRun(bc, sandboxTrusted(), outs)
@@ -259,7 +259,7 @@ func main() {
 }
 
 test "jit parallel multi-VM execution on lightweight threads" {
-    flows = list<upflow<int>>()
+    flows = List<UpFlow<int>>()
     for k in range(8) {
         flows.push(up runOneParallelVm(k))
     }
@@ -355,7 +355,7 @@ test "jit string mixed concat while step budget and nullish fallback" {
     bcW = bcCompileProgram(pW, "w.up")
     polW = sandboxStrict()
     polW.maxSteps = 40
-    outsW = list<str>()
+    outsW = List<str>()
     rW = jitRunDirect(bcW, polW, outsW)
     if jitIsX86_64Linux() {
         assertTrue(rW.supported)
@@ -365,12 +365,12 @@ test "jit string mixed concat while step budget and nullish fallback" {
     # Nullish operator safely falls back to bcRun
     pN = usParseSource("func main() { x = nil; print(x ?? 99) }", "n.up")
     bcN = bcCompileProgram(pN, "n.up")
-    outsN = list<str>()
+    outsN = List<str>()
     rN = jitRunDirect(bcN, sandboxTrusted(), outsN)
     assertFalse(rN.supported)
 }
 
-test "jit native list<int> list<float> listFill sieve and bounds trap" {
+test "jit native List<int> List<float> listFill sieve and bounds trap" {
     src = """func sieve(n: int) -> int {
     flags = listFill(n, 1)
     flags[0] = 0
@@ -393,10 +393,10 @@ test "jit native list<int> list<float> listFill sieve and bounds trap" {
     return cnt
 }
 func main() {
-    a = list<int>()
+    a = List<int>()
     for i in range(40) { a.push(i * 2) }
     a[5] += 100
-    b = list<float>()
+    b = List<float>()
     for i in range(20) { b.push(float(i) * 0.5) }
     b[4] = b[4] + 1.5
     c = [10, 20, 30]
@@ -411,13 +411,13 @@ func main() {
     # Out-of-bounds trap in JIT and VM
     pOob = usParseSource("func main() { a = [1, 2, 3]; print(a[5]) }", "oob.up")
     bcOob = bcCompileProgram(pOob, "oob.up")
-    outsJ = list<str>()
+    outsJ = List<str>()
     rJ = jitRunDirect(bcOob, sandboxTrusted(), outsJ)
     if jitIsX86_64Linux() {
         assertTrue(rJ.supported)
         assertTrue(rJ.err.contains("E_BOUNDS"))
     }
-    outsV = list<str>()
+    outsV = List<str>()
     errV = bcRun(bcOob, sandboxTrusted(), outsV)
     assertTrue(errV.contains("E_BOUNDS"))
 }
@@ -461,11 +461,11 @@ func spin(n: int) -> int {
     assertEq(int(eng.callFloat("scaleF", 3.0) * 10.0), 35)
 
     # Also test generic UpEngine.call(name, args) JIT fast path
-    a1 = list<UsVal>(); a1.push(vInt(4))
+    a1 = List<UsVal>(); a1.push(vInt(4))
     assertEq(eng.call("onTick", a1).iv, eng.callInt("onTick", 4))
-    a2 = list<UsVal>(); a2.push(vInt(3)); a2.push(vInt(9))
+    a2 = List<UsVal>(); a2.push(vInt(3)); a2.push(vInt(9))
     assertEq(eng.call("addPair", a2).iv, 39)
-    af = list<UsVal>(); af.push(vFloat(5.0))
+    af = List<UsVal>(); af.push(vFloat(5.0))
     assertEq(int(eng.call("scaleF", af).fv * 10.0), 55)
 
     # Sandbox step budget enforced inside persistent JIT call

@@ -198,3 +198,65 @@ func bad() {
     assertTrue(hasMis >= 5)
     assertTrue(hasInv >= 3)
 }
+
+test "upx_types enforces PascalCase container types and rejects lowercase aliases" {
+    reg = TypeRegistry()
+    goodSrc = """
+func ok(xs: List<int>, arr: Array[int|2], raw: Bytes, f: UpFlow<int>, s: Side<int>) -> List<int> {
+    out = List<int>()
+    _ = xs
+    _ = arr
+    _ = raw
+    _ = down f
+    _ = down s
+    return out
+}
+"""
+    pGood = usParseSource(goodSrc, "pascal_ok.up")
+    assertEq(len(pGood.diags), 0)
+    dGood = usCheckProgram(pGood, reg)
+    assertEq(len(dGood), 0)
+
+    badSrc = """
+func bad(a: list<int>, b: bytes, c: upflow<int>, d: side<int>) {
+    _ = a
+    _ = b
+    _ = c
+    _ = d
+}
+"""
+    pBad = usParseSource(badSrc, "pascal_bad.up")
+    dBad = usCheckProgram(pBad, reg)
+    unk = 0
+    for i in range(len(dBad)) {
+        if dBad[i].code == "E_UNKNOWN_TYPE" { unk += 1 }
+    }
+    assertTrue(unk >= 4)
+
+    # Reject Array[T] missing size, non-positive Array size, generic arity, Map type mismatch, and List.push mismatch
+    badArr = usParseSource("func f(a: Array[int]) { _ = a }\n", "bad_arr.up")
+    assertTrue(len(badArr.diags) > 0)
+
+    badStrict = """
+func f(a: Array[int|0], m: Map<str>, xs: List<int>) {
+    m2: Map<str, int> = Map<int, str>()
+    xs.push("bad")
+    _ = a
+    _ = m
+    _ = m2
+}
+"""
+    pStrict = usParseSource(badStrict, "strict_bad.up")
+    dStrict = usCheckProgram(pStrict, reg)
+    hasArrSz = false
+    hasArity = false
+    hasMis2 = 0
+    for i in range(len(dStrict)) {
+        if dStrict[i].code == "E_INVALID_ARRAY_SIZE" { hasArrSz = true }
+        if dStrict[i].code == "E_TYPE_ARITY" { hasArity = true }
+        if dStrict[i].code == "E_TYPE_MISMATCH" { hasMis2 += 1 }
+    }
+    assertTrue(hasArrSz)
+    assertTrue(hasArity)
+    assertTrue(hasMis2 >= 2)
+}

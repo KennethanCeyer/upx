@@ -126,24 +126,24 @@ func vNum(v: UsVal) -> float {
 }
 
 class UsListBox {
-    items: list<UsVal>
+    items: List<UsVal>
     frozen: bool
 
     func init() {
-        this.items = list<UsVal>()
+        this.items = List<UsVal>()
         this.frozen = false
     }
 }
 
 class UsObjBox {
     clsName: str
-    keys: list<str>
+    keys: List<str>
     vals: Map<str, UsVal>
     frozen: bool
 
     func init(clsName: str) {
         this.clsName = clsName
-        this.keys = list<str>()
+        this.keys = List<str>()
         this.vals = Map<str, UsVal>()
         this.frozen = false
     }
@@ -174,13 +174,13 @@ class UsFuncBox {
 
 class UsEnv {
     parent: int
-    keys: list<str>
+    keys: List<str>
     vars: Map<str, UsVal>
     frozen: Map<str, int>
 
     func init(parent: int) {
         this.parent = parent
-        this.keys = list<str>()
+        this.keys = List<str>()
         this.vars = Map<str, UsVal>()
         this.frozen = Map<str, int>()
     }
@@ -209,33 +209,33 @@ class UsFlowBox {
 }
 
 class UsSideBox {
-    yields: list<UsVal>
+    yields: List<UsVal>
     cursor: int
 
     func init() {
-        this.yields = list<UsVal>()
+        this.yields = List<UsVal>()
         this.cursor = 0
     }
 }
 
 class UsPipeBox {
     cap: int
-    buf: list<UsVal>
+    buf: List<UsVal>
     closed: bool
 
     func init(cap: int) {
         this.cap = cap
-        this.buf = list<UsVal>()
+        this.buf = List<UsVal>()
         this.closed = false
     }
 }
 
 class UsGroupBox {
-    flowIds: list<int>
+    flowIds: List<int>
     cancelled: bool
 
     func init() {
-        this.flowIds = list<int>()
+        this.flowIds = List<int>()
         this.cancelled = false
     }
 }
@@ -250,7 +250,7 @@ func usNativeFlowWorker(src: str, fnName: str, encodedArgs: str) -> str {
     for i in range(len(vm.p.stmts)) {
         vm.hoistDecl(vm.p.stmts[i], 0)
     }
-    args = list<UsVal>()
+    args = List<UsVal>()
     if encodedArgs != "" {
         parts = encodedArgs.split("\n")
         for i in range(len(parts)) {
@@ -269,24 +269,24 @@ class UsInterp {
     file: str
     p: UsParser
     policy: SandboxPolicy
-    envs: list<UsEnv>
-    lists: list<UsListBox>
-    objs: list<UsObjBox>
-    funcs: list<UsFuncBox>
-    flows: list<UsFlowBox>
-    sides: list<UsSideBox>
-    pipes: list<UsPipeBox>
-    groups: list<UsGroupBox>
-    jsons: list<Json>
+    envs: List<UsEnv>
+    lists: List<UsListBox>
+    objs: List<UsObjBox>
+    funcs: List<UsFuncBox>
+    flows: List<UsFlowBox>
+    sides: List<UsSideBox>
+    pipes: List<UsPipeBox>
+    groups: List<UsGroupBox>
+    jsons: List<Json>
     # Receiver methods: "TypeName.methodName" -> funcId
     recvFuncs: Map<str, int>
     # Class declarations: clsName -> nodeId
     clsDecls: Map<str, int>
     # Host callbacks for game engine embedding: name -> hostId
     hostFns: Map<str, int>
-    hostLog: list<str>
+    hostLog: List<str>
     # Captured stdout for embedding & tests
-    outputs: list<str>
+    outputs: List<str>
     # Execution state & control-flow signals
     steps: int
     callDepth: int
@@ -296,7 +296,7 @@ class UsInterp {
     errMsg: str
     # Active `side` coroutine yield collector (-1 if not inside side func)
     activeSideId: int
-    callArgNames: list<str>
+    callArgNames: List<str>
     dbg: UpxDbgState
 
     func init(src: str, file: str, policy: SandboxPolicy) {
@@ -304,20 +304,20 @@ class UsInterp {
         this.file = file
         this.p = usParseSource(src, file)
         this.policy = policy
-        this.envs = list<UsEnv>()
-        this.lists = list<UsListBox>()
-        this.objs = list<UsObjBox>()
-        this.funcs = list<UsFuncBox>()
-        this.flows = list<UsFlowBox>()
-        this.sides = list<UsSideBox>()
-        this.pipes = list<UsPipeBox>()
-        this.groups = list<UsGroupBox>()
-        this.jsons = list<Json>()
+        this.envs = List<UsEnv>()
+        this.lists = List<UsListBox>()
+        this.objs = List<UsObjBox>()
+        this.funcs = List<UsFuncBox>()
+        this.flows = List<UsFlowBox>()
+        this.sides = List<UsSideBox>()
+        this.pipes = List<UsPipeBox>()
+        this.groups = List<UsGroupBox>()
+        this.jsons = List<Json>()
         this.recvFuncs = Map<str, int>()
         this.clsDecls = Map<str, int>()
         this.hostFns = Map<str, int>()
-        this.hostLog = list<str>()
-        this.outputs = list<str>()
+        this.hostLog = List<str>()
+        this.outputs = List<str>()
         this.steps = 0
         this.callDepth = 0
         this.sigKind = 0
@@ -325,7 +325,7 @@ class UsInterp {
         this.hasError = false
         this.errMsg = ""
         this.activeSideId = -1
-        this.callArgNames = list<str>()
+        this.callArgNames = List<str>()
         this.dbg = UpxDbgState()
         # Root global environment (id = 0)
         this.envs.push(UsEnv(-1))
@@ -502,14 +502,14 @@ class UsInterp {
         if v.kind == ValKind.VInt { return "int" }
         if v.kind == ValKind.VFloat { return "float" }
         if v.kind == ValKind.VStr { return "str" }
-        if v.kind == ValKind.VList { return "list" }
+        if v.kind == ValKind.VList { return "List" }
         if v.kind == ValKind.VObj {
             if v.sv != "" { return v.sv }
             return "object"
         }
         if v.kind == ValKind.VFunc { return "func" }
-        if v.kind == ValKind.VFlow { return "upflow" }
-        if v.kind == ValKind.VSide { return "side" }
+        if v.kind == ValKind.VFlow { return "UpFlow" }
+        if v.kind == ValKind.VSide { return "Side" }
         if v.kind == ValKind.VPipe { return "Pipe" }
         if v.kind == ValKind.VFlowGroup { return "FlowGroup" }
         return "unknown"
@@ -590,7 +590,7 @@ class UsInterp {
         if !this.hasError && !this.dbg.quitRequested && this.file.endsWith(".up") && this.envHas(0, "main") {
             mv = this.envGet(0, "main")
             if mv.kind == ValKind.VFunc {
-                last = this.invokeFunc(mv.refId, list<UsVal>(), vNil())
+                last = this.invokeFunc(mv.refId, List<UsVal>(), vNil())
             }
         }
         return last
@@ -602,7 +602,7 @@ class UsInterp {
         if v.kind == ValKind.VInt { return "int" }
         if v.kind == ValKind.VFloat { return "float" }
         if v.kind == ValKind.VStr { return "str" }
-        if v.kind == ValKind.VList { return "list" }
+        if v.kind == ValKind.VList { return "List" }
         if v.kind == ValKind.VObj {
             if v.sv != "" { return v.sv }
             return "object"
@@ -646,15 +646,15 @@ class UsInterp {
             if na >= 0 { na += base }
             if nb >= 0 { nb += base }
             if nc >= 0 { nc += base }
-            nk = list<int>()
+            nk = List<int>()
             for ki in range(len(nd.kids)) {
                 kv = nd.kids[ki]
                 if kv >= 0 { kv += base }
                 nk.push(kv)
             }
-            ns = list<str>()
+            ns = List<str>()
             for si in range(len(nd.slist)) { ns.push(nd.slist[si]) }
-            nt = list<str>()
+            nt = List<str>()
             for ti in range(len(nd.tlist)) { nt.push(nd.tlist[ti]) }
             this.p.nodes.push(Node(nd.kind, nd.s1, nd.s2, nd.i1, na, nb, nc, nd.line, nd.file, nk, ns, nt))
         }
@@ -711,7 +711,7 @@ class UsInterp {
     }
 
     func dbgShowScopes(envId: int) -> nil {
-        chain = list<int>()
+        chain = List<int>()
         cur = envId
         while cur >= 0 {
             chain.push(cur)
@@ -1021,14 +1021,14 @@ class UsInterp {
                     if cnt == 0 {
                         this.dbg.emit("  (no trace events recorded; run 'trace on' first)")
                     } else {
-                        fnNames = list<str>()
-                        fnCalls = list<int>()
-                        fnIncl = list<int>()
-                        fnSelf = list<int>()
+                        fnNames = List<str>()
+                        fnCalls = List<int>()
+                        fnIncl = List<int>()
+                        fnSelf = List<int>()
                         fnIdx = Map<str, int>()
-                        sIdx = list<int>()
-                        sTs = list<int>()
-                        sCh = list<int>()
+                        sIdx = List<int>()
+                        sTs = List<int>()
+                        sCh = List<int>()
                         for ti in range(cnt) {
                             tk = this.dbg.trKind[ti]
                             tts = this.dbg.trTs[ti]
@@ -1137,7 +1137,7 @@ class UsInterp {
         this.dbg.active = false
     }
 
-    func callByName(fnName: str, args: list<UsVal>) -> UsVal {
+    func callByName(fnName: str, args: List<UsVal>) -> UsVal {
         this.sigKind = 0
         this.hasError = false
         this.errMsg = ""
@@ -1173,7 +1173,7 @@ class UsInterp {
                 if rt == "string" { rt = "str" }
                 if rt == "number" { rt = "float" }
                 if rt == "boolean" { rt = "bool" }
-                if rt.startsWith("List<") || rt.startsWith("list<") || rt.startsWith("[") { rt = "list" }
+                if rt.startsWith("List<") || rt.startsWith("[") { rt = "List" }
                 this.recvFuncs[rt + "." + rn.s2] = fid
             } else {
                 this.envDefine(envId, n.s1, vFuncRef(fid, n.s1))
@@ -1228,7 +1228,7 @@ class UsInterp {
         }
         if k == NodeKind.Block {
             childEnv = this.newEnv(envId)
-            outNodes = list<int>()
+            outNodes = List<int>()
             last = vNil()
             for i in range(len(n.kids)) {
                 if this.sigKind != 0 { break }
@@ -1556,7 +1556,7 @@ class UsInterp {
             if res.kind == ValKind.VObj && res.refId >= 0 {
                 ob = this.objs[res.refId]
                 if ob.vals.has("close") && ob.vals["close"].kind == ValKind.VFunc {
-                    this.invokeFunc(ob.vals["close"].refId, list<UsVal>(), res)
+                    this.invokeFunc(ob.vals["close"].refId, List<UsVal>(), res)
                 }
             }
             return out
@@ -1764,7 +1764,7 @@ class UsInterp {
             return vObjRef(oid, "")
         }
         if k == NodeKind.NewGen {
-            if n.s1 == "List" || n.s1 == "list" { return vListRef(this.newList()) }
+            if n.s1 == "List" { return vListRef(this.newList()) }
             return vObjRef(this.newObj(n.s1), n.s1)
         }
         if k == UsNode.ArrowFunc || k == UsNode.FuncExpr {
@@ -1802,7 +1802,7 @@ class UsInterp {
             lv = this.evalExpr(n.a, envId)
             rv = this.evalExpr(n.b, envId)
             if rv.kind == ValKind.VFunc {
-                args = list<UsVal>()
+                args = List<UsVal>()
                 args.push(lv)
                 return this.invokeFunc(rv.refId, args, vNil())
             }
@@ -1871,7 +1871,7 @@ class UsInterp {
             args = this.evalArgs(n.kids, envId)
             this.callArgNames = n.slist
             resC = this.callNamed(n.s1, args, envId)
-            this.callArgNames = list<str>()
+            this.callArgNames = List<str>()
             return resC
         }
         if k == UsNode.CallExpr || k == UsNode.OptCall {
@@ -1881,7 +1881,7 @@ class UsInterp {
             if fv.kind == ValKind.VFunc {
                 this.callArgNames = n.slist
                 resCe = this.invokeFunc(fv.refId, args, vNil())
-                this.callArgNames = list<str>()
+                this.callArgNames = List<str>()
                 return resCe
             }
             return vNil()
@@ -1891,7 +1891,7 @@ class UsInterp {
             args = this.evalArgs(n.kids, envId)
             this.callArgNames = n.slist
             resM = this.callMethod(recv, n.s1, args)
-            this.callArgNames = list<str>()
+            this.callArgNames = List<str>()
             return resM
         }
         if k == NodeKind.UpFlow {
@@ -2048,8 +2048,8 @@ class UsInterp {
         return rhs
     }
 
-    func evalArgs(kids: list<int>, envId: int) -> list<UsVal> {
-        res = list<UsVal>()
+    func evalArgs(kids: List<int>, envId: int) -> List<UsVal> {
+        res = List<UsVal>()
         for i in range(len(kids)) {
             kn = this.p.nodes[kids[i]]
             if kn.kind == UsNode.SpreadExpr {
@@ -2120,8 +2120,8 @@ class UsInterp {
     }
 
     # Structured multi-core M:N parallel batch join for FlowGroup.waitAll()
-    func joinFlowsParallel(flowIds: list<int>) -> list<UsVal> {
-        res = list<UsVal>()
+    func joinFlowsParallel(flowIds: List<int>) -> List<UsVal> {
+        res = List<UsVal>()
         n = len(flowIds)
         i = 0
         while i < n {
@@ -2188,8 +2188,8 @@ class UsInterp {
         outId = this.newList()
         if srcV.kind != ValKind.VList || srcV.refId < 0 { return vListRef(outId) }
         srcItems = this.lists[srcV.refId].items
-        filtered = list<UsVal>()
-        keys = list<float>()
+        filtered = List<UsVal>()
+        keys = List<float>()
         orderE = -1
         skipE = -1
         takeE = -1
@@ -2244,7 +2244,7 @@ class UsInterp {
 
     # --- Functions, Classes, Receivers, Built-in Methods ---
 
-    func instantiateClass(clsName: str, args: list<UsVal>) -> UsVal {
+    func instantiateClass(clsName: str, args: List<UsVal>) -> UsVal {
         oid = this.newObj(clsName)
         inst = vObjRef(oid, clsName)
         this.initClassHierarchy(clsName, oid)
@@ -2476,7 +2476,7 @@ class UsInterp {
         return vNil()
     }
 
-    func callNamed(name: str, args: list<UsVal>, envId: int) -> UsVal {
+    func callNamed(name: str, args: List<UsVal>, envId: int) -> UsVal {
         canon = upCanonBuiltin(name)
         if name == "print" || name == "println" {
             sb = StrBuf()
@@ -2570,7 +2570,7 @@ class UsInterp {
         return vNil()
     }
 
-    func invokeFunc(funcId: int, args: list<UsVal>, thisVal: UsVal) -> UsVal {
+    func invokeFunc(funcId: int, args: List<UsVal>, thisVal: UsVal) -> UsVal {
         fb = this.funcs[funcId]
         if fb.isHost {
             sb = StrBuf()
@@ -2590,7 +2590,7 @@ class UsInterp {
         this.callDepth += 1
         fn = this.p.nodes[fb.nodeId]
         argNames = this.callArgNames
-        this.callArgNames = list<str>()
+        this.callArgNames = List<str>()
         fenv = this.newEnv(fb.envId)
         if thisVal.kind != ValKind.VNil {
             this.envDefine(fenv, "this", thisVal)
@@ -2604,10 +2604,10 @@ class UsInterp {
             if argNames[ni] != "" { hasNamedOrTrail = true; break }
         }
         boundArgs = args
-        boundHas = list<int>()
+        boundHas = List<int>()
         if hasNamedOrTrail && len(fn.kids) > 0 {
             nP = len(fn.kids)
-            reord = list<UsVal>()
+            reord = List<UsVal>()
             for pj in range(nP) {
                 reord.push(vNil())
                 boundHas.push(0)
@@ -2718,7 +2718,7 @@ class UsInterp {
         return vNil()
     }
 
-    func callMethod(recv: UsVal, mname: str, args: list<UsVal>) -> UsVal {
+    func callMethod(recv: UsVal, mname: str, args: List<UsVal>) -> UsVal {
         canon = upCanonBuiltin(mname)
         # 1. Check user-defined `up` receiver methods `Type.method`!
         rkey = this.valTypeName(recv) + "." + mname
@@ -2915,7 +2915,7 @@ class UsInterp {
             if canon == "is_done" { return vBool(this.flows[recv.refId].done) }
             if mname == "then" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
                 v = this.joinFlow(recv.refId)
-                ca = list<UsVal>(); ca.push(v)
+                ca = List<UsVal>(); ca.push(v)
                 nv = this.invokeFunc(args[0].refId, ca, vNil())
                 nf = len(this.flows)
                 fb = UsFlowBox(); fb.done = true; fb.val = nv
@@ -2937,7 +2937,7 @@ class UsInterp {
                 if len(pb.buf) == 0 { return vNil() }
                 v = vClone(pb.buf[0])
                 # Shift front element
-                rest = list<UsVal>()
+                rest = List<UsVal>()
                 i = 1
                 while i < len(pb.buf) { rest.push(pb.buf[i]); i += 1 }
                 pb.buf = rest
@@ -3033,7 +3033,7 @@ class UsInterp {
             if mname == "map" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
                 outId = this.newList()
                 for i in range(len(lb.items)) {
-                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
                     this.lists[outId].items.push(this.invokeFunc(args[0].refId, ca, vNil()))
                 }
                 return vListRef(outId)
@@ -3041,7 +3041,7 @@ class UsInterp {
             if mname == "filter" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
                 outId = this.newList()
                 for i in range(len(lb.items)) {
-                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
                     if vIsTruthy(this.invokeFunc(args[0].refId, ca, vNil())) {
                         this.lists[outId].items.push(vClone(lb.items[i]))
                     }
@@ -3064,7 +3064,7 @@ class UsInterp {
                 if fnRef >= 0 {
                     i = startIdx
                     while i < len(lb.items) {
-                        ca = list<UsVal>(); ca.push(acc); ca.push(lb.items[i])
+                        ca = List<UsVal>(); ca.push(acc); ca.push(lb.items[i])
                         acc = this.invokeFunc(fnRef, ca, vNil())
                         i += 1
                     }
@@ -3073,21 +3073,21 @@ class UsInterp {
             }
             if (mname == "forEach" || mname == "for_each") && len(args) >= 1 && args[0].kind == ValKind.VFunc {
                 for i in range(len(lb.items)) {
-                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
                     this.invokeFunc(args[0].refId, ca, vNil())
                 }
                 return vNil()
             }
             if mname == "any" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
                 for i in range(len(lb.items)) {
-                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
                     if vIsTruthy(this.invokeFunc(args[0].refId, ca, vNil())) { return vBool(true) }
                 }
                 return vBool(false)
             }
             if mname == "all" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
                 for i in range(len(lb.items)) {
-                    ca = list<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+                    ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
                     if !vIsTruthy(this.invokeFunc(args[0].refId, ca, vNil())) { return vBool(false) }
                 }
                 return vBool(true)
@@ -3124,7 +3124,7 @@ class UsInterp {
 class UpEngine {
     vm: UsInterp
     reg: TypeRegistry
-    checkDiags: list<Diag>
+    checkDiags: List<Diag>
     jitMod: JitModule
     vmReady: bool
 
@@ -3144,7 +3144,7 @@ class UpEngine {
 
     func registerHostFn(name: str, hostId: int) -> nil {
         this.vm.registerHostFn(name, hostId)
-        this.reg.registerFunc("__global__", name, list<str>(), list<str>(), "unknown", "<host>")
+        this.reg.registerFunc("__global__", name, List<str>(), List<str>(), "unknown", "<host>")
         this.checkDiags = usCheckProgram(this.vm.p, this.reg)
     }
 
@@ -3163,7 +3163,7 @@ class UpEngine {
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
             return res
         }
-        v = this.call(fnName, list<UsVal>())
+        v = this.call(fnName, List<UsVal>())
         return v.iv
     }
 
@@ -3173,7 +3173,7 @@ class UpEngine {
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
             return res
         }
-        args = list<UsVal>(); args.push(vInt(arg0))
+        args = List<UsVal>(); args.push(vInt(arg0))
         v = this.call(fnName, args)
         return v.iv
     }
@@ -3184,7 +3184,7 @@ class UpEngine {
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
             return res
         }
-        args = list<UsVal>(); args.push(vInt(arg0)); args.push(vInt(arg1))
+        args = List<UsVal>(); args.push(vInt(arg0)); args.push(vInt(arg1))
         v = this.call(fnName, args)
         return v.iv
     }
@@ -3195,7 +3195,7 @@ class UpEngine {
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0.0 }
             return res
         }
-        args = list<UsVal>(); args.push(vFloat(arg0))
+        args = List<UsVal>(); args.push(vFloat(arg0))
         v = this.call(fnName, args)
         return v.fv
     }
@@ -3207,7 +3207,7 @@ class UpEngine {
         return vNil()
     }
 
-    func call(fnName: str, args: list<UsVal>) -> UsVal {
+    func call(fnName: str, args: List<UsVal>) -> UsVal {
         this.vm.steps = 0
         argc = len(args)
         if this.jitMod.hasFn(fnName, argc) {

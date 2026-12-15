@@ -113,7 +113,7 @@ import x1, x2 as x2a from sub.mod
 export type Cond<T> = T extends str ? int : bool
 export type Inter = { readonly id: str; [k: str]: unknown; (x: int): str; m?(a: int): bool } & { extra: [int, str] }
 export type MapT<T> = { [K in keyof T]?: T[K] }
-export type PrimT = typeof DefaultPkg | keyof Inter | readonly int[] | array[int|4] | (int, str) | ((a: int, ...r: str[]) => bool) | import('./x').Y<int> | -1 | true | false | nil | "lit" | () | []
+export type PrimT = typeof DefaultPkg | keyof Inter | readonly int[] | Array[int|4] | (int, str) | ((a: int, ...r: str[]) => bool) | import('./x').Y<int> | -1 | true | false | nil | "lit" | () | []
 export interface BaseI<T = int> extends Record<str, T> {
     readonly code: int
     [idx: str]: unknown
@@ -147,7 +147,7 @@ export abstract class Animal<T> extends BaseObj implements BaseI<T> {
 
 export default func mainEntry<T>(
     { a, b: b2 = 1, ...rest }: { a: int; b?: int },
-    [h, , ...tail]: list<int>
+    [h, , ...tail]: List<int>
 ) -> int where T: Numeric {
     debugger
     pass
@@ -199,7 +199,7 @@ export default func mainEntry<T>(
     v17 = await import('./lazy')
     v18 = tag`hello ${a} world ${b2}`
     v19 = `plain ${a}`
-    v20 = list<int>()
+    v20 = List<int>()
     v21 = Map<str, int>()
     v22 = freeze([1, 2])
     v23 = side v15.steps()
@@ -279,10 +279,10 @@ export let LET_VAL = 20
     assertFalse(usIsNumericType("str"))
     assertEq(usStripOpt("int?"), "int")
     assertEq(usListElemType("Array<str>"), "str")
-    assertEq(usListElemType("array[int|4]"), "int")
+    assertEq(usListElemType("Array[int|4]"), "int")
     assertEq(usListElemType("int"), "unknown")
-    assertTrue(usTypeContainsAny("list<any>"))
-    assertFalse(usTypeContainsAny("list<int>"))
+    assertTrue(usTypeContainsAny("List<any>"))
+    assertFalse(usTypeContainsAny("List<int>"))
 }
 
 test "cov: interpreter all operators, builtins, stdlib, inheritance, and sandbox limits" {
@@ -317,7 +317,7 @@ assertEq(typeof 1.5, "float")
 assertEq(typeof "a", "str")
 assertEq(typeof true, "bool")
 assertEq(typeof nil, "nil")
-assertEq(typeof [1], "list")
+assertEq(typeof [1], "List")
 assertEq(typeof { a: 1 }, "object")
 assertEq(typeof (x => x), "func")
 assertEq(void 1, nil)

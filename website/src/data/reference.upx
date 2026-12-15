@@ -143,7 +143,7 @@ export const UPX_REF_MODULES = [
                 kind: "class",
                 name: "List<T>, Map<K, V>, Set<T>, Array[T|N], Bytes",
                 sig: "xs: List<int> = List<int>()\nm: Map<str, int> = Map<str, int>()\ns: Set<int> = Set<int>()\narr: Array[int|4] = [1, 2, 3, 4]\nb: Bytes = \"hi\".toBytes()",
-                summary: "Canonical PascalCase container types (with legacy lowercase aliases list/array/bytes accepted for backward compatibility). List<int> and List<float> compile to inline bounds-checked x86-64 memory loads and stores in JIT mode.",
+                summary: "Strict PascalCase container types shared across up, upx, and uptrans. List<int> and List<float> compile to inline bounds-checked x86-64 memory loads and stores in JIT mode.",
                 methods: [
                     { sig: "List: push, pop, len, slice, join, map, filter, reduce, reverse, sort, readN", desc: "Contiguous dynamic sequence operations." },
                     { sig: "Map: has, get, getOr, set, delete, keys, values, len, clear", desc: "Hash map operations." },

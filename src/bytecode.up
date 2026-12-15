@@ -65,43 +65,43 @@ func bcTypeHint(t: str) -> int {
     if s == "str" || s == "string" { return 3 }
     if s == "bool" || s == "boolean" { return 4 }
     if s == "nil" || s == "void" { return 5 }
-    if s == "List<int>" || s == "list<int>" { return 6 }
-    if s == "List<float>" || s == "List<number>" || s == "list<float>" || s == "list<number>" { return 7 }
+    if s == "List<int>" { return 6 }
+    if s == "List<float>" || s == "List<number>" { return 7 }
     return 0
 }
 
 class BcChunk {
     ok: bool
-    ops: list<int>
-    ra: list<int>
-    rb: list<int>
-    rc: list<int>
-    fconsts: list<float>
-    sconsts: list<str>
-    fnEntry: list<int>
-    fnFrame: list<int>
-    fnArity: list<int>
-    fnNames: list<str>
-    fnParamHints: list<list<int>>
-    fnRetHint: list<int>
+    ops: List<int>
+    ra: List<int>
+    rb: List<int>
+    rc: List<int>
+    fconsts: List<float>
+    sconsts: List<str>
+    fnEntry: List<int>
+    fnFrame: List<int>
+    fnArity: List<int>
+    fnNames: List<str>
+    fnParamHints: List<List<int>>
+    fnRetHint: List<int>
     fnIds: Map<str, int>
     entryPc: int
     entryFrame: int
 
     func init() {
         this.ok = false
-        this.ops = list<int>()
-        this.ra = list<int>()
-        this.rb = list<int>()
-        this.rc = list<int>()
-        this.fconsts = list<float>()
-        this.sconsts = list<str>()
-        this.fnEntry = list<int>()
-        this.fnFrame = list<int>()
-        this.fnArity = list<int>()
-        this.fnNames = list<str>()
-        this.fnParamHints = list<list<int>>()
-        this.fnRetHint = list<int>()
+        this.ops = List<int>()
+        this.ra = List<int>()
+        this.rb = List<int>()
+        this.rc = List<int>()
+        this.fconsts = List<float>()
+        this.sconsts = List<str>()
+        this.fnEntry = List<int>()
+        this.fnFrame = List<int>()
+        this.fnArity = List<int>()
+        this.fnNames = List<str>()
+        this.fnParamHints = List<List<int>>()
+        this.fnRetHint = List<int>()
         this.fnIds = Map<str, int>()
         this.entryPc = 0
         this.entryFrame = 16
@@ -136,8 +136,8 @@ class BcCompiler {
     nextReg: int
     maxReg: int
     failed: bool
-    brkPatches: list<list<int>>
-    contTargets: list<int>
+    brkPatches: List<List<int>>
+    contTargets: List<int>
 
     func init(p: UsParser) {
         this.p = p
@@ -146,8 +146,8 @@ class BcCompiler {
         this.nextReg = 0
         this.maxReg = 0
         this.failed = false
-        this.brkPatches = list<list<int>>()
-        this.contTargets = list<int>()
+        this.brkPatches = List<List<int>>()
+        this.contTargets = List<int>()
     }
 
     func allocReg() -> int {
@@ -350,7 +350,7 @@ class BcCompiler {
             return false
         }
         if k == NodeKind.NewGen {
-            if n.s1 == "List" || n.s1 == "list" {
+            if n.s1 == "List" {
                 inner = n.s2.trim()
                 if inner == "int" {
                     this.chunk.emit(BcOp.ListNew, dst, 0, 0)
@@ -516,7 +516,7 @@ class BcCompiler {
             if !this.compileExpr(n.a, rc) { return false }
             jOut = this.chunk.emit(BcOp.JmpFalse, rc, 0, 0)
             this.nextReg = saved
-            this.brkPatches.push(list<int>())
+            this.brkPatches.push(List<int>())
             this.contTargets.push(loopTop)
             if !this.compileStmt(n.b) { return false }
             this.chunk.emit(BcOp.Jmp, loopTop, 0, 0)
@@ -543,7 +543,7 @@ class BcCompiler {
             this.chunk.emit(BcOp.Lt, rCond, rIdx, rLim)
             jSkip = this.chunk.emit(BcOp.JmpFalse, rCond, 0, 0)
             bodyPc = len(this.chunk.ops)
-            this.brkPatches.push(list<int>())
+            this.brkPatches.push(List<int>())
             # continue target patched to step instruction
             stepSlot = len(this.contTargets)
             this.contTargets.push(-1)
@@ -610,8 +610,8 @@ class BcCompiler {
     func compileProgram(fileName: str) -> BcChunk {
         # Reject if program contains classes, imports, exports, receivers, or tests (handled by full AST engine)
         if len(this.p.imports) > 0 || len(this.p.tests) > 0 { return this.chunk }
-        fnNodes = list<int>()
-        topStmts = list<int>()
+        fnNodes = List<int>()
+        topStmts = List<int>()
         hasMain = false
         for i in range(len(this.p.stmts)) {
             sid = this.p.stmts[i]
@@ -626,7 +626,7 @@ class BcCompiler {
                 this.chunk.fnFrame.push(0)
                 this.chunk.fnArity.push(len(sn.kids))
                 this.chunk.fnNames.push(sn.s1)
-                pHints = list<int>()
+                pHints = List<int>()
                 for pi in range(len(sn.kids)) {
                     pHints.push(bcTypeHint(this.p.nodes[sn.kids[pi]].s2))
                 }
@@ -722,7 +722,7 @@ func bcFloorDiv(a: int, b: int) -> int {
 
 # Flat-register Bytecode VM execution loop!
 # Value kinds: 0=nil, 1=int, 2=float, 3=str, 4=bool.
-func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
+func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> str {
     ops = ch.ops
     ra = ch.ra
     rb = ch.rb
@@ -739,8 +739,8 @@ func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
     regsI = listFill(regCap, 0)
     regsF = listFill(regCap, 0.0)
     regsS = listFill(regCap, "")
-    intLists = list<list<int>>()
-    fltLists = list<list<float>>()
+    intLists = List<List<int>>()
+    fltLists = List<List<float>>()
 
     maxDepth = pol.maxCallDepth
     if maxDepth <= 0 { maxDepth = 512 }
@@ -1128,11 +1128,11 @@ func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
             ia = fp + a
             if b == 0 {
                 lid = len(intLists)
-                intLists.push(list<int>())
+                intLists.push(List<int>())
                 regsK[ia] = 5; regsI[ia] = lid
             } else if b == 1 {
                 lid = len(fltLists)
-                fltLists.push(list<float>())
+                fltLists.push(List<float>())
                 regsK[ia] = 6; regsI[ia] = lid
             } else {
                 regsK[ia] = 7; regsI[ia] = -1
@@ -1145,12 +1145,12 @@ func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> str {
             if ka == 7 {
                 if kb == 2 {
                     lid = len(fltLists)
-                    nl = list<float>(); nl.push(regsF[ib])
+                    nl = List<float>(); nl.push(regsF[ib])
                     fltLists.push(nl)
                     regsK[ia] = 6; regsI[ia] = lid
                 } else {
                     lid = len(intLists)
-                    nl = list<int>(); nl.push(regsI[ib])
+                    nl = List<int>(); nl.push(regsI[ib])
                     intLists.push(nl)
                     regsK[ia] = 5; regsI[ia] = lid
                 }

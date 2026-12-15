@@ -8,28 +8,28 @@ test "upx CLI dispatches version, help, eval, run, check, and test" {
     assertTrue(upxUsage().contains("upx run"))
     assertFalse(upxUsage().contains("web bundle"))
 
-    a0 = list<str>(); a0.push("upx")
+    a0 = List<str>(); a0.push("upx")
     assertEq(upxRunCli(a0), 0)
 
-    av = list<str>(); av.push("upx"); av.push("version")
+    av = List<str>(); av.push("upx"); av.push("version")
     assertEq(upxRunCli(av), 0)
 
-    ah = list<str>(); ah.push("upx"); ah.push("help")
+    ah = List<str>(); ah.push("upx"); ah.push("help")
     assertEq(upxRunCli(ah), 0)
 
-    au = list<str>(); au.push("upx"); au.push("unknown_cmd")
+    au = List<str>(); au.push("upx"); au.push("unknown_cmd")
     assertEq(upxRunCli(au), 1)
 
-    ae = list<str>(); ae.push("upx"); ae.push("eval"); ae.push("6 * 7")
+    ae = List<str>(); ae.push("upx"); ae.push("eval"); ae.push("6 * 7")
     assertEq(upxRunCli(ae), 0)
 
-    aeNoJit = list<str>(); aeNoJit.push("upx"); aeNoJit.push("eval"); aeNoJit.push("--no-jit"); aeNoJit.push("print(123)")
+    aeNoJit = List<str>(); aeNoJit.push("upx"); aeNoJit.push("eval"); aeNoJit.push("--no-jit"); aeNoJit.push("print(123)")
     assertEq(upxRunCli(aeNoJit), 0)
 
-    aeBad = list<str>(); aeBad.push("upx"); aeBad.push("eval")
+    aeBad = List<str>(); aeBad.push("upx"); aeBad.push("eval")
     assertEq(upxRunCli(aeBad), 1)
 
-    aeSand = list<str>(); aeSand.push("upx"); aeSand.push("eval"); aeSand.push("--sandbox"); aeSand.push("file.readAll('/etc/passwd')")
+    aeSand = List<str>(); aeSand.push("upx"); aeSand.push("eval"); aeSand.push("--sandbox"); aeSand.push("file.readAll('/etc/passwd')")
     assertEq(upxRunCli(aeSand), 1)
 
     td = file.tempDir().replace("\\", "/")
@@ -72,54 +72,54 @@ test "fails cleanly" {
     assertTrue(rrEmpty.ok)
     assertEq(rrEmpty.text, "")
 
-    ar = list<str>(); ar.push("upx"); ar.push("run"); ar.push(tmpDir + "/src/hello.up")
+    ar = List<str>(); ar.push("upx"); ar.push("run"); ar.push(tmpDir + "/src/hello.up")
     assertEq(upxRunCli(ar), 0)
 
-    arNoJit = list<str>(); arNoJit.push("upx"); arNoJit.push("run"); arNoJit.push("--no-jit"); arNoJit.push(tmpDir + "/src/hello.up")
+    arNoJit = List<str>(); arNoJit.push("upx"); arNoJit.push("run"); arNoJit.push("--no-jit"); arNoJit.push(tmpDir + "/src/hello.up")
     assertEq(upxRunCli(arNoJit), 0)
 
-    arSand = list<str>(); arSand.push("upx"); arSand.push("run"); arSand.push("--sandbox"); arSand.push("--max-steps"); arSand.push("5000"); arSand.push(tmpDir + "/src/hello.up")
+    arSand = List<str>(); arSand.push("upx"); arSand.push("run"); arSand.push("--sandbox"); arSand.push("--max-steps"); arSand.push("5000"); arSand.push(tmpDir + "/src/hello.up")
     assertEq(upxRunCli(arSand), 0)
 
-    arParse = list<str>(); arParse.push("upx"); arParse.push("run"); arParse.push(tmpDir + "/src/parse_err.up")
+    arParse = List<str>(); arParse.push("upx"); arParse.push("run"); arParse.push(tmpDir + "/src/parse_err.up")
     assertEq(upxRunCli(arParse), 1)
 
-    arType = list<str>(); arType.push("upx"); arType.push("run"); arType.push(tmpDir + "/src/type_err.up")
+    arType = List<str>(); arType.push("upx"); arType.push("run"); arType.push(tmpDir + "/src/type_err.up")
     assertEq(upxRunCli(arType), 1)
 
-    arRt = list<str>(); arRt.push("upx"); arRt.push("run"); arRt.push("--no-jit"); arRt.push(tmpDir + "/src/runtime_err.up")
+    arRt = List<str>(); arRt.push("upx"); arRt.push("run"); arRt.push("--no-jit"); arRt.push(tmpDir + "/src/runtime_err.up")
     assertEq(upxRunCli(arRt), 1)
 
-    arUs = list<str>(); arUs.push("upx"); arUs.push("run"); arUs.push(tmpDir + "/src/interp_only.us")
+    arUs = List<str>(); arUs.push("upx"); arUs.push("run"); arUs.push(tmpDir + "/src/interp_only.us")
     assertEq(upxRunCli(arUs), 0)
 
-    arUsErr = list<str>(); arUsErr.push("upx"); arUsErr.push("run"); arUsErr.push("--sandbox"); arUsErr.push(tmpDir + "/src/interp_err.us")
+    arUsErr = List<str>(); arUsErr.push("upx"); arUsErr.push("run"); arUsErr.push("--sandbox"); arUsErr.push(tmpDir + "/src/interp_err.us")
     assertEq(upxRunCli(arUsErr), 1)
 
-    arMiss = list<str>(); arMiss.push("upx"); arMiss.push("run"); arMiss.push(tmpDir + "/missing.up")
+    arMiss = List<str>(); arMiss.push("upx"); arMiss.push("run"); arMiss.push(tmpDir + "/missing.up")
     assertEq(upxRunCli(arMiss), 1)
 
     file.mkdirAll(tmpDir + "/ok_src")
     file.writeAll(tmpDir + "/ok_src/hello.up", "print(42)\n")
-    ac = list<str>(); ac.push("upx"); ac.push("check"); ac.push(tmpDir + "/ok_src")
+    ac = List<str>(); ac.push("upx"); ac.push("check"); ac.push(tmpDir + "/ok_src")
     assertEq(upxRunCli(ac), 0)
 
-    acFile = list<str>(); acFile.push("upx"); acFile.push("check"); acFile.push(tmpDir + "/src/hello.up")
+    acFile = List<str>(); acFile.push("upx"); acFile.push("check"); acFile.push(tmpDir + "/src/hello.up")
     assertEq(upxRunCli(acFile), 0)
 
-    acEmpty = list<str>(); acEmpty.push("upx"); acEmpty.push("check")
+    acEmpty = List<str>(); acEmpty.push("upx"); acEmpty.push("check")
     assertEq(upxRunCli(acEmpty), 1)
 
-    at = list<str>(); at.push("upx"); at.push("test"); at.push(tmpDir + "/src/sample_test.up")
+    at = List<str>(); at.push("upx"); at.push("test"); at.push(tmpDir + "/src/sample_test.up")
     assertEq(upxRunCli(at), 0)
 
-    atFail = list<str>(); atFail.push("upx"); atFail.push("test"); atFail.push(tmpDir + "/src/fail_test.up")
+    atFail = List<str>(); atFail.push("upx"); atFail.push("test"); atFail.push(tmpDir + "/src/fail_test.up")
     assertEq(upxRunCli(atFail), 1)
 
-    atDir = list<str>(); atDir.push("upx"); atDir.push("test"); atDir.push(tmpDir + "/ok_src")
+    atDir = List<str>(); atDir.push("upx"); atDir.push("test"); atDir.push(tmpDir + "/ok_src")
     assertEq(upxRunCli(atDir), 0)
 
-    aRepl = list<str>(); aRepl.push("upx"); aRepl.push("repl"); aRepl.push("--sandbox"); aRepl.push("--no-jit"); aRepl.push("--max-steps"); aRepl.push("5000")
+    aRepl = List<str>(); aRepl.push("upx"); aRepl.push("repl"); aRepl.push("--sandbox"); aRepl.push("--no-jit"); aRepl.push("--max-steps"); aRepl.push("5000")
     assertEq(upxRunCli(aRepl), 0)
 }
 
@@ -132,8 +132,8 @@ test "upx REPL helper commands, declarations, statements, and expressions" {
     assertTrue(upxReplIsStmt("try { x = 1 } catch e { }"))
     assertFalse(upxReplIsStmt("1 + 2"))
 
-    decls = list<str>()
-    stmts = list<str>()
+    decls = List<str>()
+    stmts = List<str>()
     pol = sandboxTrusted()
 
     assertTrue(upxReplHandleLine("   ", decls, stmts, pol))

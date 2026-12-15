@@ -45,7 +45,7 @@ test "us_lexer scans up and JS tokens, escapes, templates, regex, and JSX text" 
 === !== >>> >>>= **= ?? ??= ?. &&= ||= ++ -- .. |> <| ~/ ~/=
 """
     sc = UsScanner(src, "lex.us")
-    toks = list<int>()
+    toks = List<int>()
     while true {
         tk = sc.nextTok()
         if tk.kind == TokKind.EOF { break }

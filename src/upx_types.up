@@ -55,17 +55,36 @@ func usStripOpt(t: str) -> str {
 
 func usListElemType(t: str) -> str {
     st = usStripOpt(t)
-    if (st.startsWith("List<") || st.startsWith("list<")) && st.endsWith(">") {
+    if st.startsWith("List<") && st.endsWith(">") {
         return st.readN(5, len(st) - 6).toStr()
     }
     if st.startsWith("Array<") && st.endsWith(">") {
         return st.readN(6, len(st) - 7).toStr()
     }
-    if (st.startsWith("Array[") || st.startsWith("array[")) && st.endsWith("]") {
+    if st.startsWith("Array[") && st.endsWith("]") {
         p = st.indexOf("|")
         if p > 6 { return st.readN(6, p - 6).toStr() }
     }
     return "unknown"
+}
+
+func usSplitTopLevel(s: str) -> List<str> {
+    out = List<str>()
+    depth = 0
+    start = 0
+    for i in range(len(s)) {
+        b = s.byteAt(i)
+        if b == 40 || b == 60 || b == 91 || b == 123 { depth += 1 }
+        else if b == 41 || b == 62 || b == 93 || b == 125 { depth -= 1 }
+        else if b == 44 && depth == 0 {
+            seg = s.readN(start, i - start).toStr().trim()
+            if seg != "" { out.push(seg) }
+            start = i + 1
+        }
+    }
+    last = s.readN(start, len(s) - start).toStr().trim()
+    if last != "" { out.push(last) }
+    return out
 }
 
 func usTypeContainsAny(t: str) -> bool {
@@ -79,17 +98,17 @@ func usTypeContainsAny(t: str) -> bool {
 class UsTypeChecker {
     p: UsParser
     reg: TypeRegistry
-    diags: list<Diag>
+    diags: List<Diag>
     # Scope stack of variable name -> static type
-    scopes: list<Map<str, str>>
-    # Unsettled upflow<T> tracking per scope (name -> declaration node id, -1 when settled)
-    flowScopes: list<Map<str, int>>
-    flowScopeNames: list<list<str>>
+    scopes: List<Map<str, str>>
+    # Unsettled UpFlow<T> tracking per scope (name -> declaration node id, -1 when settled)
+    flowScopes: List<Map<str, int>>
+    flowScopeNames: List<List<str>>
     # Frozen variable tracking (`freeze x` immutability enforcement)
     frozenVars: Map<str, int>
     # Declared symbols in current module
     fnRets: Map<str, str>
-    fnParamTypes: Map<str, list<str>>
+    fnParamTypes: Map<str, List<str>>
     fnMinArity: Map<str, int>
     # Receiver methods: "TypeName.methodName" -> retType
     recvMethods: Map<str, str>
@@ -107,13 +126,13 @@ class UsTypeChecker {
     func init(p: UsParser, reg: TypeRegistry) {
         this.p = p
         this.reg = reg
-        this.diags = list<Diag>()
-        this.scopes = list<Map<str, str>>()
-        this.flowScopes = list<Map<str, int>>()
-        this.flowScopeNames = list<list<str>>()
+        this.diags = List<Diag>()
+        this.scopes = List<Map<str, str>>()
+        this.flowScopes = List<Map<str, int>>()
+        this.flowScopeNames = List<List<str>>()
         this.frozenVars = Map<str, int>()
         this.fnRets = Map<str, str>()
-        this.fnParamTypes = Map<str, list<str>>()
+        this.fnParamTypes = Map<str, List<str>>()
         this.fnMinArity = Map<str, int>()
         this.recvMethods = Map<str, str>()
         this.clsFields = Map<str, str>()
@@ -130,7 +149,7 @@ class UsTypeChecker {
     func pushScope() -> nil {
         this.scopes.push(Map<str, str>())
         this.flowScopes.push(Map<str, int>())
-        this.flowScopeNames.push(list<str>())
+        this.flowScopeNames.push(List<str>())
     }
 
     func trackFlow(name: str, ty: str, nid: int) -> nil {
@@ -200,6 +219,86 @@ class UsTypeChecker {
     func rejectAnyType(ty: str, n: Node) -> nil {
         if this.strictNoAny && usTypeContainsAny(ty) {
             this.addErr("E_DYNAMIC_TYPE", "dynamic type 'any' is disallowed in upx strict static mode", "use an explicit static type, union type, generic <T>, or 'unknown' with narrowing", n)
+        }
+        bt = usStripOpt(ty)
+        if bt == "list" || bt.startsWith("list<") {
+            this.addErr("E_UNKNOWN_TYPE", "unknown type '" + bt + "'", "use `List<T>` for growable lists", n)
+            return
+        } else if bt == "array" || bt.startsWith("array[") {
+            this.addErr("E_UNKNOWN_TYPE", "unknown type '" + bt + "'", "use `Array[T|N]` for fixed-length arrays", n)
+            return
+        } else if bt == "bytes" {
+            this.addErr("E_UNKNOWN_TYPE", "unknown type 'bytes'", "use `Bytes` for byte buffers", n)
+            return
+        } else if bt == "upflow" || bt.startsWith("upflow<") {
+            this.addErr("E_UNKNOWN_TYPE", "unknown type '" + bt + "'", "use `UpFlow<T>` for concurrent flows", n)
+            return
+        } else if bt.startsWith("side<") {
+            this.addErr("E_UNKNOWN_TYPE", "unknown type '" + bt + "'", "use `Side<T>` for coroutine handles", n)
+            return
+        } else if bt == "map" || bt.startsWith("map<") {
+            this.addErr("E_UNKNOWN_TYPE", "unknown type '" + bt + "'", "use `Map<K, V>` for hash maps", n)
+            return
+        } else if bt == "set" || bt.startsWith("set<") {
+            this.addErr("E_UNKNOWN_TYPE", "unknown type '" + bt + "'", "use `Set<T>` for hash sets", n)
+            return
+        }
+        if bt.startsWith("Map<") && bt.endsWith(">") {
+            mp = usSplitTopLevel(bt.readN(4, len(bt) - 5).toStr())
+            if len(mp) != 2 {
+                this.addErr("E_TYPE_ARITY", "Map expects 2 type arguments, got " + str(len(mp)), "use `Map<K, V>`", n)
+                return
+            }
+            this.rejectAnyType(mp[0], n)
+            this.rejectAnyType(mp[1], n)
+            return
+        }
+        if bt.startsWith("List<") && bt.endsWith(">") {
+            lp = usSplitTopLevel(bt.readN(5, len(bt) - 6).toStr())
+            if len(lp) != 1 {
+                this.addErr("E_TYPE_ARITY", "List expects 1 type argument, got " + str(len(lp)), "use `List<T>`", n)
+                return
+            }
+            this.rejectAnyType(lp[0], n)
+            return
+        }
+        if bt.startsWith("Set<") && bt.endsWith(">") {
+            sp = usSplitTopLevel(bt.readN(4, len(bt) - 5).toStr())
+            if len(sp) != 1 {
+                this.addErr("E_TYPE_ARITY", "Set expects 1 type argument, got " + str(len(sp)), "use `Set<T>`", n)
+                return
+            }
+            this.rejectAnyType(sp[0], n)
+            return
+        }
+        if bt.startsWith("Array[") && bt.endsWith("]") {
+            pIdx = bt.indexOf("|")
+            if pIdx > 6 {
+                szStr = bt.readN(pIdx + 1, len(bt) - pIdx - 2).toStr().trim()
+                if szStr.toInt() <= 0 {
+                    this.addErr("E_INVALID_ARRAY_SIZE", "fixed-length Array size must be a positive integer in '" + bt + "'", "use a positive integer size such as `Array[int|4]`", n)
+                }
+                this.rejectAnyType(bt.readN(6, pIdx - 6).toStr().trim(), n)
+            }
+            return
+        }
+        if bt.startsWith("UpFlow<") && bt.endsWith(">") {
+            ufp = usSplitTopLevel(bt.readN(7, len(bt) - 8).toStr())
+            if len(ufp) != 1 {
+                this.addErr("E_TYPE_ARITY", "UpFlow expects 1 type argument, got " + str(len(ufp)), "use `UpFlow<T>`", n)
+                return
+            }
+            this.rejectAnyType(ufp[0], n)
+            return
+        }
+        if bt.startsWith("Side<") && bt.endsWith(">") {
+            sdp = usSplitTopLevel(bt.readN(5, len(bt) - 6).toStr())
+            if len(sdp) != 1 {
+                this.addErr("E_TYPE_ARITY", "Side expects 1 type argument, got " + str(len(sdp)), "use `Side<T>`", n)
+                return
+            }
+            this.rejectAnyType(sdp[0], n)
+            return
         }
     }
 
@@ -288,6 +387,27 @@ class UsTypeChecker {
         if a == "object" {
             isPrim = e == "int" || e == "float" || e == "str" || e == "bool" || e == "byte" || e == "nil" || e == "func" || e == "any" || eIsList || e.contains("->")
             if !isPrim { return true }
+        }
+        # Map<K, V>, Set<T>, UpFlow<T>, Side<T>, Weak<T> require compatible type arguments
+        if e.startsWith("Map<") && e.endsWith(">") && a.startsWith("Map<") && a.endsWith(">") {
+            ep = usSplitTopLevel(e.readN(4, len(e) - 5).toStr())
+            ap = usSplitTopLevel(a.readN(4, len(a) - 5).toStr())
+            if len(ep) == 2 && len(ap) == 2 {
+                return this.isAssignable(ep[0], ap[0]) && this.isAssignable(ep[1], ap[1])
+            }
+            return false
+        }
+        if e.startsWith("Set<") && e.endsWith(">") && a.startsWith("Set<") && a.endsWith(">") {
+            return this.isAssignable(e.readN(4, len(e) - 5).toStr(), a.readN(4, len(a) - 5).toStr())
+        }
+        if e.startsWith("UpFlow<") && e.endsWith(">") && a.startsWith("UpFlow<") && a.endsWith(">") {
+            return this.isAssignable(e.readN(7, len(e) - 8).toStr(), a.readN(7, len(a) - 8).toStr())
+        }
+        if e.startsWith("Side<") && e.endsWith(">") && a.startsWith("Side<") && a.endsWith(">") {
+            return this.isAssignable(e.readN(5, len(e) - 6).toStr(), a.readN(5, len(a) - 6).toStr())
+        }
+        if e.startsWith("Weak<") && e.endsWith(">") && a.startsWith("Weak<") && a.endsWith(">") {
+            return this.isAssignable(e.readN(5, len(e) - 6).toStr(), a.readN(5, len(a) - 6).toStr())
         }
         # Generic type instantiation compatibility (e.g. Box<int> vs Box)
         eLt = e.indexOf("<")
@@ -489,7 +609,7 @@ class UsTypeChecker {
                 rt = "Side<" + rt + ">"
             }
             if rt == "" { rt = "unknown" }
-            ptypes = list<str>()
+            ptypes = List<str>()
             minA = 0
             for pi in range(len(n.kids)) {
                 pn = this.p.nodes[n.kids[pi]]
@@ -824,9 +944,9 @@ class UsTypeChecker {
             "assert_le", "assertLe", "assert_ge", "assertGe", "assert_no_leak", "assertNoLeak",
             "panic", "fail", "todo", "unreachable", "sleep", "typeof", "stacktrace", "range",
             "format_float", "formatFloat", "hash", "set", "pipe", "syscall", "take",
-            "List", "list", "Array", "array", "Bytes", "bytes", "Map", "Set", "Weak", "Span", "StrSpan",
-            "UpFlow", "upflow", "Side", "side", "Pipe", "FlowGroup", "Ptr", "CMem",
-            "io", "os", "file", "process", "math", "time", "date", "json", "http", "net",
+            "List", "Array", "Bytes", "Map", "Set", "Weak", "Span", "StrSpan",
+            "UpFlow", "Side", "Pipe", "FlowGroup", "Ptr", "CMem",
+            "io", "os", "file", "process", "math", "time", "date", "json", "http", "net", "bytes",
             "tcp", "udp", "crypto", "regex", "random", "sys", "env", "path", "fmt", "sync",
             "chan", "atomic", "strings", "errors", "log", "lock", "dynlib", "term",
             "asyncio", "cancel", "signal", "reflect", "mock", "c", "fs",
@@ -1118,7 +1238,7 @@ class UsTypeChecker {
             return ct
         }
         if k == NodeKind.Call {
-            argTypes = list<str>()
+            argTypes = List<str>()
             for i in range(len(n.kids)) {
                 this.settleExpr(n.kids[i])
                 argTypes.push(this.checkExpr(n.kids[i]))
@@ -1167,7 +1287,7 @@ class UsTypeChecker {
         }
         if k == NodeKind.MethodCall {
             recvT = usStripOpt(this.checkExpr(n.a))
-            argTypes = list<str>()
+            argTypes = List<str>()
             for i in range(len(n.kids)) {
                 this.settleExpr(n.kids[i])
                 argTypes.push(this.checkExpr(n.kids[i]))
@@ -1209,6 +1329,12 @@ class UsTypeChecker {
             }
             if canon == "to_str" || canon == "trim" || canon == "to_upper" || canon == "to_lower" || canon == "join" || canon == "replace" {
                 return "str"
+            }
+            if mname == "push" && (recvT.startsWith("List<") || recvT.startsWith("Array<")) && len(argTypes) == 1 {
+                etP = usListElemType(recvT)
+                if etP != "unknown" && !this.isAssignable(etP, argTypes[0]) {
+                    this.addErr("E_TYPE_MISMATCH", "cannot push value of type " + argTypes[0] + " to " + recvT, "pass an element of type " + etP, n)
+                }
             }
             if canon == "to_int" || canon == "index_of" || canon == "last_index_of" || canon == "byte_at" || mname == "push" {
                 return "int"
@@ -1306,7 +1432,7 @@ class UsTypeChecker {
     }
 }
 
-func usCheckProgram(p: UsParser, reg: TypeRegistry) -> list<Diag> {
+func usCheckProgram(p: UsParser, reg: TypeRegistry) -> List<Diag> {
     tc = UsTypeChecker(p, reg)
     tc.checkProgram()
     return tc.diags

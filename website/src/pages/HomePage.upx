@@ -69,7 +69,7 @@ const ADVANTAGES = [
         icon: "ri-cpu-line",
         title: "Native x86-64 JIT with automatic Bytecode VM fallback",
         meta: "1.7x vs LuaJIT",
-        body: "Hot loops and functions compile to native x86-64 machine code (W^X pages, AVX/SSE2 scalar floats, hoisted 64-bit magic-multiplier division, inline bounds-checked list<int>/list<float>). Non-x86-64 hosts or --no-jit run automatically on the portable register Bytecode VM.",
+        body: "Hot loops and functions compile to native x86-64 machine code (W^X pages, AVX/SSE2 scalar floats, hoisted 64-bit magic-multiplier division, inline bounds-checked List<int>/List<float>). Non-x86-64 hosts or --no-jit run automatically on the portable register Bytecode VM.",
         bullets: [
             "3.2 to 3.5 MB peak RSS with zero tracing GC pauses",
             "Identical classes, generics, enums, extensions, and match arms as native up"
@@ -135,7 +135,7 @@ const FAQ_ITEMS = [
     {
         id: "upx-parity",
         title: "Do scripts written for `upx` compile cleanly with native `up`?",
-        body: "Yes. Both runtimes share the same `.up` grammar, strict static type system, `list<T>` operations, extension methods, and `test` blocks so scripts can graduate to native LLVM `-O3` binaries without rewrites.",
+        body: "Yes. Both runtimes share the same `.up` grammar, strict static type system, `List<T>` operations, extension methods, and `test` blocks so scripts can graduate to native LLVM `-O3` binaries without rewrites.",
         docHref: "/docs/language-parity",
         docLabel: "Show more in Language Parity"
     },

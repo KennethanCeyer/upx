@@ -236,7 +236,7 @@ class Box<T> {
 
 func main() {
     b = Box<int>((140).clamp(0, 100))
-    items = list<int>()
+    items = List<int>()
     items.push(b.get())
     items.push((17) // 3)
     print("box:", b.get(), "items:", items.join(", "))

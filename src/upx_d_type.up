@@ -13,16 +13,16 @@ class TypeSymbol {
     name: str
     kind: str       # "func" | "var" | "class" | "interface" | "type" | "enum" | "namespace"
     typeStr: str    # return type for func, value type for var, alias target for type
-    params: list<str>
-    paramTypes: list<str>
+    params: List<str>
+    paramTypes: List<str>
     sourceFile: str
 
     func init(name: str, kind: str, typeStr: str, sourceFile: str) {
         this.name = name
         this.kind = kind
         this.typeStr = typeStr
-        this.params = list<str>()
-        this.paramTypes = list<str>()
+        this.params = List<str>()
+        this.paramTypes = List<str>()
         this.sourceFile = sourceFile
     }
 }
@@ -30,22 +30,22 @@ class TypeSymbol {
 class TypeRegistry {
     # moduleSpec -> (symbolName -> index into symbols)
     # Global ambient declarations use moduleSpec = "__global__"
-    symbols: list<TypeSymbol>
+    symbols: List<TypeSymbol>
     modIndex: Map<str, int>
     # memberKey ("TypeName.memberName") -> typeStr
     members: Map<str, str>
     # moduleLoaded tracking
     loadedMods: Map<str, int>
     # Loaded declaration file paths for diagnostics/inspection
-    loadedFiles: list<str>
+    loadedFiles: List<str>
     webAmbientLoaded: bool
 
     func init() {
-        this.symbols = list<TypeSymbol>()
+        this.symbols = List<TypeSymbol>()
         this.modIndex = Map<str, int>()
         this.members = Map<str, str>()
         this.loadedMods = Map<str, int>()
-        this.loadedFiles = list<str>()
+        this.loadedFiles = List<str>()
         this.webAmbientLoaded = false
         this.registerCoreBuiltins()
     }
@@ -61,7 +61,7 @@ class TypeRegistry {
         return idx
     }
 
-    func registerFunc(modSpec: str, name: str, paramNames: list<str>, paramTypes: list<str>, retType: str, srcFile: str) -> int {
+    func registerFunc(modSpec: str, name: str, paramNames: List<str>, paramTypes: List<str>, retType: str, srcFile: str) -> int {
         sym = TypeSymbol(name, "func", retType, srcFile)
         for i in range(len(paramNames)) { sym.params.push(paramNames[i]) }
         for i in range(len(paramTypes)) { sym.paramTypes.push(paramTypes[i]) }
@@ -127,8 +127,8 @@ class TypeRegistry {
 
     func registerCoreBuiltins() -> nil {
         # Core `.up` ambient functions (always loaded; lightweight startup path)
-        p1 = list<str>(); p1.push("x")
-        t1 = list<str>(); t1.push("unknown")
+        p1 = List<str>(); p1.push("x")
+        t1 = List<str>(); t1.push("unknown")
         this.registerFunc("__global__", "print", p1, t1, "nil", "<builtin>")
         this.registerFunc("__global__", "println", p1, t1, "nil", "<builtin>")
         this.registerFunc("__global__", "len", p1, t1, "int", "<builtin>")
@@ -137,12 +137,12 @@ class TypeRegistry {
         this.registerFunc("__global__", "float", p1, t1, "float", "<builtin>")
         this.registerFunc("__global__", "bool", p1, t1, "bool", "<builtin>")
         this.registerFunc("__global__", "range", p1, t1, "List<int>", "<builtin>")
-        p2 = list<str>(); p2.push("n"); p2.push("val")
-        t2 = list<str>(); t2.push("int"); t2.push("unknown")
+        p2 = List<str>(); p2.push("n"); p2.push("val")
+        t2 = List<str>(); t2.push("int"); t2.push("unknown")
         this.registerFunc("__global__", "listFill", p2, t2, "unknown", "<builtin>")
         this.registerFunc("__global__", "weak", p1, t1, "unknown", "<builtin>")
         this.registerFunc("__global__", "abs", p1, t1, "unknown", "<builtin>")
-        this.registerFunc("__global__", "clockMs", list<str>(), list<str>(), "int", "<builtin>")
+        this.registerFunc("__global__", "clockMs", List<str>(), List<str>(), "int", "<builtin>")
         this.registerFunc("__global__", "typeof", p1, t1, "str", "<builtin>")
         this.registerFunc("__global__", "hash", p1, t1, "int", "<builtin>")
         this.registerFunc("__global__", "isFrozen", p1, t1, "bool", "<builtin>")
@@ -156,8 +156,8 @@ class TypeRegistry {
     func ensureWebAmbient() -> nil {
         if this.webAmbientLoaded { return }
         this.webAmbientLoaded = true
-        p1 = list<str>(); p1.push("x")
-        t1 = list<str>(); t1.push("unknown")
+        p1 = List<str>(); p1.push("x")
+        t1 = List<str>(); t1.push("unknown")
         # Concurrency & JS/Web ambient globals (loaded lazily when referenced)
         this.registerVar("__global__", "console", "Console", "<builtin>")
         this.registerVar("__global__", "Math", "Math", "<builtin>")
@@ -233,7 +233,7 @@ class TypeRegistry {
         this.registerMember("Storage", "clear", "() -> nil")
         this.registerMember("Document", "getElementById", "(str) -> HTMLElement?")
         this.registerMember("Document", "querySelector", "(str) -> Element?")
-        this.registerMember("Document", "querySelectorAll", "(str) -> list<Element>")
+        this.registerMember("Document", "querySelectorAll", "(str) -> List<Element>")
         this.registerMember("Document", "createElement", "(str) -> HTMLElement")
         this.registerMember("Document", "documentElement", "HTMLElement")
         this.registerMember("Document", "body", "HTMLElement")
@@ -295,8 +295,8 @@ func usParseDTypeDecl(reg: TypeRegistry, p: UsParser, modSpec: str, filePath: st
         fname = p.expectIdentName().val
         p.parseTypeParamDecls()
         p.expect(TokKind.LParen)
-        pnames = list<str>()
-        ptypes = list<str>()
+        pnames = List<str>()
+        ptypes = List<str>()
         while p.cur().kind != TokKind.RParen && p.cur().kind != TokKind.EOF {
             if p.cur().kind == TokKind.Ellipsis { p.adv() }
             pn = p.expectIdentName().val

@@ -18,14 +18,14 @@ class UiBox {
     title: str
     gap: int
     bold: bool
-    children: list<UiBox>
+    children: List<UiBox>
 
     func init(tag: str, title: str = "", gap: int = 8, bold: bool = false) {
         this.tag = tag
         this.title = title
         this.gap = gap
         this.bold = bold
-        this.children = list<UiBox>()
+        this.children = List<UiBox>()
     }
 
     func add(c: UiBox) -> UiBox {
@@ -159,7 +159,7 @@ func main() {
     oc2 = nilFn?.(6)
     pv = 5 |> dbl
     cName = Color.Red
-    tmpl = `c=${cName} p=${pv}`
+    tmpl = `c={cName} p={pv}`
 
     g = FlowGroup()
     g.add(up work(2))
@@ -187,7 +187,7 @@ func pair(a: int, b: int) -> (int, int) {
     return a, b
 }
 
-func checkAll(xs: list<int>, ys: list<int>?) -> int {
+func checkAll(xs: List<int>, ys: List<int>?) -> int {
     q = from x in xs where x > 1 orderby x desc skip 0 take 2 select x * 2
     a = xs[0]
     b = ys?.[0]
@@ -332,9 +332,9 @@ func main() {
 }
 """
     bc = bcCompileProgram(usParseSource(jSrc, "jit_big.up"), "jit_big.up")
-    outVm = list<str>()
+    outVm = List<str>()
     _ = bcRun(bc, sandboxTrusted(), outVm)
-    outJit = list<str>()
+    outJit = List<str>()
     jr = jitRun(bc, sandboxTrusted(), outJit)
     assertEq(jr.err, "")
     if jr.supported {
@@ -394,14 +394,14 @@ func fTwo(a: int, b: float) -> float { return float(a) + b }
 """
     eng = UpEngine(engSrc, "eng_cov.up", sandboxStrict())
     eng.run()
-    assertEq(eng.call("fZero", list<UsVal>()).iv, 77)
-    aInt = list<UsVal>(); aInt.push(vInt(5))
+    assertEq(eng.call("fZero", List<UsVal>()).iv, 77)
+    aInt = List<UsVal>(); aInt.push(vInt(5))
     assertEq(eng.call("fInt", aInt).iv, 15)
-    aBool = list<UsVal>(); aBool.push(vBool(true))
+    aBool = List<UsVal>(); aBool.push(vBool(true))
     assertEq(eng.call("fBool", aBool).iv, 1)
-    aFlt = list<UsVal>(); aFlt.push(vFloat(3.5))
+    aFlt = List<UsVal>(); aFlt.push(vFloat(3.5))
     assertEq(eng.call("fFlt", aFlt).fv, 7.0)
-    aTwo = list<UsVal>(); aTwo.push(vInt(4)); aTwo.push(vFloat(2.5))
+    aTwo = List<UsVal>(); aTwo.push(vInt(4)); aTwo.push(vFloat(2.5))
     assertEq(eng.call("fTwo", aTwo).fv, 6.5)
 }
 
@@ -459,12 +459,12 @@ func main() {
 }
 """
     bc = bcCompileProgram(usParseSource(src, "jit_cov.up"), "jit_cov.up")
-    outVm = list<str>()
+    outVm = List<str>()
     vmRes = bcRun(bc, sandboxTrusted(), outVm)
     assertEq(vmRes, "")
     assertEq(len(outVm), 1)
 
-    outAvx = list<str>()
+    outAvx = List<str>()
     jRes = jitRun(bc, sandboxTrusted(), outAvx)
     assertEq(jRes.err, "")
     if jRes.supported {

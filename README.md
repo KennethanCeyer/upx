@@ -27,7 +27,7 @@
 
 `upx` runs [up](https://github.com/KennethanCeyer/up) programs directly without ahead-of-time native compilation. On Linux x86-64, hot loops and functions compile to native machine code through a pure `.up` method JIT (with W^X `mmap`/`mprotect` pages, SSE2 or AVX scalar float codegen, signed 64 bit magic-multiplier strength reduction, and hardware register allocation). On non-x86-64 CPUs (ARM64, Apple Silicon, RISC-V), non-Linux hosts, or when `--no-jit` / `UPX_NO_JIT=1` is passed, `upx` falls back automatically to its portable register Bytecode VM with identical output and sandbox checks.
 
-For ES2022 JavaScript transpiling, `.upx` JSX compilation, and web bundling, see [uptrans](https://github.com/KennethanCeyer/uptrans).
+For ES2022 JavaScript transpiling, `.upx` JSX compilation, and web bundling, see [uptrans](https://github.com/KennethanCeyer/uptrans). For VS Code syntax highlighting and LSP support (`kennethanceyer.up-lang`), see the [VS Code Extension Guide](https://github.com/KennethanCeyer/up/blob/main/docs/editors/vscode.md).
 
 ## Quick Start
 
@@ -119,13 +119,13 @@ import sandboxTrusted from sandbox
 func runIsolated(seed: int) -> int {
     src = "func main() { s = 0; for i in range(1000000) { s += ((i + " + str(seed) + ") * 3) % 97 }; print(s) }"
     bc = bcCompileProgram(usParseSource(src, "w.up"), "w.up")
-    outs = list<str>()
+    outs = List<str>()
     _ = jitRun(bc, sandboxTrusted(), outs)
     return outs[0].toInt()
 }
 
 func runBatch() -> int {
-    flows = list<upflow<int>>()
+    flows = List<UpFlow<int>>()
     for k in range(16) { flows.push(up runIsolated(k)) }
     total = 0
     for k in range(len(flows)) { total += down flows[k] }

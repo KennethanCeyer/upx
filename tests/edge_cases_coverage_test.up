@@ -47,8 +47,8 @@ fnRef = x => x
 side func sg() -> int { down 1 }
 sd = side sg()
 print(nil, false, true, [1, 2], { a: 1 }, fnRef, f1, sd, p, g)
-assertEq(typeof f1, "upflow")
-assertEq(typeof sd, "side")
+assertEq(typeof f1, "UpFlow")
+assertEq(typeof sd, "Side")
 assertEq(typeof p, "Pipe")
 assertEq(typeof g, "FlowGroup")
 assertTrue(nil == nil)
@@ -133,7 +133,7 @@ print("ACC=" + str(acc))
     }
     vmMiss = UsInterp("x = 1", "miss.us", sandboxTrusted())
     vmMiss.runProgram()
-    vmMiss.callByName("doesNotExist", list<UsVal>())
+    vmMiss.callByName("doesNotExist", List<UsVal>())
     assertTrue(vmMiss.hasError)
 
     # UpEngine with static type error
@@ -186,7 +186,7 @@ func testGood(b: Base, u: NumOrStr, th: Theme, opt: int?, ai: AliasInt) -> int {
     let w: int = window.innerWidth
     let k: Kind = Kind.A
     let ch0: str = s1[0]
-    let xs: list<int> = [1, 2]
+    let xs: List<int> = [1, 2]
     let x0: int = xs[0]
     let xOpt: int? = xs?.[0]
     let m1 = b.getV()
@@ -235,18 +235,18 @@ test "edge: cli error and flag branches + d_type missing file" {
     reg = TypeRegistry()
     assertEq(usLoadDTypeFile(reg, tmpB + "/no_such.up.d.type", "x"), 0)
 
-    c1 = list<str>(); c1.push("upx"); c1.push("run"); c1.push("--sandbox"); c1.push("--max-steps"); c1.push("10"); c1.push(tmpB + "/src/bad_parse.up")
+    c1 = List<str>(); c1.push("upx"); c1.push("run"); c1.push("--sandbox"); c1.push("--max-steps"); c1.push("10"); c1.push(tmpB + "/src/bad_parse.up")
     assertEq(upxRunCli(c1), 1)
-    c2 = list<str>(); c2.push("upx"); c2.push("run"); c2.push(tmpB + "/src/bad_type.up")
+    c2 = List<str>(); c2.push("upx"); c2.push("run"); c2.push(tmpB + "/src/bad_type.up")
     assertEq(upxRunCli(c2), 1)
-    c3 = list<str>(); c3.push("upx"); c3.push("check"); c3.push(tmpB + "/src/bad_type.up")
+    c3 = List<str>(); c3.push("upx"); c3.push("check"); c3.push(tmpB + "/src/bad_type.up")
     assertEq(upxRunCli(c3), 1)
-    c4 = list<str>(); c4.push("upx"); c4.push("check"); c4.push(tmpB + "/src/missing.up")
+    c4 = List<str>(); c4.push("upx"); c4.push("check"); c4.push(tmpB + "/src/missing.up")
     assertEq(upxRunCli(c4), 1)
-    c5 = list<str>(); c5.push("upx"); c5.push("check"); c5.push(tmpB + "/src")
+    c5 = List<str>(); c5.push("upx"); c5.push("check"); c5.push(tmpB + "/src")
     assertEq(upxRunCli(c5), 1)
     file.writeAll(tmpB + "/fail_test.up", "test \"fail\" { assertEq(1, 2) }\n")
-    c11 = list<str>(); c11.push("upx"); c11.push("test"); c11.push(tmpB + "/fail_test.up")
+    c11 = List<str>(); c11.push("upx"); c11.push("test"); c11.push(tmpB + "/fail_test.up")
     assertEq(upxRunCli(c11), 1)
 }
 
@@ -258,7 +258,7 @@ type DefGen<T = Box<int>> = T
 type ObjSig = { "k": int; bareProp; fn(a: int): a is int }
 type QType = typeof a.b
 type GenFn = <T>(x: T) => T
-type FixedA = array[int|4]
+type FixedA = Array[int|4]
 type NumAlias = int
 
 func [int].sumAll() -> int => 0
@@ -280,8 +280,8 @@ export const EX1 = 1, EX2 = 2
 func deepCheck(p: Promise<int>, b1: Box<int>, a: A) -> nil {
     let al: NumAlias = 5
     let n1: int = al
-    let lEmpty: list<int> = []
-    let lFull: list<int> = [1, 2]
+    let lEmpty: List<int> = []
+    let lFull: List<int> = [1, 2]
     let p2: Promise<int> = p
     let b2: Box<int> = b1
     let st: { k: int } = { k: 1 }

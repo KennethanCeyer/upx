@@ -159,7 +159,7 @@ func onTick(dt: float) -> float {
     eng.registerHostFn("spawnParticle", 7)
     eng.run()
     assertFalse(eng.vm.hasError)
-    a1 = list<UsVal>(); a1.push(vFloat(0.5))
+    a1 = List<UsVal>(); a1.push(vFloat(0.5))
     r1 = eng.call("onTick", a1)
     assertEq(r1.fv, 5.0)
     r2 = eng.call("onTick", a1)

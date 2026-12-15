@@ -79,13 +79,13 @@ Usage:
   upx version                                               Print version"""
 }
 
-func upxPrintDiags(diags: list<Diag>, sources: Map<str, str>) -> nil {
+func upxPrintDiags(diags: List<Diag>, sources: Map<str, str>) -> nil {
     for i in range(len(diags)) {
         io.eprintln(diagRender(diags[i], sources))
     }
 }
 
-func upxCmdRun(args: list<str>) -> int {
+func upxCmdRun(args: List<str>) -> int {
     useSandbox = false
     noJit = false
     maxSteps = 0
@@ -127,7 +127,7 @@ func upxCmdRun(args: list<str>) -> int {
     if filePath.endsWith(".up") {
         bc = bcCompileProgram(p, filePath)
         if bc.ok {
-            outs = list<str>()
+            outs = List<str>()
             runErr = ""
             jr = jitRun(bc, pol, outs)
             if jr.supported {
@@ -158,7 +158,7 @@ func upxCmdRun(args: list<str>) -> int {
     return 0
 }
 
-func upxCmdEval(args: list<str>) -> int {
+func upxCmdEval(args: List<str>) -> int {
     useSandbox = false
     noJit = false
     code = ""
@@ -212,7 +212,7 @@ func upxCheckOneFile(fp: str, reg: TypeRegistry) -> int {
     return 0
 }
 
-func upxWalkFiles(dir: str, testsOnly: bool, out: list<str>) {
+func upxWalkFiles(dir: str, testsOnly: bool, out: List<str>) {
     entries = file.listDir(dir)
     for i in range(len(entries)) {
         name = entries[i]
@@ -228,8 +228,8 @@ func upxWalkFiles(dir: str, testsOnly: bool, out: list<str>) {
     }
 }
 
-func upxDiscoverFiles(target: str, testsOnly: bool) -> list<str> {
-    out = list<str>()
+func upxDiscoverFiles(target: str, testsOnly: bool) -> List<str> {
+    out = List<str>()
     t = target.replace("\\", "/")
     while len(t) > 1 && t.endsWith("/") { t = t.slice(0, len(t) - 1) }
     if file.isDir(t) { upxWalkFiles(t, testsOnly, out) }
@@ -237,7 +237,7 @@ func upxDiscoverFiles(target: str, testsOnly: bool) -> list<str> {
     return out
 }
 
-func upxCmdCheck(args: list<str>) -> int {
+func upxCmdCheck(args: List<str>) -> int {
     if len(args) < 3 {
         io.eprintln("upx check: specify a .up file or directory")
         return 1
@@ -261,10 +261,10 @@ func upxCmdCheck(args: list<str>) -> int {
     return 0
 }
 
-func upxCmdTest(args: list<str>) -> int {
+func upxCmdTest(args: List<str>) -> int {
     target = "."
     if len(args) >= 3 { target = args[2] }
-    files = list<str>()
+    files = List<str>()
     if (target.endsWith(".up") || target.endsWith(".us")) && file.exists(target) {
         files.push(target)
     } else {
@@ -285,7 +285,7 @@ func upxCmdTest(args: list<str>) -> int {
         for ti in range(len(vm.p.tests)) {
             tn = vm.p.nodes[vm.p.tests[ti]]
             tname = vm.p.testNames[ti]
-            vm.callByName(tn.s1, list<UsVal>())
+            vm.callByName(tn.s1, List<UsVal>())
             if vm.hasError {
                 print("FAIL " + tname + " (" + fp + "): " + vm.errMsg)
                 failed += 1
@@ -312,7 +312,7 @@ func upxReplIsStmt(line: str) -> bool {
     return false
 }
 
-func upxReplBuildSource(decls: list<str>, stmts: list<str>, extra: str) -> str {
+func upxReplBuildSource(decls: List<str>, stmts: List<str>, extra: str) -> str {
     sb = StrBuf()
     for i in range(len(decls)) {
         sb.append(decls[i])
@@ -329,7 +329,7 @@ func upxReplBuildSource(decls: list<str>, stmts: list<str>, extra: str) -> str {
     return sb.str()
 }
 
-func upxReplHandleLine(raw: str, decls: list<str>, stmts: list<str>, pol: SandboxPolicy) -> bool {
+func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: SandboxPolicy) -> bool {
     line = raw.trim()
     if line == "" { return true }
     if line == "exit()" || line == "quit()" || line == ":quit" || line == ":q" || line == ":exit" || line == "exit" || line == "quit" {
@@ -391,7 +391,7 @@ func upxReplHandleLine(raw: str, decls: list<str>, stmts: list<str>, pol: Sandbo
     return true
 }
 
-func upxCmdRepl(args: list<str>) -> int {
+func upxCmdRepl(args: List<str>) -> int {
     useSandbox = false
     noJit = false
     maxSteps = 0
@@ -409,8 +409,8 @@ func upxCmdRepl(args: list<str>) -> int {
     if noJit { pol.allowJit = false }
 
     print("upx interactive REPL (JIT + Bytecode VM). Type :help or exit() to quit.")
-    decls = list<str>()
-    stmts = list<str>()
+    decls = List<str>()
+    stmts = List<str>()
 
     while true {
         io.print("upx> ")
@@ -422,14 +422,14 @@ func upxCmdRepl(args: list<str>) -> int {
     return 0
 }
 
-func upxCmdDebug(args: list<str>) -> int {
+func upxCmdDebug(args: List<str>) -> int {
     useSandbox = false
     noStopEntry = false
     traceOn = false
     maxSteps = 0
     batchCmds = ""
     filePath = ""
-    initBreaks = list<str>()
+    initBreaks = List<str>()
     i = 2
     while i < len(args) {
         a = args[i]
@@ -499,7 +499,7 @@ func upxCmdDebug(args: list<str>) -> int {
     return 0
 }
 
-func upxRunCli(args: list<str>) -> int {
+func upxRunCli(args: List<str>) -> int {
     if len(args) < 2 {
         return upxCmdRepl(args)
     }

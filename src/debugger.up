@@ -32,19 +32,19 @@ class UpxDbgState {
     targetDepth: int
     untilLine: int
     justEntered: bool
-    stackFn: list<str>
-    stackLine: list<int>
-    stackEnv: list<int>
-    bpActive: list<int>
-    bpLine: list<int>
-    bpFile: list<str>
-    bpFn: list<str>
-    bpCond: list<str>
-    bpHits: list<int>
-    wpActive: list<int>
-    wpVar: list<str>
-    wpLast: list<str>
-    scriptCmds: list<str>
+    stackFn: List<str>
+    stackLine: List<int>
+    stackEnv: List<int>
+    bpActive: List<int>
+    bpLine: List<int>
+    bpFile: List<str>
+    bpFn: List<str>
+    bpCond: List<str>
+    bpHits: List<int>
+    wpActive: List<int>
+    wpVar: List<str>
+    wpLast: List<str>
+    scriptCmds: List<str>
     scriptIdx: int
     lastCmd: str
     baseLists: int
@@ -55,14 +55,14 @@ class UpxDbgState {
     prevEnvs: int
     traceEnabled: bool
     traceT0: int
-    trKind: list<int>
-    trTs: list<int>
-    trFn: list<str>
-    trLine: list<int>
-    trDepth: list<int>
-    trLists: list<int>
-    trObjs: list<int>
-    logs: list<str>
+    trKind: List<int>
+    trTs: List<int>
+    trFn: List<str>
+    trLine: List<int>
+    trDepth: List<int>
+    trLists: List<int>
+    trObjs: List<int>
+    logs: List<str>
 
     func init() {
         this.enabled = false
@@ -75,19 +75,19 @@ class UpxDbgState {
         this.targetDepth = 0
         this.untilLine = 0
         this.justEntered = false
-        this.stackFn = list<str>()
-        this.stackLine = list<int>()
-        this.stackEnv = list<int>()
-        this.bpActive = list<int>()
-        this.bpLine = list<int>()
-        this.bpFile = list<str>()
-        this.bpFn = list<str>()
-        this.bpCond = list<str>()
-        this.bpHits = list<int>()
-        this.wpActive = list<int>()
-        this.wpVar = list<str>()
-        this.wpLast = list<str>()
-        this.scriptCmds = list<str>()
+        this.stackFn = List<str>()
+        this.stackLine = List<int>()
+        this.stackEnv = List<int>()
+        this.bpActive = List<int>()
+        this.bpLine = List<int>()
+        this.bpFile = List<str>()
+        this.bpFn = List<str>()
+        this.bpCond = List<str>()
+        this.bpHits = List<int>()
+        this.wpActive = List<int>()
+        this.wpVar = List<str>()
+        this.wpLast = List<str>()
+        this.scriptCmds = List<str>()
         this.scriptIdx = 0
         this.lastCmd = ""
         this.baseLists = 0
@@ -98,14 +98,14 @@ class UpxDbgState {
         this.prevEnvs = 0
         this.traceEnabled = false
         this.traceT0 = 0
-        this.trKind = list<int>()
-        this.trTs = list<int>()
-        this.trFn = list<str>()
-        this.trLine = list<int>()
-        this.trDepth = list<int>()
-        this.trLists = list<int>()
-        this.trObjs = list<int>()
-        this.logs = list<str>()
+        this.trKind = List<int>()
+        this.trTs = List<int>()
+        this.trFn = List<str>()
+        this.trLine = List<int>()
+        this.trDepth = List<int>()
+        this.trLists = List<int>()
+        this.trObjs = List<int>()
+        this.logs = List<str>()
     }
 
     func recordTrace(kind: int, nowNs: int, fnName: str, ln: int, depth: int, nLists: int, nObjs: int) -> nil {
@@ -124,13 +124,13 @@ class UpxDbgState {
 
     func resetTrace(nowNs: int) -> nil {
         this.traceT0 = nowNs
-        this.trKind = list<int>()
-        this.trTs = list<int>()
-        this.trFn = list<str>()
-        this.trLine = list<int>()
-        this.trDepth = list<int>()
-        this.trLists = list<int>()
-        this.trObjs = list<int>()
+        this.trKind = List<int>()
+        this.trTs = List<int>()
+        this.trFn = List<str>()
+        this.trLine = List<int>()
+        this.trDepth = List<int>()
+        this.trLists = List<int>()
+        this.trObjs = List<int>()
     }
 
     func exportTraceJson() -> str {
@@ -216,7 +216,7 @@ class UpxDbgState {
         if this.captureOnly { return "q" }
         io.print("udb(vm)> ")
         io.flush()
-        raw = list<int>()
+        raw = List<int>()
         b = io.readByte()
         while b >= 0 && b != 10 {
             raw.push(b)
@@ -226,7 +226,7 @@ class UpxDbgState {
     }
 }
 
-func upxDbgDecodeLine(bytes: list<int>, eof: bool) -> str {
+func upxDbgDecodeLine(bytes: List<int>, eof: bool) -> str {
     if eof && len(bytes) == 0 { return "__EOF__" }
     sb = StrBuf()
     for i in range(len(bytes)) {
@@ -314,8 +314,8 @@ func upxDbgParseBreak(rawArg: str, defaultFile: str) -> UpxBreakSpec {
     return UpxBreakSpec("", 0, s, cond, true, "")
 }
 
-func upxDbgFormatSource(src: str, curLine: int, centerLine: int, radius: int, dbg: UpxDbgState, curFile: str) -> list<str> {
-    out = list<str>()
+func upxDbgFormatSource(src: str, curLine: int, centerLine: int, radius: int, dbg: UpxDbgState, curFile: str) -> List<str> {
+    out = List<str>()
     lines = src.split("\n")
     total = len(lines)
     st = centerLine - radius
@@ -340,7 +340,7 @@ func upxDbgFormatSource(src: str, curLine: int, centerLine: int, radius: int, db
     return out
 }
 
-func upxDbgHelpLines() -> list<str> {
+func upxDbgHelpLines() -> List<str> {
     return [
         "udb (upx VM debugger) commands:",
         "  b <line|file:line|func> [if <cond>]  Set breakpoint",

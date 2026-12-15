@@ -78,10 +78,10 @@ export const UPX_BENCH_SUITES = [
     {
         id: "sieve1m",
         label: "1M sieve",
-        title: "1M Sieve of Eratosthenes (list<int>)",
+        title: "1M Sieve of Eratosthenes (List<int>)",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "16.50 ms using inline bounds-checked native list<int> JIT instructions (1.56x faster than Bun, 2.58x faster than Node.js).",
+        note: "16.50 ms using inline bounds-checked native List<int> JIT instructions (1.56x faster than Bun, 2.58x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 8.92, highlight: true },
             { name: "LuaJIT", val: 12.66, highlight: false },

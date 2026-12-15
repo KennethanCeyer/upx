@@ -181,7 +181,7 @@ func replaceFloorDiv(line) {
 
 func rewriteGenericCalls(line, classNames) {
     let out = line
-    out = out.replace(new RegExp("\\blist\\s*<[^>]+>\\s*\\(", "g"), "__upList(")
+    out = out.replace(new RegExp("\\bList\\s*<[^>]+>\\s*\\(", "g"), "__upList(")
     out = out.replace(new RegExp("\\bMap\\s*<[^>]+>\\s*\\(", "g"), "__upMap(")
     out = out.replace(new RegExp("\\bSet\\s*<[^>]+>\\s*\\(", "g"), "__upSet(")
     // Strip generic type args on function or class calls like `identity<int>(x)` or `Box<int>(42)`
@@ -237,7 +237,7 @@ func protoTargetForType(rTy) {
     if rTy === "int" || rTy === "float" { return "Number.prototype" }
     if rTy === "str" { return "String.prototype" }
     if rTy === "bool" { return "Boolean.prototype" }
-    if rTy === "list" || rTy === "array" { return "Array.prototype" }
+    if rTy === "List" || rTy === "Array" { return "Array.prototype" }
     return rTy + ".prototype"
 }
 
@@ -479,7 +479,7 @@ export func transpileUpToJs(source) {
                 out.push("}")
                 continue
             }
-            // Skip typed field declarations like `name: str` or `items: list<int>`
+            // Skip typed field declarations like `name: str` or `items: List<int>`
             if new RegExp("^[A-Za-z_][A-Za-z0-9_]*\\s*:\\s*[^=]+$").test(trimmed) {
                 continue
             }

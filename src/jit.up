@@ -62,7 +62,7 @@ func jitDetectAvx() -> bool {
     }
     res = 0
     if jitSysMprotect(mem, 4096, 5) == 0 {
-        slot = list<int>()
+        slot = List<int>()
         slot.push(mem.addr())
         probeFn = c.fromHandle<() -> int>(c.handleOf(slot))
         res = probeFn()
@@ -226,17 +226,17 @@ func jitMagicSigned64(d: int) -> JitMagic {
 
 # Host runtime state bridged into JIT via @c.callback pointers for Print, strings, and list buffers.
 class JitHost {
-    strs: list<str>
-    outputs: list<str>
-    curParts: list<str>
-    listHdrs: list<int>
+    strs: List<str>
+    outputs: List<str>
+    curParts: List<str>
+    listHdrs: List<int>
 
-    func init(sconsts: list<str>, outputs: list<str>) {
-        this.strs = list<str>()
+    func init(sconsts: List<str>, outputs: List<str>) {
+        this.strs = List<str>()
         for i in range(len(sconsts)) { this.strs.push(sconsts[i]) }
         this.outputs = outputs
-        this.curParts = list<str>()
-        this.listHdrs = list<int>()
+        this.curParts = List<str>()
+        this.listHdrs = List<int>()
     }
 
     func resetStrings(baseCount: int) -> nil {
@@ -319,7 +319,7 @@ class JitHost {
                 c.free(hdr)
             }
         }
-        this.listHdrs = list<int>()
+        this.listHdrs = List<int>()
     }
 
     func addStr(s: str) -> int {
@@ -346,7 +346,7 @@ class JitHost {
 @c.callback
 func jitCbPrintBegin(ctx: Ptr) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
-    h.curParts = list<str>()
+    h.curParts = List<str>()
     return 0
 }
 
@@ -1077,26 +1077,26 @@ class JitFuncInfo {
     isLeaf: bool
     isCalled: bool
     retTy: int
-    paramTy: list<int>
-    vHasGpr: list<int>
-    vHasFlt: list<int>
+    paramTy: List<int>
+    vHasGpr: List<int>
+    vHasFlt: List<int>
     # Physical allocation: >= 0 means hardware register (GPR in vlocGpr, XMM in vlocFlt),
     # < 0 means stack spill slot index (-loc - 1); -999999 means unused
-    vlocGpr: list<int>
-    vlocFlt: list<int>
+    vlocGpr: List<int>
+    vlocFlt: List<int>
     hasLiveness: bool
-    liveOut: list<int>
+    liveOut: List<int>
     liveAcrossCall: int
     fltAtCallMask: int
     maxCallArity: int
-    fconstRegs: list<int>
+    fconstRegs: List<int>
     hasHoistedFconsts: bool
-    magicDivs: list<int>
-    magicRegs: list<int>
+    magicDivs: List<int>
+    magicRegs: List<int>
     hasHoistedMagics: bool
     trackDepth: bool
     trampOff: int
-    savedGprs: list<int>
+    savedGprs: List<int>
     spillCount: int
     useRbp: bool
     frameSub: int
@@ -1116,18 +1116,18 @@ class JitFuncInfo {
         this.vlocGpr = listFill(frame, -999999)
         this.vlocFlt = listFill(frame, -999999)
         this.hasLiveness = false
-        this.liveOut = list<int>()
+        this.liveOut = List<int>()
         this.liveAcrossCall = 0
         this.fltAtCallMask = 0
         this.maxCallArity = 0
-        this.fconstRegs = list<int>()
+        this.fconstRegs = List<int>()
         this.hasHoistedFconsts = false
-        this.magicDivs = list<int>()
-        this.magicRegs = list<int>()
+        this.magicDivs = List<int>()
+        this.magicRegs = List<int>()
         this.hasHoistedMagics = false
         this.trackDepth = false
         this.trampOff = -1
-        this.savedGprs = list<int>()
+        this.savedGprs = List<int>()
         this.spillCount = 0
         this.useRbp = false
         this.frameSub = 0
@@ -1141,26 +1141,26 @@ class JitCompiler {
     hasSteps: bool
     useAvx: bool
     compileAll: bool
-    funcs: list<JitFuncInfo>
+    funcs: List<JitFuncInfo>
     entryFi: int
     asm: JitAsm
     # Flow-sensitive per-PC types
-    pcDstTy: list<int>
-    pcBTy: list<int>
-    pcCTy: list<int>
-    pcPrintOff: list<int>
-    printArgTys: list<int>
-    pcCallOff: list<int>
-    callArgTys: list<int>
+    pcDstTy: List<int>
+    pcBTy: List<int>
+    pcCTy: List<int>
+    pcPrintOff: List<int>
+    printArgTys: List<int>
+    pcCallOff: List<int>
+    callArgTys: List<int>
     # Trap patch lists (patched to shared trap epilogue stubs)
-    trapStepPatches: list<int>
-    trapDepthPatches: list<int>
-    trapDivPatches: list<int>
-    trapModPatches: list<int>
-    trapFdivPatches: list<int>
-    trapBoundsPatches: list<int>
-    callPatchesOff: list<int>
-    callPatchesFid: list<int>
+    trapStepPatches: List<int>
+    trapDepthPatches: List<int>
+    trapDivPatches: List<int>
+    trapModPatches: List<int>
+    trapFdivPatches: List<int>
+    trapBoundsPatches: List<int>
+    callPatchesOff: List<int>
+    callPatchesFid: List<int>
 
     func init(ch: BcChunk, pol: SandboxPolicy, asm: JitAsm, useAvx: bool) {
         this.ch = ch
@@ -1168,7 +1168,7 @@ class JitCompiler {
         this.hasSteps = pol.maxSteps > 0
         this.useAvx = useAvx
         this.compileAll = false
-        this.funcs = list<JitFuncInfo>()
+        this.funcs = List<JitFuncInfo>()
         this.entryFi = len(ch.fnEntry)
         this.asm = asm
         nOps = len(ch.ops)
@@ -1176,17 +1176,17 @@ class JitCompiler {
         this.pcBTy = listFill(nOps, JT_UNK)
         this.pcCTy = listFill(nOps, JT_UNK)
         this.pcPrintOff = listFill(nOps, -1)
-        this.printArgTys = list<int>()
+        this.printArgTys = List<int>()
         this.pcCallOff = listFill(nOps, -1)
-        this.callArgTys = list<int>()
-        this.trapStepPatches = list<int>()
-        this.trapDepthPatches = list<int>()
-        this.trapDivPatches = list<int>()
-        this.trapModPatches = list<int>()
-        this.trapFdivPatches = list<int>()
-        this.trapBoundsPatches = list<int>()
-        this.callPatchesOff = list<int>()
-        this.callPatchesFid = list<int>()
+        this.callArgTys = List<int>()
+        this.trapStepPatches = List<int>()
+        this.trapDepthPatches = List<int>()
+        this.trapDivPatches = List<int>()
+        this.trapModPatches = List<int>()
+        this.trapFdivPatches = List<int>()
+        this.trapBoundsPatches = List<int>()
+        this.callPatchesOff = List<int>()
+        this.callPatchesFid = List<int>()
     }
 
     func markRegClass(fn: JitFuncInfo, r: int, ty: int) -> nil {
@@ -1199,7 +1199,7 @@ class JitCompiler {
         return ty == JT_UNK || ty == JT_CONFLICT
     }
 
-    func markFltAtCall(fn: JitFuncInfo, curTy: list<int>) -> nil {
+    func markFltAtCall(fn: JitFuncInfo, curTy: List<int>) -> nil {
         if fn.frame > 62 { return }
         for r in range(fn.frame) {
             if curTy[r] == JT_FLT {
@@ -1880,8 +1880,8 @@ class JitCompiler {
         }
 
         # Final validation & recording pass
-        this.printArgTys = list<int>()
-        this.callArgTys = list<int>()
+        this.printArgTys = List<int>()
+        this.callArgTys = List<int>()
         for fi in range(len(this.funcs)) {
             fn = this.funcs[fi]
             if !fn.isCalled { continue }
@@ -1903,7 +1903,7 @@ class JitCompiler {
         #   Pass 2: non-call-crossing temps get caller-saved scratch regs (disjoint from Call arg regs),
         #           falling back to any unused callee-saved regs before spilling.
         calleePool = [RBX, R12, R13]
-        scratchPool = list<int>()
+        scratchPool = List<int>()
         scratchPool.push(R10); scratchPool.push(R11)
         if fn.maxCallArity <= 4 {
             scratchPool.push(R8); scratchPool.push(R9)
@@ -1918,7 +1918,7 @@ class JitCompiler {
         nextScratch = 0
         nextXmm = 0
         spills = 0
-        usedSaved = list<int>()
+        usedSaved = List<int>()
 
         if fn.isLeaf {
             for r in range(fn.frame) {
@@ -2004,8 +2004,8 @@ class JitCompiler {
         }
 
         # Hoist loop-invariant 64-bit magic multipliers for constant Mod/FloorDiv into spare GPRs!
-        fn.magicDivs = list<int>()
-        fn.magicRegs = list<int>()
+        fn.magicDivs = List<int>()
+        fn.magicRegs = List<int>()
         fn.hasHoistedMagics = false
         for pc in range(fn.startPc + 1, fn.endPc) {
             op = this.ch.ops[pc]
@@ -2084,7 +2084,7 @@ class JitCompiler {
         }
     }
 
-    func loadFlt(fn: JitFuncInfo, v: int, vTy: int, tmpX: int, fcReg: list<int>) -> int {
+    func loadFlt(fn: JitFuncInfo, v: int, vTy: int, tmpX: int, fcReg: List<int>) -> int {
         if vTy == JT_FLT {
             if fcReg[v] >= 0 { return fcReg[v] }
             loc = fn.vlocFlt[v]
@@ -2151,8 +2151,8 @@ class JitCompiler {
                 this.storeGpr(fn, 0, RDI)
             }
         } else if fn.arity > 1 {
-            intParamIdx = list<int>()
-            fltParamIdx = list<int>()
+            intParamIdx = List<int>()
+            fltParamIdx = List<int>()
             for pi in range(fn.arity) {
                 if fn.paramTy[pi] == JT_FLT {
                     fltParamIdx.push(pi)
@@ -2322,7 +2322,7 @@ class JitCompiler {
         return JCC_E
     }
 
-    func emitIntCmpJmpFalse(op: int, fn: JitFuncInfo, rL: int, rR: int, cValid: list<int>, cVal: list<int>) -> int {
+    func emitIntCmpJmpFalse(op: int, fn: JitFuncInfo, rL: int, rR: int, cValid: List<int>, cVal: List<int>) -> int {
         gL = this.loadGpr(fn, rL, RAX)
         if cValid[rR] == 1 && cVal[rR] >= -2147483648 && cVal[rR] <= 2147483647 {
             this.asm.cmpRI(gL, cVal[rR])
@@ -2333,7 +2333,7 @@ class JitCompiler {
         return this.asm.jccRel32(this.invJccForCmp(op))
     }
 
-    func canElideLoadInt(fn: JitFuncInfo, pc: int, a: int, imm: int, isTarget: list<int>) -> bool {
+    func canElideLoadInt(fn: JitFuncInfo, pc: int, a: int, imm: int, isTarget: List<int>) -> bool {
         if !fn.hasLiveness { return false }
         if pc + 1 >= fn.endPc { return false }
         relNext = (pc + 1) - fn.startPc
@@ -2373,7 +2373,7 @@ class JitCompiler {
         return false
     }
 
-    func canElideLoadFloat(fn: JitFuncInfo, pc: int, a: int, isTarget: list<int>) -> bool {
+    func canElideLoadFloat(fn: JitFuncInfo, pc: int, a: int, isTarget: List<int>) -> bool {
         if !fn.hasLiveness { return false }
         if pc + 1 >= fn.endPc { return false }
         relNext = (pc + 1) - fn.startPc
@@ -2406,8 +2406,8 @@ class JitCompiler {
         }
 
         pcOff = listFill(fLen + 1, 0)
-        brOffs = list<int>()
-        brTargets = list<int>()
+        brOffs = List<int>()
+        brTargets = List<int>()
 
         # Fast recursive base-case shrink-wrapping:
         # Pattern: LoadInt t1, K; Cmp t2, r0, t1; JmpFalse t2, nextPc; (Ret r0 | LoadInt rRet, K2; Ret rRet)
@@ -3612,7 +3612,7 @@ class JitCompiler {
         return !this.asm.overflow
     }
 
-    func emitTrapStub(patches: list<int>, code: int, exitLabel: int) -> nil {
+    func emitTrapStub(patches: List<int>, code: int, exitLabel: int) -> nil {
         if len(patches) == 0 { return }
         off = this.asm.pos
         for i in range(len(patches)) {
@@ -3671,7 +3671,7 @@ class JitModule {
     codeSize: int
     ctx: CMem
     fscratch: CMem
-    callSlot: list<int>
+    callSlot: List<int>
     lastFnName: str
     lastFnOff: int
     lastFnArity: int
@@ -3688,21 +3688,21 @@ class JitModule {
     fnParam1Ty: Map<str, int>
     lastErr: str
 
-    func init(pol: SandboxPolicy, outputs: list<str>) {
+    func init(pol: SandboxPolicy, outputs: List<str>) {
         this.supported = false
         this.closed = true
         this.mem = c.null()
         this.codeSize = 0
         this.ctx = c.alloc(192)
         this.fscratch = c.alloc(16)
-        this.callSlot = list<int>()
+        this.callSlot = List<int>()
         this.callSlot.push(0)
         this.lastFnName = ""
         this.lastFnOff = -1
         this.lastFnArity = -1
         this.lastFnP0 = 0
         this.lastFnRet = 0
-        this.host = JitHost(list<str>(), outputs)
+        this.host = JitHost(List<str>(), outputs)
         this.baseStrCount = 0
         this.pol = pol
         this.maxDepth = 512
@@ -3824,7 +3824,7 @@ class JitModule {
     }
 }
 
-func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitModule {
+func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitModule {
     mod = JitModule(pol, outputs)
     if !pol.allowJit || os.env("UPX_NO_JIT") == "1" || !jitIsX86_64Linux() { return mod }
 
@@ -3893,7 +3893,7 @@ func jitShouldCompile(ch: BcChunk) -> bool {
     return false
 }
 
-func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitResult {
+func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitResult {
     if !pol.allowJit { return JitResult(false, "") }
     if os.env("UPX_NO_JIT") == "1" { return JitResult(false, "") }
     if !jitIsX86_64Linux() { return JitResult(false, "") }
@@ -3924,7 +3924,7 @@ func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitRes
     ctx = c.alloc(192)
     maxDepth = jitInitCtx(ctx, host, pol)
 
-    slot = list<int>()
+    slot = List<int>()
     slot.push(mem.addr())
     jitFn = c.fromHandle<(Ptr) -> int>(c.handleOf(slot))
     rc = jitFn(ctx.ptr())
@@ -3935,7 +3935,7 @@ func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitRes
     return JitResult(true, jitErrMessage(rc, pol.maxSteps, maxDepth))
 }
 
-func jitRun(ch: BcChunk, pol: SandboxPolicy, outputs: list<str>) -> JitResult {
+func jitRun(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitResult {
     if !jitShouldCompile(ch) { return JitResult(false, "") }
     return jitRunDirect(ch, pol, outputs)
 }

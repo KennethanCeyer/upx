@@ -6,10 +6,10 @@ import json
 
 class ChartPanel {
     title: str
-    names: list<str>
-    vals: list<float>
+    names: List<str>
+    vals: List<float>
 
-    func init(title: str, names: list<str>, vals: list<float>) {
+    func init(title: str, names: List<str>, vals: List<float>) {
         this.title = title
         this.names = names
         this.vals = vals
@@ -42,8 +42,8 @@ func fmtVal(v: float, unitMode: str) -> str {
 
 ## Extracts panel bar entries from a JSON object, optionally capping item count (`maxCount > 0`).
 func panelFromJson(title: str, obj: Json, maxCount: int) -> ChartPanel {
-    names = list<str>()
-    vals = list<float>()
+    names = List<str>()
+    vals = List<float>()
     ks = obj.keys()
     limit = len(ks)
     if maxCount > 0 && limit > maxCount { limit = maxCount }
@@ -58,7 +58,7 @@ func panelFromJson(title: str, obj: Json, maxCount: int) -> ChartPanel {
 }
 
 ## Renders a standalone monochrome Light or Dark multi-panel SVG chart and writes it to `outPath`.
-func renderSvg(title: str, subtitle: str, panels: list<ChartPanel>, dark: bool, outPath: str, unitMode: str) -> nil {
+func renderSvg(title: str, subtitle: str, panels: List<ChartPanel>, dark: bool, outPath: str, unitMode: str) -> nil {
     bg = "#ffffff"
     fg = "#111827"
     muted = "#6b7280"
@@ -205,12 +205,12 @@ func main() {
     cmp = data.get("compute")
     mem = data.get("memory")
 
-    rtPanels = list<ChartPanel>()
+    rtPanels = List<ChartPanel>()
     rtPanels.push(panelFromJson("fib(34) recursion (lower is faster)", cmp.get("fib34"), 0))
     rtPanels.push(panelFromJson("10M int mod loop (lower is faster)", cmp.get("loop10m"), 0))
     rtPanels.push(panelFromJson("2M data pipeline (lower is faster)", cmp.get("pipe2m"), 0))
     rtPanels.push(panelFromJson("5M float loop (lower is faster)", cmp.get("fp5m"), 0))
-    rtPanels.push(panelFromJson("1M sieve list<int> (lower is faster)", cmp.get("sieve1m"), 0))
+    rtPanels.push(panelFromJson("1M sieve List<int> (lower is faster)", cmp.get("sieve1m"), 0))
     rtPanels.push(panelFromJson("cold startup latency (lower is faster)", rt.get("startup"), 6))
 
     envSub = "Isolated GCP n2-standard-8 (Intel Ice Lake, 8 vCPU, 31.3 GiB RAM, clean OS cache)"
@@ -239,7 +239,7 @@ func main() {
         "ms"
     )
 
-    memPanels = list<ChartPanel>()
+    memPanels = List<ChartPanel>()
     memPanels.push(panelFromJson("peak RSS: fib_loop (lower is better)", mem.get("fib_loop"), 0))
     memPanels.push(panelFromJson("peak RSS: cold startup (lower is better)", mem.get("startup"), 0))
 
