@@ -200,11 +200,33 @@ up run benchmarks/run.up && up run benchmarks/render_charts.up
 
 ## Testing
 
-Run the VM, JIT, sandbox, and CLI test suite with line coverage enabled:
+Run the VM, JIT, sandbox, debugger, and CLI test suite with line coverage enabled:
 
 ```bash
 UP_PATH=src:../src up test --coverage --cov-profile /tmp/upx.cov tests/
 ```
+
+<details>
+<summary>Interactive VM debugger, exact tracing, and jcmd diagnostics (<code>upx debug</code> / <code>udb --vm</code>)</summary>
+
+`upx debug` (also reachable via `up debug --vm` and `udb --vm`) provides instant interactive debugging without ahead-of-time compilation. Because execution runs inside `UsInterp`, `p <expr>` parses and evaluates arbitrary `up` expressions in the live lexical scope (`obj.field`, `xs[i]`, method calls) while keeping full VM arena visibility:
+
+```bash
+# Start interactively at line 1 with live function tracing enabled
+upx debug --trace app.up
+
+# Run non-interactively with preset breakpoints and diagnostics
+upx debug --trace --no-stop-entry -b compute \
+  --batch "bt; lv; p acc + i; fin; trace tree; jcmd vm; mem scopes; c" app.up
+```
+
+Key interactive commands at the `udb(vm)>` prompt:
+- **Breakpoints & watchpoints:** `b <line|file:line|func> [if <cond>]`, `bl`, `bd <id>`, `clear`, `w <var>`, `wl`, `wd <id>`.
+- **Stepping:** `r` / `c` (continue), `n` (step over), `s` (step into), `fin` (step out), `u <line>` (until).
+- **Inspection & live eval:** `l [line]` (source window), `bt` (VM call stack), `lv` (active scope bindings), `p <expr>` (full live `up` expression evaluation).
+- **VM memory & tracing:** `mem` (lists, objects, envs, VM steps, RSS, per-step delta), `mem scopes`, `mem leaks`, `mem mark`, `trace on|off|reset|tree|events [N]|export <file.json>`, and `jcmd [vm|mem|stack]`.
+
+</details>
 
 ## License
 

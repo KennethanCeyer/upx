@@ -47,6 +47,7 @@ upx run --sandbox --max-steps 50000 plugin.up`
                 body: "Every command shares the same static frontend and diagnostics as `up`.",
                 bullets: [
                     "`upx run <file.up>`: parses, type-checks, compiles to bytecode, and executes `func main()`.",
+                    "`upx debug [--trace] [-b spec] <file.up>`: launches the interactive VM debugger (`udb --vm`) with breakpoints, stepping, live expression evaluation, arena memory inspection, and `jcmd` diagnostics.",
                     "`upx eval \"<expr>\"`: evaluates a single expression or statement block inline.",
                     "`upx check <path>`: runs static type and `.up.d.type` checks without executing.",
                     "`upx test <dir>`: discovers and runs `test \"...\"` blocks inside `.up` files."
@@ -194,6 +195,20 @@ func roleLabel(r: int) -> str {
 func main() {
     ep = Endpoint("127.0.0.1", 8080, Role.Coordinator)
     print(ep.addr(), "role:", roleLabel(ep.role))
+}`
+            },
+            {
+                id: "casting-boundaries",
+                heading: "Type Boundaries and Explicit Casting (as, as?, is)",
+                body: "`upx` enforces the same domain-strong, family-fluid type boundaries as native `up`. Numeric widths within the integer or float family interoperate cleanly, while cross-domain conversions (`int <-> float`, `str <-> int`, class downcasts, and `Json` extraction) use explicit `as`, safe nil-returning `as?`, and flow-narrowing `is` checks.",
+                codeTitle: "casts.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func main() {
+    ratio = (7 as float) / 2.0
+    parsed = "42" as? int
+    bad = "oops" as? int
+    print(ratio, parsed, bad)
 }`
             },
             {
@@ -566,11 +581,48 @@ uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html -
         ]
     },
     {
+        slug: "debugging-tracing",
+        group: "Embedding & Tooling",
+        title: "Interactive Debugger & Tracing",
+        shortDesc: "Debug .up scripts with upx debug (udb --vm), live expression eval, tracing, and jcmd.",
+        description: "Inspect call stacks, local bindings, arbitrary live expressions, VM arena allocations, and Perfetto call-tree traces with zero compile wait.",
+        sections: [
+            {
+                id: "upx-debug-start",
+                heading: "Launching the VM Debugger (upx debug / udb --vm)",
+                body: "Use `upx debug` (or `udb --vm` from the `up` toolchain) to step through `.up` code immediately with breakpoints, conditional stops, watchpoints, and sandbox enforcement.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `# Interactive session with live function tracing enabled
+upx debug --trace app.up
+
+# Scripted batch session for bug reports or CI
+upx debug --trace --no-stop-entry -b compute \\
+  --batch "bt; lv; p acc + i; fin; trace tree; jcmd vm; mem scopes; c" app.up`
+            },
+            {
+                id: "upx-debug-commands",
+                heading: "Interactive Commands, Tracing, and jcmd Diagnostics",
+                body: "Every command at the `udb(vm)>` prompt mirrors native `udb`, while `p <expr>` evaluates full `up` expressions directly against the live lexical environment.",
+                table: {
+                    headers: ["Category", "Commands", "Behavior"],
+                    rows: [
+                        ["Breakpoints", "b <line|file:line|func> [if <cond>], bl, bd <id>, clear", "Pause on lines, function entry, or truthy live conditions"],
+                        ["Stepping", "r, c, n (step over), s (step into), fin (step out), u <line>", "Control execution depth and line progression"],
+                        ["Inspection", "l [line], bt, lv, p <expr>, w <var>, wl, wd <id>", "Inspect source context, VM stack, locals, arbitrary expressions, and watchpoints"],
+                        ["Memory", "mem [stats|scopes|leaks|mark], ms, ml", "Inspect VM arena lists, objects, envs, per-step deltas, and RSS"],
+                        ["Tracing & jcmd", "trace [on|off|reset|tree|events [N]|export <file.json>], jcmd [vm|mem|stack]", "Capture nanosecond VM call spans, export Perfetto JSON, and dump runtime state"]
+                    ]
+                }
+            }
+        ]
+    },
+    {
         slug: "cli-reference",
         group: "Embedding & Tooling",
         title: "CLI Command Reference",
         shortDesc: "All subcommands and flags built into the standalone upx binary.",
-        description: "Complete reference for `upx` REPL, `upx run`, `upx eval`, `upx check`, `upx test`, and `upx version`.",
+        description: "Complete reference for `upx` REPL, `upx run`, `upx debug`, `upx eval`, `upx check`, `upx test`, and `upx version`.",
         sections: [
             {
                 id: "commands",
@@ -581,6 +633,7 @@ uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html -
                     rows: [
                         ["upx / upx repl [--sandbox]", "Launch the interactive JIT + Bytecode VM REPL (type `exit()` to quit)"],
                         ["upx run [--sandbox] [--max-steps N] [--no-jit] <file.up>", "Type-check and execute a `.up` file on the native JIT or portable Bytecode VM"],
+                        ["upx debug [--trace] [-b spec] [--batch cmds] [--sandbox] <file.up>", "Interactive VM debugger (`udb --vm`) with breakpoints, stepping, live eval, tracing, and `jcmd`"],
                         ["upx eval [--sandbox] [--no-jit] \"<code>\"", "Evaluate an inline `.up` snippet directly"],
                         ["upx check <file.up|dir>", "Run strict static type checking on a file or directory"],
                         ["upx test [paths...]", "Execute `test` blocks in `.up` test files"],

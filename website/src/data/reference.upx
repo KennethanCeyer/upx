@@ -159,6 +159,12 @@ export const UPX_REF_MODULES = [
             },
             {
                 kind: "func",
+                name: "as / as? / is (Explicit Casting & Narrowing)",
+                sig: "expr as T\nexpr as? T\nexpr is T",
+                summary: "Enforces domain-strong, family-fluid static typing across scalar families, class inheritance downcasts, and Json values, with nil-safe `as?` and branch-narrowing `is` checks."
+            },
+            {
+                kind: "func",
                 name: "weak / freeze / UpFlow<T> / Pipe<T> / FlowGroup / Side<T>",
                 sig: "w = weak(obj)\nf = freeze(xs)\nh: UpFlow<int> = up compute(10)\nres = down h",
                 summary: "Full concurrency and ownership parity with native up: real M:N lightweight threads (up/down), bounded Pipe<T>, structured FlowGroup, stackful Side<T> coroutines, Weak<T> references, and compile-time Frozen<T> immutability."
@@ -175,8 +181,21 @@ export const UPX_REF_MODULES = [
             {
                 kind: "func",
                 name: "upx CLI commands",
-                sig: "upx                                                      # Interactive REPL\nupx run [--sandbox] [--max-steps N] [--no-jit] <file.up>\nupx eval [--sandbox] [--no-jit] \"<code>\"\nupx check <file.up|dir>\nupx test [paths...]\nupx version",
-                summary: "Runs .up scripts immediately via the native x86-64 JIT or portable Bytecode VM, with optional capability sandboxing and step-budget caps. Also integrated directly into `up --script <file.up>`."
+                sig: "upx                                                      # Interactive REPL\nupx run [--sandbox] [--max-steps N] [--no-jit] <file.up>\nupx debug [--trace] [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>\nupx eval [--sandbox] [--no-jit] \"<code>\"\nupx check <file.up|dir>\nupx test [paths...]\nupx version",
+                summary: "Runs .up scripts immediately via the native x86-64 JIT or portable Bytecode VM, or launches the interactive `udb --vm` debugger (`upx debug`) with breakpoints, stepping, live expression evaluation, arena memory inspection, call-tree tracing, and `jcmd` diagnostics. Also integrated directly into `up --script <file.up>` and `up debug --vm <file.up>`."
+            },
+            {
+                kind: "class",
+                name: "UpxDbgState & udb(vm) Commands",
+                sig: "class UpxDbgState (src/debugger.up)",
+                summary: "Interactive VM debugger state supporting line/file/function/conditional breakpoints, watchpoints, nanosecond call-tree trace recording, Perfetto JSON export, and `jcmd` runtime snapshots.",
+                methods: [
+                    { sig: "b <spec> [if <cond>] / bl / bd <id> / clear", desc: "Manage line, file:line, function, and conditional breakpoints." },
+                    { sig: "r / c / n / s / fin / u <line>", desc: "Run, continue, step over, step into, step out, and run until line." },
+                    { sig: "l [line] / bt / lv / p <expr> / w <var>", desc: "Source view, VM call stack, locals, full live expression eval, and watchpoints." },
+                    { sig: "mem [stats|scopes|leaks|mark]", desc: "Inspect VM arena lists, objects, envs, per-step deltas, and process RSS." },
+                    { sig: "trace [on|off|reset|tree|events [N]|export <file.json>] / jcmd [vm|mem|stack]", desc: "Live nanosecond call-tree trace, Perfetto JSON export, and jcmd runtime diagnostics." }
+                ]
             },
             {
                 kind: "class",

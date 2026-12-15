@@ -120,7 +120,7 @@ func main() {
     vm = UsInterp(code, "demo.up", sandboxTrusted())
     vm.dbg.enabled = true
     vm.dbg.captureOnly = true
-    vm.dbg.loadBatch("h; l; trace status; trace on; b compute; b 13 if i == 3; bl; c; bt; lv; jcmd; jcmd vm; jcmd stack; c; lv; p acc + i; fin; lv; p pr.a * pr.b; trace tree; trace events; trace export /tmp/upx_vm_tr_test.json; trace off; trace reset; mem; mem scopes; mem leaks; mem mark; w total; wl; n; mem; bd 1; wd 1; clear; c")
+    vm.dbg.loadBatch("h; l; trace status; trace on; b compute; b 13 if i == 3; bl; c; bt; lv; trace tree; jcmd; jcmd vm; jcmd stack; c; lv; p acc + i; fin; lv; p pr.a * pr.b; trace tree; trace events 5; trace export /tmp/upx_vm_tr_test.json; trace off; trace reset; mem; mem scopes; mem leaks; mem mark; w total; wl; n; mem; bd 1; wd 1; clear; c")
     _ = vm.runProgram()
 
     assertFalse(vm.hasError)
