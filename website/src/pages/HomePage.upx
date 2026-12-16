@@ -148,7 +148,7 @@ const FAQ_ITEMS = [
     }
 ]
 
-const INSTALL_CMD = "curl -fsSL https://github.com/KennethanCeyer/upx/releases/download/v0.1.0/upx-linux-x86_64 -o ~/.local/bin/upx && chmod +x ~/.local/bin/upx"
+const INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | sh"
 
 export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const [copied, setCopied] = useState(false)

@@ -10,36 +10,39 @@ export func InstallPage({ navigate }) {
         <div className="container" style={{ maxWidth: "820px" }}>
             <h1 className="section-title">Install upx</h1>
             <p className="section-lead">
-                Download the standalone Linux x86_64 binary or build from source with <code>up</code>.
+                Install the SHA-256 verified prebuilt release in one command, or download a standalone binary from GitHub Releases.
             </p>
 
-            <h2 className="sub-heading">Prebuilt Binary (Linux x86_64)</h2>
+            <h2 className="sub-heading">One-Line Install (Recommended)</h2>
             <CodeBlock
                 title="shell"
                 lang="bash"
-                code={`curl -fsSL https://github.com/KennethanCeyer/upx/releases/download/v0.1.0/upx-linux-x86_64 -o ~/.local/bin/upx
-chmod +x ~/.local/bin/upx
-upx version`}
+                code={`curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | sh
+
+# Or download the Linux x86_64 binary directly
+curl -fsSL https://github.com/KennethanCeyer/upx/releases/download/v0.1.0/upx-linux-x86_64 -o ~/.local/bin/upx
+chmod +x ~/.local/bin/upx`}
+            />
+
+            <h2 className="sub-heading">Run, Check &amp; Sandbox</h2>
+            <CodeBlock
+                title="shell"
+                lang="bash"
+                code={`upx                                # interactive REPL
+upx run app.up
+upx eval "range(1, 6)"
+upx check src/
+upx run --sandbox --max-steps 50000 mod_script.up`}
             />
 
             <h2 className="sub-heading">Build from Source</h2>
             <CodeBlock
                 title="shell"
                 lang="bash"
-                code={`git clone --recursive https://github.com/KennethanCeyer/up.git
-cd up/upx
-UP_PATH=src:../src up build -O3 -o ~/.local/bin/upx src/main.up`}
-            />
-
-            <h2 className="sub-heading">Run, Check & Test</h2>
-            <CodeBlock
-                title="shell"
-                lang="bash"
-                code={`upx run app.up
-upx eval "range(1, 6)"
-upx check src/
-upx test tests/
-upx run --sandbox --max-steps 50000 mod_script.up`}
+                code={`git clone https://github.com/KennethanCeyer/up.git
+git clone https://github.com/KennethanCeyer/upx.git
+cd upx
+UP_PATH=src:../up/src up build -O3 -o ~/.local/bin/upx src/main.up`}
             />
 
             <div className="btn-row" style={{ marginTop: "32px" }}>
