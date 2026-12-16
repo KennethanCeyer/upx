@@ -7,9 +7,9 @@ import UpxResolvedVersion, UpxReleaseInfo, upxTcShellQuote, upxTcIsDigits, upxTc
 import upxRunCli from cli
 
 func upxTcTmpDir(tag: str) -> str {
-    d = path.join(file.tempDir(), "upx-tc-test-" + tag + "-" + str(os.pid()) + "-" + str(time.nowMs()))
+    d = path.join(file.tempDir().replace("\\", "/"), "upx-tc-test-" + tag + "-" + str(os.pid()) + "-" + str(time.nowMs()))
     _ = file.mkdirAll(d)
-    return d
+    return d.replace("\\", "/")
 }
 
 func upxTcClearEnv() -> nil {
@@ -167,7 +167,7 @@ test "upx toolchain: end-to-end upgrade, multi-version store, pin, env, and shim
     archivePath = path.join(tmp, archiveName)
     tarCmd = "tar -czf " + upxTcShellQuote(archivePath) + " -C " + upxTcShellQuote(pkgDir) + " " + upxTcShellQuote(binName)
     if os.platform() == "windows" {
-        tarCmd = "tar -czf \"" + archivePath.replace("/", "\\") + "\" -C \"" + pkgDir.replace("/", "\\") + "\" \"" + binName + "\""
+        tarCmd = "C:\\Windows\\System32\\tar.exe -czf \"" + archivePath.replace("/", "\\") + "\" -C \"" + pkgDir.replace("/", "\\") + "\" \"" + binName + "\""
     }
     assertEq(process.exec(tarCmd), 0)
 

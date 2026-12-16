@@ -518,16 +518,40 @@ func upxTcParseSha256Sums(text: str, filename: str) -> str {
     return ""
 }
 
+func upxTcExtractHex64(raw: str) -> str {
+    lines = raw.split("\n")
+    for i in range(len(lines)) {
+        cand = lines[i].trim().replace(" ", "").replace("\r", "").toLower()
+        if len(cand) == 64 {
+            ok = true
+            for j in range(64) {
+                b = cand.byteAt(j)
+                if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { ok = false; break }
+            }
+            if ok { return cand }
+        }
+        sp = lines[i].trim().indexOf(" ")
+        if sp == 64 {
+            head = lines[i].trim().readN(0, 64).toStr().toLower()
+            return head
+        }
+    }
+    return ""
+}
+
 func upxTcComputeFileSha256(filePath: str) -> str {
     if os.platform() == "windows" {
-        return process.capture("powershell -NoProfile -Command \"(Get-FileHash -Algorithm SHA256 -LiteralPath '" + filePath.replace("'", "''") + "').Hash\" 2>NUL").trim().toLower()
+        wp = filePath.replace("/", "\\")
+        out = process.capture("certutil -hashfile \"" + wp + "\" SHA256 2>NUL")
+        h = upxTcExtractHex64(out)
+        if h != "" { return h }
+        out2 = process.capture("sha256sum \"" + filePath.replace("\\", "/") + "\" 2>NUL")
+        return upxTcExtractHex64(out2)
     }
     q = upxTcShellQuote(filePath)
-    out = process.capture("sha256sum " + q + " 2>/dev/null").trim()
-    if out == "" { out = process.capture("shasum -a 256 " + q + " 2>/dev/null").trim() }
-    sp = out.indexOf(" ")
-    if sp > 0 { return out.slice(0, sp).trim().toLower() }
-    return out.toLower()
+    out = process.capture("sha256sum " + q + " 2>/dev/null")
+    if out.trim() == "" { out = process.capture("shasum -a 256 " + q + " 2>/dev/null") }
+    return upxTcExtractHex64(out)
 }
 
 func upxTcFetchText(url: str) -> str {
@@ -581,12 +605,15 @@ func upxTcExtractArchive(archivePath: str, destDir: str) -> bool {
     _ = file.mkdirAll(destDir)
     if archivePath.toLower().endsWith(".zip") {
         if os.platform() == "windows" {
-            return process.exec("powershell -NoProfile -Command \"Expand-Archive -Force -LiteralPath '" + archivePath.replace("'", "''") + "' -DestinationPath '" + destDir.replace("'", "''") + "'\" >NUL 2>&1") == 0
+            return process.exec("powershell -NoProfile -Command \"Expand-Archive -Force -LiteralPath '" + archivePath.replace("/", "\\").replace("'", "''") + "' -DestinationPath '" + destDir.replace("/", "\\").replace("'", "''") + "'\" >NUL 2>&1") == 0
         }
         return process.exec("unzip -oq " + upxTcShellQuote(archivePath) + " -d " + upxTcShellQuote(destDir) + " >/dev/null 2>&1") == 0
     }
     if os.platform() == "windows" {
-        return process.exec("tar -xzf \"" + archivePath.replace("/", "\\") + "\" -C \"" + destDir.replace("/", "\\") + "\" >NUL 2>&1") == 0
+        aDir = path.dir(archivePath).replace("/", "\\")
+        aBase = path.base(archivePath)
+        dWin = destDir.replace("/", "\\")
+        return process.exec("cd /d \"" + aDir + "\" && C:\\Windows\\System32\\tar.exe -xzf \"" + aBase + "\" -C \"" + dWin + "\" >NUL 2>&1") == 0
     }
     return process.exec("tar -xzf " + upxTcShellQuote(archivePath) + " -C " + upxTcShellQuote(destDir) + " >/dev/null 2>&1") == 0
 }
