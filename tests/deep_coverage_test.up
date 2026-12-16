@@ -1,0 +1,706 @@
+# Cross-platform deep coverage tests for upx frontend, type checker, bytecode VM,
+# interpreter, debugger, CLI, and x86-64 JIT assembler/compiler paths.
+
+import c
+import os
+import file
+import process
+import UsScanner from upx_lexer
+import usParseSource, usParseSourceWithOpts from upx_parser
+import TypeRegistry, usLoadDTypeSource from upx_d_type
+import UsTypeChecker, usCheckProgram from upx_types
+import BcChunk, BcOp, bcCompileProgram, bcRun from bytecode
+import JitAsm, JitCompiler, jitIsX86_64Linux, jitRun, jitRunDirect, jitCompileModule from jit
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import UsInterp, UpEngine, UsVal, vInt, vFloat, vBool from interp
+import upxRunCli from cli
+
+test "lexer handles CRLF line continuations and escaped braces/escapes in interpolated strings" {
+    # Escaped CRLF inside double-quoted string + escaped {{ }} and \n inside backtick template literal
+    src = "a = \"hello\\\r\nworld\"\nx = 42\nb = `set={{ {x} }}\\n\\t!`\n"
+    sc = UsScanner(src, "lex_edge.up")
+    tCnt = 0
+    while true {
+        tk = sc.nextTok()
+        tCnt += 1
+        if tk.kind == 0 || tCnt > 100 { break }
+    }
+    assertTrue(tCnt >= 6)
+
+    srcCheck = "a = \"hello\\\r\nworld\"\nx = 42\nb = `set={{ {x} }}\\nend`\nassertEq(a, \"helloworld\")\nassertEq(b, \"set={ 42 }\\nend\")\n"
+    vm2 = UsInterp(srcCheck, "lex_edge2.up", sandboxTrusted())
+    _ = vm2.runProgram()
+    assertFalse(vm2.hasError)
+
+    # TypeRegistry.__global__ lazy web ambient load via getSymbol + unknown token skip in .d.type loader
+    reg = TypeRegistry()
+    sym = reg.getSymbol("__global__", "console")
+    assertEq(sym.name, "console")
+    cnt = usLoadDTypeSource(reg, "module \"m\" { @@@ func ok(x: int) -> int }", "m.up.d.type", "m")
+    assertTrue(cnt >= 1)
+    assertTrue(reg.hasSymbol("m", "ok"))
+}
+
+test "bytecode compiler and VM handle arrow funcs, float lists, compound ops, and fallbacks" {
+    src = """
+type MyInt = int
+interface Marker {
+    id: int
+}
+pass
+
+func inc(x: int) -> int => x + 1
+
+func makeList() -> List<int> {
+    xs = [10, 20]
+    return xs
+}
+
+func main() {
+    pass
+    type LocalAlias = int
+    interface LocalIface { v: int }
+
+    # Auto-typed float list literal + push int + assign int + /= on float list
+    fl = [1.5, 2.5]
+    fl.push(3)
+    fl[0] = 4
+    fl[0] /= 2.0
+    print(fl[0], fl[1], fl[2])
+
+    # Compound indexed assignments: -=, *=, %=
+    xs = [20, 7]
+    xs[0] -= 4
+    xs[0] *= 2
+    xs[0] %= 5
+    print(xs[0], inc(xs[1]))
+
+    # Non-local list receiver indexing, index assignment, compound index assignment
+    a = makeList()[0]
+    makeList()[0] = 99
+    makeList()[0] += 1
+    print(a, float(nil))
+}
+"""
+    p = usParseSource(src, "bc_deep.up")
+    assertEq(len(p.errs), 0)
+    bc = bcCompileProgram(p, "bc_deep.up")
+    assertTrue(bc.ok)
+    outs = List<str>()
+    err = bcRun(bc, sandboxTrusted(), outs)
+    assertEq(err, "")
+    assertEq(len(outs), 3)
+    assertEq(outs[0], "2 2.5 3")
+    assertEq(outs[1], "2 8")
+    assertEq(outs[2], "10 0")
+
+    # For-range step budget trap in bytecode VM
+    stepSrc = """
+func main() {
+    s = 0
+    for i in range(0, 500) {
+        s += i
+    }
+    print(s)
+}
+"""
+    ps = usParseSource(stepSrc, "bc_step.up")
+    bcs = bcCompileProgram(ps, "bc_step.up")
+    assertTrue(bcs.ok)
+    pol = sandboxStrict()
+    pol.maxSteps = 5
+    outsStep = List<str>()
+    stepErr = bcRun(bcs, pol, outsStep)
+    assertTrue(stepErr.contains("E_SANDBOX"))
+
+    # Unsupported bytecode patterns cleanly fail compilation (falling back to tree-walk VM)
+    fallbacks = [
+        "func main() { x = ~5; print(x) }",
+        "func main() { unknownCallee(1) }",
+        "func main() { xs = List<str>(); print(len(xs)) }",
+        "func main() { xs = []; print(len(xs)) }",
+        "func main() { xs = [\"a\", \"b\"]; print(len(xs)) }"
+    ]
+    for fi in range(len(fallbacks)) {
+        pf = usParseSource(fallbacks[fi], "fb" + str(fi) + ".up")
+        bcf = bcCompileProgram(pf, "fb" + str(fi) + ".up")
+        assertFalse(bcf.ok)
+    }
+
+    # Direct BcChunk empty auto-list bounds checks on ListGet and ListSet
+    chGet = BcChunk()
+    chGet.entryPc = 0
+    chGet.entryFrame = 4
+    chGet.emit(BcOp.ListNew, 0, 2, 0)
+    chGet.emit(BcOp.LoadInt, 1, 0, 0)
+    chGet.emit(BcOp.ListGet, 2, 0, 1)
+    chGet.emit(BcOp.Halt, 0, 0, 0)
+    chGet.ok = true
+    outEmpty = List<str>()
+    assertTrue(bcRun(chGet, sandboxTrusted(), outEmpty).contains("E_BOUNDS"))
+
+    chSet = BcChunk()
+    chSet.entryPc = 0
+    chSet.entryFrame = 4
+    chSet.emit(BcOp.ListNew, 0, 2, 0)
+    chSet.emit(BcOp.LoadInt, 1, 0, 0)
+    chSet.emit(BcOp.LoadInt, 2, 9, 0)
+    chSet.emit(BcOp.ListSet, 0, 1, 2)
+    chSet.emit(BcOp.Halt, 0, 0, 0)
+    chSet.ok = true
+    assertTrue(bcRun(chSet, sandboxTrusted(), outEmpty).contains("E_BOUNDS"))
+}
+
+test "static type checker validates container arity, lowercase names, casts, ranges, and methods" {
+    # Valid constructs exercising Set/UpFlow/Side/Weak assignability, casts, range, match stmt, methods
+    goodSrc = """
+class Box {
+    x: int
+}
+
+func takesSet(s: Set<int>) -> Set<int> { return s }
+func takesFlow(f: UpFlow<int>) -> UpFlow<int> { return f }
+func takesSide(s: Side<int>) -> Side<int> { return s }
+func takesWeak(w: Weak<Box>) -> Weak<Box> { return w }
+func takesList(xs: List<int>) -> List<int> { return xs }
+
+func checkAll(
+    s: Set<int>,
+    f: UpFlow<int>,
+    sd: Side<int>,
+    w: Weak<Box>,
+    xs: List<int>,
+    m: Map<str, int>,
+    txt: str
+) -> int {
+    s2: Set<int> = takesSet(s)
+    f2: UpFlow<int> = takesFlow(f)
+    sd2: Side<int> = takesSide(sd)
+    w2: Weak<Box> = takesWeak(w)
+    fv = f2.down()
+    _ = fv
+    _ = s2
+    _ = sd2
+    _ = w2
+
+    # Casts: container cast & record cast
+    sp = xs as Span<int>
+    rec = m as record
+    _ = sp
+    _ = rec
+
+    # RangeExpr, zero-arg lambda, bitwise, non-bool logical
+    rng = 1..5
+    fn0 = () => it
+    sh = 1 << 3
+    lg = 1 || 2
+    _ = rng
+    _ = fn0
+    _ = sh
+    _ = lg
+
+    # Methods: slice, trim, startsWith, has, down, wait, then, recover
+    sub = txt.slice(0, 2)
+    lsub = xs.slice(0, 1)
+    tr = txt.trim()
+    sw = txt.startsWith("a")
+    hs = m.has("k")
+    _ = sub
+    _ = lsub
+    _ = tr
+    _ = sw
+    _ = hs
+
+    # Match with block statement arm
+    res = 0
+    match 2 {
+        1 => { res = 10 }
+        2 => { res = 20 }
+        _ => { res = 30 }
+    }
+    return res
+}
+"""
+    pg = usParseSource(goodSrc, "tc_good.up")
+    assertEq(len(pg.errs), 0)
+    reg = TypeRegistry()
+    dg = usCheckProgram(pg, reg)
+    assertEq(len(dg), 0)
+
+    # Invalid type diagnostics: lowercase container types, arity mismatches, invalid Json cast, discard call, bad assign expr
+    badSrc = """
+class CustomObj {
+    v: int
+}
+
+func badTypes(
+    a: array[int|2],
+    b: map<str, int>,
+    c: set<int>,
+    d: List<int, str>,
+    e: Set<int, str>,
+    f: UpFlow<int, str>,
+    g: Side<int, str>,
+    j: Json
+) -> int {
+    _ = a; _ = b; _ = c; _ = d; _ = e; _ = f; _ = g
+    badCast = j as CustomObj
+    _ = badCast
+    _()
+    x: int = 1
+    y = (x = "oops")
+    _ = y
+    return 0
+}
+"""
+    pb = usParseSource(badSrc, "tc_bad.up")
+    assertEq(len(pb.errs), 0)
+    reg2 = TypeRegistry()
+    tc2 = UsTypeChecker(pb, reg2)
+    tc2.checkProgram()
+    assertTrue(len(tc2.diags) >= 8)
+
+    # Verify direct UsTypeChecker assignability and classifyCast helpers
+    assertFalse(tc2.isAssignable("Map<str, int>", "Map<str>"))
+    assertTrue(tc2.isAssignable("List<int>", "List<int>"))
+    assertEq(tc2.classifyCast("Json", "CustomObj"), "invalid")
+    assertEq(tc2.classifyCast("List<int>", "Span<int>"), "container")
+}
+
+test "parser handles generic calls, new chains, safe casts, local decls, predicates, and arity errors" {
+    syntaxSrc = """
+import mod.sub.leaf as leaf
+
+type Num = int
+export type { Num }
+
+@ui.route("/home")
+func isStr(x: unknown) -> x is str {
+    return true
+}
+
+func wrap<T extends Num>(v: T) -> T {
+    type LocalT = int
+    interface LocalI { a: int }
+    class LocalC {
+        x: int
+        func init(x: int) { this.x = x }
+    }
+    func localHelper(n: int) -> int { return n + 1 }
+    return v
+}
+
+type Unwrap<T> = T extends List<infer U> ? U : T
+
+func multiRet(a: int, b: int) {
+    return a, b
+}
+
+func parseCalls(obj: unknown, getFn: unknown, items: unknown) {
+    x = new obj.Factory[0](1, 2)
+    y = obj.id<int>(42)
+    z = getFn()<str>("ok")
+    w = items.map() { v => v }
+    c1 = y as int
+    c2 = y as? int
+    s = `plain template`
+    _ = x; _ = z; _ = w; _ = c1; _ = c2; _ = s
+}
+"""
+    p = usParseSource(syntaxSrc, "parse_deep.up")
+    assertEq(len(p.errs), 0)
+    assertTrue(len(p.stmts) >= 6)
+
+    # Generic container constructor arity diagnostics in parser
+    pErr = usParseSource("a = Map<int>()\nb = List<int, str>()\nc = Set<int, str>()\n", "arity_err.up")
+    assertTrue(len(pErr.diags) >= 3)
+
+    # Extra parser constructs: export default class/expr, computed/string class members,
+    # identifier-module import, conditional type with nullable base, shift/add cast, parenthesized if
+    extraParse = """
+import sin from math
+type OptCond<T> = T extends int? ? str : bool
+export default class ComputedCls {
+    [symKey]() -> int { return 1 }
+    "strMethod"() -> int { return 2 }
+}
+func extraCheck(a: int, b: int) -> int {
+    x = a + b as int
+    y = a + b as? int
+    if (a > 0) {
+        x = x + 1
+    }
+    _ = y
+    return x
+}
+"""
+    pExtra = usParseSource(extraParse, "parse_extra.up")
+    assertEq(len(pExtra.errs), 0)
+    pExpVal = usParseSource("export default 42\n", "exp_val.up")
+    assertEq(len(pExpVal.errs), 0)
+}
+
+test "interpreter handles exports, spread args, seq expr, isFrozen, cooperative up, and UpEngine VM fallbacks" {
+    src = """
+export func addThree(a: int, b: int, c: int) -> int {
+    return a + b + c
+}
+
+export const baseVal = 10
+
+func workObj(o: unknown) -> int {
+    return o.v + 1
+}
+
+xs = [1, 2, 3]
+s = addThree(...xs)
+seqA = 0
+seqB = 0
+seqA = baseVal + 1, seqB = s + baseVal
+
+lst = [1, 2]
+obj = { v: 41 }
+assertFalse(isFrozen(lst))
+assertFalse(isFrozen(obj))
+assertFalse(isFrozen(123))
+
+# Cooperative up fallback (non-primitive arg + strict-like execution)
+f = up workObj(obj)
+assertEq(down f, 42)
+assertEq(s, 6)
+assertEq(seqA, 11)
+assertEq(seqB, 16)
+assertEq(float(true), 1.0)
+assertEq(float(false), 0.0)
+assertEq(float(nil), 0.0)
+"""
+    vm = UsInterp(src, "interp_deep.up", sandboxTrusted())
+    _ = vm.runProgram()
+    assertFalse(vm.hasError)
+
+    # UpEngine lazy VM fallback dispatch (callInt0, callInt, callInt2, callFloat, call)
+    engSrc = """
+class Acc {
+    bias: int
+    func init(b: int) { this.bias = b }
+}
+func zeroFn() -> int {
+    a = Acc(7)
+    return a.bias
+}
+func oneFn(x: int) -> int {
+    a = Acc(x)
+    return a.bias + 3
+}
+func twoFn(x: int, y: int) -> int {
+    a = Acc(x + y)
+    return a.bias * 2
+}
+func fltFn(x: float) -> float {
+    a = Acc(1)
+    return x + float(a.bias) + 0.5
+}
+"""
+    polNoJit = sandboxTrusted()
+    polNoJit.allowJit = false
+    eng = UpEngine(engSrc, "eng_fallback.up", polNoJit)
+    assertEq(eng.callInt0("zeroFn"), 7)
+    assertEq(eng.callInt("oneFn", 10), 13)
+    assertEq(eng.callInt2("twoFn", 4, 5), 18)
+    assertEq(eng.callFloat("fltFn", 2.0), 3.5)
+    eng.close()
+
+    # UpEngine JIT 2-arg (float, float), (float, int), bool, nil return dispatch + forward call
+    jitEngSrc = """
+func callForward(x: int) -> int {
+    return helperLater(x) + 1
+}
+func helperLater(x: int) -> int {
+    return x * 3
+}
+func addFF(a: float, b: float) -> float {
+    return a + b
+}
+func addFI(a: float, b: int) -> float {
+    return a + float(b)
+}
+func invertBool(b: bool) -> bool {
+    return !b
+}
+func retNil(x: int) -> nil {
+    _ = x
+}
+"""
+    engJit = UpEngine(jitEngSrc, "eng_jit_abi.up", sandboxTrusted())
+    assertEq(engJit.callInt("callForward", 5), 16)
+    aFF = List<UsVal>(); aFF.push(vFloat(1.5)); aFF.push(vFloat(2.25))
+    assertEq(engJit.call("addFF", aFF).fv, 3.75)
+    aFI = List<UsVal>(); aFI.push(vFloat(2.5)); aFI.push(vInt(4))
+    assertEq(engJit.call("addFI", aFI).fv, 6.5)
+    aB = List<UsVal>(); aB.push(vBool(true))
+    assertEq(engJit.call("invertBool", aB).bv, false)
+    aN = List<UsVal>(); aN.push(vInt(9))
+    _ = engJit.call("retNil", aN)
+    assertFalse(engJit.vm.hasError)
+    engJit.close()
+}
+
+test "VM debugger formats all value kinds and handles step, until, invalid args, repeat, and quit" {
+    code = """
+class Pair {
+    a: int
+    b: str
+    func init(a: int, b: str) {
+        this.a = a
+        this.b = b
+    }
+}
+func helper(v: int) -> int {
+    return v + 1
+}
+func main() {
+    let bf = true
+    let iv = 7
+    let fv = 3.5
+    let sv = "hi"
+    let xs = [1, 2]
+    let pr = Pair(3, "ok")
+    let fnRef = helper
+    let jv = json.parse("{\\\"k\\\":1}")
+    total = helper(iv)
+    print(total, fv, sv, len(xs), pr.a, bf)
+}
+"""
+    vm = UsInterp(code, "dbg_deep.up", sandboxTrusted())
+    vm.dbg.enabled = true
+    vm.dbg.captureOnly = true
+    # Exercise: until invalid, until valid line, lv on all types (bool/int/float/str/list/obj/func/Json),
+    # b invalid, bd invalid & missing, wd invalid & missing, s (step), empty command repeat, and q (quit)
+    vm.dbg.loadBatch("u abc; u 22; lv; p ; p ???; b ; bd nope; bd 999; wd nope; wd 999; s; ; q")
+    _ = vm.runProgram()
+    assertTrue(vm.dbg.quitRequested)
+
+    joined = ""
+    for i in range(len(vm.dbg.logs)) {
+        joined = joined + vm.dbg.logs[i] + "\n"
+    }
+    assertTrue(joined.contains("usage: until <line>"))
+    assertTrue(joined.contains("usage: bd <id>"))
+    assertTrue(joined.contains("No active breakpoint #999"))
+    assertTrue(joined.contains("usage: wd <id>"))
+    assertTrue(joined.contains("No active watchpoint #999"))
+    assertTrue(joined.contains("Pair{a: 3, b: ok}"))
+    assertTrue(joined.contains("[len=2]"))
+    assertTrue(joined.contains("udb(vm) session ended."))
+}
+
+test "CLI covers JIT run, nested directory recursion, test runtime errors, and debug error paths" {
+    td = file.tempDir().replace("\\", "/")
+    tmpDir = td + "/upx_deep_cli_test"
+    if os.platform() == "windows" {
+        process.exec("rmdir /S /Q \"" + tmpDir.replace("/", "\\") + "\" >NUL 2>&1")
+    } else {
+        process.exec("rm -rf '" + tmpDir + "'")
+    }
+    file.mkdirAll(tmpDir + "/nested/sub")
+
+    # 1. Pure numeric script executed with default JIT enabled (covers cli.up jr.supported path on Linux)
+    jitFile = tmpDir + "/jit_ok.up"
+    file.writeAll(jitFile, "func main() {\n    s = 0\n    for i in range(0, 10) { s += i }\n    print(s)\n}\n")
+    assertEq(upxRunCli(["upx", "run", jitFile]), 0)
+
+    # 2. Nested directory check + test walk recursion
+    nestedOk = tmpDir + "/nested/sub/ok_test.up"
+    file.writeAll(nestedOk, "test \"nested ok\" {\n    assertEq(2 + 2, 4)\n}\n")
+    assertEq(upxRunCli(["upx", "check", tmpDir + "/nested"]), 0)
+    assertEq(upxRunCli(["upx", "test", tmpDir + "/nested"]), 0)
+
+    # 3. Test file with top-level runtime error
+    badTest = tmpDir + "/bad_top_test.up"
+    file.writeAll(badTest, "x = 1 / 0\ntest \"never\" { assertEq(1, 1) }\n")
+    assertEq(upxRunCli(["upx", "test", badTest]), 1)
+
+    # 4. Debug CLI error paths: parse error, type error, runtime error
+    parseErrFile = tmpDir + "/dbg_parse_err.up"
+    file.writeAll(parseErrFile, "func main( {\n}\n")
+    assertEq(upxRunCli(["upx", "debug", parseErrFile]), 1)
+
+    typeErrFile = tmpDir + "/dbg_type_err.up"
+    file.writeAll(typeErrFile, "func main() {\n    x: int = \"bad\"\n    print(x)\n}\n")
+    assertEq(upxRunCli(["upx", "debug", typeErrFile]), 1)
+
+    rtErrFile = tmpDir + "/dbg_rt_err.up"
+    file.writeAll(rtErrFile, "func main() {\n    x = 1 / 0\n    print(x)\n}\n")
+    assertEq(upxRunCli(["upx", "debug", "--no-stop-entry", "--batch", "c", rtErrFile]), 1)
+
+    if os.platform() == "windows" {
+        process.exec("rmdir /S /Q \"" + tmpDir.replace("/", "\\") + "\" >NUL 2>&1")
+    } else {
+        process.exec("rm -rf '" + tmpDir + "'")
+    }
+}
+
+test "x86-64 JitAsm encodes disp32, imm64 ALU/imul, neg32 movRI, and RBP/R13 SIB addressing" {
+    buf = c.alloc(8192)
+    asm = JitAsm(buf.ptr(), 8192)
+
+    # Negative 32-bit sign-extended movRI
+    p0 = asm.pos
+    asm.movRI(0, -1000)
+    assertEq(asm.pos - p0, 7)
+
+    # leaRM with disp > 127 (both normal base and RSP/R12 SIB base)
+    p1 = asm.pos
+    asm.leaRM(0, 4, 256)
+    assertTrue(asm.pos > p1)
+
+    # leaScale with RBP (5) and R13 (13) base registers
+    p2 = asm.pos
+    asm.leaScale(0, 5, 1, 2)
+    asm.leaScale(8, 13, 2, 3)
+    assertTrue(asm.pos > p2)
+
+    # aluRI with 64-bit immediate > int32 for all ALU extensions (0, 1, 4, 5, 6, 7)
+    bigImm = 5000000000
+    p3 = asm.pos
+    asm.aluRI(0, 0, bigImm)
+    asm.aluRI(1, 0, bigImm)
+    asm.aluRI(4, 0, bigImm)
+    asm.aluRI(5, 0, bigImm)
+    asm.aluRI(6, 0, bigImm)
+    asm.aluRI(7, 0, bigImm)
+    assertTrue(asm.pos - p3 >= 6 * 13)
+
+    # cmpRM, incM, decM with disp > 127
+    p4 = asm.pos
+    asm.cmpRM(0, 4, 256)
+    asm.incM(4, 256)
+    asm.decM(4, 256)
+    assertTrue(asm.pos > p4)
+
+    # Indexed loads/stores with RBP (5) and R13 (13) base
+    p5 = asm.pos
+    asm.movRMIdx8(0, 5, 1)
+    asm.movMRIdx8(13, 1, 0)
+    asm.movsdXMIdx8(0, 5, 1)
+    asm.movsdMXIdx8(13, 1, 0)
+    assertTrue(asm.pos > p5)
+
+    # imulRRI with 64-bit immediate
+    p6 = asm.pos
+    asm.imulRRI(0, 1, bigImm)
+    assertTrue(asm.pos > p6)
+}
+
+test "JIT compiles and matches VM on magic div hoisting, fast-path recursion, float spills, and SSE2/AVX" {
+    src = """
+func fastRec(n: int) -> int {
+    if n <= 1 { return n }
+    return fastRec(n - 1) + 1
+}
+
+func leafMagicDiv(x: int) -> int {
+    return (x % 3) + (x // 5) + (x % 3) + (x * -1)
+}
+
+func nonLeafMagicDiv(x: int) -> int {
+    return (x % 7) + (x // 11) + leafMagicDiv(x + 1)
+}
+
+func jitBitShiftStrAndImm(a: int, b: int, c: int) -> int {
+    # In-place AddImm / SubImm and 64-bit delta AddImm / SubImm
+    x = a
+    x = x + 5
+    x = x - 3
+    big1 = x + 5000000000
+    big2 = big1 - 5000000000
+
+    # Bitwise with dst == rhs and variable shifts
+    r = c
+    r = a & r
+    r = b | r
+    r = a ^ r
+    s1 = a << (b & 3)
+    s2 = s1 >> (b & 1)
+
+    # str() on str and float in JIT
+    sf = str(3.5)
+    ss = str("ok")
+    return big2 + r + s2 + len(sf) + len(ss)
+}
+
+func floatSpillOps(a: float, b: float, c: float, d: float, e: float, f: float) -> float {
+    g = a + 1.5
+    h = b + 2.5
+    k = c + 3.5
+    m = d + 4.5
+    n1 = e + 5.5
+    n2 = f + 6.5
+    t1 = a - b
+    t2 = c / d
+    t3 = e - f
+    t4 = g / h
+    t5 = k - m
+    t6 = t1 - t2
+    t7 = t3 / t4
+    t8 = t5 - t6
+    t9 = t7 / (t8 + 10.0)
+    t10 = (a - c) + (b - d) + (e - g) + (f - h) + (k - m) + (n1 - n2)
+    t11 = (t1 - t3) + (t2 / 2.0) + (t4 / 2.0) + (t5 - t6) + (t7 - t8) + (n1 / n2)
+    return t9 + t10 + t11
+}
+
+func main() {
+    r1 = fastRec(6)
+    r2 = nonLeafMagicDiv(100)
+    r3 = jitBitShiftStrAndImm(12, 3, 7)
+    f1 = floatSpillOps(10.0, 2.0, 9.0, 3.0, 8.0, 1.0)
+    print(r1, r2, r3)
+    print(f1)
+}
+"""
+    p = usParseSource(src, "jit_deep.up")
+    assertEq(len(p.errs), 0)
+    bc = bcCompileProgram(p, "jit_deep.up")
+    assertTrue(bc.ok)
+
+    # Compare JIT direct vs bytecode VM
+    outsVm = List<str>()
+    polVm = sandboxTrusted()
+    polVm.allowJit = false
+    assertEq(bcRun(bc, polVm, outsVm), "")
+
+    outsJit = List<str>()
+    jr = jitRunDirect(bc, sandboxTrusted(), outsJit)
+    assertEq(jr.err, "")
+    if jitIsX86_64Linux() {
+        assertTrue(jr.supported)
+    }
+    if jr.supported {
+        assertEq(len(outsJit), len(outsVm))
+        for i in range(len(outsVm)) {
+            assertEq(outsJit[i], outsVm[i])
+        }
+    }
+
+    # Exercise both AVX and SSE2 compilation paths directly (cross-OS safe)
+    bufAvx = c.alloc(65536)
+    asmAvx = JitAsm(bufAvx.ptr(), 65536)
+    compAvx = JitCompiler(bc, sandboxTrusted(), asmAvx, true)
+    assertTrue(compAvx.compileModule())
+    assertTrue(asmAvx.pos > 0)
+
+    bufSse = c.alloc(65536)
+    asmSse = JitAsm(bufSse.ptr(), 65536)
+    compSse = JitCompiler(bc, sandboxTrusted(), asmSse, false)
+    assertTrue(compSse.compileModule())
+    assertTrue(asmSse.pos > 0)
+
+    # Uncompilable module (>6 params) cleanly tears down mmap in jitCompileModule
+    pTooMany = usParseSource("func many(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int { return a + g }\nfunc main() { print(many(1, 2, 3, 4, 5, 6, 7)) }\n", "jit_fail.up")
+    bcTooMany = bcCompileProgram(pTooMany, "jit_fail.up")
+    assertTrue(bcTooMany.ok)
+    jmFail = jitCompileModule(bcTooMany, sandboxTrusted(), List<str>())
+    assertFalse(jmFail.supported)
+    jmFail.close()
+}
