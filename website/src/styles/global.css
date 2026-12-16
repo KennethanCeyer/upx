@@ -2178,6 +2178,21 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   display: none;
 }
 
+.hero-runner-head .tab-strip {
+  flex-wrap: nowrap;
+  border-bottom: none;
+  width: auto;
+  flex-shrink: 0;
+}
+
+.hero-runner-head .tab-btn {
+  white-space: nowrap;
+}
+
+.hero-runner-head .code-action-btn {
+  flex-shrink: 0;
+}
+
 .hero-runner-code {
   margin: 0;
   padding: 16px;

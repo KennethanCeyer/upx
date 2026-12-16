@@ -132,12 +132,21 @@ test "upx toolchain: semver, release filtering (ignores vm-v tags), toml pinning
     assertEq(rEnv.source, "env:UPX_VERSION")
     _ = os.setEnv("UPX_VERSION", "")
 
-    # Shell exports & shim generation
+    # Shell exports & shim generation (pure LF, no raw CR bytes, respects custom UPX_HOME)
     assert(upxTcRenderEnvExports("bash", "0.2.0", "/b", "/h").contains("export UPX_VERSION=\"0.2.0\""))
     assert(upxTcRenderEnvExports("fish", "0.2.0", "/b", "/h").contains("set -gx UPX_VERSION"))
     assert(upxTcRenderEnvExports("pwsh", "0.2.0", "/b", "/h").contains("$env:UPX_VERSION"))
     assert(upxTcRenderEnvExports("dotenv", "0.2.0", "/b", "/h").contains("UPX_VERSION=0.2.0"))
-    assert(upxTcRenderShimScript().contains(".upx-version"))
+    shimText = upxTcRenderShimScript()
+    assert(shimText.contains(".upx-version"))
+    assert(!shimText.contains("\r"))
+    assert(shimText.contains("tr -d ' \\t\\r\\n'"))
+    assert(shimText.contains(upxTcRootDir()))
+    if os.platform() != "windows" {
+        shimCheckPath = path.join(tmp, "check_shim.sh")
+        _ = file.writeAll(shimCheckPath, shimText)
+        assertEq(process.exec("sh -n " + upxTcShellQuote(shimCheckPath)), 0)
+    }
     assertEq(upxTcDetectShellName("zsh"), "zsh")
     assert(upxTcDetectShellName("") != "")
 

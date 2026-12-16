@@ -2,9 +2,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const distDir = path.join(rootDir, "dist");
 const ssrDir = path.join(rootDir, ".ssr");
 const cacheDir = path.join(rootDir, ".cache");
@@ -65,6 +65,7 @@ async function resolveBundlerBinary() {
     process.env.UPX_BIN,
     path.join(os.homedir(), ".local/bin/uptrans"),
     path.join(cacheDir, "uptrans"),
+    "/opt/homebrew/bin/uptrans",
     "/usr/local/bin/uptrans",
     "/usr/bin/uptrans",
   ].filter(Boolean);

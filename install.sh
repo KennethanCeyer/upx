@@ -54,7 +54,9 @@ else
 fi
 VER="${TAG#v}"
 
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/upx-install.XXXXXX")
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+TMP_DIR=$(mktemp -d "${TMP_BASE:-/tmp}/upx-install.XXXXXX")
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
@@ -113,7 +115,15 @@ if [ "$INSTALLED" -eq 0 ]; then
         exit 1
     fi
     if [ -f "src/main.up" ] && [ -f "upkg.toml" ] && grep -q 'name = "upx"' upkg.toml 2>/dev/null; then
-        UP_PATH="src:../up/src" up build -O3 -o "$STORE_BIN" src/main.up
+        if [ -d "../up/src" ]; then
+            UP_SRC="../up/src"
+        elif [ -f "../src/diag.up" ]; then
+            UP_SRC="../src"
+        else
+            git clone -q --depth 1 "https://github.com/KennethanCeyer/up.git" "$TMP_DIR/up"
+            UP_SRC="$TMP_DIR/up/src"
+        fi
+        UP_PATH="src:$UP_SRC" up build -O3 -o "$STORE_BIN" src/main.up
     else
         git clone -q --depth 1 "https://github.com/$REPO.git" "$TMP_DIR/upx"
         git clone -q --depth 1 "https://github.com/KennethanCeyer/up.git" "$TMP_DIR/up"

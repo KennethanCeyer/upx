@@ -14,7 +14,7 @@ import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
 import upxDbgParseBreak from debugger
 import bcCompileProgram, bcRun from bytecode
-import jitRun from jit
+import jitRun, jitIsX86_64Linux from jit
 import upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
 
 @c.extern(lib = "libc.so.6", sym = "fopen")
@@ -66,8 +66,15 @@ func upxTryReadFile(path: str) -> CliReadRes {
     return CliReadRes(true, file.readAll(path))
 }
 
+func upxEngineBanner() -> str {
+    if jitIsX86_64Linux() {
+        return "upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)"
+    }
+    return "upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine)"
+}
+
 func upxUsage() -> str {
-    return """upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine for up)
+    return upxEngineBanner() + """
 
 Usage:
   upx                                                       Start interactive REPL
@@ -511,7 +518,7 @@ func upxRunCli(args: List<str>) -> int {
     }
     cmd = args[1]
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
-        print("upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)")
+        print(upxEngineBanner())
         return 0
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
