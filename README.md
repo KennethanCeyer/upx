@@ -1,7 +1,9 @@
 <p align="center">
-  <img src="./docs/assets/logo_dark.svg#gh-dark-mode-only" width="380" alt="upx logo" />
-  <img src="./docs/assets/logo_light.svg#gh-light-mode-only" width="380" alt="upx logo" />
+  <img src="./docs/logo_dark.svg#gh-dark-mode-only" width="144" alt="upx logo" />
+  <img src="./docs/logo_light.svg#gh-light-mode-only" width="144" alt="upx logo" />
 </p>
+
+<h1 align="center">upx</h1>
 
 <p align="center">
   A native x86-64 JIT, portable register Bytecode VM, and capability-sandboxed scripting engine for <code>up</code>.
