@@ -34,7 +34,7 @@ upx upgrade --list
 
 `upx` resolves the active version in strict, predictable precedence order:
 
-1. **`UPX_VERSION`** environment variable (highest precedence — great for CI/containers/one-off runs)
+1. **`UPX_VERSION`** environment variable (highest precedence, suited for CI, containers, and one-off runs)
 2. **`.upx-version`** file (walked upward from the current working directory)
 3. **`upkg.toml`** `[toolchain]` section (`upx = "0.1.0"`)
 4. **Global default** (`$UPX_HOME/default`)

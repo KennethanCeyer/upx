@@ -86,7 +86,7 @@ export const UPX_REF_MODULES = [
                 kind: "func",
                 name: "jitRun / jitCompileModule",
                 sig: "func jitRun(prog: BcProgram, pol: SandboxPolicy, outs: List<str>) -> JitResult\nfunc jitCompileModule(prog: BcProgram, pol: SandboxPolicy) -> JitModule",
-                summary: "Compiles hot functions directly to x86-64 machine code on Linux x86-64 (probing uname + cpuid/xgetbv for AVX vs SSE2) into W^X mprotect pages with 0/1/2-arg SysV entry trampolines. Reports supported=false on non-x86-64 hosts so callers fall back seamlessly to bcRun.",
+                summary: "Compiles hot functions directly to x86-64 machine code on Linux x86-64 (probing uname + cpuid/xgetbv for AVX vs SSE2) into W^X mprotect pages with 0/1/2-arg SysV entry trampolines. Reports supported=false on non-x86-64 hosts so callers fall back automatically to bcRun.",
                 params: [
                     { name: "prog", desc: "Compiled BcProgram." },
                     { name: "pol", desc: "SandboxPolicy enforcing step budgets, call depth, and allowJit." },

@@ -16,7 +16,7 @@ export const UPX_DOC_CHAPTERS = [
         sections: [
             {
                 id: "quick-steps",
-                heading: "Four Steps to Run Sandboxed Scripts",
+                heading: "4 Steps to Run Sandboxed Scripts",
                 body: "`upx` executes standard `.up` code immediately without invoking LLVM code generation, making it ideal for CLI scripts, plugin hosts, and mod sandboxes.",
                 steps: [
                     { title: "Build or install upx", text: "Install `~/.local/bin/upx` via the prebuilt release or build from source inside `up/upx` with `up build -O3`." },
