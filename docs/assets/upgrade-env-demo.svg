@@ -1,0 +1,1382 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 786 571" width="786" height="571" role="img" aria-label="upx — version upgrade, pinning &amp; env">
+<style>
+text { font-family: Roboto Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; white-space: pre; }
+.b { font-weight: 600; } .d { opacity: 0.58; } .i { font-style: italic; } .u { text-decoration: underline; }
+.fr { opacity: 0; }
+@keyframes k0 { 0%, 1.192% { opacity: 1; } 1.193%, 100% { opacity: 0; } }
+#f0 { animation: k0 15.087s linear infinite; }
+@keyframes k1 { 0%, 1.192% { opacity: 0; } 1.193%, 1.577% { opacity: 1; } 1.578%, 100% { opacity: 0; } }
+#f1 { animation: k1 15.087s linear infinite; }
+@keyframes k2 { 0%, 1.577% { opacity: 0; } 1.578%, 1.961% { opacity: 1; } 1.962%, 100% { opacity: 0; } }
+#f2 { animation: k2 15.087s linear infinite; }
+@keyframes k3 { 0%, 1.961% { opacity: 0; } 1.962%, 2.345% { opacity: 1; } 2.346%, 100% { opacity: 0; } }
+#f3 { animation: k3 15.087s linear infinite; }
+@keyframes k4 { 0%, 2.345% { opacity: 0; } 2.346%, 2.730% { opacity: 1; } 2.731%, 100% { opacity: 0; } }
+#f4 { animation: k4 15.087s linear infinite; }
+@keyframes k5 { 0%, 2.730% { opacity: 0; } 2.731%, 3.114% { opacity: 1; } 3.115%, 100% { opacity: 0; } }
+#f5 { animation: k5 15.087s linear infinite; }
+@keyframes k6 { 0%, 3.114% { opacity: 0; } 3.115%, 4.234% { opacity: 1; } 4.235%, 100% { opacity: 0; } }
+#f6 { animation: k6 15.087s linear infinite; }
+@keyframes k7 { 0%, 4.234% { opacity: 0; } 4.235%, 11.048% { opacity: 1; } 11.049%, 100% { opacity: 0; } }
+#f7 { animation: k7 15.087s linear infinite; }
+@keyframes k8 { 0%, 11.048% { opacity: 0; } 11.049%, 12.241% { opacity: 1; } 12.242%, 100% { opacity: 0; } }
+#f8 { animation: k8 15.087s linear infinite; }
+@keyframes k9 { 0%, 12.241% { opacity: 0; } 12.242%, 12.626% { opacity: 1; } 12.627%, 100% { opacity: 0; } }
+#f9 { animation: k9 15.087s linear infinite; }
+@keyframes k10 { 0%, 12.626% { opacity: 0; } 12.627%, 13.010% { opacity: 1; } 13.011%, 100% { opacity: 0; } }
+#f10 { animation: k10 15.087s linear infinite; }
+@keyframes k11 { 0%, 13.010% { opacity: 0; } 13.011%, 13.395% { opacity: 1; } 13.396%, 100% { opacity: 0; } }
+#f11 { animation: k11 15.087s linear infinite; }
+@keyframes k12 { 0%, 13.395% { opacity: 0; } 13.396%, 13.779% { opacity: 1; } 13.780%, 100% { opacity: 0; } }
+#f12 { animation: k12 15.087s linear infinite; }
+@keyframes k13 { 0%, 13.779% { opacity: 0; } 13.780%, 14.164% { opacity: 1; } 14.165%, 100% { opacity: 0; } }
+#f13 { animation: k13 15.087s linear infinite; }
+@keyframes k14 { 0%, 14.164% { opacity: 0; } 14.165%, 14.548% { opacity: 1; } 14.549%, 100% { opacity: 0; } }
+#f14 { animation: k14 15.087s linear infinite; }
+@keyframes k15 { 0%, 14.548% { opacity: 0; } 14.549%, 14.932% { opacity: 1; } 14.933%, 100% { opacity: 0; } }
+#f15 { animation: k15 15.087s linear infinite; }
+@keyframes k16 { 0%, 14.932% { opacity: 0; } 14.933%, 15.317% { opacity: 1; } 15.318%, 100% { opacity: 0; } }
+#f16 { animation: k16 15.087s linear infinite; }
+@keyframes k17 { 0%, 15.317% { opacity: 0; } 15.318%, 15.701% { opacity: 1; } 15.702%, 100% { opacity: 0; } }
+#f17 { animation: k17 15.087s linear infinite; }
+@keyframes k18 { 0%, 15.701% { opacity: 0; } 15.702%, 16.821% { opacity: 1; } 16.822%, 100% { opacity: 0; } }
+#f18 { animation: k18 15.087s linear infinite; }
+@keyframes k19 { 0%, 16.821% { opacity: 0; } 16.822%, 23.821% { opacity: 1; } 23.822%, 100% { opacity: 0; } }
+#f19 { animation: k19 15.087s linear infinite; }
+@keyframes k20 { 0%, 23.821% { opacity: 0; } 23.822%, 25.014% { opacity: 1; } 25.015%, 100% { opacity: 0; } }
+#f20 { animation: k20 15.087s linear infinite; }
+@keyframes k21 { 0%, 25.014% { opacity: 0; } 25.015%, 25.398% { opacity: 1; } 25.399%, 100% { opacity: 0; } }
+#f21 { animation: k21 15.087s linear infinite; }
+@keyframes k22 { 0%, 25.398% { opacity: 0; } 25.399%, 25.783% { opacity: 1; } 25.784%, 100% { opacity: 0; } }
+#f22 { animation: k22 15.087s linear infinite; }
+@keyframes k23 { 0%, 25.783% { opacity: 0; } 25.784%, 26.167% { opacity: 1; } 26.168%, 100% { opacity: 0; } }
+#f23 { animation: k23 15.087s linear infinite; }
+@keyframes k24 { 0%, 26.167% { opacity: 0; } 26.168%, 26.552% { opacity: 1; } 26.553%, 100% { opacity: 0; } }
+#f24 { animation: k24 15.087s linear infinite; }
+@keyframes k25 { 0%, 26.552% { opacity: 0; } 26.553%, 26.936% { opacity: 1; } 26.937%, 100% { opacity: 0; } }
+#f25 { animation: k25 15.087s linear infinite; }
+@keyframes k26 { 0%, 26.936% { opacity: 0; } 26.937%, 28.056% { opacity: 1; } 28.057%, 100% { opacity: 0; } }
+#f26 { animation: k26 15.087s linear infinite; }
+@keyframes k27 { 0%, 28.056% { opacity: 0; } 28.057%, 35.056% { opacity: 1; } 35.057%, 100% { opacity: 0; } }
+#f27 { animation: k27 15.087s linear infinite; }
+@keyframes k28 { 0%, 35.056% { opacity: 0; } 35.057%, 36.249% { opacity: 1; } 36.250%, 100% { opacity: 0; } }
+#f28 { animation: k28 15.087s linear infinite; }
+@keyframes k29 { 0%, 36.249% { opacity: 0; } 36.250%, 36.633% { opacity: 1; } 36.634%, 100% { opacity: 0; } }
+#f29 { animation: k29 15.087s linear infinite; }
+@keyframes k30 { 0%, 36.633% { opacity: 0; } 36.634%, 37.018% { opacity: 1; } 37.019%, 100% { opacity: 0; } }
+#f30 { animation: k30 15.087s linear infinite; }
+@keyframes k31 { 0%, 37.018% { opacity: 0; } 37.019%, 37.402% { opacity: 1; } 37.403%, 100% { opacity: 0; } }
+#f31 { animation: k31 15.087s linear infinite; }
+@keyframes k32 { 0%, 37.402% { opacity: 0; } 37.403%, 37.786% { opacity: 1; } 37.787%, 100% { opacity: 0; } }
+#f32 { animation: k32 15.087s linear infinite; }
+@keyframes k33 { 0%, 37.786% { opacity: 0; } 37.787%, 38.171% { opacity: 1; } 38.172%, 100% { opacity: 0; } }
+#f33 { animation: k33 15.087s linear infinite; }
+@keyframes k34 { 0%, 38.171% { opacity: 0; } 38.172%, 38.555% { opacity: 1; } 38.556%, 100% { opacity: 0; } }
+#f34 { animation: k34 15.087s linear infinite; }
+@keyframes k35 { 0%, 38.555% { opacity: 0; } 38.556%, 38.940% { opacity: 1; } 38.941%, 100% { opacity: 0; } }
+#f35 { animation: k35 15.087s linear infinite; }
+@keyframes k36 { 0%, 38.940% { opacity: 0; } 38.941%, 39.324% { opacity: 1; } 39.325%, 100% { opacity: 0; } }
+#f36 { animation: k36 15.087s linear infinite; }
+@keyframes k37 { 0%, 39.324% { opacity: 0; } 39.325%, 39.709% { opacity: 1; } 39.710%, 100% { opacity: 0; } }
+#f37 { animation: k37 15.087s linear infinite; }
+@keyframes k38 { 0%, 39.709% { opacity: 0; } 39.710%, 40.093% { opacity: 1; } 40.094%, 100% { opacity: 0; } }
+#f38 { animation: k38 15.087s linear infinite; }
+@keyframes k39 { 0%, 40.093% { opacity: 0; } 40.094%, 40.478% { opacity: 1; } 40.479%, 100% { opacity: 0; } }
+#f39 { animation: k39 15.087s linear infinite; }
+@keyframes k40 { 0%, 40.478% { opacity: 0; } 40.479%, 40.862% { opacity: 1; } 40.863%, 100% { opacity: 0; } }
+#f40 { animation: k40 15.087s linear infinite; }
+@keyframes k41 { 0%, 40.862% { opacity: 0; } 40.863%, 41.246% { opacity: 1; } 41.247%, 100% { opacity: 0; } }
+#f41 { animation: k41 15.087s linear infinite; }
+@keyframes k42 { 0%, 41.246% { opacity: 0; } 41.247%, 41.631% { opacity: 1; } 41.632%, 100% { opacity: 0; } }
+#f42 { animation: k42 15.087s linear infinite; }
+@keyframes k43 { 0%, 41.631% { opacity: 0; } 41.632%, 42.015% { opacity: 1; } 42.016%, 100% { opacity: 0; } }
+#f43 { animation: k43 15.087s linear infinite; }
+@keyframes k44 { 0%, 42.015% { opacity: 0; } 42.016%, 42.943% { opacity: 1; } 42.944%, 100% { opacity: 0; } }
+#f44 { animation: k44 15.087s linear infinite; }
+@keyframes k45 { 0%, 42.943% { opacity: 0; } 42.944%, 49.943% { opacity: 1; } 49.944%, 100% { opacity: 0; } }
+#f45 { animation: k45 15.087s linear infinite; }
+@keyframes k46 { 0%, 49.943% { opacity: 0; } 49.944%, 51.136% { opacity: 1; } 51.137%, 100% { opacity: 0; } }
+#f46 { animation: k46 15.087s linear infinite; }
+@keyframes k47 { 0%, 51.136% { opacity: 0; } 51.137%, 51.520% { opacity: 1; } 51.521%, 100% { opacity: 0; } }
+#f47 { animation: k47 15.087s linear infinite; }
+@keyframes k48 { 0%, 51.520% { opacity: 0; } 51.521%, 51.905% { opacity: 1; } 51.906%, 100% { opacity: 0; } }
+#f48 { animation: k48 15.087s linear infinite; }
+@keyframes k49 { 0%, 51.905% { opacity: 0; } 51.906%, 52.289% { opacity: 1; } 52.290%, 100% { opacity: 0; } }
+#f49 { animation: k49 15.087s linear infinite; }
+@keyframes k50 { 0%, 52.289% { opacity: 0; } 52.290%, 52.673% { opacity: 1; } 52.674%, 100% { opacity: 0; } }
+#f50 { animation: k50 15.087s linear infinite; }
+@keyframes k51 { 0%, 52.673% { opacity: 0; } 52.674%, 53.058% { opacity: 1; } 53.059%, 100% { opacity: 0; } }
+#f51 { animation: k51 15.087s linear infinite; }
+@keyframes k52 { 0%, 53.058% { opacity: 0; } 53.059%, 53.442% { opacity: 1; } 53.443%, 100% { opacity: 0; } }
+#f52 { animation: k52 15.087s linear infinite; }
+@keyframes k53 { 0%, 53.442% { opacity: 0; } 53.443%, 54.563% { opacity: 1; } 54.564%, 100% { opacity: 0; } }
+#f53 { animation: k53 15.087s linear infinite; }
+@keyframes k54 { 0%, 54.563% { opacity: 0; } 54.564%, 61.376% { opacity: 1; } 61.377%, 100% { opacity: 0; } }
+#f54 { animation: k54 15.087s linear infinite; }
+@keyframes k55 { 0%, 61.376% { opacity: 0; } 61.377%, 62.569% { opacity: 1; } 62.570%, 100% { opacity: 0; } }
+#f55 { animation: k55 15.087s linear infinite; }
+@keyframes k56 { 0%, 62.569% { opacity: 0; } 62.570%, 62.954% { opacity: 1; } 62.955%, 100% { opacity: 0; } }
+#f56 { animation: k56 15.087s linear infinite; }
+@keyframes k57 { 0%, 62.954% { opacity: 0; } 62.955%, 63.338% { opacity: 1; } 63.339%, 100% { opacity: 0; } }
+#f57 { animation: k57 15.087s linear infinite; }
+@keyframes k58 { 0%, 63.338% { opacity: 0; } 63.339%, 63.723% { opacity: 1; } 63.724%, 100% { opacity: 0; } }
+#f58 { animation: k58 15.087s linear infinite; }
+@keyframes k59 { 0%, 63.723% { opacity: 0; } 63.724%, 64.107% { opacity: 1; } 64.108%, 100% { opacity: 0; } }
+#f59 { animation: k59 15.087s linear infinite; }
+@keyframes k60 { 0%, 64.107% { opacity: 0; } 64.108%, 64.492% { opacity: 1; } 64.493%, 100% { opacity: 0; } }
+#f60 { animation: k60 15.087s linear infinite; }
+@keyframes k61 { 0%, 64.492% { opacity: 0; } 64.493%, 64.876% { opacity: 1; } 64.877%, 100% { opacity: 0; } }
+#f61 { animation: k61 15.087s linear infinite; }
+@keyframes k62 { 0%, 64.876% { opacity: 0; } 64.877%, 65.260% { opacity: 1; } 65.261%, 100% { opacity: 0; } }
+#f62 { animation: k62 15.087s linear infinite; }
+@keyframes k63 { 0%, 65.260% { opacity: 0; } 65.261%, 66.188% { opacity: 1; } 66.189%, 100% { opacity: 0; } }
+#f63 { animation: k63 15.087s linear infinite; }
+@keyframes k64 { 0%, 66.188% { opacity: 0; } 66.189%, 73.188% { opacity: 1; } 73.189%, 100% { opacity: 0; } }
+#f64 { animation: k64 15.087s linear infinite; }
+@keyframes k65 { 0%, 73.188% { opacity: 0; } 73.189%, 74.381% { opacity: 1; } 74.382%, 100% { opacity: 0; } }
+#f65 { animation: k65 15.087s linear infinite; }
+@keyframes k66 { 0%, 74.381% { opacity: 0; } 74.382%, 74.765% { opacity: 1; } 74.766%, 100% { opacity: 0; } }
+#f66 { animation: k66 15.087s linear infinite; }
+@keyframes k67 { 0%, 74.765% { opacity: 0; } 74.766%, 75.150% { opacity: 1; } 75.151%, 100% { opacity: 0; } }
+#f67 { animation: k67 15.087s linear infinite; }
+@keyframes k68 { 0%, 75.150% { opacity: 0; } 75.151%, 75.534% { opacity: 1; } 75.535%, 100% { opacity: 0; } }
+#f68 { animation: k68 15.087s linear infinite; }
+@keyframes k69 { 0%, 75.534% { opacity: 0; } 75.535%, 75.919% { opacity: 1; } 75.920%, 100% { opacity: 0; } }
+#f69 { animation: k69 15.087s linear infinite; }
+@keyframes k70 { 0%, 75.919% { opacity: 0; } 75.920%, 76.303% { opacity: 1; } 76.304%, 100% { opacity: 0; } }
+#f70 { animation: k70 15.087s linear infinite; }
+@keyframes k71 { 0%, 76.303% { opacity: 0; } 76.304%, 76.688% { opacity: 1; } 76.689%, 100% { opacity: 0; } }
+#f71 { animation: k71 15.087s linear infinite; }
+@keyframes k72 { 0%, 76.688% { opacity: 0; } 76.689%, 77.072% { opacity: 1; } 77.073%, 100% { opacity: 0; } }
+#f72 { animation: k72 15.087s linear infinite; }
+@keyframes k73 { 0%, 77.072% { opacity: 0; } 77.073%, 77.456% { opacity: 1; } 77.457%, 100% { opacity: 0; } }
+#f73 { animation: k73 15.087s linear infinite; }
+@keyframes k74 { 0%, 77.456% { opacity: 0; } 77.457%, 77.841% { opacity: 1; } 77.842%, 100% { opacity: 0; } }
+#f74 { animation: k74 15.087s linear infinite; }
+@keyframes k75 { 0%, 77.841% { opacity: 0; } 77.842%, 78.225% { opacity: 1; } 78.226%, 100% { opacity: 0; } }
+#f75 { animation: k75 15.087s linear infinite; }
+@keyframes k76 { 0%, 78.225% { opacity: 0; } 78.226%, 78.610% { opacity: 1; } 78.611%, 100% { opacity: 0; } }
+#f76 { animation: k76 15.087s linear infinite; }
+@keyframes k77 { 0%, 78.610% { opacity: 0; } 78.611%, 78.994% { opacity: 1; } 78.995%, 100% { opacity: 0; } }
+#f77 { animation: k77 15.087s linear infinite; }
+@keyframes k78 { 0%, 78.994% { opacity: 0; } 78.995%, 79.379% { opacity: 1; } 79.380%, 100% { opacity: 0; } }
+#f78 { animation: k78 15.087s linear infinite; }
+@keyframes k79 { 0%, 79.379% { opacity: 0; } 79.380%, 79.763% { opacity: 1; } 79.764%, 100% { opacity: 0; } }
+#f79 { animation: k79 15.087s linear infinite; }
+@keyframes k80 { 0%, 79.763% { opacity: 0; } 79.764%, 80.883% { opacity: 1; } 80.884%, 100% { opacity: 0; } }
+#f80 { animation: k80 15.087s linear infinite; }
+@keyframes k81 { 0%, 80.883% { opacity: 0; } 80.884%, 81.254% { opacity: 1; } 81.255%, 100% { opacity: 0; } }
+#f81 { animation: k81 15.087s linear infinite; }
+@keyframes k82 { 0%, 81.254% { opacity: 0; } 81.255%, 88.068% { opacity: 1; } 88.069%, 100% { opacity: 0; } }
+#f82 { animation: k82 15.087s linear infinite; }
+@keyframes k83 { 0%, 88.068% { opacity: 0; } 88.069%, 100% { opacity: 1; } }
+#f83 { animation: k83 15.087s linear infinite; }
+</style>
+<rect x="0.5" y="0.5" width="785" height="570" rx="10" fill="#000000" stroke="#262626" stroke-width="1"/>
+<path d="M 1 10.5 Q 1 1 10.5 1 L 775 1 Q 785 1 785 10.5 L 785 38 L 1 38 Z" fill="#111111"/>
+<line x1="1" y1="38" x2="785" y2="38" stroke="#262626" stroke-width="1"/>
+<circle cx="20" cy="19" r="4.5" fill="#ffffff" opacity="0.22"/>
+<circle cx="35" cy="19" r="4.5" fill="#ffffff" opacity="0.22"/>
+<circle cx="50" cy="19" r="4.5" fill="#ffffff" opacity="0.22"/>
+<text x="393" y="23" text-anchor="middle" fill="#ffffff" opacity="0.62" font-size="12">upx — version upgrade, pinning &amp; env</text>
+<g id="f0" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$</text>
+<rect x="38.9" y="58.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f1" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">up</text>
+<rect x="55.7" y="58.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f2" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text>
+<rect x="72.6" y="58.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f3" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">ve</text>
+<rect x="89.4" y="58.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f4" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">vers</text>
+<rect x="106.3" y="58.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f5" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">versio</text>
+<rect x="123.1" y="58.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f6" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<rect x="22.0" y="78.7" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f7" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<rect x="22.0" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f8" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$</text>
+<rect x="38.9" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f9" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">up</text>
+<rect x="55.7" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f10" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text>
+<rect x="72.6" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f11" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">up</text>
+<rect x="89.4" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f12" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgr</text>
+<rect x="106.3" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f13" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrad</text>
+<rect x="123.1" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f14" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text>
+<rect x="140.0" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f15" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--</text>
+<rect x="156.8" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f16" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--ch</text>
+<rect x="173.7" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f17" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--chec</text>
+<rect x="190.6" y="99.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f18" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<rect x="22.0" y="120.2" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f19" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<rect x="22.0" y="182.3" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f20" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$</text>
+<rect x="38.9" y="182.3" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f21" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">up</text>
+<rect x="55.7" y="182.3" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f22" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text>
+<rect x="72.6" y="182.3" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f23" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">up</text>
+<rect x="89.4" y="182.3" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f24" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgr</text>
+<rect x="106.3" y="182.3" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f25" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrad</text>
+<rect x="123.1" y="182.3" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f26" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<rect x="22.0" y="203.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f27" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<rect x="22.0" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f28" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$</text>
+<rect x="38.9" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f29" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">up</text>
+<rect x="55.7" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f30" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text>
+<rect x="72.6" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f31" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">up</text>
+<rect x="89.4" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f32" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgr</text>
+<rect x="106.3" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f33" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrad</text>
+<rect x="123.1" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f34" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text>
+<rect x="140.0" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f35" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.</text>
+<rect x="156.8" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f36" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.</text>
+<rect x="173.7" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f37" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0</text>
+<rect x="190.6" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f38" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--</text>
+<rect x="207.4" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f39" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no</text>
+<rect x="224.3" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f40" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-d</text>
+<rect x="241.1" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f41" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-def</text>
+<rect x="258.0" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f42" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-defau</text>
+<rect x="274.8" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f43" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<rect x="291.7" y="244.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f44" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<rect x="22.0" y="265.2" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f45" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<rect x="22.0" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f46" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$</text>
+<rect x="38.9" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f47" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">up</text>
+<rect x="55.7" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f48" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text>
+<rect x="72.6" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f49" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pi</text>
+<rect x="89.4" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f50" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text>
+<rect x="106.3" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f51" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.</text>
+<rect x="123.1" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f52" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.</text>
+<rect x="140.0" y="327.4" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f53" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<rect x="22.0" y="348.1" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f54" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<rect x="22.0" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f55" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$</text>
+<rect x="38.9" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f56" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">up</text>
+<rect x="55.7" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f57" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text>
+<rect x="72.6" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f58" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">en</text>
+<rect x="89.4" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f59" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text>
+<rect x="106.3" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f60" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--</text>
+<rect x="123.1" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f61" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--li</text>
+<rect x="140.0" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f62" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<rect x="156.8" y="368.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f63" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<rect x="22.0" y="389.5" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f64" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<rect x="22.0" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f65" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$</text>
+<rect x="38.9" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f66" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">up</text>
+<rect x="55.7" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f67" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text>
+<rect x="72.6" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f68" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">en</text>
+<rect x="89.4" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f69" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text>
+<rect x="106.3" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f70" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--</text>
+<rect x="123.1" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f71" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--ex</text>
+<rect x="140.0" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f72" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--expo</text>
+<rect x="156.8" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f73" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text>
+<rect x="173.7" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f74" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">-</text>
+<rect x="190.6" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f75" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--s</text>
+<rect x="207.4" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f76" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--she</text>
+<rect x="224.3" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f77" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--shell</text>
+<rect x="241.1" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f78" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--shell</text><text x="241.1" y="443.0" fill="#ffffff"> b</text>
+<rect x="258.0" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f79" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--shell</text><text x="241.1" y="443.0" fill="#ffffff"> bas</text>
+<rect x="274.8" y="431.0" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f80" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--shell</text><text x="241.1" y="443.0" fill="#ffffff"> bash</text>
+<rect x="22.0" y="451.7" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f81" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--shell</text><text x="241.1" y="443.0" fill="#ffffff"> bash</text>
+<text x="22.0" y="463.7" fill="#ffffff">export UPX_HOME=&quot;/tmp/up-demo-stage/home/.local/share/upx&quot;</text>
+<text x="22.0" y="484.4" fill="#ffffff">export UPX_VERSION=&quot;0.1.0&quot;</text>
+<rect x="22.0" y="493.1" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f82" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--shell</text><text x="241.1" y="443.0" fill="#ffffff"> bash</text>
+<text x="22.0" y="463.7" fill="#ffffff">export UPX_HOME=&quot;/tmp/up-demo-stage/home/.local/share/upx&quot;</text>
+<text x="22.0" y="484.4" fill="#ffffff">export UPX_VERSION=&quot;0.1.0&quot;</text>
+<text x="22.0" y="505.1" fill="#ffffff">export PATH=&quot;/tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin:$PATH&quot;</text>
+<rect x="22.0" y="513.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+<g id="f83" class="fr">
+<text x="22.0" y="70.0" fill="#ffffff">$ </text><text x="38.9" y="70.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="70.0" fill="#ffffff"> </text><text x="72.6" y="70.0" fill="#22d3ee">version</text>
+<text x="22.0" y="90.7" fill="#ffffff">upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)</text>
+<text x="22.0" y="111.4" fill="#ffffff">$ </text><text x="38.9" y="111.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="111.4" fill="#ffffff"> </text><text x="72.6" y="111.4" fill="#22d3ee">upgrade</text><text x="131.6" y="111.4" fill="#ffffff"> </text><text x="140.0" y="111.4" fill="#eab308">--check</text>
+<text x="22.0" y="132.2" fill="#ffffff">info update available: upx 0.1.0 -&gt; 0.2.0 (https://github.com/KennethanCeyer/upx/release</text>
+<text x="22.0" y="152.9" fill="#ffffff">s/tag/v0.2.0)</text>
+<text x="22.0" y="173.6" fill="#ffffff">     run `upx upgrade` to install</text>
+<text x="22.0" y="194.3" fill="#ffffff">$ </text><text x="38.9" y="194.3" fill="#ffffff" class="b">upx</text><text x="64.1" y="194.3" fill="#ffffff"> </text><text x="72.6" y="194.3" fill="#22d3ee">upgrade</text>
+<text x="22.0" y="215.0" fill="#ffffff">ok   installed upx 0.2.0 -&gt; /tmp/up-demo-stage/home/.local/bin/upx</text>
+<text x="22.0" y="235.8" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.2.0/bin/upx</text>
+<text x="22.0" y="256.5" fill="#ffffff">$ </text><text x="38.9" y="256.5" fill="#ffffff" class="b">upx</text><text x="64.1" y="256.5" fill="#ffffff"> </text><text x="72.6" y="256.5" fill="#22d3ee">upgrade</text><text x="131.6" y="256.5" fill="#ffffff"> 0.1.0 </text><text x="190.6" y="256.5" fill="#eab308">--no-default</text>
+<text x="22.0" y="277.2" fill="#ffffff">ok   installed upx 0.1.0 -&gt; /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/</text>
+<text x="22.0" y="297.9" fill="#ffffff">upx</text>
+<text x="22.0" y="318.6" fill="#ffffff">     store: /tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin/upx</text>
+<text x="22.0" y="339.4" fill="#ffffff">$ </text><text x="38.9" y="339.4" fill="#ffffff" class="b">upx</text><text x="64.1" y="339.4" fill="#ffffff"> </text><text x="72.6" y="339.4" fill="#22d3ee">pin</text><text x="97.9" y="339.4" fill="#ffffff"> 0.1.0</text>
+<text x="22.0" y="360.1" fill="#ffffff">pinned upx 0.1.0 -&gt; /tmp/up-demo-stage/home/project/.upx-version</text>
+<text x="22.0" y="380.8" fill="#ffffff">$ </text><text x="38.9" y="380.8" fill="#ffffff" class="b">upx</text><text x="64.1" y="380.8" fill="#ffffff"> </text><text x="72.6" y="380.8" fill="#22d3ee">env</text><text x="97.9" y="380.8" fill="#ffffff"> </text><text x="106.3" y="380.8" fill="#eab308">--list</text>
+<text x="22.0" y="401.5" fill="#ffffff">* 0.1.0</text>
+<text x="22.0" y="422.2" fill="#ffffff">  0.2.0 (default)</text>
+<text x="22.0" y="443.0" fill="#ffffff">$ </text><text x="38.9" y="443.0" fill="#ffffff" class="b">upx</text><text x="64.1" y="443.0" fill="#ffffff"> </text><text x="72.6" y="443.0" fill="#22d3ee">env</text><text x="97.9" y="443.0" fill="#ffffff"> </text><text x="106.3" y="443.0" fill="#eab308">--export</text><text x="173.7" y="443.0" fill="#ffffff"> </text><text x="182.1" y="443.0" fill="#eab308">--shell</text><text x="241.1" y="443.0" fill="#ffffff"> bash</text>
+<text x="22.0" y="463.7" fill="#ffffff">export UPX_HOME=&quot;/tmp/up-demo-stage/home/.local/share/upx&quot;</text>
+<text x="22.0" y="484.4" fill="#ffffff">export UPX_VERSION=&quot;0.1.0&quot;</text>
+<text x="22.0" y="505.1" fill="#ffffff">export PATH=&quot;/tmp/up-demo-stage/home/.local/share/upx/versions/0.1.0/bin:$PATH&quot;</text>
+<text x="22.0" y="525.8" fill="#ffffff">$</text>
+<rect x="38.9" y="513.8" width="8.4" height="16.7" fill="#ffffff" opacity="0.78"/>
+</g>
+</svg>

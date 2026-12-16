@@ -198,6 +198,25 @@ up run benchmarks/run.up && up run benchmarks/render_charts.up
 
 </details>
 
+## Upgrading, Version Pinning & Environment Setup
+
+`upx` never prints unsolicited auto-update banners during normal script runs. Instead, it provides deterministic commands for multi-version installs, per-project pinning (`.upx-version`, `upkg.toml`, `UPX_VERSION`), and per-environment shell configuration (`upx env`):
+
+<p align="center">
+  <img src="./docs/assets/upgrade-env-demo.svg" width="800" alt="upx version upgrade, pinning, and env configuration demo" />
+</p>
+
+```bash
+upx upgrade --check                    # check latest release
+upx upgrade                            # install latest into $UPX_HOME/versions/<ver>
+upx upgrade 0.1.0 --no-default         # install an older version side-by-side
+upx pin 0.1.0                          # pin project via .upx-version (or --toml)
+eval "$(upx env --export)"             # configure UPX_HOME, UPX_VERSION, and PATH
+upx env --install-shim                 # optional auto-switching shim
+```
+
+See the full guide in [`docs/UPGRADING.md`](./docs/UPGRADING.md).
+
 ## Testing
 
 Run the VM, JIT, sandbox, debugger, and CLI test suite with line coverage enabled:
