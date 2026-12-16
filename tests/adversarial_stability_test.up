@@ -1,0 +1,141 @@
+# Adversarial stability, boundary, and safety regression tests for `upx`.
+# Covers lexer BOM/numeric validation, parser nesting limits & infinite-loop recovery,
+# x86-64 JIT & Bytecode VM INT64_MIN overflow safety, interpreter div/mod-by-zero traps,
+# and CLI directory rejection.
+
+import file
+import os
+import UsParser, usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import sandboxStrict, sandboxTrusted from sandbox
+import UsInterp from interp
+import bcCompileProgram, bcRun from bytecode
+import jitRun from jit
+import upxTryReadFile, upxRunCli from cli
+
+test "adversarial upx lexer & parser: BOM, invalid based literals, malformed enum, and nesting limit" {
+    # UTF-8 BOM must be skipped cleanly without hanging or lex errors
+    bomSrc = "\xef\xbb\xbffunc main() { x = 42 }\n"
+    pBom = usParseSource(bomSrc, "bom.up")
+    assertEq(len(pBom.errs), 0)
+    assertEq(len(pBom.diags), 0)
+
+    # Empty or invalid digits in 0x / 0b / 0o must produce E_INVALID_NUMBER in BOTH diags and errs
+    badNums = ["func main() { x = 0x }\n", "func main() { x = 0x12z }\n", "func main() { x = 0b }\n", "func main() { x = 0b102 }\n", "func main() { x = 0o }\n", "func main() { x = 0o78 }\n"]
+    for i in range(len(badNums)) {
+        p = usParseSource(badNums[i], "badnum.up")
+        assertTrue(len(p.errs) > 0)
+        found = false
+        for di in range(len(p.diags)) {
+            if p.diags[di].code == "E_INVALID_NUMBER" { found = true }
+        }
+        assertTrue(found)
+    }
+
+    # Malformed enum / same-line RBrace recovery must terminate cleanly with E_PARSE
+    pEnum = usParseSource("enum E { + }\n", "enum.up")
+    assertTrue(len(pEnum.errs) > 0)
+    pBrace = usParseSource("a b }", "brace.us")
+    assertTrue(len(pBrace.errs) > 0)
+
+    # Deeply nested expressions, blocks, and types must produce E_NESTING_LIMIT (never SIGSEGV)
+    sbP = StrBuf()
+    sbP.append("func main() { x = ")
+    for i in range(320) { sbP.append("(") }
+    sbP.append("1")
+    for i in range(320) { sbP.append(")") }
+    sbP.append(" }\n")
+    pDeepE = usParseSource(sbP.str(), "deep_e.up")
+    assertTrue(len(pDeepE.errs) > 0)
+
+    sbB = StrBuf()
+    sbB.append("func main() ")
+    for i in range(320) { sbB.append("{") }
+    sbB.append("x = 1")
+    for i in range(320) { sbB.append("}") }
+    sbB.append("\n")
+    pDeepB = usParseSource(sbB.str(), "deep_b.up")
+    assertTrue(len(pDeepB.errs) > 0)
+
+    sbT = StrBuf()
+    sbT.append("func f(x: ")
+    for i in range(320) { sbT.append("List<") }
+    sbT.append("int")
+    for i in range(320) { sbT.append(">") }
+    sbT.append(") {}\n")
+    pDeepT = usParseSource(sbT.str(), "deep_t.up")
+    assertTrue(len(pDeepT.errs) > 0)
+}
+
+test "adversarial upx JIT & VM: INT64_MIN modulo and floor-div by -1 never SIGFPE" {
+    src = """func fMod(a: int, b: int) -> int { return a % b }
+func fFdiv(a: int, b: int) -> int { return a // b }
+func main() {
+    m = -9223372036854775807 - 1
+    print(fMod(m, -1))
+    print(fFdiv(m, -1))
+    print(fMod(17, -5))
+    print(fFdiv(-7, 2))
+}
+"""
+    p = usParseSource(src, "i64min.up")
+    assertEq(len(p.errs), 0)
+    bc = bcCompileProgram(p, "i64min.up")
+    assertTrue(bc.ok)
+
+    # Bytecode VM mode
+    polVm = sandboxTrusted()
+    polVm.allowJit = false
+    vmOuts = List<str>()
+    vmErr = bcRun(bc, polVm, vmOuts)
+    assertEq(vmErr, "")
+    assertEq(len(vmOuts), 4)
+    assertEq(vmOuts[0], "0")
+    assertEq(vmOuts[1], "-9223372036854775808")
+    assertEq(vmOuts[2], "2")
+    assertEq(vmOuts[3], "-4")
+
+    # x86-64 JIT mode (falls back cleanly on non-x86-64 hosts)
+    polJit = sandboxTrusted()
+    jitOuts = List<str>()
+    jr = jitRun(bc, polJit, jitOuts)
+    if jr.supported {
+        assertEq(jr.err, "")
+        assertEq(len(jitOuts), 4)
+        assertEq(jitOuts[0], "0")
+        assertEq(jitOuts[1], "-9223372036854775808")
+        assertEq(jitOuts[2], "2")
+        assertEq(jitOuts[3], "-4")
+    }
+}
+
+test "adversarial upx interp & CLI: safe div/mod-by-zero errors and directory rejection" {
+    # Interpreter %= 0, /= 0, % 0 must set vm.hasError cleanly (never crash host process)
+    vm1 = UsInterp("let x = 10; x %= 0", "m0.us", sandboxStrict())
+    _ = vm1.runProgram()
+    assertTrue(vm1.hasError)
+    assertTrue(vm1.errMsg.contains("E_DIV_ZERO"))
+
+    vm2 = UsInterp("let x = 10; x /= 0", "d0.us", sandboxStrict())
+    _ = vm2.runProgram()
+    assertTrue(vm2.hasError)
+    assertTrue(vm2.errMsg.contains("E_DIV_ZERO"))
+
+    vm3 = UsInterp("let x = 10 % 0", "p0.us", sandboxStrict())
+    _ = vm3.runProgram()
+    assertTrue(vm3.hasError)
+    assertTrue(vm3.errMsg.contains("E_DIV_ZERO"))
+
+    vm4 = UsInterp("let x = 10.5 % 0.0", "fp0.us", sandboxStrict())
+    _ = vm4.runProgram()
+    assertTrue(vm4.hasError)
+    assertTrue(vm4.errMsg.contains("E_DIV_ZERO"))
+
+    # CLI file reader must reject directories (avoiding Linux fopen/ftell overflow)
+    td = file.tempDir()
+    rr = upxTryReadFile(td)
+    assertFalse(rr.ok)
+    rc = upxRunCli(["upx", "run", td])
+    assertEq(rc, 1)
+}

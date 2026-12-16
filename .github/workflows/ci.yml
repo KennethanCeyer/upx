@@ -213,3 +213,146 @@ jobs:
           if ($out_up -ne "626016") { throw "up parity mismatch: $out_up" }
           if ($out_upx -ne "626016") { throw "upx parity mismatch: $out_upx" }
           if ($out_script -ne "626016") { throw "up --script parity mismatch: $out_script" }
+
+      - name: Build native musl up compiler artifact for Alpine Linux CI
+        if: matrix.coverage_gate
+        working-directory: up
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP:-/tmp}/up-musl-art"
+          export UP_RUNTIME_DIR="$PWD/runtime"
+          "$HOME/.local/bin/up" build -O2 --no-cache --target x86_64-linux-musl -o "${RUNNER_TEMP:-/tmp}/up-musl-art/up-musl" src/main.up
+          chmod +x "${RUNNER_TEMP:-/tmp}/up-musl-art/up-musl"
+
+      - name: Upload musl up artifact
+        if: matrix.coverage_gate
+        uses: actions/upload-artifact@v4
+        with:
+          name: up-musl-x86_64
+          path: ${{ runner.temp }}/up-musl-art/up-musl
+          retention-days: 1
+
+  linux-distros:
+    name: Linux Distro (${{ matrix.label }})
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Ubuntu 24.04 (glibc)
+            image: ubuntu:24.04
+            distro: ubuntu
+            musl: false
+          - label: Debian 12 (glibc)
+            image: debian:bookworm-slim
+            distro: debian
+            musl: false
+          - label: Alpine 3.20 (musl)
+            image: alpine:3.20
+            distro: alpine
+            musl: true
+          - label: Fedora 41 (glibc)
+            image: fedora:41
+            distro: fedora
+            musl: false
+          - label: Arch Linux (glibc)
+            image: archlinux:latest
+            distro: arch
+            musl: false
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Install minimal distro prerequisites
+        shell: sh
+        run: |
+          set -eu
+          case "${{ matrix.distro }}" in
+            ubuntu|debian)
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends bash ca-certificates curl git tar xz-utils diffutils coreutils
+              ;;
+            alpine)
+              apk add --no-cache bash ca-certificates curl git tar xz diffutils coreutils
+              ;;
+            fedora)
+              dnf install -y -q bash ca-certificates curl-minimal git-core tar xz diffutils coreutils findutils
+              ;;
+            arch)
+              pacman -Sy --noconfirm --needed bash ca-certificates curl git tar xz diffutils coreutils
+              ;;
+          esac
+
+      - name: Checkout up compiler core
+        uses: actions/checkout@v4
+        with:
+          repository: KennethanCeyer/up
+          path: up
+
+      - name: Checkout upx into up/upx
+        uses: actions/checkout@v4
+        with:
+          path: up/upx
+
+      - name: Download musl up compiler (Alpine)
+        if: matrix.musl
+        uses: actions/download-artifact@v4
+        with:
+          name: up-musl-x86_64
+          path: /tmp/up-musl-boot
+
+      - name: Install Zig 0.13.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/opt" "$HOME/.local/bin"
+          curl -fsSL "https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz" \
+            | tar -xJ -C "$HOME/.local/opt"
+          ln -sf "$HOME/.local/opt/zig-linux-x86_64-0.13.0/zig" "$HOME/.local/bin/zig"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/zig" version
+
+      - name: Build up + upx, run tests, and verify parity (${{ matrix.label }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          export UP_RUNTIME_DIR="$PWD/up/runtime"
+
+          if [ "${{ matrix.musl }}" = "true" ]; then
+            chmod +x /tmp/up-musl-boot/up-musl
+            cp -f /tmp/up-musl-boot/up-musl "$HOME/.local/bin/up"
+          else
+            (
+              cd up
+              sh ./install.sh
+              up build -O2 --no-cache -o /tmp/up-stage1 src/main.up
+              /tmp/up-stage1 build -O2 --no-cache -o "$HOME/.local/bin/up" src/main.up
+              rm -f /tmp/up-stage1
+            )
+          fi
+          chmod +x "$HOME/.local/bin/up"
+          up version
+
+          cd up/upx
+          UP_PATH=src:../src up build -O3 --no-cache -o "$HOME/.local/bin/upx" src/main.up
+          upx version
+
+          UP_PATH=src:../src up test --no-cache \
+            tests/adversarial_stability_test.up \
+            tests/bytecode_vm_test.up \
+            tests/jit_test.up \
+            tests/frontend_test.up \
+            tests/types_test.up \
+            tests/interp_test.up \
+            tests/cli_test.up
+
+          out_up=$(up run benchmarks/data_pipeline/main.up)
+          out_upx=$(upx run benchmarks/data_pipeline/main.up)
+          out_script=$(up --script benchmarks/data_pipeline/main.up)
+          echo "up=$out_up upx=$out_upx script=$out_script"
+          test "$out_up" = "626016"
+          test "$out_upx" = "626016"
+          test "$out_script" = "626016"

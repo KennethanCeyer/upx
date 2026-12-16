@@ -41,7 +41,7 @@ class CliReadRes {
 }
 
 func upxTryReadFile(path: str) -> CliReadRes {
-    if path == "" { return CliReadRes(false, "") }
+    if path == "" || file.isDir(path) { return CliReadRes(false, "") }
     if c.hasSym("libc.so.6", "fopen") {
         fp = cliFopen(path, "rb")
         if fp.isNull() { return CliReadRes(false, "") }

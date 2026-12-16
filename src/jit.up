@@ -2863,17 +2863,29 @@ class JitCompiler {
                     }
                     gb = this.loadGpr(fn, b, RAX)
                     this.asm.movRR(RAX, gb)
+                    this.asm.cmpRI(RCX, -1)
+                    jNotM1 = this.asm.jccRel32(JCC_NE)
+                    if mode == 0 {
+                        this.asm.xorRR(RDX, RDX)
+                    } else {
+                        this.asm.negR(RAX)
+                    }
+                    jDivDone = this.asm.jmpRel32()
+                    this.asm.patchRel32(jNotM1, this.asm.pos)
                     this.asm.cqo()
                     this.asm.idivR(RCX)
-                    if mode == 0 {
-                        this.storeGpr(fn, a, RDX)
-                    } else {
+                    if mode != 0 {
                         this.asm.testRR(RDX, RDX)
                         jExact = this.asm.jccRel32(JCC_E)
                         this.asm.xorRR(RDX, RCX)
                         this.asm.sarRI(RDX, 63)
                         this.asm.addRR(RAX, RDX)
                         this.asm.patchRel32(jExact, this.asm.pos)
+                    }
+                    this.asm.patchRel32(jDivDone, this.asm.pos)
+                    if mode == 0 {
+                        this.storeGpr(fn, a, RDX)
+                    } else {
                         this.storeGpr(fn, a, RAX)
                     }
                 }

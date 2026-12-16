@@ -34,6 +34,10 @@ class UsScanner {
         this.line = 1
         this.col = 1
         this.diags = List<Diag>()
+        # Skip leading UTF-8 BOM (EF BB BF) cleanly
+        if this.n >= 3 && this.src.byteAt(0) == 239 && this.src.byteAt(1) == 187 && this.src.byteAt(2) == 191 {
+            this.pos = 3
+        }
     }
 
     func saveState() -> List<int> {
@@ -376,8 +380,19 @@ class UsScanner {
             if nx == 120 || nx == 88 {
                 this.advByte()
                 this.advByte()
+                digits = 0
                 while this.pos < this.n && (lexIsHex(this.src.byteAt(this.pos)) || this.src.byteAt(this.pos) == 95) {
+                    if this.src.byteAt(this.pos) != 95 { digits += 1 }
                     this.advByte()
+                }
+                if digits == 0 {
+                    this.diags.push(Diag("E_INVALID_NUMBER", "invalid hexadecimal literal with no digits", "add at least one hex digit (0-9, a-f) after 0x", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+                }
+                if this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) {
+                    while this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) { this.advByte() }
+                    this.diags.push(Diag("E_INVALID_NUMBER", "invalid digit in hexadecimal literal", "use only digits 0-9 and a-f in 0x literals", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
                 return Tok(TokKind.Int, lexParseBased(raw, 16), sl, sc, st, this.pos, this.file)
@@ -385,8 +400,19 @@ class UsScanner {
             if nx == 98 || nx == 66 {
                 this.advByte()
                 this.advByte()
+                digits = 0
                 while this.pos < this.n && (this.src.byteAt(this.pos) == 48 || this.src.byteAt(this.pos) == 49 || this.src.byteAt(this.pos) == 95) {
+                    if this.src.byteAt(this.pos) != 95 { digits += 1 }
                     this.advByte()
+                }
+                if digits == 0 {
+                    this.diags.push(Diag("E_INVALID_NUMBER", "invalid binary literal with no digits", "add at least one binary digit (0 or 1) after 0b", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+                }
+                if this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) {
+                    while this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) { this.advByte() }
+                    this.diags.push(Diag("E_INVALID_NUMBER", "invalid digit in binary literal", "use only 0 and 1 in 0b literals", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
                 return Tok(TokKind.Int, lexParseBased(raw, 2), sl, sc, st, this.pos, this.file)
@@ -394,8 +420,19 @@ class UsScanner {
             if nx == 111 || nx == 79 {
                 this.advByte()
                 this.advByte()
+                digits = 0
                 while this.pos < this.n && ((this.src.byteAt(this.pos) >= 48 && this.src.byteAt(this.pos) <= 55) || this.src.byteAt(this.pos) == 95) {
+                    if this.src.byteAt(this.pos) != 95 { digits += 1 }
                     this.advByte()
+                }
+                if digits == 0 {
+                    this.diags.push(Diag("E_INVALID_NUMBER", "invalid octal literal with no digits", "add at least one octal digit (0-7) after 0o", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+                }
+                if this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) {
+                    while this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) { this.advByte() }
+                    this.diags.push(Diag("E_INVALID_NUMBER", "invalid digit in octal literal", "use only digits 0-7 in 0o literals", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
                 return Tok(TokKind.Int, lexParseBased(raw, 8), sl, sc, st, this.pos, this.file)

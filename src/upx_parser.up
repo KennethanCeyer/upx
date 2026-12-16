@@ -58,6 +58,8 @@ class UsParser {
     noIn: bool
     noAs: bool
     inCondHeader: bool
+    depth: int
+    depthExceeded: bool
 
     func init(src: str, file: str) {
         this.sc = UsScanner(src, file)
@@ -84,6 +86,24 @@ class UsParser {
         this.noIn = false
         this.noAs = false
         this.inCondHeader = false
+        this.depth = 0
+        this.depthExceeded = false
+    }
+
+    func reportNestingLimit() -> nil {
+        if !this.depthExceeded {
+            this.depthExceeded = true
+            t = this.cur()
+            this.addErr("E_NESTING_LIMIT", "maximum nesting depth (256) exceeded", "simplify deeply nested expressions, blocks, or types", t)
+        }
+        this.sc.pos = this.sc.n
+        this.curTok = Tok(TokKind.EOF, "", this.curTok.line, this.curTok.col, this.sc.n, this.sc.n, this.curTok.file)
+    }
+
+    func failNestingExpr() -> int {
+        this.reportNestingLimit()
+        this.depth -= 1
+        return this.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, this.curTok)
     }
 
     func cur() -> Tok { return this.cloneTok(this.curTok) }
@@ -465,6 +485,18 @@ class UsParser {
     }
 
     func parsePrimaryType() -> str {
+        this.depth += 1
+        if this.depth > 256 {
+            this.reportNestingLimit()
+            this.depth -= 1
+            return "int"
+        }
+        res = this.parsePrimaryTypeInner()
+        this.depth -= 1
+        return res
+    }
+
+    func parsePrimaryTypeInner() -> str {
         t = this.cur()
         if t.kind == UsTok.KwReadonly {
             this.adv()
@@ -631,7 +663,11 @@ class UsParser {
                         this.addErr("E_PARSE", "unexpected token '" + curT.val + "' on the same line", "separate statements with a newline or ';'", curT)
                     }
                     badLn = curT.line
+                    recBefore = this.sc.pos
                     while this.curTok.kind != TokKind.EOF && this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.Semicolon && this.curTok.line == badLn {
+                        this.adv()
+                    }
+                    if this.sc.pos == recBefore && this.curTok.kind != TokKind.EOF {
                         this.adv()
                     }
                     continue
@@ -653,7 +689,9 @@ class UsParser {
             }
         }
         for di in range(len(this.sc.diags)) {
-            this.diags.push(this.sc.diags[di])
+            d0 = this.sc.diags[di]
+            this.diags.push(d0)
+            this.errs.push("lex error at " + d0.file + ":" + str(d0.line) + ":" + str(d0.col) + ": " + d0.msg)
         }
         this.diags = diagDedup(this.diags)
     }
@@ -1144,8 +1182,14 @@ class UsParser {
         isStr = 0
         while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
             this.skipSemi()
-            if this.curTok.kind == TokKind.RBrace { break }
+            if this.curTok.kind == TokKind.RBrace || this.curTok.kind == TokKind.EOF { break }
+            beforePos = this.sc.pos
+            beforeTok = this.curTok.startByte
             mname = this.expectIdentName().val
+            if this.sc.pos == beforePos && this.curTok.startByte == beforeTok {
+                this.adv()
+                continue
+            }
             mval = str(nextV)
             if this.curTok.kind == TokKind.Assign {
                 this.adv()
@@ -1561,6 +1605,12 @@ class UsParser {
     func parseBlock(explicitScope: int) -> int {
         t0 = this.expect(TokKind.LBrace)
         bid = this.addNode(NodeKind.Block, "", "", explicitScope, -1, -1, -1, t0)
+        this.depth += 1
+        if this.depth > 256 {
+            this.reportNestingLimit()
+            this.depth -= 1
+            return bid
+        }
         stmtCnt = 0
         while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
             this.skipSemi()
@@ -1591,6 +1641,7 @@ class UsParser {
             }
         }
         this.expect(TokKind.RBrace)
+        this.depth -= 1
         return bid
     }
 
@@ -2132,6 +2183,16 @@ class UsParser {
     }
 
     func parseAssignExpr() -> int {
+        this.depth += 1
+        if this.depth > 256 {
+            return this.failNestingExpr()
+        }
+        res = this.parseAssignExprInner()
+        this.depth -= 1
+        return res
+    }
+
+    func parseAssignExprInner() -> int {
         t = this.cur()
         # `yield [*] expr`
         if t.kind == UsTok.KwYield {

@@ -1993,8 +1993,13 @@ class UsInterp {
             return vInt(usFloorInt(vNum(lv) / d))
         }
         if op == TokKind.Percent {
-            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv % rv.iv) }
-            return vFloat(vNum(lv) - float(usFloorInt(vNum(lv) / vNum(rv))) * vNum(rv))
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+                if rv.iv == 0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
+                return vInt(lv.iv % rv.iv)
+            }
+            d = vNum(rv)
+            if d == 0.0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
+            return vFloat(vNum(lv) - float(usFloorInt(vNum(lv) / d)) * d)
         }
         if op == TokKind.Pow {
             res = pow(vNum(lv), vNum(rv))
@@ -2042,8 +2047,15 @@ class UsInterp {
             if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt { return vInt(cur.iv * rhs.iv) }
             return vFloat(vNum(cur) * vNum(rhs))
         }
-        if op == TokKind.DivAssign { return vFloat(vNum(cur) / vNum(rhs)) }
-        if op == TokKind.ModAssign { return vInt(cur.iv % rhs.iv) }
+        if op == TokKind.DivAssign {
+            d = vNum(rhs)
+            if d == 0.0 { this.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+            return vFloat(vNum(cur) / d)
+        }
+        if op == TokKind.ModAssign {
+            if rhs.iv == 0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
+            return vInt(cur.iv % rhs.iv)
+        }
         if op == UsTok.NullishAssign { if cur.kind != ValKind.VNil { return cur }; return rhs }
         return rhs
     }
