@@ -162,29 +162,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Failed to build upx.exe (exit $LASTEXITCODE)" }
           & upx.exe version
 
-      - name: Run full upx test suite with coverage gate (>= 93%) (Linux)
+      - name: Run full upx test suite with coverage gate (>= 95%) (Linux)
         if: matrix.coverage_gate
         working-directory: up/upx
         shell: bash
         run: |
-          set -o pipefail
-          UP_PATH=src:../src up test --coverage --cov-profile /tmp/upx.cov tests/ | tee /tmp/upx_test.log
-          python3 - <<'PY'
-          import re, pathlib
-          txt = pathlib.Path("/tmp/upx_test.log").read_text()
-          m = re.search(r"TOTAL\s+\d+/\d+\s+([0-9.]+)%", txt)
-          assert m, "Missing TOTAL coverage line"
-          cov = float(m.group(1))
-          print(f"Verified upx line coverage: {cov:.1f}%")
-          assert cov >= 93.0, f"Coverage {cov:.1f}% is below 93.0% gate"
-          PY
+          set -euo pipefail
+          UP_PATH=src:../src up test --coverage --min-coverage 95 --cov-profile /tmp/upx.cov tests/
 
       - name: Run full upx test suite (macOS)
         if: runner.os == 'macOS'
         working-directory: up/upx
         shell: bash
         run: |
-          UP_PATH=src:../src up test --no-cache tests/
+          UP_PATH=src:../src up test --coverage --no-cache tests/
 
       - name: Run full upx test suite (Windows)
         if: runner.os == 'Windows'
@@ -193,7 +184,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $env:UP_PATH = "src;../src"
-          & up.exe test --no-cache tests/
+          & up.exe test --coverage --no-cache tests/
           if ($LASTEXITCODE -ne 0) { throw "upx test suite failed on Windows (exit $LASTEXITCODE)" }
 
       - name: Verify isomorphic .up parity across up, upx, and up --script (Unix)
