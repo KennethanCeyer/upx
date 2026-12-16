@@ -8,6 +8,7 @@ import file
 import os
 import time
 import json
+import crypto
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
@@ -347,6 +348,7 @@ class UsInterp {
         this.envDefine(0, "file", vObjRef(this.newObj("FileMod"), "FileMod"))
         this.envDefine(0, "os", vObjRef(this.newObj("OsMod"), "OsMod"))
         this.envDefine(0, "time", vObjRef(this.newObj("TimeMod"), "TimeMod"))
+        this.envDefine(0, "crypto", vObjRef(this.newObj("CryptoMod"), "CryptoMod"))
     }
 
     func registerHostFn(name: str, hostId: int) -> nil {
@@ -1274,6 +1276,32 @@ class UsInterp {
             rhs = this.evalExpr(n.a, envId)
             if this.sigKind != 0 { return vNil() }
             if n.i1 == TokKind.Assign {
+                if n.s2.startsWith("Array[") && n.s2.endsWith("]") && rhs.kind == ValKind.VList && rhs.refId >= 0 {
+                    pIdx = n.s2.indexOf("|")
+                    if pIdx > 6 {
+                        elemT = n.s2.readN(6, pIdx - 6).toStr().trim()
+                        nStr = n.s2.readN(pIdx + 1, len(n.s2) - pIdx - 2).toStr().trim()
+                        wantN = nStr.toInt()
+                        if wantN > 0 {
+                            srcItems = this.lists[rhs.refId].items
+                            nidL = this.newList()
+                            for ai in range(wantN) {
+                                if ai < len(srcItems) {
+                                    this.lists[nidL].items.push(vClone(srcItems[ai]))
+                                } else if elemT == "float" || elemT == "float32" || elemT == "float64" {
+                                    this.lists[nidL].items.push(vFloat(0.0))
+                                } else if elemT == "str" {
+                                    this.lists[nidL].items.push(vStr(""))
+                                } else if elemT == "bool" {
+                                    this.lists[nidL].items.push(vBool(false))
+                                } else {
+                                    this.lists[nidL].items.push(vInt(0))
+                                }
+                            }
+                            rhs = vListRef(nidL)
+                        }
+                    }
+                }
                 this.envSet(envId, n.s1, rhs)
                 return rhs
             }
@@ -1739,6 +1767,15 @@ class UsInterp {
             return vListRef(lid)
         }
         if k == UsNode.ObjLit {
+            if n.i1 == 1 {
+                sid = this.newObj("Set")
+                for i in range(len(n.kids)) {
+                    pr = this.p.nodes[n.kids[i]]
+                    ev = this.evalExpr(pr.b, envId)
+                    this.objs[sid].setKey(this.valToStr(ev), ev)
+                }
+                return vObjRef(sid, "Set")
+            }
             oid = this.newObj("")
             for i in range(len(n.kids)) {
                 pr = this.p.nodes[n.kids[i]]
@@ -1888,6 +1925,7 @@ class UsInterp {
         }
         if k == NodeKind.MethodCall {
             recv = this.evalExpr(n.a, envId)
+            if n.i1 == 1 && recv.kind == ValKind.VNil { return vNil() }
             args = this.evalArgs(n.kids, envId)
             this.callArgNames = n.slist
             resM = this.callMethod(recv, n.s1, args)
@@ -2503,8 +2541,37 @@ class UsInterp {
             a = args[0]
             if a.kind == ValKind.VStr { return vInt(len(a.sv)) }
             if a.kind == ValKind.VList && a.refId >= 0 { return vInt(len(this.lists[a.refId].items)) }
-            if a.kind == ValKind.VObj && a.refId >= 0 { return vInt(len(this.objs[a.refId].keys)) }
+            if a.kind == ValKind.VObj && a.refId >= 0 {
+                ob = this.objs[a.refId]
+                if ob.clsName == "Bytes" || ob.clsName == "StrSpan" || ob.clsName == "StrBuf" {
+                    if ob.vals.has("_buf") { return vInt(len(ob.vals["_buf"].sv)) }
+                    return vInt(0)
+                }
+                return vInt(len(ob.keys))
+            }
             return vInt(0)
+        }
+        if name == "format" && len(args) >= 1 {
+            tmpl = this.valToStr(args[0])
+            sb = StrBuf()
+            argIdx = 1
+            fi = 0
+            tn = len(tmpl)
+            while fi < tn {
+                if fi + 1 < tn && tmpl.byteAt(fi) == 123 && tmpl.byteAt(fi + 1) == 125 && argIdx < len(args) {
+                    sb.append(this.valToStr(args[argIdx]))
+                    argIdx += 1
+                    fi += 2
+                } else {
+                    sb.appendByte(byte(tmpl.byteAt(fi)))
+                    fi += 1
+                }
+            }
+            return vStr(sb.str())
+        }
+        if name == "dbg" && len(args) >= 1 {
+            this.outputs.push("[dbg] " + this.valToStr(args[0]))
+            return args[0]
         }
         if name == "cap" && len(args) >= 1 {
             a = args[0]
@@ -2570,6 +2637,10 @@ class UsInterp {
         if name == "min" && len(args) >= 2 {
             a = args[0]
             b = args[1]
+            if a.kind == ValKind.VStr && b.kind == ValKind.VStr {
+                if usStrCmp(a.sv, b.sv) <= 0 { return a }
+                return b
+            }
             if a.kind == ValKind.VInt && b.kind == ValKind.VInt {
                 if a.iv <= b.iv { return a }
                 return b
@@ -2580,6 +2651,10 @@ class UsInterp {
         if name == "max" && len(args) >= 2 {
             a = args[0]
             b = args[1]
+            if a.kind == ValKind.VStr && b.kind == ValKind.VStr {
+                if usStrCmp(a.sv, b.sv) >= 0 { return a }
+                return b
+            }
             if a.kind == ValKind.VInt && b.kind == ValKind.VInt {
                 if a.iv >= b.iv { return a }
                 return b
@@ -2591,6 +2666,11 @@ class UsInterp {
             x = args[0]
             lo = args[1]
             hi = args[2]
+            if x.kind == ValKind.VStr && lo.kind == ValKind.VStr && hi.kind == ValKind.VStr {
+                if usStrCmp(x.sv, lo.sv) < 0 { return lo }
+                if usStrCmp(x.sv, hi.sv) > 0 { return hi }
+                return x
+            }
             if x.kind == ValKind.VInt && lo.kind == ValKind.VInt && hi.kind == ValKind.VInt {
                 if x.iv < lo.iv { return lo }
                 if x.iv > hi.iv { return hi }
@@ -2639,7 +2719,29 @@ class UsInterp {
             if a.kind == ValKind.VStr { return vInt(hash(a.sv)) }
             if a.kind == ValKind.VFloat { return vInt(hash(a.fv)) }
             if a.kind == ValKind.VBool { return vInt(hash(a.bv)) }
+            if a.kind == ValKind.VList || a.kind == ValKind.VObj {
+                return vInt(hash(this.valToStr(a)))
+            }
             return vInt(hash(a.iv))
+        }
+        if name == "copy" && len(args) >= 2 {
+            dst = args[0]
+            src = args[1]
+            if dst.kind == ValKind.VList && dst.refId >= 0 && src.kind == ValKind.VList && src.refId >= 0 {
+                if this.lists[dst.refId].frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot copy into frozen list")
+                    return vInt(0)
+                }
+                dItems = this.lists[dst.refId].items
+                sItems = this.lists[src.refId].items
+                cnt = len(dItems)
+                if len(sItems) < cnt { cnt = len(sItems) }
+                for ci in range(cnt) {
+                    dItems[ci] = vClone(sItems[ci])
+                }
+                return vInt(cnt)
+            }
+            return vInt(0)
         }
         if name == "copy" && len(args) >= 1 {
             a = args[0]
@@ -2652,6 +2754,25 @@ class UsInterp {
                 return vListRef(lid)
             }
             return a
+        }
+        if name == "freeze" && len(args) >= 1 {
+            a = vClone(args[0])
+            a.frozen = true
+            if a.kind == ValKind.VList && a.refId >= 0 { this.lists[a.refId].frozen = true }
+            if a.kind == ValKind.VObj && a.refId >= 0 { this.objs[a.refId].frozen = true }
+            return a
+        }
+        if canon == "down_all" {
+            lid = this.newList()
+            for di in range(len(args)) {
+                fv = args[di]
+                if fv.kind == ValKind.VFlow && fv.refId >= 0 {
+                    this.lists[lid].items.push(this.joinFlow(fv.refId))
+                } else {
+                    this.lists[lid].items.push(vClone(fv))
+                }
+            }
+            return vListRef(lid)
         }
         if name == "clear" && len(args) >= 1 {
             a = args[0]
@@ -2745,9 +2866,16 @@ class UsInterp {
             return vNil()
         }
         if name == "Error" {
+            code = -1
             msg = ""
-            if len(args) > 0 { msg = this.valToStr(args[0]) }
+            if len(args) >= 2 {
+                code = int(vNum(args[0]))
+                msg = this.valToStr(args[1])
+            } else if len(args) == 1 {
+                msg = this.valToStr(args[0])
+            }
             oid = this.newObj("Error")
+            this.objs[oid].setKey("_code", vInt(code))
             this.objs[oid].setKey("message", vStr(msg))
             return vObjRef(oid, "Error")
         }
@@ -2940,6 +3068,22 @@ class UsInterp {
         if this.recvFuncs.has(rkey) {
             return this.invokeFunc(this.recvFuncs[rkey], args, recv)
         }
+        # 1b. Universal optional methods (`isNil`, `isSome`, `unwrapOr`, `expect`)
+        if canon == "is_nil" { return vBool(recv.kind == ValKind.VNil) }
+        if canon == "is_some" { return vBool(recv.kind != ValKind.VNil) }
+        if canon == "unwrap_or" && len(args) >= 1 {
+            if recv.kind == ValKind.VNil { return args[0] }
+            return recv
+        }
+        if mname == "expect" {
+            if recv.kind == ValKind.VNil {
+                msg = "expect() called on nil"
+                if len(args) >= 1 { msg = this.valToStr(args[0]) }
+                this.raiseError(msg)
+                return vNil()
+            }
+            return recv
+        }
         # 2. Check class methods or object properties holding functions
         if recv.kind == ValKind.VObj && recv.refId >= 0 {
             ob = this.objs[recv.refId]
@@ -2961,6 +3105,166 @@ class UsInterp {
                     if mname == "clear" {
                         ob.setKey("_buf", vStr(""))
                         return vNil()
+                    }
+                }
+                if ob.clsName == "Error" {
+                    ec = -1
+                    if ob.vals.has("_code") { ec = ob.vals["_code"].iv }
+                    em = ""
+                    if ob.vals.has("message") { em = ob.vals["message"].sv }
+                    if mname == "code" { return vInt(ec) }
+                    if mname == "message" { return vStr(em) }
+                    if canon == "is_ok" { return vBool(ec == 0 && em == "") }
+                    if canon == "is_err" { return vBool(!(ec == 0 && em == "")) }
+                    if mname == "wrap" && len(args) >= 1 {
+                        nidE = this.newObj("Error")
+                        this.objs[nidE].setKey("_code", vInt(ec))
+                        this.objs[nidE].setKey("message", vStr(this.valToStr(args[0]) + ": " + em))
+                        return vObjRef(nidE, "Error")
+                    }
+                }
+                if ob.clsName == "StrSpan" {
+                    sp = ""
+                    if ob.vals.has("_buf") { sp = ob.vals["_buf"].sv }
+                    if mname == "len" { return vInt(len(sp)) }
+                    if canon == "is_empty" { return vBool(len(sp) == 0) }
+                    if canon == "byte_at" && len(args) >= 1 {
+                        bi = args[0].iv
+                        if bi >= 0 && bi < len(sp) { return vInt(sp.byteAt(bi)) }
+                        return vInt(0)
+                    }
+                    if canon == "index_of_byte" && len(args) >= 1 {
+                        targetB = args[0].iv
+                        for bi in range(len(sp)) {
+                            if sp.byteAt(bi) == targetB { return vInt(bi) }
+                        }
+                        return vInt(-1)
+                    }
+                    if canon == "starts_with" && len(args) >= 1 { return vBool(sp.startsWith(this.valToStr(args[0]))) }
+                    if canon == "eq_str" && len(args) >= 1 { return vBool(sp == this.valToStr(args[0])) }
+                    if canon == "to_int" { return vInt(sp.toInt()) }
+                    if canon == "to_str" { return vStr(sp) }
+                    if canon == "read_n" && len(args) >= 2 {
+                        off = args[0].iv
+                        cnt = args[1].iv
+                        if off < 0 { off = 0 }
+                        if off > len(sp) { off = len(sp) }
+                        if cnt < 0 { cnt = 0 }
+                        if off + cnt > len(sp) { cnt = len(sp) - off }
+                        subS = sp.readN(off, cnt).toStr()
+                        sidSp = this.newObj("StrSpan")
+                        this.objs[sidSp].setKey("_buf", vStr(subS))
+                        return vObjRef(sidSp, "StrSpan")
+                    }
+                }
+                if ob.clsName == "Bytes" {
+                    bs = ""
+                    if ob.vals.has("_buf") { bs = ob.vals["_buf"].sv }
+                    if mname == "len" { return vInt(len(bs)) }
+                    if canon == "to_str" { return vStr(bs) }
+                    if canon == "byte_at" && len(args) >= 1 {
+                        bi = args[0].iv
+                        if bi >= 0 && bi < len(bs) { return vInt(bs.byteAt(bi)) }
+                        return vInt(0)
+                    }
+                }
+                if ob.clsName == "CryptoMod" {
+                    if mname == "sha256" && len(args) >= 1 { return vStr(crypto.sha256(this.valToStr(args[0]))) }
+                    if canon == "hmac_sha256" && len(args) >= 2 { return vStr(crypto.hmacSha256(this.valToStr(args[0]), this.valToStr(args[1]))) }
+                    if canon == "sha1_b64" && len(args) >= 1 { return vStr(crypto.sha1B64(this.valToStr(args[0]))) }
+                    if canon == "b64_enc" && len(args) >= 1 { return vStr(crypto.b64Enc(this.valToStr(args[0]))) }
+                    if canon == "b64_dec" && len(args) >= 1 { return vStr(crypto.b64Dec(this.valToStr(args[0]))) }
+                    if canon == "hex_enc" && len(args) >= 1 { return vStr(crypto.hexEnc(this.valToStr(args[0]))) }
+                    if canon == "hex_dec" && len(args) >= 1 { return vStr(crypto.hexDec(this.valToStr(args[0]))) }
+                    if canon == "const_eq" && len(args) >= 2 { return vBool(crypto.constEq(this.valToStr(args[0]), this.valToStr(args[1]))) }
+                }
+                if ob.clsName == "Set" {
+                    if (mname == "add" || mname == "insert") && len(args) >= 1 {
+                        if ob.frozen || recv.frozen {
+                            this.raiseError("E_FROZEN_MUT: cannot mutate frozen Set")
+                            return vNil()
+                        }
+                        ob.setKey(this.valToStr(args[0]), args[0])
+                        return vNil()
+                    }
+                    if (mname == "has" || mname == "contains") && len(args) >= 1 {
+                        return vBool(ob.vals.has(this.valToStr(args[0])))
+                    }
+                    if (mname == "delete" || mname == "remove") && len(args) >= 1 {
+                        if ob.frozen || recv.frozen {
+                            this.raiseError("E_FROZEN_MUT: cannot mutate frozen Set")
+                            return vBool(false)
+                        }
+                        dk = this.valToStr(args[0])
+                        if !ob.vals.has(dk) { return vBool(false) }
+                        ob.vals.delete(dk)
+                        nks = List<str>()
+                        for ki in range(len(ob.keys)) {
+                            if ob.keys[ki] != dk { nks.push(ob.keys[ki]) }
+                        }
+                        ob.keys = nks
+                        return vBool(true)
+                    }
+                    if mname == "len" || mname == "cap" { return vInt(len(ob.keys)) }
+                    if canon == "is_empty" { return vBool(len(ob.keys) == 0) }
+                    if mname == "clear" {
+                        if ob.frozen || recv.frozen {
+                            this.raiseError("E_FROZEN_MUT: cannot mutate frozen Set")
+                            return vNil()
+                        }
+                        ob.keys = List<str>()
+                        ob.vals = Map<str, UsVal>()
+                        return vNil()
+                    }
+                    if mname == "union" && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+                        nidS = this.newObj("Set")
+                        for ki in range(len(ob.keys)) {
+                            kk = ob.keys[ki]
+                            this.objs[nidS].setKey(kk, ob.vals[kk])
+                        }
+                        other = this.objs[args[0].refId]
+                        for ki in range(len(other.keys)) {
+                            kk = other.keys[ki]
+                            this.objs[nidS].setKey(kk, other.vals[kk])
+                        }
+                        return vObjRef(nidS, "Set")
+                    }
+                    if mname == "intersect" && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+                        nidS = this.newObj("Set")
+                        other = this.objs[args[0].refId]
+                        for ki in range(len(ob.keys)) {
+                            kk = ob.keys[ki]
+                            if other.vals.has(kk) {
+                                this.objs[nidS].setKey(kk, ob.vals[kk])
+                            }
+                        }
+                        return vObjRef(nidS, "Set")
+                    }
+                    if (mname == "diff" || mname == "difference") && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+                        nidS = this.newObj("Set")
+                        other = this.objs[args[0].refId]
+                        for ki in range(len(ob.keys)) {
+                            kk = ob.keys[ki]
+                            if !other.vals.has(kk) {
+                                this.objs[nidS].setKey(kk, ob.vals[kk])
+                            }
+                        }
+                        return vObjRef(nidS, "Set")
+                    }
+                    if mname == "clone" {
+                        nidS = this.newObj("Set")
+                        for ki in range(len(ob.keys)) {
+                            kk = ob.keys[ki]
+                            this.objs[nidS].setKey(kk, ob.vals[kk])
+                        }
+                        return vObjRef(nidS, "Set")
+                    }
+                    if canon == "to_list" {
+                        lidS = this.newList()
+                        for ki in range(len(ob.keys)) {
+                            this.lists[lidS].items.push(vClone(ob.vals[ob.keys[ki]]))
+                        }
+                        return vListRef(lidS)
                     }
                 }
                 if ob.clsName == "Console" {
@@ -3045,20 +3349,6 @@ class UsInterp {
                         return vStr(this.valToStr(args[0]))
                     }
                 }
-                if ob.clsName == "Map" || ob.clsName == "" {
-                    if mname == "set" && len(args) >= 2 { ob.setKey(this.valToStr(args[0]), args[1]); return recv }
-                    if mname == "get" && len(args) >= 1 {
-                        k = this.valToStr(args[0])
-                        if ob.vals.has(k) { return vClone(ob.vals[k]) }
-                        return vNil()
-                    }
-                    if mname == "has" && len(args) >= 1 { return vBool(ob.vals.has(this.valToStr(args[0]))) }
-                    if mname == "keys" {
-                        lid = this.newList()
-                        for ki in range(len(ob.keys)) { this.lists[lid].items.push(vStr(ob.keys[ki])) }
-                        return vListRef(lid)
-                    }
-                }
                 mid = this.findClassMethod(ob.clsName, mname)
                 if mid >= 0 {
                     fid = len(this.funcs)
@@ -3068,6 +3358,56 @@ class UsInterp {
             }
             if ob.vals.has(mname) && ob.vals[mname].kind == ValKind.VFunc {
                 return this.invokeFunc(ob.vals[mname].refId, args, recv)
+            }
+            if ob.clsName == "Map" || ob.clsName == "" {
+                if mname == "len" || mname == "cap" { return vInt(len(ob.keys)) }
+                if canon == "is_empty" { return vBool(len(ob.keys) == 0) }
+                if mname == "set" && len(args) >= 2 { ob.setKey(this.valToStr(args[0]), args[1]); return recv }
+                if mname == "get" && len(args) >= 1 {
+                    k = this.valToStr(args[0])
+                    if ob.vals.has(k) { return vClone(ob.vals[k]) }
+                    return vNil()
+                }
+                if canon == "get_or" && len(args) >= 2 {
+                    k = this.valToStr(args[0])
+                    if ob.vals.has(k) { return vClone(ob.vals[k]) }
+                    return args[1]
+                }
+                if mname == "has" && len(args) >= 1 { return vBool(ob.vals.has(this.valToStr(args[0]))) }
+                if mname == "delete" && len(args) >= 1 {
+                    dk = this.valToStr(args[0])
+                    if !ob.vals.has(dk) { return vBool(false) }
+                    ob.vals.delete(dk)
+                    nks = List<str>()
+                    for ki in range(len(ob.keys)) {
+                        if ob.keys[ki] != dk { nks.push(ob.keys[ki]) }
+                    }
+                    ob.keys = nks
+                    return vBool(true)
+                }
+                if mname == "clear" {
+                    ob.keys = List<str>()
+                    ob.vals = Map<str, UsVal>()
+                    return vNil()
+                }
+                if mname == "keys" {
+                    lid = this.newList()
+                    for ki in range(len(ob.keys)) { this.lists[lid].items.push(vStr(ob.keys[ki])) }
+                    return vListRef(lid)
+                }
+                if mname == "values" {
+                    lid = this.newList()
+                    for ki in range(len(ob.keys)) { this.lists[lid].items.push(vClone(ob.vals[ob.keys[ki]])) }
+                    return vListRef(lid)
+                }
+                if mname == "clone" {
+                    nidM = this.newObj(ob.clsName)
+                    for ki in range(len(ob.keys)) {
+                        kk = ob.keys[ki]
+                        this.objs[nidM].setKey(kk, ob.vals[kk])
+                    }
+                    return vObjRef(nidM, ob.clsName)
+                }
             }
         }
         # 3. Concurrency object methods (`upflow`, `side`, `Pipe`, `FlowGroup`)
@@ -3181,14 +3521,41 @@ class UsInterp {
         # 4. String & Numeric core methods (up + JS compatible)
         if recv.kind == ValKind.VStr {
             s = recv.sv
+            if mname == "len" { return vInt(len(s)) }
+            if canon == "is_empty" { return vBool(len(s) == 0) }
+            if canon == "byte_at" && len(args) >= 1 {
+                bi = args[0].iv
+                if bi >= 0 && bi < len(s) { return vInt(s.byteAt(bi)) }
+                return vInt(0)
+            }
             if mname == "trim" { return vStr(s.trim()) }
+            if canon == "trim_start" { return vStr(s.trimStart()) }
+            if canon == "trim_end" { return vStr(s.trimEnd()) }
+            if canon == "strip_prefix" && len(args) >= 1 { return vStr(s.stripPrefix(this.valToStr(args[0]))) }
+            if canon == "strip_suffix" && len(args) >= 1 { return vStr(s.stripSuffix(this.valToStr(args[0]))) }
             if canon == "to_upper" || mname == "toUpperCase" { return vStr(s.toUpper()) }
             if canon == "to_lower" || mname == "toLowerCase" { return vStr(s.toLower()) }
             if canon == "starts_with" && len(args) >= 1 { return vBool(s.startsWith(this.valToStr(args[0]))) }
             if canon == "ends_with" && len(args) >= 1 { return vBool(s.endsWith(this.valToStr(args[0]))) }
             if (mname == "contains" || mname == "includes") && len(args) >= 1 { return vBool(s.contains(this.valToStr(args[0]))) }
             if canon == "index_of" && len(args) >= 1 { return vInt(s.indexOf(this.valToStr(args[0]))) }
+            if canon == "last_index_of" && len(args) >= 1 { return vInt(s.lastIndexOf(this.valToStr(args[0]))) }
             if mname == "replace" && len(args) >= 2 { return vStr(s.replace(this.valToStr(args[0]), this.valToStr(args[1]))) }
+            if mname == "repeat" && len(args) >= 1 { return vStr(s.repeat(args[0].iv)) }
+            if canon == "pad_left" && len(args) >= 2 { return vStr(s.padLeft(args[0].iv, this.valToStr(args[1]))) }
+            if canon == "pad_right" && len(args) >= 2 { return vStr(s.padRight(args[0].iv, this.valToStr(args[1]))) }
+            if mname == "lines" {
+                parts = s.lines()
+                lid = this.newList()
+                for i in range(len(parts)) { this.lists[lid].items.push(vStr(parts[i])) }
+                return vListRef(lid)
+            }
+            if mname == "chars" {
+                parts = s.chars()
+                lid = this.newList()
+                for i in range(len(parts)) { this.lists[lid].items.push(vStr(parts[i])) }
+                return vListRef(lid)
+            }
             if mname == "split" && len(args) >= 1 {
                 parts = s.split(this.valToStr(args[0]))
                 lid = this.newList()
@@ -3204,11 +3571,36 @@ class UsInterp {
                 if ed <= st { return vStr("") }
                 return vStr(s.readN(st, ed - st).toStr())
             }
+            if canon == "read_n" && len(args) >= 2 {
+                off = args[0].iv
+                cnt = args[1].iv
+                if off < 0 { off = 0 }
+                if off > len(s) { off = len(s) }
+                if cnt < 0 { cnt = 0 }
+                if off + cnt > len(s) { cnt = len(s) - off }
+                subS = s.readN(off, cnt).toStr()
+                sidSp = this.newObj("StrSpan")
+                this.objs[sidSp].setKey("_buf", vStr(subS))
+                return vObjRef(sidSp, "StrSpan")
+            }
+            if canon == "to_bytes" {
+                bid = this.newObj("Bytes")
+                this.objs[bid].setKey("_buf", vStr(s))
+                return vObjRef(bid, "Bytes")
+            }
             if canon == "to_int" { return vInt(s.toInt()) }
             if canon == "to_float" { return vFloat(s.toFloat()) }
             if canon == "to_str" { return recv }
         }
         if recv.kind == ValKind.VInt || recv.kind == ValKind.VFloat {
+            if recv.kind == ValKind.VInt {
+                if canon == "count_ones" { return vInt(recv.iv.countOnes()) }
+                if canon == "leading_zeros" { return vInt(recv.iv.leadingZeros()) }
+                if canon == "trailing_zeros" { return vInt(recv.iv.trailingZeros()) }
+                if canon == "rotate_left" && len(args) >= 1 { return vInt(recv.iv.rotateLeft(args[0].iv)) }
+                if canon == "rotate_right" && len(args) >= 1 { return vInt(recv.iv.rotateRight(args[0].iv)) }
+                if canon == "swap_bytes" { return vInt(recv.iv.swapBytes()) }
+            }
             if canon == "to_str" || mname == "toString" { return vStr(this.valToStr(recv)) }
             if canon == "to_float" {
                 if len(args) >= 1 { return vStr(vNum(recv).toFloat(args[0].iv)) }
@@ -3219,6 +3611,120 @@ class UsInterp {
         # 5. List / Array methods (up + JS functional chains!)
         if recv.kind == ValKind.VList && recv.refId >= 0 {
             lb = this.lists[recv.refId]
+            if mname == "len" || mname == "cap" { return vInt(len(lb.items)) }
+            if canon == "is_empty" { return vBool(len(lb.items) == 0) }
+            if mname == "reserve" { return vNil() }
+            if mname == "first" {
+                if len(lb.items) == 0 {
+                    this.raiseError("E_BOUNDS: first() called on empty list")
+                    return vNil()
+                }
+                return vClone(lb.items[0])
+            }
+            if mname == "last" {
+                if len(lb.items) == 0 {
+                    this.raiseError("E_BOUNDS: last() called on empty list")
+                    return vNil()
+                }
+                return vClone(lb.items[len(lb.items) - 1])
+            }
+            if mname == "clear" {
+                if lb.frozen || recv.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot clear frozen list")
+                    return vNil()
+                }
+                lb.items = List<UsVal>()
+                return vNil()
+            }
+            if mname == "reverse" {
+                if lb.frozen || recv.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot reverse frozen list")
+                    return vNil()
+                }
+                lo = 0
+                hi = len(lb.items) - 1
+                while lo < hi {
+                    tmp = vClone(lb.items[lo])
+                    lb.items[lo] = vClone(lb.items[hi])
+                    lb.items[hi] = tmp
+                    lo += 1
+                    hi -= 1
+                }
+                return vNil()
+            }
+            if mname == "sort" {
+                if lb.frozen || recv.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot sort frozen list")
+                    return vNil()
+                }
+                nItems = len(lb.items)
+                si = 1
+                while si < nItems {
+                    keyV = vClone(lb.items[si])
+                    sj = si - 1
+                    while sj >= 0 {
+                        curV = vClone(lb.items[sj])
+                        greater = false
+                        if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr {
+                            greater = usStrCmp(curV.sv, keyV.sv) > 0
+                        } else {
+                            greater = vNum(curV) > vNum(keyV)
+                        }
+                        if !greater { break }
+                        lb.items[sj + 1] = curV
+                        sj -= 1
+                    }
+                    lb.items[sj + 1] = keyV
+                    si += 1
+                }
+                return vNil()
+            }
+            if mname == "clone" {
+                outId = this.newList()
+                for i in range(len(lb.items)) { this.lists[outId].items.push(vClone(lb.items[i])) }
+                return vListRef(outId)
+            }
+            if canon == "index_of" && len(args) >= 1 {
+                for i in range(len(lb.items)) {
+                    if this.valEq(lb.items[i], args[0]) { return vInt(i) }
+                }
+                return vInt(-1)
+            }
+            if mname == "extend" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+                if lb.frozen || recv.frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot extend frozen list")
+                    return vNil()
+                }
+                src = this.lists[args[0].refId].items
+                for i in range(len(src)) { lb.items.push(vClone(src[i])) }
+                return vNil()
+            }
+            if mname == "sum" {
+                hasFlt = false
+                accF = 0.0
+                accI = 0
+                for i in range(len(lb.items)) {
+                    if lb.items[i].kind == ValKind.VFloat { hasFlt = true }
+                    accF += vNum(lb.items[i])
+                    accI += lb.items[i].iv
+                }
+                if hasFlt { return vFloat(accF) }
+                return vInt(accI)
+            }
+            if canon == "min_val" && len(lb.items) > 0 {
+                best = lb.items[0]
+                for i in range(1, len(lb.items)) {
+                    if vNum(lb.items[i]) < vNum(best) { best = lb.items[i] }
+                }
+                return vClone(best)
+            }
+            if canon == "max_val" && len(lb.items) > 0 {
+                best = lb.items[0]
+                for i in range(1, len(lb.items)) {
+                    if vNum(lb.items[i]) > vNum(best) { best = lb.items[i] }
+                }
+                return vClone(best)
+            }
             if mname == "push" {
                 if lb.frozen || recv.frozen {
                     this.raiseError("E_FROZEN_MUT: cannot push to frozen list")

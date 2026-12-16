@@ -437,6 +437,7 @@ class BcCompiler {
             return true
         }
         if k == NodeKind.VarAssign {
+            if n.s2.startsWith("Array[") { this.failed = true; return false }
             r = this.ensureLocal(n.s1)
             if n.i1 == TokKind.Assign {
                 return this.compileExpr(n.a, r)

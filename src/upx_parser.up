@@ -2735,6 +2735,12 @@ class UsParser {
                     continue
                 }
                 mt = this.expectIdentName()
+                if this.curTok.kind == TokKind.LParen {
+                    mid = this.addNode(NodeKind.MethodCall, mt.val, "", 1, expr, -1, -1, mt)
+                    this.parseCallArgs(mid)
+                    expr = mid
+                    continue
+                }
                 expr = this.addNode(UsNode.OptField, mt.val, "", 0, expr, -1, -1, mt)
                 continue
             }
@@ -3272,14 +3278,33 @@ class UsParser {
                 if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
                 continue
             }
+            # Tuple / parenthesized key `{ (1, 2): 10 }` or set element `{ (1, 2), (3, 4) }`
+            if this.curTok.kind == TokKind.LParen {
+                ke = this.parseAssignExpr()
+                if this.curTok.kind == TokKind.Colon {
+                    this.adv()
+                    ve = this.parseAssignExpr()
+                    pid = this.addNode(UsNode.ObjProp, "", "computed", 0, ke, ve, -1, pt)
+                    this.pushKid(oid, pid)
+                } else {
+                    this.nodes[oid].i1 = 1
+                    pid = this.addNode(UsNode.ObjProp, "", "set_elem", 0, ke, ke, -1, pt)
+                    this.pushKid(oid, pid)
+                }
+                if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+                if this.curTok.startByte == objBefore && this.curTok.kind != TokKind.EOF { this.adv() }
+                continue
+            }
             # String / int / ident property key
             keyKind = "ident"
             keyVal = ""
+            keyTok = this.cur()
             if this.curTok.kind == TokKind.Str {
                 keyKind = "str"
                 keyVal = this.adv().val
             } else if this.curTok.kind == TokKind.Int || this.curTok.kind == TokKind.Float {
                 keyKind = "num"
+                if this.curTok.kind == TokKind.Float { keyKind = "flt" }
                 keyVal = this.adv().val
             } else {
                 keyVal = this.expectIdentName().val
@@ -3301,8 +3326,21 @@ class UsParser {
                 ve = this.parseAssignExpr()
                 pkind = "kv"
                 if keyKind == "str" { pkind = "str_kv" }
-                if keyKind == "num" { pkind = "num_kv" }
+                if keyKind == "num" || keyKind == "flt" { pkind = "num_kv" }
                 pid = this.addNode(UsNode.ObjProp, keyVal, pkind, 0, -1, ve, -1, pt)
+                this.pushKid(oid, pid)
+            } else if keyKind == "num" || keyKind == "flt" || keyKind == "str" {
+                # Set literal element `{ 1, 2, 3 }` or `{ "a", "b" }`
+                this.nodes[oid].i1 = 1
+                ve = -1
+                if keyKind == "str" {
+                    ve = this.addNode(NodeKind.StrLit, keyVal, "", 0, -1, -1, -1, keyTok)
+                } else if keyKind == "flt" {
+                    ve = this.addNode(NodeKind.FloatLit, keyVal, "", 0, -1, -1, -1, keyTok)
+                } else {
+                    ve = this.addNode(NodeKind.IntLit, keyVal, "", 0, -1, -1, -1, keyTok)
+                }
+                pid = this.addNode(UsNode.ObjProp, "", "set_elem", 0, ve, ve, -1, keyTok)
                 this.pushKid(oid, pid)
             } else {
                 # Shorthand property `{ a }` -> `{ a: a }`

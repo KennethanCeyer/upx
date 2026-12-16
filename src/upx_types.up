@@ -373,9 +373,9 @@ class UsTypeChecker {
         if this.typeAliases.has(a) {
             return this.isAssignable(e, this.typeAliases[a])
         }
-        # List / Array covariance when inner matches or empty list
-        eIsList = e.startsWith("List<") || e.startsWith("Array<") || e.startsWith("ReadonlyArray<")
-        aIsList = a.startsWith("List<") || a.startsWith("Array<")
+        # List / Array covariance (including fixed-length Array[T|N] cut/pad conversion)
+        eIsList = e.startsWith("List<") || e.startsWith("Array<") || e.startsWith("ReadonlyArray<") || e.startsWith("Array[")
+        aIsList = a.startsWith("List<") || a.startsWith("Array<") || a.startsWith("Array[")
         if eIsList && aIsList {
             ea = usListElemType(a)
             if ea == "unknown" { return true }
@@ -1135,6 +1135,7 @@ class UsTypeChecker {
             if op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent || op == TokKind.Pow {
                 if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
                 if usIsIntType(lb) && usIsIntType(rb) { return "int" }
+                if lb == "unknown" || rb == "unknown" || lb == "any" || rb == "any" { return "unknown" }
                 return "float"
             }
             return "int"
@@ -1208,6 +1209,7 @@ class UsTypeChecker {
                     this.checkExpr(n.kids[i])
                 }
             }
+            if n.i1 == 1 { return "Set<unknown>" }
             return "object"
         }
         if k == NodeKind.NewGen {
@@ -1291,8 +1293,12 @@ class UsTypeChecker {
                 if usIsIntType(argTypes[0]) { return "int" }
             }
             if (canon == "min" || canon == "max" || canon == "clamp") && len(argTypes) >= 2 {
+                if argTypes[0] == "str" && argTypes[1] == "str" { return "str" }
                 if usIsFloatType(argTypes[0]) || usIsFloatType(argTypes[1]) { return "float" }
                 if usIsIntType(argTypes[0]) && usIsIntType(argTypes[1]) { return "int" }
+            }
+            if (canon == "dbg" || canon == "freeze") && len(argTypes) >= 1 {
+                return argTypes[0]
             }
             if canon == "list_fill" && len(argTypes) >= 2 && argTypes[1] != "unknown" {
                 return "List<" + argTypes[1] + ">"

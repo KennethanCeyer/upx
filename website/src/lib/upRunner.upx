@@ -1147,6 +1147,19 @@ export func runUpInBrowser(source, options) {
     }
 }
 
+const UPX_STALE_VM_BUILTINS = new Set([
+    "chr", "ord", "write", "eprint", "format", "formatFloat", "format_float", "dbg",
+    "hash", "min", "max", "clamp", "sign", "pow", "floor", "ceil", "round", "trunc",
+    "listFill", "list_fill", "Error", "downAll", "down_all", "freeze", "isFrozen", "is_frozen",
+    "copy", "cap", "clear", "byte", "bool"
+])
+
+func isUpxStaleVmError(errMsg) {
+    if !errMsg { return false }
+    const m = new RegExp("E_UNDEFINED_CALL:\\s*'([A-Za-z_][A-Za-z0-9_]*)'").exec(errMsg)
+    return !!(m && UPX_STALE_VM_BUILTINS.has(m[1]))
+}
+
 export async func runUpRemote(source, options) {
     const opts = options || {}
     const rawSteps = typeof opts.maxSteps === "number" ? opts.maxSteps : 50000
@@ -1164,6 +1177,27 @@ export async func runUpRemote(source, options) {
             if ct.indexOf("application/json") >= 0 {
                 const data = await resp.json()
                 if data && typeof data.ok === "boolean" {
+                    if !data.ok && isUpxStaleVmError(data.error) {
+                        const compat = runUpInBrowser(source, {
+                            sandbox: sandbox,
+                            maxSteps: maxSteps,
+                            measureTime: true
+                        })
+                        if compat.ok {
+                            return {
+                                ok: true,
+                                output: compat.output,
+                                error: "",
+                                elapsedMs: compat.elapsedMs,
+                                engine: "upx VM (compat)",
+                                sandboxed: sandbox,
+                                sandbox: sandbox,
+                                maxSteps: maxSteps,
+                                blockedCapability: "",
+                                steps: compat.steps
+                            }
+                        }
+                    }
                     const outText = typeof data.output === "string" ? data.output : ""
                     return {
                         ok: data.ok,

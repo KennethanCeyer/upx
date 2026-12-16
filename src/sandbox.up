@@ -29,6 +29,7 @@ class SandboxPolicy {
         this.allowedModules.push("strings")
         this.allowedModules.push("json")
         this.allowedModules.push("time")
+        this.allowedModules.push("crypto")
     }
 
     func canImport(modName: str) -> bool {

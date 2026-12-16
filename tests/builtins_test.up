@@ -100,3 +100,183 @@ func main() {
     assertEq(len(vm.outputs), 1)
     assertEq(vm.outputs[0], "100 100,5 3.5 42 nil true")
 }
+
+test "vm supports format, dbg, downAll, freeze, Error, StrSpan, Bytes, bit ops, Set, Map, List, Array, crypto, and trailing blocks" {
+    src = """
+import crypto
+
+class Animal {
+    name: str
+    func init(name: str) { this.name = name }
+}
+class Dog : Animal {
+    breed: str
+    func init(name: str, breed: str) {
+        this.name = name
+        this.breed = breed
+    }
+    func info() -> str => `${this.name} (${this.breed})`
+}
+
+func int.cube() -> int => it * it * it
+func work(n: int) -> int => n * n
+
+func main() {
+    # Trailing blocks with `it` modulo and receiver
+    nums = [2, 3, 4, 5]
+    ev = nums.filter { it % 2 == 0 }.map { it.cube() }
+    assertEq(ev.join(","), "8,64")
+
+    # Optional chaining on method call
+    pet: Animal = Dog("Milo", "Beagle")
+    lbl = (pet as? Dog)?.info() ?: pet.name
+    assertEq(lbl, "Milo (Beagle)")
+    nonePet: Dog? = nil
+    assertEq(nonePet?.info() ?: "none", "none")
+
+    # format, dbg, min/max/clamp on str, hash on tuple
+    s = format("host={} port={}", "localhost", 8080)
+    assertEq(s, "host=localhost port=8080")
+    tot = dbg(10 + 5) * 2
+    assertEq(tot, 30)
+    assertEq(min("b", "a"), "a")
+    assertEq(max("b", "a"), "b")
+    assertEq(clamp("z", "a", "m"), "m")
+    assertEq(clamp("a", "b", "m"), "b")
+    assertTrue(hash((1, "up")) != 0)
+
+    # int bit methods
+    bits = 0xFF
+    assertEq(bits.countOnes(), 8)
+    assertEq(bits.trailingZeros(), 0)
+    assertEq(bits.leadingZeros(), 56)
+    assertEq(bits.rotateLeft(4), 0xFF0)
+    assertEq(bits.rotateRight(4) & 0xF, 0xF)
+    assertTrue(bits.swapBytes() != 0)
+
+    # str, StrSpan, Bytes
+    hdr = "HTTP/1.1 200 OK"
+    sp = hdr.readN(9, 3)
+    assertEq(sp.len(), 3)
+    assertFalse(sp.isEmpty())
+    assertEq(sp.byteAt(0), 50)
+    assertEq(sp.indexOfByte(48), 1)
+    assertTrue(sp.startsWith("20"))
+    assertTrue(sp.eqStr("200"))
+    assertEq(sp.toInt(), 200)
+    assertEq(sp.readN(0, 2).toStr(), "20")
+    raw = "hello".toBytes()
+    assertEq(len(raw), 5)
+    assertEq(raw.len(), 5)
+    assertEq(raw.toStr(), "hello")
+    assertEq(raw.byteAt(0), 104)
+    assertEq("  hi  ".trimStart(), "hi  ")
+    assertEq("  hi  ".trimEnd(), "  hi")
+    assertEq("pre_x".stripPrefix("pre_"), "x")
+    assertEq("x_suf".stripSuffix("_suf"), "x")
+    assertEq("ab".repeat(3), "ababab")
+    assertEq("7".padLeft(3, "0"), "007")
+    assertEq("7".padRight(3, "0"), "700")
+    assertEq("a\\nb".lines().len(), 2)
+    assertEq("abc".chars().len(), 3)
+    assertEq("ababa".lastIndexOf("ba"), 3)
+
+    # List methods + 2-arg copy + Array[T|N] cut/pad
+    xs: List<int> = [3, 1, 4, 1, 5]
+    xs.sort()
+    xs.push(9)
+    assertEq(xs.len(), 6)
+    assertEq(xs.first(), 1)
+    assertEq(xs.last(), 9)
+    assertEq(xs.sum(), 23)
+    assertEq(xs.minVal(), 1)
+    assertEq(xs.maxVal(), 9)
+    assertEq(xs.indexOf(4), 3)
+    xs.reverse()
+    assertEq(xs.first(), 9)
+    cl = xs.clone()
+    cl.extend([10])
+    assertEq(cl.len(), 7)
+    cl.clear()
+    assertTrue(cl.isEmpty())
+    buf = listFill(4, 0)
+    copied = copy(buf, [7, 8])
+    assertEq(copied, 2)
+    assertEq(buf[0], 7)
+    assertEq(buf[1], 8)
+    cut: Array[int|3] = [10, 20, 30, 40]
+    pad: Array[int|5] = [7, 8]
+    assertEq(len(cut), 3)
+    assertEq(len(pad), 5)
+    assertEq(pad[4], 0)
+
+    # Map tuple keys + methods
+    k = "port"
+    cfg = {[k]: 8080, host: 1}
+    grid = {(1, 2): 10, (3, 4): 20}
+    assertEq(cfg["port"], 8080)
+    assertEq(grid[(1, 2)], 10)
+    assertEq(cfg.len(), 2)
+    assertFalse(cfg.isEmpty())
+    assertEq(cfg.getOr("missing", 99), 99)
+    assertEq(cfg.values().len(), 2)
+    c2 = cfg.clone()
+    assertTrue(c2.delete("host"))
+    c2.clear()
+    assertTrue(c2.isEmpty())
+
+    # Set literals + set algebra + freeze
+    a = {(1, 2), (3, 4)}
+    b = {(3, 4), (5, 6)}
+    assertEq(len(a.union(b)), 3)
+    assertEq(len(a.intersect(b)), 1)
+    assertEq(len(a.diff(b)), 1)
+    fs = freeze({1, 2, 3})
+    assertTrue(isFrozen(fs))
+    assertEq(len(fs), 3)
+    assertTrue(fs.has(2))
+    ms = fs.clone()
+    ms.add(4)
+    assertTrue(ms.delete(1))
+    assertEq(ms.toList().len(), 3)
+    ms.clear()
+    assertTrue(ms.isEmpty())
+
+    # Optional methods + Error
+    ov: str? = nil
+    assertTrue(ov.isNil())
+    assertFalse(ov.isSome())
+    assertEq(ov.unwrapOr("fallback"), "fallback")
+    assertEq(("ok").expect("boom"), "ok")
+    err = Error(404, "not found").wrap("loadConfig")
+    assertEq(err.code(), 404)
+    assertEq(err.message(), "loadConfig: not found")
+    assertTrue(err.isErr())
+    assertFalse(err.isOk())
+
+    # Pure crypto in sandbox
+    d = crypto.sha256("up")
+    assertEq(len(d), 64)
+    assertTrue(crypto.constEq(d, d))
+    assertEq(crypto.b64Dec(crypto.b64Enc("up")), "up")
+    assertEq(crypto.hexDec(crypto.hexEnc("up")), "up")
+    assertEq(len(crypto.hmacSha256("k", "m")), 64)
+
+    # downAll
+    f1 = up work(6)
+    f2 = up work(7)
+    r1, r2 = downAll(f1, f2)
+    assertEq(r1 + r2, 85)
+    print("ALL_OK")
+}
+"""
+    p = usParseSource(src, "builtins_full.up")
+    assertEq(len(p.diags), 0)
+    diags = usCheckProgram(p, TypeRegistry())
+    assertEq(len(diags), 0)
+    vm = UsInterp(src, "builtins_full.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[len(vm.outputs) - 1], "ALL_OK")
+}
+
