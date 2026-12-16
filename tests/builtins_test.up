@@ -1,0 +1,102 @@
+import sandboxStrict from sandbox
+import TypeRegistry from upx_d_type
+import usParseSource from upx_parser
+import usCheckProgram from upx_types
+import UsInterp from interp
+
+test "vm implements chr, ord, byte, math, optional, listFill, and assertion builtins" {
+    src = """
+func main() {
+    assertEq(chr(65), "A")
+    assertEq(ord("A"), 65)
+    assertEq(byte(300), 44)
+    assertEq(byte("A"), 65)
+    assertEq(abs(-42), 42)
+    assertEq(sign(-5), -1)
+    assertEq(sign(0), 0)
+    assertEq(sign(9), 1)
+    assertEq(min(3, 7), 3)
+    assertEq(max(3, 7), 7)
+    assertEq(clamp(15, 0, 10), 10)
+    assertEq(clamp(-3, 0, 10), 0)
+    assertEq(int(sqrt(81.0)), 9)
+    assertEq(int(pow(2.0, 10.0)), 1024)
+    assertEq(int(floor(3.9)), 3)
+    assertEq(int(ceil(3.1)), 4)
+    assertEq(int(round(3.6)), 4)
+    assertEq(int(trunc(-3.9)), -3)
+    assertTrue(isFinite(1.5))
+    assertFalse(isNaN(1.5))
+    assertFalse(isInf(1.5))
+    assertTrue(isNil(nil))
+    assertTrue(isSome(42))
+    assertEq(unwrapOr(nil, 99), 99)
+    assertEq(unwrapOr(7, 99), 7)
+    assertEq(expect(12, "nope"), 12)
+    assertEq(formatFloat(3.14159, 2), "3.14")
+    assertNe(1, 2)
+    assertLt(1, 2)
+    assertGt(3, 2)
+    assertLe(2, 2)
+    assertGe(2, 2)
+    xs = listFill(4, 7)
+    assertEq(len(xs), 4)
+    assertEq(cap(xs), 4)
+    ys = copy(xs)
+    clear(xs)
+    assertEq(len(xs), 0)
+    assertEq(len(ys), 4)
+    h1 = hash("upx")
+    h2 = hash("upx")
+    assertEq(h1, h2)
+    print(chr(65), ord("A"), ys.join(","))
+}
+"""
+    p = usParseSource(src, "builtins_parity.up")
+    assertEq(len(p.diags), 0)
+    diags = usCheckProgram(p, TypeRegistry())
+    assertEq(len(diags), 0)
+    vm = UsInterp(src, "builtins_parity.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 1)
+    assertEq(vm.outputs[0], "A 65 7,7,7,7")
+}
+
+test "generic Box<T> method return type interoperates with List<int>.push and explicit casts" {
+    src = """
+func int.clamp(lo: int, hi: int) -> int {
+    if it < lo { return lo }
+    if it > hi { return hi }
+    return it
+}
+
+class Box<T> {
+    value: T
+    func init(v: T) {
+        this.value = v
+    }
+    func get() -> T => this.value
+}
+
+func main() {
+    b = Box<int>((140).clamp(0, 100))
+    items = List<int>()
+    items.push(b.get())
+    items.push((17) // 3)
+    ratio = (7 as float) / 2.0
+    parsed = "42" as? int
+    bad = "oops" as? int
+    print(b.get(), items.join(","), ratio, parsed, bad, ratio is float)
+}
+"""
+    p = usParseSource(src, "generics_casts.up")
+    assertEq(len(p.diags), 0)
+    diags = usCheckProgram(p, TypeRegistry())
+    assertEq(len(diags), 0)
+    vm = UsInterp(src, "generics_casts.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 1)
+    assertEq(vm.outputs[0], "100 100,5 3.5 42 nil true")
+}

@@ -308,10 +308,21 @@ class UsTypeChecker {
         return nt
     }
 
+    func isTypeParam(t: str) -> bool {
+        if len(t) == 1 {
+            b = t.byteAt(0)
+            if b >= 65 && b <= 90 && !this.clsParents.has(t) && !this.enums.has(t) && !this.typeAliases.has(t) {
+                return true
+            }
+        }
+        return false
+    }
+
     func isAssignable(expected: str, actual: str) -> bool {
         e = usNormalizeType(expected)
         a = usNormalizeType(actual)
         if e == "" || a == "" || e == "unknown" || a == "unknown" || e == a { return true }
+        if this.isTypeParam(e) || this.isTypeParam(a) { return true }
         # Strip optionality when checking non-nil -> T? or T? -> T | nil
         if a.endsWith("?") {
             if e.endsWith("?") || e.contains("|") {
@@ -1270,9 +1281,22 @@ class UsTypeChecker {
             gIdx = this.reg.lookupGlobal(fname)
             if gIdx >= 0 { return usNormalizeType(this.reg.symbols[gIdx].typeStr) }
             canon = upCanonBuiltin(fname)
-            if canon == "len" || canon == "clock_ms" || canon == "hash" { return "int" }
-            if canon == "str" || canon == "typeof" { return "str" }
-            if canon == "is_frozen" { return "bool" }
+            if canon == "len" || canon == "cap" || canon == "clock_ms" || canon == "hash" || canon == "ord" || canon == "byte" { return "int" }
+            if canon == "str" || canon == "typeof" || canon == "chr" || canon == "format_float" || canon == "format" { return "str" }
+            if canon == "is_frozen" || canon == "is_nan" || canon == "is_inf" || canon == "is_finite" || canon == "is_nil" || canon == "is_some" || canon == "is_alive" || canon == "bool" { return "bool" }
+            if canon == "float" || canon == "sqrt" || canon == "pow" || canon == "floor" || canon == "ceil" || canon == "round" || canon == "trunc" { return "float" }
+            if canon == "int" { return "int" }
+            if (canon == "abs" || canon == "sign") && len(argTypes) >= 1 {
+                if usIsFloatType(argTypes[0]) { return "float" }
+                if usIsIntType(argTypes[0]) { return "int" }
+            }
+            if (canon == "min" || canon == "max" || canon == "clamp") && len(argTypes) >= 2 {
+                if usIsFloatType(argTypes[0]) || usIsFloatType(argTypes[1]) { return "float" }
+                if usIsIntType(argTypes[0]) && usIsIntType(argTypes[1]) { return "int" }
+            }
+            if canon == "list_fill" && len(argTypes) >= 2 && argTypes[1] != "unknown" {
+                return "List<" + argTypes[1] + ">"
+            }
             if fname == "_" {
                 this.addErr("E_INVALID_DISCARD", "cannot call '_' as a function", "'_' is a discard placeholder", n)
             } else if fname != "" && this.lookupVar(fname) == "" && !this.isKnownBuiltinOrGlobal(fname) && !this.enums.has(fname) {

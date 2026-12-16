@@ -152,16 +152,19 @@ export const UPX_REF_MODULES = [
             },
             {
                 kind: "func",
-                name: "listFill / len / range / print / abs / min / max / clamp",
-                sig: "func listFill<T>(n: int, value: T) -> List<T>\nfunc len(x) -> int\nfunc range(end: int) / range(start: int, end: int)\nfunc abs(x: int | float) -> int | float\nfunc min(a, b) / max(a, b) / clamp(x, lo, hi)",
-                summary: "JIT-inlined core builtins lowered directly to native x86-64 instructions without interpreter dispatch overhead.",
-                example: `func main() {\n    sieve: List<int> = listFill(10, 1)\n    sieve[0] = 0\n    sieve[1] = 0\n    print(len(sieve), sieve[2])\n}`
+                name: "listFill / len / range / chr / ord / abs / min / max / clamp",
+                sig: "func listFill<T>(n: int, value: T) -> List<T>\nfunc len(x) -> int\nfunc range(end: int) / range(start: int, end: int)\nfunc chr(code: int) -> str / func ord(s: str) -> int\nfunc abs(x: int | float) -> int | float\nfunc min(a, b) / max(a, b) / clamp(x, lo, hi)",
+                summary: "Core standard builtins shared between up and upx, with hot numeric and list operations JIT-inlined directly to native x86-64 instructions.",
+                runnable: true,
+                example: `func main() {\n    sieve: List<int> = listFill(10, 1)\n    sieve[0] = 0\n    sieve[1] = 0\n    print(len(sieve), sieve[2], chr(65), ord("A"), clamp(15, 0, 10))\n}`
             },
             {
                 kind: "func",
                 name: "as / as? / is (Explicit Casting & Narrowing)",
                 sig: "expr as T\nexpr as? T\nexpr is T",
-                summary: "Enforces domain-strong, family-fluid static typing across scalar families, class inheritance downcasts, and Json values, with nil-safe `as?` and branch-narrowing `is` checks."
+                summary: "Enforces domain-strong, family-fluid static typing across scalar families, class inheritance downcasts, and Json values, with nil-safe `as?` and branch-narrowing `is` checks.",
+                runnable: true,
+                example: `func main() {\n    ratio = (7 as float) / 2.0\n    parsed = "42" as? int\n    bad = "oops" as? int\n    print(ratio, parsed, bad, ratio is float)\n}`
             },
             {
                 kind: "func",
@@ -188,6 +191,7 @@ export const UPX_REF_MODULES = [
                     { name: "--max-steps <N>", desc: "Halt guest execution cleanly with E_STEP_LIMIT after N loop/instruction steps." },
                     { name: "--no-jit", desc: "Disable native x86-64 JIT and execute on the portable Bytecode VM." }
                 ],
+                exampleLang: "bash",
                 example: `upx run --sandbox --max-steps 50000 script.up\nupx eval 'print((4).cube())'`
             },
             {

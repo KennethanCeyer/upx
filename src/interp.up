@@ -2490,7 +2490,7 @@ class UsInterp {
 
     func callNamed(name: str, args: List<UsVal>, envId: int) -> UsVal {
         canon = upCanonBuiltin(name)
-        if name == "print" || name == "println" {
+        if name == "print" || name == "println" || name == "eprint" || name == "write" {
             sb = StrBuf()
             for i in range(len(args)) {
                 if i > 0 { sb.append(" ") }
@@ -2506,11 +2506,26 @@ class UsInterp {
             if a.kind == ValKind.VObj && a.refId >= 0 { return vInt(len(this.objs[a.refId].keys)) }
             return vInt(0)
         }
+        if name == "cap" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VStr { return vInt(len(a.sv)) }
+            if a.kind == ValKind.VList && a.refId >= 0 { return vInt(len(this.lists[a.refId].items)) }
+            if a.kind == ValKind.VObj && a.refId >= 0 { return vInt(len(this.objs[a.refId].keys)) }
+            return vInt(0)
+        }
         if name == "str" && len(args) >= 1 { return vStr(this.valToStr(args[0])) }
         if name == "int" && len(args) >= 1 {
             a = args[0]
             if a.kind == ValKind.VStr { return vInt(a.sv.toInt()) }
             return vInt(int(vNum(a)))
+        }
+        if name == "byte" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VStr {
+                if len(a.sv) == 0 { return vInt(0) }
+                return vInt(ord(a.sv) & 255)
+            }
+            return vInt(int(vNum(a)) & 255)
         }
         if name == "float" && len(args) >= 1 {
             a = args[0]
@@ -2518,6 +2533,137 @@ class UsInterp {
             return vFloat(vNum(a))
         }
         if name == "bool" && len(args) >= 1 { return vBool(vIsTruthy(args[0])) }
+        if name == "chr" && len(args) >= 1 {
+            return vStr(chr(int(vNum(args[0]))))
+        }
+        if name == "ord" && len(args) >= 1 {
+            return vInt(ord(this.valToStr(args[0])))
+        }
+        if name == "abs" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VInt {
+                if a.iv < 0 { return vInt(-a.iv) }
+                return vInt(a.iv)
+            }
+            fv = vNum(a)
+            if fv < 0.0 { return vFloat(-fv) }
+            return vFloat(fv)
+        }
+        if name == "sign" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VInt {
+                if a.iv < 0 { return vInt(-1) }
+                if a.iv > 0 { return vInt(1) }
+                return vInt(0)
+            }
+            fv = vNum(a)
+            if fv < 0.0 { return vFloat(-1.0) }
+            if fv > 0.0 { return vFloat(1.0) }
+            return vFloat(0.0)
+        }
+        if name == "sqrt" && len(args) >= 1 { return vFloat(sqrt(vNum(args[0]))) }
+        if name == "pow" && len(args) >= 2 { return vFloat(pow(vNum(args[0]), vNum(args[1]))) }
+        if name == "floor" && len(args) >= 1 { return vFloat(floor(vNum(args[0]))) }
+        if name == "ceil" && len(args) >= 1 { return vFloat(ceil(vNum(args[0]))) }
+        if name == "round" && len(args) >= 1 { return vFloat(round(vNum(args[0]))) }
+        if name == "trunc" && len(args) >= 1 { return vFloat(trunc(vNum(args[0]))) }
+        if name == "min" && len(args) >= 2 {
+            a = args[0]
+            b = args[1]
+            if a.kind == ValKind.VInt && b.kind == ValKind.VInt {
+                if a.iv <= b.iv { return a }
+                return b
+            }
+            if vNum(a) <= vNum(b) { return vFloat(vNum(a)) }
+            return vFloat(vNum(b))
+        }
+        if name == "max" && len(args) >= 2 {
+            a = args[0]
+            b = args[1]
+            if a.kind == ValKind.VInt && b.kind == ValKind.VInt {
+                if a.iv >= b.iv { return a }
+                return b
+            }
+            if vNum(a) >= vNum(b) { return vFloat(vNum(a)) }
+            return vFloat(vNum(b))
+        }
+        if name == "clamp" && len(args) >= 3 {
+            x = args[0]
+            lo = args[1]
+            hi = args[2]
+            if x.kind == ValKind.VInt && lo.kind == ValKind.VInt && hi.kind == ValKind.VInt {
+                if x.iv < lo.iv { return lo }
+                if x.iv > hi.iv { return hi }
+                return x
+            }
+            xv = vNum(x)
+            lov = vNum(lo)
+            hiv = vNum(hi)
+            if xv < lov { return vFloat(lov) }
+            if xv > hiv { return vFloat(hiv) }
+            return vFloat(xv)
+        }
+        if canon == "is_nan" && len(args) >= 1 { return vBool(is_nan(vNum(args[0]))) }
+        if canon == "is_inf" && len(args) >= 1 { return vBool(is_inf(vNum(args[0]))) }
+        if canon == "is_finite" && len(args) >= 1 { return vBool(is_finite(vNum(args[0]))) }
+        if canon == "is_nil" && len(args) >= 1 { return vBool(args[0].kind == ValKind.VNil) }
+        if canon == "is_some" && len(args) >= 1 { return vBool(args[0].kind != ValKind.VNil) }
+        if canon == "unwrap_or" && len(args) >= 2 {
+            if args[0].kind == ValKind.VNil { return args[1] }
+            return args[0]
+        }
+        if name == "expect" && len(args) >= 1 {
+            if args[0].kind == ValKind.VNil {
+                msg = "expect() called on nil"
+                if len(args) >= 2 { msg = this.valToStr(args[1]) }
+                this.raiseError(msg)
+                return vNil()
+            }
+            return args[0]
+        }
+        if canon == "list_fill" && len(args) >= 2 {
+            cnt = int(vNum(args[0]))
+            lid = this.newList()
+            if cnt > 0 {
+                for _ in range(cnt) {
+                    this.lists[lid].items.push(args[1])
+                }
+            }
+            return vListRef(lid)
+        }
+        if canon == "format_float" && len(args) >= 2 {
+            return vStr(format_float(vNum(args[0]), int(vNum(args[1]))))
+        }
+        if name == "hash" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VStr { return vInt(hash(a.sv)) }
+            if a.kind == ValKind.VFloat { return vInt(hash(a.fv)) }
+            if a.kind == ValKind.VBool { return vInt(hash(a.bv)) }
+            return vInt(hash(a.iv))
+        }
+        if name == "copy" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VList && a.refId >= 0 {
+                lid = this.newList()
+                srcItems = this.lists[a.refId].items
+                for ci in range(len(srcItems)) {
+                    this.lists[lid].items.push(srcItems[ci])
+                }
+                return vListRef(lid)
+            }
+            return a
+        }
+        if name == "clear" && len(args) >= 1 {
+            a = args[0]
+            if a.kind == ValKind.VList && a.refId >= 0 {
+                if this.lists[a.refId].frozen {
+                    this.raiseError("E_FROZEN_MUT: cannot mutate frozen list")
+                    return vNil()
+                }
+                this.lists[a.refId].items = List<UsVal>()
+            }
+            return vNil()
+        }
         if name == "range" {
             lid = this.newList()
             st = 0
@@ -2540,9 +2686,23 @@ class UsInterp {
             if a.kind == ValKind.VObj && a.refId >= 0 { return vBool(this.objs[a.refId].frozen) }
             return vBool(false)
         }
+        if name == "assert" && len(args) >= 1 {
+            if !vIsTruthy(args[0]) {
+                msg = "assertion failed"
+                if len(args) >= 2 { msg = this.valToStr(args[1]) }
+                this.raiseError(msg)
+            }
+            return vNil()
+        }
         if canon == "assert_eq" && len(args) >= 2 {
             if !this.valEq(args[0], args[1]) {
                 this.raiseError("assertEq failed: " + this.valToStr(args[0]) + " != " + this.valToStr(args[1]))
+            }
+            return vNil()
+        }
+        if canon == "assert_ne" && len(args) >= 2 {
+            if this.valEq(args[0], args[1]) {
+                this.raiseError("assertNe failed: " + this.valToStr(args[0]) + " == " + this.valToStr(args[1]))
             }
             return vNil()
         }
@@ -2553,6 +2713,49 @@ class UsInterp {
         if canon == "assert_false" && len(args) >= 1 {
             if vIsTruthy(args[0]) { this.raiseError("assertFalse failed") }
             return vNil()
+        }
+        if canon == "assert_lt" && len(args) >= 2 {
+            if !(vNum(args[0]) < vNum(args[1])) {
+                this.raiseError("assertLt failed: " + this.valToStr(args[0]) + " >= " + this.valToStr(args[1]))
+            }
+            return vNil()
+        }
+        if canon == "assert_gt" && len(args) >= 2 {
+            if !(vNum(args[0]) > vNum(args[1])) {
+                this.raiseError("assertGt failed: " + this.valToStr(args[0]) + " <= " + this.valToStr(args[1]))
+            }
+            return vNil()
+        }
+        if canon == "assert_le" && len(args) >= 2 {
+            if !(vNum(args[0]) <= vNum(args[1])) {
+                this.raiseError("assertLe failed: " + this.valToStr(args[0]) + " > " + this.valToStr(args[1]))
+            }
+            return vNil()
+        }
+        if canon == "assert_ge" && len(args) >= 2 {
+            if !(vNum(args[0]) >= vNum(args[1])) {
+                this.raiseError("assertGe failed: " + this.valToStr(args[0]) + " < " + this.valToStr(args[1]))
+            }
+            return vNil()
+        }
+        if name == "panic" || name == "fail" || name == "todo" || name == "unreachable" {
+            msg = name
+            if len(args) >= 1 { msg = this.valToStr(args[0]) }
+            this.raiseError(msg)
+            return vNil()
+        }
+        if name == "Error" {
+            msg = ""
+            if len(args) > 0 { msg = this.valToStr(args[0]) }
+            oid = this.newObj("Error")
+            this.objs[oid].setKey("message", vStr(msg))
+            return vObjRef(oid, "Error")
+        }
+        if name == "List" {
+            return vListRef(this.newList())
+        }
+        if name == "Map" || name == "Set" {
+            return vObjRef(this.newObj(name), name)
         }
         if name == "StrBuf" {
             oid = this.newObj("StrBuf")

@@ -179,6 +179,105 @@ func replaceFloorDiv(line) {
     return cur
 }
 
+func isWordBoundaryChar(ch) {
+    if !ch { return true }
+    return !new RegExp("[A-Za-z0-9_]").test(ch)
+}
+
+func replaceCastOps(line) {
+    if new RegExp("^\\s*import\\b").test(line) { return line }
+    let cur = line
+    let guard = 0
+    while guard < 16 {
+        guard = guard + 1
+        let inQ = ""
+        let pos = -1
+        let opKind = ""
+        let opLen = 0
+        for (let i = 0; i < cur.length; i = i + 1) {
+            const ch = cur[i]
+            if inQ !== "" {
+                if ch === "\\" { i = i + 1; continue }
+                if ch === inQ { inQ = "" }
+                continue
+            }
+            if ch === "\"" || ch === "'" || ch === "`" { inQ = ch; continue }
+            if ch === "a" && cur.slice(i, i + 3) === "as?" && isWordBoundaryChar(i > 0 ? cur[i - 1] : "") && isWordBoundaryChar(cur[i + 3]) {
+                pos = i; opKind = "try"; opLen = 3; break
+            }
+            if ch === "a" && cur.slice(i, i + 2) === "as" && isWordBoundaryChar(i > 0 ? cur[i - 1] : "") && isWordBoundaryChar(cur[i + 2]) {
+                pos = i; opKind = "cast"; opLen = 2; break
+            }
+            if ch === "i" && cur.slice(i, i + 2) === "is" && isWordBoundaryChar(i > 0 ? cur[i - 1] : "") && isWordBoundaryChar(cur[i + 2]) {
+                pos = i; opKind = "is"; opLen = 2; break
+            }
+        }
+        if pos < 0 { break }
+
+        // Scan left operand
+        let lEnd = pos - 1
+        while lEnd >= 0 && (cur[lEnd] === " " || cur[lEnd] === "\t") { lEnd = lEnd - 1 }
+        if lEnd < 0 { break }
+        let lStart = lEnd
+        const endCh = cur[lEnd]
+        if endCh === "\"" || endCh === "'" || endCh === "`" {
+            lStart = lEnd - 1
+            while lStart >= 0 {
+                if cur[lStart] === endCh && (lStart === 0 || cur[lStart - 1] !== "\\") { break }
+                lStart = lStart - 1
+            }
+            if lStart < 0 { break }
+        } else if endCh === ")" || endCh === "]" {
+            const openCh = endCh === ")" ? "(" : "["
+            let depth = 0
+            while lStart >= 0 {
+                if cur[lStart] === endCh { depth = depth + 1 }
+                else if cur[lStart] === openCh {
+                    depth = depth - 1
+                    if depth === 0 { break }
+                }
+                lStart = lStart - 1
+            }
+            while lStart > 0 && isIdentChar(cur[lStart - 1]) { lStart = lStart - 1 }
+        } else {
+            while lStart > 0 && isIdentChar(cur[lStart - 1]) { lStart = lStart - 1 }
+            if lStart > 0 && cur[lStart - 1] === "-" {
+                const prev = lStart >= 2 ? cur[lStart - 2] : ""
+                if prev === "" || prev === " " || prev === "(" || prev === "," || prev === "=" {
+                    lStart = lStart - 1
+                }
+            }
+        }
+
+        // Scan right type operand
+        let rStart = pos + opLen
+        while rStart < cur.length && (cur[rStart] === " " || cur[rStart] === "\t") { rStart = rStart + 1 }
+        if rStart >= cur.length { break }
+        let rEnd = rStart
+        let angleDepth = 0
+        while rEnd < cur.length {
+            const rc = cur[rEnd]
+            if rc === "<" { angleDepth = angleDepth + 1; rEnd = rEnd + 1; continue }
+            if rc === ">" && angleDepth > 0 { angleDepth = angleDepth - 1; rEnd = rEnd + 1; continue }
+            if angleDepth > 0 || new RegExp("[A-Za-z0-9_?]").test(rc) {
+                rEnd = rEnd + 1
+            } else {
+                break
+            }
+        }
+
+        const lhs = cur.slice(lStart, lEnd + 1).trim()
+        const rhs = cur.slice(rStart, rEnd).trim()
+        if lhs === "" || rhs === "" { break }
+        const baseType = rhs.replace(new RegExp("\\?$"), "")
+        const isBuiltinType = baseType === "int" || baseType === "float" || baseType === "str" || baseType === "bool" || baseType === "byte" || baseType === "nil" || baseType === "List" || baseType === "Map" || baseType === "Set" || baseType.indexOf("<") >= 0
+        const ctorArg = isBuiltinType ? "null" : ("(typeof " + baseType + " === \"function\" ? " + baseType + " : null)")
+        const helper = opKind === "try" ? "__upTryCast" : (opKind === "is" ? "__upIs" : "__upCast")
+        cur = cur.slice(0, lStart) + helper + "(" + lhs + ", \"" + baseType + "\", " + ctorArg + ")" + cur.slice(rEnd)
+    }
+    return cur
+}
+
 func rewriteGenericCalls(line, classNames) {
     let out = line
     out = out.replace(new RegExp("\\bList\\s*<[^>]+>\\s*\\(", "g"), "__upList(")
@@ -369,6 +468,7 @@ export func transpileUpToJs(source) {
                 let body = trimmed.slice(arrowIdx + 2).trim()
                 if body.startsWith("return ") { body = body.slice(7).trim() }
                 body = replaceFloorDiv(body)
+                body = replaceCastOps(body)
                 body = rewriteGenericCalls(body, classNames)
                 matchArms.push({ pat: pat, body: body })
             }
@@ -379,6 +479,7 @@ export func transpileUpToJs(source) {
         line = line.replace(new RegExp("\\bnil\\b", "g"), "null")
         line = line.replace(new RegExp("\\?:", "g"), "??")
         line = replaceFloorDiv(line)
+        line = replaceCastOps(line)
         line = line.replace(new RegExp("\\bup\\s+([A-Za-z_][A-Za-z0-9_]*\\s*\\([^\\n]*\\))", "g"), "__upFlow(() => ($1))")
         line = line.replace(new RegExp("\\bdown\\s+([A-Za-z_][A-Za-z0-9_]*)", "g"), "__upDown($1)")
         line = line.replace(new RegExp("\\.reduce\\(([^,]+),\\s*(\\([^)]*\\)\\s*=>[^\\n)]+)\\)", "g"), ".reduce($2, $1)")
@@ -832,26 +933,141 @@ export func runUpInBrowser(source, options) {
     const __upClone = (xs) => Array.isArray(xs) ? xs.slice() : []
     const __upFlow = (fn) => ({ __val: fn() })
     const __upDown = (f) => f && typeof f === "object" && "__val" in f ? f.__val : f
+    const __upCast = (val, typeName, ctor) => {
+        if typeName === "int" || typeName === "byte" {
+            if typeof val === "number" {
+                const n = Math.trunc(val)
+                return typeName === "byte" ? (n & 255) : n
+            }
+            if typeof val === "string" {
+                const s = val.trim()
+                if s === "" || !new RegExp("^[+-]?\\d+$").test(s) {
+                    throw new Error("E_CAST: cannot cast '" + val + "' to " + typeName)
+                }
+                const n = parseInt(s, 10)
+                return typeName === "byte" ? (n & 255) : n
+            }
+            if typeof val === "boolean" { return val ? 1 : 0 }
+            throw new Error("E_CAST: cannot cast value to " + typeName)
+        }
+        if typeName === "float" {
+            if typeof val === "number" { return val }
+            if typeof val === "string" {
+                const s = val.trim()
+                const f = Number(s)
+                if s === "" || Number.isNaN(f) {
+                    throw new Error("E_CAST: cannot cast '" + val + "' to float")
+                }
+                return f
+            }
+            if typeof val === "boolean" { return val ? 1.0 : 0.0 }
+            throw new Error("E_CAST: cannot cast value to float")
+        }
+        if typeName === "str" {
+            return val === null || val === undefined ? "nil" : String(val)
+        }
+        if typeName === "bool" { return Boolean(val) }
+        if ctor && typeof ctor === "function" {
+            if val instanceof ctor { return val }
+            throw new Error("E_CAST: value is not an instance of " + typeName)
+        }
+        return val
+    }
+    const __upTryCast = (val, typeName, ctor) => {
+        if val === null || val === undefined { return null }
+        try { return __upCast(val, typeName, ctor) } catch (_e) { return null }
+    }
+    const __upIs = (val, typeName, ctor) => {
+        if typeName === "nil" { return val === null || val === undefined }
+        if val === null || val === undefined { return false }
+        if typeName === "int" || typeName === "byte" { return typeof val === "number" && Number.isInteger(val) }
+        if typeName === "float" { return typeof val === "number" }
+        if typeName === "str" { return typeof val === "string" }
+        if typeName === "bool" { return typeof val === "boolean" }
+        if typeName === "List" || typeName.startsWith("List<") { return Array.isArray(val) }
+        if ctor && typeof ctor === "function" { return val instanceof ctor }
+        return false
+    }
     const print = (...args) => {
         logs.push(args.map((v) => v === null || v === undefined ? "nil" : String(v)).join(" "))
     }
+    const eprint = print
+    const write = print
     const len = (x) => x == null ? 0 : (typeof x.length === "number" ? x.length : (typeof x.size === "number" ? x.size : Object.keys(x).length))
+    const cap = len
     const str = (x) => x === null || x === undefined ? "nil" : String(x)
     const int = (x) => Math.trunc(Number(x))
+    const byte = (x) => typeof x === "string" ? (x.length > 0 ? (x.charCodeAt(0) & 255) : 0) : (Math.trunc(Number(x)) & 255)
     const float = (x) => Number(x)
+    const bool = (x) => Boolean(x)
+    const chr = (n) => String.fromCodePoint(Math.trunc(Number(n)))
+    const ord = (s) => {
+        const t = String(s || "")
+        return t.length > 0 ? t.codePointAt(0) : 0
+    }
     const abs = (x) => Math.abs(x)
+    const sign = (x) => x < 0 ? -1 : (x > 0 ? 1 : 0)
     const sqrt = (x) => Math.sqrt(x)
+    const pow = (a, b) => Math.pow(a, b)
+    const floor = (x) => Math.floor(x)
+    const ceil = (x) => Math.ceil(x)
+    const round = (x) => Math.round(x)
+    const trunc = (x) => Math.trunc(x)
     const min = (a, b) => Math.min(a, b)
     const max = (a, b) => Math.max(a, b)
+    const clamp = (x, lo, hi) => x < lo ? lo : (x > hi ? hi : x)
+    const isNaN_ = (x) => Number.isNaN(Number(x))
+    const isInf_ = (x) => !Number.isFinite(Number(x)) && !Number.isNaN(Number(x))
+    const isFinite_ = (x) => Number.isFinite(Number(x))
+    const isNil = (x) => x === null || x === undefined
+    const isSome = (x) => x !== null && x !== undefined
+    const unwrapOr = (x, fb) => (x === null || x === undefined) ? fb : x
+    const expect = (x, msg) => {
+        if x === null || x === undefined { throw new Error(msg ? String(msg) : "expect() called on nil") }
+        return x
+    }
+    const listFill = (n, val) => {
+        const res = []
+        const cnt = Math.max(0, Math.trunc(Number(n)))
+        for (let i = 0; i < cnt; i = i + 1) {
+            __upTick()
+            res.push(val)
+        }
+        return res
+    }
+    const formatFloat = (x, prec) => Number(x).toFixed(Math.max(0, Math.trunc(Number(prec))))
+    const copy = (x) => Array.isArray(x) ? x.slice() : x
+    const clear = (x) => { if Array.isArray(x) { x.length = 0 } }
+    const StrBuf = () => {
+        let buf = ""
+        return {
+            append: (s) => { buf = buf + String(s) },
+            str: () => buf,
+            toStr: () => buf,
+            len: () => buf.length,
+            clear: () => { buf = "" }
+        }
+    }
     const assertEq = (a, b) => {
         if a !== b { throw new Error("assertEq failed: " + String(a) + " != " + String(b)) }
+    }
+    const assertNe = (a, b) => {
+        if a === b { throw new Error("assertNe failed: " + String(a) + " == " + String(b)) }
     }
     const assertTrue = (c) => {
         if !c { throw new Error("assertTrue failed") }
     }
+    const assertFalse = (c) => {
+        if c { throw new Error("assertFalse failed") }
+    }
+    const assertLt = (a, b) => { if !(a < b) { throw new Error("assertLt failed") } }
+    const assertGt = (a, b) => { if !(a > b) { throw new Error("assertGt failed") } }
+    const assertLe = (a, b) => { if !(a <= b) { throw new Error("assertLe failed") } }
+    const assertGe = (a, b) => { if !(a >= b) { throw new Error("assertGe failed") } }
     const assert = (c, msg) => {
         if !c { throw new Error(msg ? String(msg) : "assertion failed") }
     }
+    const panic = (msg) => { throw new Error(msg ? String(msg) : "panic") }
 
     // String numeric helpers
     if !String.prototype.__upToInt {
@@ -873,18 +1089,32 @@ export func runUpInBrowser(source, options) {
     try {
         js = transpileUpToJs(source)
         const runner = new Function(
-            "print", "len", "str", "int", "float", "abs", "sqrt", "min", "max",
-            "assertEq", "assertTrue", "assert",
+            "print", "eprint", "write", "len", "cap", "str", "int", "byte", "float", "bool",
+            "chr", "ord", "abs", "sign", "sqrt", "pow", "floor", "ceil", "round", "trunc",
+            "min", "max", "clamp", "isNaN", "is_nan", "isInf", "is_inf", "isFinite", "is_finite",
+            "isNil", "is_nil", "isSome", "is_some", "unwrapOr", "unwrap_or", "expect",
+            "listFill", "list_fill", "formatFloat", "format_float", "copy", "clear", "StrBuf",
+            "assertEq", "assert_eq", "assertNe", "assert_ne", "assertTrue", "assert_true",
+            "assertFalse", "assert_false", "assertLt", "assert_lt", "assertGt", "assert_gt",
+            "assertLe", "assert_le", "assertGe", "assert_ge", "assert", "panic", "fail", "todo", "unreachable",
             "fs", "file", "net", "http", "os", "process", "env",
             "__upTick", "__upRange", "__upClone", "__upFlow", "__upDown",
+            "__upCast", "__upTryCast", "__upIs",
             "__upList", "__upMap", "__upSet", "__upCheckImport",
             js
         )
         runner(
-            print, len, str, int, float, abs, sqrt, min, max,
-            assertEq, assertTrue, assert,
+            print, eprint, write, len, cap, str, int, byte, float, bool,
+            chr, ord, abs, sign, sqrt, pow, floor, ceil, round, trunc,
+            min, max, clamp, isNaN_, isNaN_, isInf_, isInf_, isFinite_, isFinite_,
+            isNil, isNil, isSome, isSome, unwrapOr, unwrapOr, expect,
+            listFill, listFill, formatFloat, formatFloat, copy, clear, StrBuf,
+            assertEq, assertEq, assertNe, assertNe, assertTrue, assertTrue,
+            assertFalse, assertFalse, assertLt, assertLt, assertGt, assertGt,
+            assertLe, assertLe, assertGe, assertGe, assert, panic, panic, panic, panic,
             fsApi, fsApi, netApi, netApi, osApi, osApi, envApi,
             __upTick, __upRange, __upClone, __upFlow, __upDown,
+            __upCast, __upTryCast, __upIs,
             __upList, __upMap, __upSet, __upCheckImport
         )
         const end = measureTime ? (typeof performance !== "undefined" ? performance.now() : Date.now()) : 0

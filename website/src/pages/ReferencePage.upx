@@ -125,10 +125,10 @@ export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
                 {sym.returns && <p className="ref-returns"><strong>Returns:</strong> {sym.returns}</p>}
 
                 {sym.example && <CodeBlock
-                    title={sym.name + ".up"}
-                    lang="up"
+                    title={sym.exampleLang === "bash" ? "shell" : (sym.name + ".up")}
+                    lang={sym.exampleLang || "up"}
                     code={sym.example}
-                    runnable={sym.name === "listFill"}
+                    runnable={!!sym.runnable}
                     onOpenPlayground={openPlaygroundWith}
                 />}
             </section>)}
