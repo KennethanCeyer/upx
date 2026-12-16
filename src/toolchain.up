@@ -1,0 +1,1183 @@
+# upx version upgrade, per-environment version pinning, and shell env management.
+# By design, upx never emits unsolicited auto-update banners during normal runs.
+
+import os
+import io
+import file
+import path
+import time
+import json
+import process
+
+const UPX_CURRENT_VERSION = "0.1.0"
+const UPX_DEFAULT_REPO = "KennethanCeyer/upx"
+
+class UpxResolvedVersion {
+    version: str
+    source: str
+    sourcePath: str
+    installed: bool
+    binPath: str
+
+    func init() {
+        this.version = UPX_CURRENT_VERSION
+        this.source = "binary"
+        this.sourcePath = ""
+        this.installed = false
+        this.binPath = ""
+    }
+}
+
+class UpxReleaseInfo {
+    ok: bool
+    tag: str
+    version: str
+    releaseUrl: str
+    assetName: str
+    assetUrl: str
+    checksumsUrl: str
+    isRawBin: bool
+    err: str
+
+    func init() {
+        this.ok = false
+        this.tag = ""
+        this.version = ""
+        this.releaseUrl = ""
+        this.assetName = ""
+        this.assetUrl = ""
+        this.checksumsUrl = ""
+        this.isRawBin = false
+        this.err = ""
+    }
+}
+
+func upxTcShellQuote(s: str) -> str {
+    if os.platform() == "windows" {
+        return "\"" + s.replace("\"", "\\\"") + "\""
+    }
+    return "'" + s.replace("'", "'\\''") + "'"
+}
+
+func upxTcIsDigits(s: str) -> bool {
+    if len(s) == 0 { return false }
+    for i in range(len(s)) {
+        ch = s.byteAt(i)
+        if ch < 48 || ch > 57 { return false }
+    }
+    return true
+}
+
+func upxTcNormalizeVersion(raw: str) -> str {
+    t = raw.trim()
+    hashIdx = t.indexOf("#")
+    if hashIdx >= 0 { t = t.slice(0, hashIdx).trim() }
+    if t.startsWith("v") || t.startsWith("V") {
+        t = t.slice(1, len(t))
+    }
+    return t
+}
+
+func upxTcIsValidSemver(raw: str) -> bool {
+    v = upxTcNormalizeVersion(raw)
+    if v == "" { return false }
+    core = v
+    dashIdx = v.indexOf("-")
+    if dashIdx >= 0 {
+        pre = v.slice(dashIdx + 1, len(v))
+        if pre == "" { return false }
+        core = v.slice(0, dashIdx)
+    }
+    parts = core.split(".")
+    if len(parts) != 3 { return false }
+    return upxTcIsDigits(parts[0]) && upxTcIsDigits(parts[1]) && upxTcIsDigits(parts[2])
+}
+
+func upxTcParseSemverParts(raw: str) -> List<int> {
+    out = [0, 0, 0, 0]
+    if !upxTcIsValidSemver(raw) { return out }
+    v = upxTcNormalizeVersion(raw)
+    core = v
+    isPre = 0
+    dashIdx = v.indexOf("-")
+    if dashIdx >= 0 {
+        isPre = 1
+        core = v.slice(0, dashIdx)
+    }
+    parts = core.split(".")
+    out[0] = parts[0].toInt()
+    out[1] = parts[1].toInt()
+    out[2] = parts[2].toInt()
+    out[3] = isPre
+    return out
+}
+
+func upxTcCompareSemver(a: str, b: str) -> int {
+    pa = upxTcParseSemverParts(a)
+    pb = upxTcParseSemverParts(b)
+    for i in range(3) {
+        if pa[i] < pb[i] { return -1 }
+        if pa[i] > pb[i] { return 1 }
+    }
+    if pa[3] != pb[3] {
+        if pa[3] == 1 { return -1 }
+        return 1
+    }
+    return 0
+}
+
+func upxTcNormalizeOs(raw: str) -> str {
+    lo = raw.toLower().trim()
+    if lo == "darwin" || lo == "macos" { return "darwin" }
+    if lo == "windows" || lo == "win32" || lo == "win" { return "windows" }
+    return "linux"
+}
+
+func upxTcNormalizeArch(osName: str, raw: str) -> str {
+    lo = raw.toLower().trim()
+    if lo == "arm64" || lo == "aarch64" {
+        if osName == "darwin" { return "arm64" }
+        return "aarch64"
+    }
+    return "x86_64"
+}
+
+func upxTcDetectOs() -> str {
+    ov = os.env("UPX_TEST_OS")
+    if ov != "" { return upxTcNormalizeOs(ov) }
+    return upxTcNormalizeOs(os.platform())
+}
+
+func upxTcDetectArch(osName: str) -> str {
+    ov = os.env("UPX_TEST_ARCH")
+    if ov != "" { return upxTcNormalizeArch(osName, ov) }
+    if osName == "windows" {
+        pa = os.env("PROCESSOR_ARCHITECTURE")
+        if pa != "" { return upxTcNormalizeArch(osName, pa) }
+        return "x86_64"
+    }
+    raw = process.capture("uname -m 2>/dev/null").trim()
+    if raw == "" { return "x86_64" }
+    return upxTcNormalizeArch(osName, raw)
+}
+
+func upxTcBinName(osName: str) -> str {
+    if osName == "windows" { return "upx.exe" }
+    return "upx"
+}
+
+func upxTcHomeDir() -> str {
+    h = os.env("HOME")
+    if h != "" { return h }
+    u = os.env("USERPROFILE")
+    if u != "" { return u }
+    return os.cwd()
+}
+
+func upxTcRootDir() -> str {
+    ov = os.env("UPX_HOME")
+    if ov != "" { return ov }
+    sh = os.env("UPX_SHARE_DIR")
+    if sh != "" { return sh }
+    return path.join(path.join(path.join(upxTcHomeDir(), ".local"), "share"), "upx")
+}
+
+func upxTcInstallDir() -> str {
+    ov = os.env("UPX_INSTALL_DIR")
+    if ov != "" { return ov }
+    return path.join(path.join(upxTcHomeDir(), ".local"), "bin")
+}
+
+func upxTcVersionsDir() -> str {
+    return path.join(upxTcRootDir(), "versions")
+}
+
+func upxTcVersionDir(ver: str) -> str {
+    return path.join(upxTcVersionsDir(), upxTcNormalizeVersion(ver))
+}
+
+func upxTcVersionBinPath(ver: str, osName: str) -> str {
+    return path.join(path.join(upxTcVersionDir(ver), "bin"), upxTcBinName(osName))
+}
+
+func upxTcDefaultFile() -> str {
+    return path.join(upxTcRootDir(), "default")
+}
+
+func upxTcRepoSlug() -> str {
+    ov = os.env("UPX_REPO")
+    if ov != "" { return ov }
+    return UPX_DEFAULT_REPO
+}
+
+func upxTcReleasesApiUrl() -> str {
+    ov = os.env("UPX_RELEASES_API_URL")
+    if ov != "" { return ov }
+    return "https://api.github.com/repos/" + upxTcRepoSlug() + "/releases?per_page=30"
+}
+
+func upxTcIsTruthy(val: str) -> bool {
+    lo = val.trim().toLower()
+    return lo == "1" || lo == "true" || lo == "yes" || lo == "on"
+}
+
+func upxTcReadTomlToolchainPin(tomlPath: str, toolKey: str) -> str {
+    if !file.exists(tomlPath) || file.isDir(tomlPath) { return "" }
+    lines = file.readAll(tomlPath).split("\n")
+    inTc = false
+    for i in range(len(lines)) {
+        ln = lines[i].trim()
+        if ln == "" || ln.startsWith("#") { continue }
+        if ln.startsWith("[") && ln.endsWith("]") {
+            inTc = ln == "[toolchain]"
+            continue
+        }
+        if !inTc { continue }
+        eq = ln.indexOf("=")
+        if eq <= 0 { continue }
+        k = ln.readN(0, eq).toStr().trim()
+        if k != toolKey { continue }
+        val = ln.readN(eq + 1, len(ln) - eq - 1).toStr().trim()
+        if val.startsWith("\"") && val.endsWith("\"") && len(val) >= 2 {
+            val = val.readN(1, len(val) - 2).toStr()
+        } else if val.startsWith("'") && val.endsWith("'") && len(val) >= 2 {
+            val = val.readN(1, len(val) - 2).toStr()
+        }
+        norm = upxTcNormalizeVersion(val)
+        if upxTcIsValidSemver(norm) { return norm }
+    }
+    return ""
+}
+
+func upxTcWriteTomlToolchainPin(tomlPath: str, toolKey: str, ver: str) -> bool {
+    norm = upxTcNormalizeVersion(ver)
+    if !upxTcIsValidSemver(norm) { return false }
+    if !file.exists(tomlPath) {
+        return file.writeAll(tomlPath, "[toolchain]\n" + toolKey + " = \"" + norm + "\"\n") >= 0
+    }
+    lines = file.readAll(tomlPath).split("\n")
+    out = List<str>()
+    inTc = false
+    sawTc = false
+    replaced = false
+    for i in range(len(lines)) {
+        ln = lines[i]
+        tr = ln.trim()
+        if tr.startsWith("[") && tr.endsWith("]") {
+            if inTc && !replaced {
+                out.push(toolKey + " = \"" + norm + "\"")
+                replaced = true
+            }
+            inTc = tr == "[toolchain]"
+            if inTc { sawTc = true }
+            out.push(ln)
+            continue
+        }
+        if inTc {
+            eq = tr.indexOf("=")
+            if eq > 0 && tr.readN(0, eq).toStr().trim() == toolKey {
+                out.push(toolKey + " = \"" + norm + "\"")
+                replaced = true
+                continue
+            }
+        }
+        out.push(ln)
+    }
+    if inTc && !replaced {
+        out.push(toolKey + " = \"" + norm + "\"")
+        replaced = true
+    }
+    if !sawTc {
+        if len(out) > 0 && out[len(out) - 1].trim() != "" { out.push("") }
+        out.push("[toolchain]")
+        out.push(toolKey + " = \"" + norm + "\"")
+    }
+    return file.writeAll(tomlPath, out.join("\n") + "\n") >= 0
+}
+
+func upxTcReadGlobalDefault() -> str {
+    df = upxTcDefaultFile()
+    if !file.exists(df) || file.isDir(df) { return "" }
+    v = upxTcNormalizeVersion(file.readAll(df))
+    if upxTcIsValidSemver(v) { return v }
+    return ""
+}
+
+func upxTcListInstalled() -> List<str> {
+    out = List<str>()
+    vd = upxTcVersionsDir()
+    if !file.exists(vd) || !file.isDir(vd) { return out }
+    entries = file.listDir(vd)
+    osName = upxTcDetectOs()
+    for i in range(len(entries)) {
+        nm = entries[i]
+        if upxTcIsValidSemver(nm) && file.exists(upxTcVersionBinPath(nm, osName)) {
+            out.push(nm)
+        }
+    }
+    out.sort()
+    return out
+}
+
+func upxTcResolveVersion(startDir: str) -> UpxResolvedVersion {
+    res = UpxResolvedVersion()
+    osName = upxTcDetectOs()
+
+    envVer = upxTcNormalizeVersion(os.env("UPX_VERSION"))
+    if envVer != "" && envVer != "latest" && upxTcIsValidSemver(envVer) {
+        res.version = envVer
+        res.source = "env:UPX_VERSION"
+    } else {
+        cur = startDir
+        if cur == "" { cur = os.cwd() }
+        found = false
+        for step in range(64) {
+            vf = path.join(cur, ".upx-version")
+            if file.exists(vf) && !file.isDir(vf) {
+                v = upxTcNormalizeVersion(file.readAll(vf))
+                if upxTcIsValidSemver(v) {
+                    res.version = v
+                    res.source = "file:.upx-version"
+                    res.sourcePath = vf
+                    found = true
+                    break
+                }
+            }
+            tf = path.join(cur, "upkg.toml")
+            tv = upxTcReadTomlToolchainPin(tf, "upx")
+            if tv != "" {
+                res.version = tv
+                res.source = "toml:upkg.toml"
+                res.sourcePath = tf
+                found = true
+                break
+            }
+            parent = path.dir(cur)
+            if parent == "" || parent == cur { break }
+            cur = parent
+        }
+        if !found {
+            defVer = upxTcReadGlobalDefault()
+            if defVer != "" {
+                res.version = defVer
+                res.source = "default"
+                res.sourcePath = upxTcDefaultFile()
+            }
+        }
+    }
+
+    candBin = upxTcVersionBinPath(res.version, osName)
+    if file.exists(candBin) && !file.isDir(candBin) {
+        res.installed = true
+        res.binPath = candBin
+    } else {
+        res.binPath = path.join(upxTcInstallDir(), upxTcBinName(osName))
+    }
+    return res
+}
+
+func upxTcJsonStr(obj: Json, key: str) -> str {
+    if obj.kind() == "object" && obj.has(key) { return obj.get(key).asStr() }
+    return ""
+}
+
+func upxTcJsonBool(obj: Json, key: str) -> bool {
+    if obj.kind() == "object" && obj.has(key) { return obj.get(key).asBool() }
+    return false
+}
+
+func upxTcIsCliTag(tag: str) -> bool {
+    if !tag.startsWith("v") { return false }
+    return upxTcIsValidSemver(tag)
+}
+
+func upxTcExtractRelease(obj: Json, osName: str, archName: str) -> UpxReleaseInfo {
+    info = UpxReleaseInfo()
+    tag = upxTcJsonStr(obj, "tag_name")
+    if !upxTcIsCliTag(tag) {
+        info.err = "release tag is not an upx CLI version: " + tag
+        return info
+    }
+    info.ok = true
+    info.tag = tag
+    info.version = upxTcNormalizeVersion(tag)
+    info.releaseUrl = upxTcJsonStr(obj, "html_url")
+    if info.releaseUrl == "" {
+        info.releaseUrl = "https://github.com/" + upxTcRepoSlug() + "/releases/tag/" + tag
+    }
+
+    wantTar = "upx-" + tag + "-" + osName + "-" + archName + ".tar.gz"
+    wantZip = "upx-" + tag + "-" + osName + "-" + archName + ".zip"
+    wantRaw = "upx-" + osName + "-" + archName
+    if osName == "windows" { wantRaw = wantRaw + ".exe" }
+    info.assetName = wantTar
+
+    if obj.has("assets") && obj.get("assets").kind() == "array" {
+        assets = obj.get("assets")
+        for i in range(assets.len()) {
+            it = assets.at(i)
+            nm = upxTcJsonStr(it, "name")
+            dl = upxTcJsonStr(it, "browser_download_url")
+            if nm == wantTar || (osName == "windows" && nm == wantZip) {
+                info.assetName = nm
+                info.assetUrl = dl
+                info.isRawBin = false
+            } else if nm == wantRaw && info.assetUrl == "" {
+                info.assetName = nm
+                info.assetUrl = dl
+                info.isRawBin = true
+            } else if nm == "SHA256SUMS.txt" {
+                info.checksumsUrl = dl
+            }
+        }
+    }
+
+    baseUrl = os.env("UPX_RELEASE_BASE_URL")
+    if info.assetUrl == "" {
+        if baseUrl != "" {
+            info.assetUrl = baseUrl + "/" + info.assetName
+        } else {
+            info.assetUrl = "https://github.com/" + upxTcRepoSlug() + "/releases/download/" + tag + "/" + info.assetName
+        }
+    }
+    if info.checksumsUrl == "" && baseUrl != "" {
+        info.checksumsUrl = baseUrl + "/SHA256SUMS.txt"
+    }
+    return info
+}
+
+func upxTcParseReleasesJson(rawJson: str, targetVer: str, osName: str, archName: str, includePre: bool) -> UpxReleaseInfo {
+    res = UpxReleaseInfo()
+    if rawJson.trim() == "" {
+        res.err = "empty release metadata response"
+        return res
+    }
+    doc = json.parse(rawJson)
+    wantVer = ""
+    if targetVer != "" && targetVer != "latest" {
+        wantVer = upxTcNormalizeVersion(targetVer)
+    }
+
+    if doc.kind() == "object" {
+        if upxTcJsonBool(doc, "draft") { res.err = "release is marked as draft"; return res }
+        if upxTcJsonBool(doc, "prerelease") && !includePre && wantVer == "" { res.err = "release is a prerelease"; return res }
+        cand = upxTcExtractRelease(doc, osName, archName)
+        if !cand.ok { return cand }
+        if wantVer != "" && cand.version != wantVer { res.err = "requested version " + wantVer + " not found"; return res }
+        return cand
+    }
+
+    if doc.kind() != "array" {
+        res.err = "unexpected release metadata JSON format"
+        return res
+    }
+
+    best = UpxReleaseInfo()
+    for i in range(doc.len()) {
+        item = doc.at(i)
+        if item.kind() != "object" || upxTcJsonBool(item, "draft") { continue }
+        tag = upxTcJsonStr(item, "tag_name")
+        if !upxTcIsCliTag(tag) { continue }
+        ver = upxTcNormalizeVersion(tag)
+        if wantVer != "" {
+            if ver == wantVer { return upxTcExtractRelease(item, osName, archName) }
+            continue
+        }
+        if upxTcJsonBool(item, "prerelease") && !includePre { continue }
+        cand = upxTcExtractRelease(item, osName, archName)
+        if !cand.ok { continue }
+        if !best.ok || upxTcCompareSemver(cand.version, best.version) > 0 { best = cand }
+    }
+
+    if !best.ok {
+        if wantVer != "" { res.err = "release version v" + wantVer + " not found in " + upxTcRepoSlug() }
+        else { res.err = "no matching upx CLI release found in " + upxTcRepoSlug() }
+        return res
+    }
+    return best
+}
+
+func upxTcParseSha256Line(rawLine: str, filename: str) -> str {
+    line = rawLine.trim()
+    if line == "" { return "" }
+    sp = line.indexOf(" ")
+    if sp <= 0 { return "" }
+    digest = line.slice(0, sp).trim().toLower()
+    rest = line.slice(sp + 1, len(line)).trim()
+    if rest.startsWith("*") { rest = rest.slice(1, len(rest)) }
+    if rest == filename || path.base(rest) == filename { return digest }
+    return ""
+}
+
+func upxTcParseSha256Sums(text: str, filename: str) -> str {
+    lines = text.split("\n")
+    for i in range(len(lines)) {
+        hit = upxTcParseSha256Line(lines[i], filename)
+        if hit != "" { return hit }
+    }
+    return ""
+}
+
+func upxTcExtractHex64(raw: str) -> str {
+    lines = raw.split("\n")
+    for i in range(len(lines)) {
+        cand = lines[i].trim().replace(" ", "").replace("\r", "").toLower()
+        if len(cand) == 64 {
+            ok = true
+            for j in range(64) {
+                b = cand.byteAt(j)
+                if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { ok = false; break }
+            }
+            if ok { return cand }
+        }
+        sp = lines[i].trim().indexOf(" ")
+        if sp == 64 {
+            head = lines[i].trim().readN(0, 64).toStr().toLower()
+            return head
+        }
+    }
+    return ""
+}
+
+func upxTcComputeFileSha256(filePath: str) -> str {
+    if os.platform() == "windows" {
+        wp = filePath.replace("/", "\\")
+        out = process.capture("certutil -hashfile \"" + wp + "\" SHA256 2>NUL")
+        h = upxTcExtractHex64(out)
+        if h != "" { return h }
+        out2 = process.capture("sha256sum \"" + filePath.replace("\\", "/") + "\" 2>NUL")
+        return upxTcExtractHex64(out2)
+    }
+    q = upxTcShellQuote(filePath)
+    out = process.capture("sha256sum " + q + " 2>/dev/null")
+    if out.trim() == "" { out = process.capture("shasum -a 256 " + q + " 2>/dev/null") }
+    return upxTcExtractHex64(out)
+}
+
+func upxTcFetchText(url: str) -> str {
+    mock = os.env("UPX_UPDATE_MOCK_JSON")
+    if mock != "" { return mock }
+    if url.startsWith("file://") {
+        fp = url.slice(7, len(url))
+        if file.exists(fp) && !file.isDir(fp) { return file.readAll(fp) }
+        return ""
+    }
+    if file.exists(url) && !file.isDir(url) { return file.readAll(url) }
+    if os.platform() == "windows" {
+        return process.capture("curl.exe -fsSL --connect-timeout 3 --max-time 8 -H \"Accept: application/vnd.github+json\" -H \"User-Agent: upx\" \"" + url.replace("'", "''") + "\" 2>NUL")
+    }
+    q = upxTcShellQuote(url)
+    out = process.capture("curl -fsSL --connect-timeout 3 --max-time 8 -H 'Accept: application/vnd.github+json' -H 'User-Agent: upx' " + q + " 2>/dev/null")
+    if out != "" { return out }
+    return process.capture("wget -qO- --timeout=5 --header='Accept: application/vnd.github+json' --header='User-Agent: upx' " + q + " 2>/dev/null")
+}
+
+func upxTcCopyFile(srcPath: str, destPath: str) -> bool {
+    if srcPath == "" || destPath == "" || !file.exists(srcPath) || file.isDir(srcPath) { return false }
+    if os.platform() == "windows" {
+        return process.exec("copy /Y \"" + srcPath.replace("/", "\\") + "\" \"" + destPath.replace("/", "\\") + "\" >NUL 2>&1") == 0 && file.exists(destPath)
+    }
+    return process.exec("cp -f " + upxTcShellQuote(srcPath) + " " + upxTcShellQuote(destPath) + " >/dev/null 2>&1") == 0 && file.exists(destPath)
+}
+
+func upxTcDownloadFile(url: str, destPath: str) -> bool {
+    if url == "" || destPath == "" { return false }
+    if url.startsWith("file://") { return upxTcCopyFile(url.slice(7, len(url)), destPath) }
+    if file.exists(url) && !file.isDir(url) { return upxTcCopyFile(url, destPath) }
+    if os.platform() == "windows" {
+        return process.exec("curl.exe -fsSL --connect-timeout 5 --max-time 60 -o \"" + destPath.replace("/", "\\") + "\" \"" + url + "\" >NUL 2>&1") == 0 && file.exists(destPath)
+    }
+    rc = process.exec("curl -fsSL --connect-timeout 5 --max-time 60 -o " + upxTcShellQuote(destPath) + " " + upxTcShellQuote(url) + " >/dev/null 2>&1")
+    if rc == 0 && file.exists(destPath) { return true }
+    return process.exec("wget -qO " + upxTcShellQuote(destPath) + " " + upxTcShellQuote(url) + " >/dev/null 2>&1") == 0 && file.exists(destPath)
+}
+
+func upxTcRemoveTree(dirPath: str) -> nil {
+    if dirPath == "" || !file.exists(dirPath) { return }
+    if os.platform() == "windows" {
+        _ = process.exec("rmdir /S /Q \"" + dirPath.replace("/", "\\") + "\" >NUL 2>&1")
+    } else {
+        _ = process.exec("rm -rf " + upxTcShellQuote(dirPath))
+    }
+}
+
+func upxTcExtractArchive(archivePath: str, destDir: str) -> bool {
+    _ = file.mkdirAll(destDir)
+    if archivePath.toLower().endsWith(".zip") {
+        if os.platform() == "windows" {
+            return process.exec("powershell -NoProfile -Command \"Expand-Archive -Force -LiteralPath '" + archivePath.replace("/", "\\").replace("'", "''") + "' -DestinationPath '" + destDir.replace("/", "\\").replace("'", "''") + "'\" >NUL 2>&1") == 0
+        }
+        return process.exec("unzip -oq " + upxTcShellQuote(archivePath) + " -d " + upxTcShellQuote(destDir) + " >/dev/null 2>&1") == 0
+    }
+    if os.platform() == "windows" {
+        aDir = path.dir(archivePath).replace("/", "\\")
+        aBase = path.base(archivePath)
+        dWin = destDir.replace("/", "\\")
+        return process.exec("cd /d \"" + aDir + "\" && C:\\Windows\\System32\\tar.exe -xzf \"" + aBase + "\" -C \"" + dWin + "\" >NUL 2>&1") == 0
+    }
+    return process.exec("tar -xzf " + upxTcShellQuote(archivePath) + " -C " + upxTcShellQuote(destDir) + " >/dev/null 2>&1") == 0
+}
+
+func upxTcLocateBin(extractDir: str, osName: str) -> str {
+    bn = upxTcBinName(osName)
+    cands = [path.join(extractDir, bn), path.join(path.join(extractDir, "bin"), bn)]
+    for i in range(len(cands)) {
+        if file.exists(cands[i]) && !file.isDir(cands[i]) { return cands[i] }
+    }
+    entries = file.listDir(extractDir)
+    for i in range(len(entries)) {
+        sub = path.join(extractDir, entries[i])
+        if file.isDir(sub) {
+            p1 = path.join(sub, bn)
+            if file.exists(p1) && !file.isDir(p1) { return p1 }
+            p2 = path.join(path.join(sub, "bin"), bn)
+            if file.exists(p2) && !file.isDir(p2) { return p2 }
+        }
+    }
+    return ""
+}
+
+func upxTcAtomicPlaceBin(srcBin: str, destPath: str, osName: str) -> bool {
+    parent = path.dir(destPath)
+    if parent != "" && parent != "." { _ = file.mkdirAll(parent) }
+    staged = destPath + ".new." + str(os.pid())
+    if !upxTcCopyFile(srcBin, staged) { return false }
+    if osName != "windows" {
+        _ = process.exec("chmod +x " + upxTcShellQuote(staged))
+        if !file.rename(staged, destPath) {
+            _ = file.remove(staged)
+            return false
+        }
+        return true
+    }
+    backup = destPath + ".old"
+    if file.exists(backup) { _ = file.remove(backup) }
+    if file.exists(destPath) { _ = file.rename(destPath, backup) }
+    if !file.rename(staged, destPath) {
+        if file.exists(backup) { _ = file.rename(backup, destPath) }
+        _ = file.remove(staged)
+        return false
+    }
+    return true
+}
+
+func upxTcActivateVersion(ver: str, osName: str, updateDefault: bool) -> str {
+    norm = upxTcNormalizeVersion(ver)
+    vBin = upxTcVersionBinPath(norm, osName)
+    if !file.exists(vBin) { return "" }
+    if updateDefault {
+        _ = file.mkdirAll(upxTcRootDir())
+        _ = file.writeAll(upxTcDefaultFile(), norm + "\n")
+    }
+    dest = path.join(upxTcInstallDir(), upxTcBinName(osName))
+    if !upxTcAtomicPlaceBin(vBin, dest, osName) { return "" }
+    return dest
+}
+
+func upxTcRenderShimScript() -> str {
+    return """#!/bin/sh
+# upx version-aware shim (generated by `upx env --shim`)
+set -eu
+UPX_HOME="${UPX_HOME:-${UPX_SHARE_DIR:-$HOME/.local/share/upx}}"
+VER="${UPX_VERSION:-}"
+if [ -z "$VER" ]; then
+    d="$PWD"
+    while :; do
+        if [ -f "$d/.upx-version" ]; then
+            VER=$(head -n 1 "$d/.upx-version" | sed 's/#.*//' | tr -d ' \t\r\n' | sed 's/^[vV]//')
+            [ -n "$VER" ] && break
+        fi
+        if [ -f "$d/upkg.toml" ]; then
+            VER=$(awk '/^\[toolchain\]/{f=1;next} /^\[/{f=0} f && /^[[:space:]]*upx[[:space:]]*=/{gsub(/.*=[[:space:]]*["'\'']?|["'\'']?[[:space:]]*(#.*)?$/, ""); print; exit}' "$d/upkg.toml" | sed 's/^[vV]//')
+            [ -n "$VER" ] && break
+        fi
+        p=$(dirname "$d")
+        [ "$p" = "$d" ] && break
+        d="$p"
+    done
+fi
+if [ -z "$VER" ] && [ -f "$UPX_HOME/default" ]; then
+    VER=$(head -n 1 "$UPX_HOME/default" | tr -d ' \t\r\n' | sed 's/^[vV]//')
+fi
+if [ -n "$VER" ] && [ -x "$UPX_HOME/versions/$VER/bin/upx" ]; then
+    export UPX_DISPATCHED_VERSION="$VER"
+    exec "$UPX_HOME/versions/$VER/bin/upx" "$@"
+fi
+printf 'upx shim: version %s is not installed (run `upx upgrade --version %s`)\n' "${VER:-default}" "${VER:-latest}" >&2
+exit 1
+"""
+}
+
+func upxTcDetectShellName(explicitShell: str) -> str {
+    if explicitShell != "" { return explicitShell.toLower().trim() }
+    if os.platform() == "windows" { return "pwsh" }
+    sh = os.env("SHELL").toLower()
+    if sh.endsWith("fish") { return "fish" }
+    if sh.endsWith("zsh") { return "zsh" }
+    if sh.endsWith("bash") { return "bash" }
+    return "sh"
+}
+
+func upxTcRenderEnvExports(shellName: str, ver: str, binDir: str, homeDir: str) -> str {
+    sh = shellName.toLower().trim()
+    if sh == "fish" {
+        return "set -gx UPX_HOME \"" + homeDir + "\"\nset -gx UPX_VERSION \"" + ver + "\"\nfish_add_path -p \"" + binDir + "\""
+    }
+    if sh == "pwsh" || sh == "powershell" {
+        return "$env:UPX_HOME = \"" + homeDir + "\"\n$env:UPX_VERSION = \"" + ver + "\"\n$env:PATH = \"" + binDir + ";$env:PATH\""
+    }
+    if sh == "dotenv" || sh == "env" {
+        return "UPX_HOME=" + homeDir + "\nUPX_VERSION=" + ver + "\nPATH=" + binDir + ":$PATH"
+    }
+    return "export UPX_HOME=\"" + homeDir + "\"\nexport UPX_VERSION=\"" + ver + "\"\nexport PATH=\"" + binDir + ":$PATH\""
+}
+
+func upxTcMaybeAutoDispatch(args: List<str>) -> int {
+    if upxTcIsTruthy(os.env("UPX_NO_AUTO_DISPATCH")) { return -1 }
+    if os.env("UPX_DISPATCHED_VERSION") != "" { return -1 }
+    if len(args) >= 2 {
+        cmd = args[1]
+        if cmd == "upgrade" || cmd == "pin" || cmd == "env" || cmd == "help" || cmd == "-h" || cmd == "--help" {
+            return -1
+        }
+    }
+    res = upxTcResolveVersion(os.cwd())
+    if res.version == UPX_CURRENT_VERSION || !res.installed { return -1 }
+    _ = os.setEnv("UPX_DISPATCHED_VERSION", res.version)
+    sb = StrBuf()
+    sb.append(upxTcShellQuote(res.binPath))
+    for i in range(1, len(args)) {
+        sb.append(" ")
+        sb.append(upxTcShellQuote(args[i]))
+    }
+    rc = process.exec(sb.str())
+    _ = os.setEnv("UPX_DISPATCHED_VERSION", "")
+    return rc
+}
+
+func upxTcCmdPin(args: List<str>) -> int {
+    isGlobal = false
+    useToml = false
+    doUnset = false
+    asJson = false
+    targetVer = ""
+
+    i = 2
+    while i < len(args) {
+        a = args[i]
+        if a == "-h" || a == "--help" {
+            print("""upx pin - Pin upx version per project (.upx-version / upkg.toml) or globally
+
+Usage:
+  upx pin                     Show resolved version and pin source
+  upx pin <version>           Write .upx-version in current directory
+  upx pin --toml <version>    Write [toolchain] upx = "<version>" in upkg.toml
+  upx pin --global <version>  Set global default version in $UPX_HOME/default
+  upx pin --unset             Remove .upx-version (or --global --unset)
+  upx pin --json              Emit JSON""")
+            return 0
+        } else if a == "--global" || a == "-g" { isGlobal = true }
+        else if a == "--toml" { useToml = true }
+        else if a == "--unset" || a == "--clear" { doUnset = true }
+        else if a == "--json" { asJson = true }
+        else if !a.startsWith("-") && targetVer == "" { targetVer = a }
+        else {
+            io.eprintln("upx pin: unknown option: " + a)
+            return 1
+        }
+        i += 1
+    }
+
+    if doUnset {
+        fp = path.join(os.cwd(), ".upx-version")
+        if isGlobal { fp = upxTcDefaultFile() }
+        if file.exists(fp) { _ = file.remove(fp) }
+        if asJson {
+            o = json.object(); o.setStr("action", "unset"); o.setStr("path", fp)
+            print(o.stringify())
+        } else {
+            print("upx pin: cleared " + fp)
+        }
+        return 0
+    }
+
+    if targetVer == "" {
+        res = upxTcResolveVersion(os.cwd())
+        if asJson {
+            o = json.object()
+            o.setStr("tool", "upx")
+            o.setStr("version", res.version)
+            o.setStr("source", res.source)
+            o.setStr("sourcePath", res.sourcePath)
+            o.setBool("installed", res.installed)
+            o.setStr("binPath", res.binPath)
+            print(o.stringify())
+        } else {
+            print("upx " + res.version + " (source: " + res.source + ")")
+            if res.sourcePath != "" { print("  file      : " + res.sourcePath) }
+            print("  installed : " + str(res.installed))
+            print("  binary    : " + res.binPath)
+        }
+        return 0
+    }
+
+    norm = upxTcNormalizeVersion(targetVer)
+    if !upxTcIsValidSemver(norm) {
+        io.eprintln("upx pin: invalid version '" + targetVer + "' (expected e.g. 0.1.0)")
+        return 1
+    }
+
+    writtenPath = ""
+    if isGlobal {
+        _ = file.mkdirAll(upxTcRootDir())
+        writtenPath = upxTcDefaultFile()
+        _ = file.writeAll(writtenPath, norm + "\n")
+        _ = upxTcActivateVersion(norm, upxTcDetectOs(), false)
+    } else if useToml {
+        writtenPath = path.join(os.cwd(), "upkg.toml")
+        _ = upxTcWriteTomlToolchainPin(writtenPath, "upx", norm)
+    } else {
+        writtenPath = path.join(os.cwd(), ".upx-version")
+        _ = file.writeAll(writtenPath, norm + "\n")
+    }
+
+    isInst = file.exists(upxTcVersionBinPath(norm, upxTcDetectOs()))
+    if asJson {
+        o = json.object()
+        o.setStr("action", "pinned")
+        o.setStr("version", norm)
+        o.setStr("path", writtenPath)
+        o.setBool("installed", isInst)
+        print(o.stringify())
+    } else {
+        print("pinned upx " + norm + " -> " + writtenPath)
+        if !isInst {
+            print("  note: upx " + norm + " is not installed locally yet; run `upx upgrade --version " + norm + "`")
+        }
+    }
+    return 0
+}
+
+func upxTcCmdEnv(args: List<str>) -> int {
+    shellName = ""
+    doExport = false
+    doList = false
+    doWhich = false
+    doShim = false
+    installShim = false
+    asJson = false
+    verOverride = ""
+
+    i = 2
+    while i < len(args) {
+        a = args[i]
+        if a == "-h" || a == "--help" {
+            print("""upx env - Inspect or export per-environment upx version configuration
+
+Usage:
+  upx env                           Show active version, source, paths, and installed versions
+  upx env --export [--shell S]      Print shell exports (`eval "$(upx env --export)"`)
+  upx env --shell sh|bash|zsh|fish|pwsh|dotenv [--version V]
+  upx env --list                    List locally installed upx versions
+  upx env --which                   Print resolved upx executable path
+  upx env --shim                    Print version-aware POSIX shim script
+  upx env --install-shim            Install shim into $UPX_INSTALL_DIR/upx
+  upx env --json                    Emit machine-readable JSON""")
+            return 0
+        } else if a == "--export" { doExport = true; i += 1 }
+        else if a == "--list" || a == "-l" { doList = true; i += 1 }
+        else if a == "--which" { doWhich = true; i += 1 }
+        else if a == "--shim" { doShim = true; i += 1 }
+        else if a == "--install-shim" { installShim = true; i += 1 }
+        else if a == "--json" { asJson = true; i += 1 }
+        else if (a == "--shell" || a == "-s") && i + 1 < len(args) { shellName = args[i + 1]; doExport = true; i += 2 }
+        else if (a == "--version" || a == "-v") && i + 1 < len(args) { verOverride = args[i + 1]; i += 2 }
+        else {
+            io.eprintln("upx env: unknown option: " + a)
+            return 1
+        }
+    }
+
+    if doShim {
+        print(upxTcRenderShimScript().trimEnd())
+        return 0
+    }
+    if installShim {
+        _ = file.mkdirAll(upxTcInstallDir())
+        shimPath = path.join(upxTcInstallDir(), "upx")
+        _ = file.writeAll(shimPath, upxTcRenderShimScript())
+        if os.platform() != "windows" { _ = process.exec("chmod +x " + upxTcShellQuote(shimPath)) }
+        print("installed upx shim -> " + shimPath)
+        return 0
+    }
+
+    osName = upxTcDetectOs()
+    res = upxTcResolveVersion(os.cwd())
+    if verOverride != "" {
+        if !upxTcIsValidSemver(verOverride) {
+            io.eprintln("upx env: invalid version: " + verOverride)
+            return 1
+        }
+        res.version = upxTcNormalizeVersion(verOverride)
+        res.source = "flag:--version"
+        res.sourcePath = ""
+        vBin = upxTcVersionBinPath(res.version, osName)
+        res.installed = file.exists(vBin)
+        if res.installed { res.binPath = vBin }
+    }
+
+    installed = upxTcListInstalled()
+    defVer = upxTcReadGlobalDefault()
+    binDir = path.join(upxTcVersionDir(res.version), "bin")
+    if !res.installed { binDir = upxTcInstallDir() }
+
+    if doWhich {
+        print(res.binPath)
+        return 0
+    }
+    if doList {
+        if len(installed) == 0 {
+            print("no versioned upx installs in " + upxTcVersionsDir() + " (active binary: " + UPX_CURRENT_VERSION + ")")
+            return 0
+        }
+        for li in range(len(installed)) {
+            v = installed[li]
+            mark = "  "
+            if v == res.version { mark = "* " }
+            suffix = ""
+            if v == defVer { suffix = " (default)" }
+            print(mark + v + suffix)
+        }
+        return 0
+    }
+    if doExport {
+        sh = upxTcDetectShellName(shellName)
+        print(upxTcRenderEnvExports(sh, res.version, binDir, upxTcRootDir()))
+        return 0
+    }
+    if asJson {
+        o = json.object()
+        o.setStr("tool", "upx")
+        o.setStr("currentBinary", UPX_CURRENT_VERSION)
+        o.setStr("activeVersion", res.version)
+        o.setStr("source", res.source)
+        o.setStr("sourcePath", res.sourcePath)
+        o.setBool("installed", res.installed)
+        o.setStr("binPath", res.binPath)
+        o.setStr("binDir", binDir)
+        o.setStr("home", upxTcRootDir())
+        o.setStr("defaultVersion", defVer)
+        o.setStr("installedVersions", installed.join(","))
+        print(o.stringify())
+        return 0
+    }
+
+    print("upx environment")
+    print("  active    : " + res.version + " (" + res.source + ")")
+    if res.sourcePath != "" { print("  pin file  : " + res.sourcePath) }
+    print("  binary    : " + res.binPath)
+    print("  home      : " + upxTcRootDir())
+    if len(installed) > 0 { print("  installed : " + installed.join(", ")) }
+    else { print("  installed : (none in " + upxTcVersionsDir() + ")") }
+    print("  activate  : eval \"$(upx env --export)\"")
+    return 0
+}
+
+func upxTcCmdUpgrade(args: List<str>) -> int {
+    checkOnly = false
+    forceReinstall = false
+    dryRun = false
+    asJson = false
+    doPin = false
+    doList = false
+    noDefault = false
+    includePre = false
+    targetVer = "latest"
+
+    i = 2
+    while i < len(args) {
+        a = args[i]
+        if a == "-h" || a == "--help" {
+            print("""upx upgrade - Install, upgrade, or switch upx VM versions
+
+Usage:
+  upx upgrade [version] [options]
+
+Options:
+  --check                 Check latest release without modifying files
+  -v, --version <ver>     Install or switch to a specific version (e.g. 0.1.0, latest)
+  --pin                   Also write .upx-version in the current directory
+  --no-default            Install into $UPX_HOME/versions/<ver> without changing default
+  --list                  List locally installed versions
+  --force                 Re-download even if already installed
+  --dry-run               Print planned download URL and install paths
+  --pre                   Allow prerelease tags when resolving latest
+  --json                  Machine-readable JSON output""")
+            return 0
+        } else if a == "--check" { checkOnly = true; i += 1 }
+        else if a == "--force" || a == "-f" { forceReinstall = true; i += 1 }
+        else if a == "--dry-run" { dryRun = true; i += 1 }
+        else if a == "--json" { asJson = true; i += 1 }
+        else if a == "--pin" { doPin = true; i += 1 }
+        else if a == "--list" { doList = true; i += 1 }
+        else if a == "--no-default" { noDefault = true; i += 1 }
+        else if a == "--pre" { includePre = true; i += 1 }
+        else if (a == "--version" || a == "-v" || a == "--tag") && i + 1 < len(args) { targetVer = args[i + 1]; i += 2 }
+        else if !a.startsWith("-") && targetVer == "latest" { targetVer = a; i += 1 }
+        else {
+            io.eprintln("upx upgrade: unknown option: " + a)
+            return 1
+        }
+    }
+
+    if doList {
+        return upxTcCmdEnv(["upx", "env", "--list"])
+    }
+    if targetVer != "latest" && !upxTcIsValidSemver(targetVer) {
+        io.eprintln("upx upgrade: invalid version specifier: " + targetVer)
+        return 1
+    }
+
+    osName = upxTcDetectOs()
+    archName = upxTcDetectArch(osName)
+
+    # Fast local switch when an explicit pinned version is already installed locally!
+    if targetVer != "latest" && !checkOnly && !forceReinstall && !dryRun {
+        norm = upxTcNormalizeVersion(targetVer)
+        vBin = upxTcVersionBinPath(norm, osName)
+        if file.exists(vBin) {
+            dest = vBin
+            if !noDefault { dest = upxTcActivateVersion(norm, osName, true) }
+            if doPin { _ = file.writeAll(path.join(os.cwd(), ".upx-version"), norm + "\n") }
+            if asJson {
+                o = json.object(); o.setStr("tool", "upx"); o.setStr("action", "switched-local"); o.setStr("version", norm); o.setStr("installPath", dest)
+                print(o.stringify())
+            } else {
+                print("ok   switched upx -> " + norm + " (" + dest + ")")
+            }
+            return 0
+        }
+    }
+
+    raw = upxTcFetchText(upxTcReleasesApiUrl())
+    rel = upxTcParseReleasesJson(raw, targetVer, osName, archName, includePre)
+    if !rel.ok {
+        io.eprintln("upx upgrade: failed to check releases: " + rel.err)
+        return 1
+    }
+
+    cmp = upxTcCompareSemver(rel.version, UPX_CURRENT_VERSION)
+    updateAvail = cmp > 0
+    vDest = upxTcVersionBinPath(rel.version, osName)
+    installDest = path.join(upxTcInstallDir(), upxTcBinName(osName))
+
+    if checkOnly {
+        act = "up-to-date"
+        if updateAvail { act = "update-available" }
+        if asJson {
+            o = json.object()
+            o.setStr("tool", "upx"); o.setStr("current", UPX_CURRENT_VERSION); o.setStr("latest", rel.version)
+            o.setStr("tag", rel.tag); o.setBool("updateAvailable", updateAvail); o.setStr("action", act)
+            o.setStr("url", rel.assetUrl); o.setStr("versionPath", vDest)
+            print(o.stringify())
+        } else if updateAvail {
+            print("info update available: upx " + UPX_CURRENT_VERSION + " -> " + rel.version + " (" + rel.releaseUrl + ")")
+            print("     run `upx upgrade` to install")
+        } else {
+            print("ok   upx " + UPX_CURRENT_VERSION + " is up to date (latest: " + rel.version + ")")
+        }
+        return 0
+    }
+
+    if targetVer == "latest" && !updateAvail && !forceReinstall && file.exists(vDest) {
+        if asJson {
+            o = json.object(); o.setStr("tool", "upx"); o.setStr("current", UPX_CURRENT_VERSION); o.setStr("latest", rel.version); o.setStr("action", "up-to-date")
+            print(o.stringify())
+        } else {
+            print("ok   upx " + UPX_CURRENT_VERSION + " is already up to date")
+        }
+        return 0
+    }
+
+    if dryRun {
+        if asJson {
+            o = json.object()
+            o.setStr("tool", "upx"); o.setStr("current", UPX_CURRENT_VERSION); o.setStr("target", rel.version)
+            o.setStr("action", "dry-run"); o.setStr("url", rel.assetUrl); o.setStr("versionPath", vDest); o.setStr("installPath", installDest)
+            print(o.stringify())
+        } else {
+            print("plan upx " + UPX_CURRENT_VERSION + " -> " + rel.version)
+            print("     asset   : " + rel.assetUrl)
+            print("     store   : " + vDest)
+            if !noDefault { print("     active  : " + installDest) }
+        }
+        return 0
+    }
+
+    tmpDir = path.join(file.tempDir(), "upx-upgrade-" + str(os.pid()) + "-" + str(time.nowMs()))
+    _ = file.mkdirAll(tmpDir)
+    dlPath = path.join(tmpDir, rel.assetName)
+    if !upxTcDownloadFile(rel.assetUrl, dlPath) {
+        upxTcRemoveTree(tmpDir)
+        io.eprintln("upx upgrade: failed to download " + rel.assetUrl)
+        return 1
+    }
+
+    if rel.checksumsUrl != "" {
+        sumsPath = path.join(tmpDir, "SHA256SUMS.txt")
+        if upxTcDownloadFile(rel.checksumsUrl, sumsPath) {
+            expected = upxTcParseSha256Sums(file.readAll(sumsPath), rel.assetName)
+            if expected != "" {
+                actual = upxTcComputeFileSha256(dlPath)
+                if actual != "" && actual != expected {
+                    upxTcRemoveTree(tmpDir)
+                    io.eprintln("upx upgrade: SHA256 checksum mismatch for " + rel.assetName)
+                    return 1
+                }
+            }
+        }
+    }
+
+    srcBin = dlPath
+    if !rel.isRawBin && (rel.assetName.endsWith(".tar.gz") || rel.assetName.endsWith(".zip")) {
+        extDir = path.join(tmpDir, "extract")
+        if !upxTcExtractArchive(dlPath, extDir) {
+            upxTcRemoveTree(tmpDir)
+            io.eprintln("upx upgrade: failed to extract " + rel.assetName)
+            return 1
+        }
+        srcBin = upxTcLocateBin(extDir, osName)
+        if srcBin == "" {
+            upxTcRemoveTree(tmpDir)
+            io.eprintln("upx upgrade: archive did not contain " + upxTcBinName(osName))
+            return 1
+        }
+    }
+
+    if !upxTcAtomicPlaceBin(srcBin, vDest, osName) {
+        upxTcRemoveTree(tmpDir)
+        io.eprintln("upx upgrade: failed to store version in " + vDest)
+        return 1
+    }
+    upxTcRemoveTree(tmpDir)
+
+    finalPath = vDest
+    if !noDefault {
+        actPath = upxTcActivateVersion(rel.version, osName, true)
+        if actPath != "" { finalPath = actPath }
+    }
+    if doPin {
+        _ = file.writeAll(path.join(os.cwd(), ".upx-version"), rel.version + "\n")
+    }
+
+    if asJson {
+        o = json.object()
+        o.setStr("tool", "upx"); o.setStr("current", UPX_CURRENT_VERSION); o.setStr("installed", rel.version)
+        o.setStr("action", "upgraded"); o.setStr("versionPath", vDest); o.setStr("installPath", finalPath)
+        print(o.stringify())
+    } else {
+        print("ok   installed upx " + rel.version + " -> " + finalPath)
+        print("     store: " + vDest)
+    }
+    return 0
+}

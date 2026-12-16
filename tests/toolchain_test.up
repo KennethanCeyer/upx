@@ -1,0 +1,292 @@
+import os
+import file
+import path
+import time
+import process
+import UpxResolvedVersion, UpxReleaseInfo, upxTcShellQuote, upxTcIsDigits, upxTcNormalizeVersion, upxTcIsValidSemver, upxTcParseSemverParts, upxTcCompareSemver, upxTcNormalizeOs, upxTcNormalizeArch, upxTcDetectOs, upxTcDetectArch, upxTcBinName, upxTcHomeDir, upxTcRootDir, upxTcInstallDir, upxTcVersionsDir, upxTcVersionDir, upxTcVersionBinPath, upxTcDefaultFile, upxTcRepoSlug, upxTcReleasesApiUrl, upxTcIsTruthy, upxTcReadTomlToolchainPin, upxTcWriteTomlToolchainPin, upxTcReadGlobalDefault, upxTcListInstalled, upxTcResolveVersion, upxTcIsCliTag, upxTcParseReleasesJson, upxTcParseSha256Sums, upxTcComputeFileSha256, upxTcFetchText, upxTcDownloadFile, upxTcRemoveTree, upxTcExtractArchive, upxTcLocateBin, upxTcAtomicPlaceBin, upxTcActivateVersion, upxTcRenderShimScript, upxTcDetectShellName, upxTcRenderEnvExports, upxTcMaybeAutoDispatch, upxTcCmdPin, upxTcCmdEnv, upxTcCmdUpgrade from toolchain
+import upxRunCli from cli
+
+func upxTcTmpDir(tag: str) -> str {
+    d = path.join(file.tempDir().replace("\\", "/"), "upx-tc-test-" + tag + "-" + str(os.pid()) + "-" + str(time.nowMs()))
+    _ = file.mkdirAll(d)
+    return d.replace("\\", "/")
+}
+
+func upxTcClearEnv() -> nil {
+    _ = os.setEnv("UPX_HOME", "")
+    _ = os.setEnv("UPX_SHARE_DIR", "")
+    _ = os.setEnv("UPX_INSTALL_DIR", "")
+    _ = os.setEnv("UPX_VERSION", "")
+    _ = os.setEnv("UPX_REPO", "")
+    _ = os.setEnv("UPX_RELEASES_API_URL", "")
+    _ = os.setEnv("UPX_RELEASE_BASE_URL", "")
+    _ = os.setEnv("UPX_UPDATE_MOCK_JSON", "")
+    _ = os.setEnv("UPX_TEST_OS", "")
+    _ = os.setEnv("UPX_TEST_ARCH", "")
+    _ = os.setEnv("UPX_NO_AUTO_DISPATCH", "")
+    _ = os.setEnv("UPX_DISPATCHED_VERSION", "")
+}
+
+test "upx toolchain: semver, release filtering (ignores vm-v tags), toml pinning, and precedence" {
+    upxTcClearEnv()
+    assert(upxTcIsDigits("10"))
+    assert(!upxTcIsDigits(""))
+    assert(!upxTcIsDigits("1a"))
+    assertEq(upxTcNormalizeVersion("v0.2.0 # pinned"), "0.2.0")
+    assert(upxTcIsValidSemver("0.1.0"))
+    assert(upxTcIsValidSemver("v1.0.0-rc1"))
+    assert(!upxTcIsValidSemver(""))
+    assert(!upxTcIsValidSemver("vm-v0.1.0"))
+    assert(!upxTcIsValidSemver("1.2"))
+    assert(!upxTcIsValidSemver("1.2.3-"))
+    assert(upxTcIsCliTag("v0.1.0"))
+    assert(!upxTcIsCliTag("vm-v0.1.0"))
+    assertEq(upxTcParseSemverParts("bad")[0], 0)
+    assertEq(upxTcCompareSemver("0.1.0", "0.2.0"), -1)
+    assertEq(upxTcCompareSemver("0.2.0", "0.1.0"), 1)
+    assertEq(upxTcCompareSemver("0.2.0", "v0.2.0"), 0)
+    assertEq(upxTcCompareSemver("0.2.0-rc1", "0.2.0"), -1)
+    assertEq(upxTcCompareSemver("0.2.0", "0.2.0-rc1"), 1)
+
+    assertEq(upxTcNormalizeOs("macos"), "darwin")
+    assertEq(upxTcNormalizeOs("windows"), "windows")
+    assertEq(upxTcNormalizeOs("linux"), "linux")
+    assertEq(upxTcNormalizeArch("darwin", "arm64"), "arm64")
+    assertEq(upxTcNormalizeArch("linux", "aarch64"), "aarch64")
+    assertEq(upxTcNormalizeArch("linux", "amd64"), "x86_64")
+    assertEq(upxTcBinName("windows"), "upx.exe")
+    assertEq(upxTcBinName("linux"), "upx")
+    assert(upxTcIsTruthy("true"))
+    assert(!upxTcIsTruthy("false"))
+    assert(upxTcHomeDir() != "")
+    assert(upxTcRootDir().contains("upx"))
+    assert(upxTcInstallDir().contains("bin"))
+    assert(upxTcReleasesApiUrl().contains("api.github.com"))
+
+    # Filter ignores vm-v0.1.0 and prefers v0.2.0 tar.gz or raw binary
+    sample = """[
+        {"tag_name":"vm-v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"upx-vm-linux-x86_64","browser_download_url":"https://example.com/vm"}]},
+        {"tag_name":"v0.9.0","draft":true,"prerelease":false,"assets":[]},
+        {"tag_name":"v0.3.0-rc1","draft":false,"prerelease":true,"assets":[]},
+        {"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"upx-linux-x86_64","browser_download_url":"https://example.com/upx-raw"},{"name":"SHA256SUMS.txt","browser_download_url":"https://example.com/SHA256SUMS.txt"}]},
+        {"tag_name":"v0.2.0","draft":false,"prerelease":false,"assets":[{"name":"upx-v0.2.0-linux-x86_64.tar.gz","browser_download_url":"https://example.com/upx.tar.gz"}]}
+    ]"""
+    r = upxTcParseReleasesJson(sample, "latest", "linux", "x86_64", false)
+    assert(r.ok)
+    assertEq(r.version, "0.2.0")
+    assert(!r.isRawBin)
+    rRaw = upxTcParseReleasesJson(sample, "0.1.0", "linux", "x86_64", false)
+    assert(rRaw.ok)
+    assert(rRaw.isRawBin)
+    assertEq(rRaw.assetName, "upx-linux-x86_64")
+    assertEq(upxTcParseReleasesJson(sample, "latest", "linux", "x86_64", true).version, "0.3.0-rc1")
+    assert(!upxTcParseReleasesJson(sample, "9.9.9", "linux", "x86_64", false).ok)
+    assert(upxTcParseReleasesJson("""{"tag_name":"v0.4.0","draft":false,"prerelease":false,"assets":[{"name":"upx-v0.4.0-windows-x86_64.zip","browser_download_url":"https://example.com/w.zip"}]}""", "latest", "windows", "x86_64", false).assetName == "upx-v0.4.0-windows-x86_64.zip")
+    assert(!upxTcParseReleasesJson("""{"tag_name":"v0.4.0","draft":true,"prerelease":false}""", "latest", "linux", "x86_64", false).ok)
+    assert(!upxTcParseReleasesJson("""{"tag_name":"v0.4.0-rc1","draft":false,"prerelease":true}""", "latest", "linux", "x86_64", false).ok)
+    assert(!upxTcParseReleasesJson("""{"tag_name":"v0.4.0","draft":false,"prerelease":false}""", "0.1.0", "linux", "x86_64", false).ok)
+    assert(!upxTcParseReleasesJson("""{"tag_name":"vm-v0.1.0","draft":false,"prerelease":false}""", "latest", "linux", "x86_64", false).ok)
+    assert(!upxTcParseReleasesJson("", "latest", "linux", "x86_64", false).ok)
+    assert(!upxTcParseReleasesJson("123", "latest", "linux", "x86_64", false).ok)
+    assert(!upxTcParseReleasesJson("[]", "latest", "linux", "x86_64", false).ok)
+
+    # Pinning precedence: UPX_VERSION > .upx-version > upkg.toml [toolchain] > default > binary
+    tmp = upxTcTmpDir("prec")
+    homeDir = path.join(tmp, "home")
+    projDir = path.join(tmp, "proj")
+    subDir = path.join(projDir, "nested/app")
+    _ = file.mkdirAll(homeDir)
+    _ = file.mkdirAll(subDir)
+    _ = os.setEnv("UPX_HOME", homeDir)
+
+    # 1. Binary fallback
+    assertEq(upxTcResolveVersion(subDir).source, "binary")
+
+    # 2. Global default
+    _ = file.writeAll(upxTcDefaultFile(), "0.2.0\n")
+    rDef = upxTcResolveVersion(subDir)
+    assertEq(rDef.version, "0.2.0")
+    assertEq(rDef.source, "default")
+
+    # 3. upkg.toml [toolchain]
+    tomlPath = path.join(projDir, "upkg.toml")
+    _ = file.writeAll(tomlPath, "[package]\nname = \"demo\"\n")
+    assert(upxTcWriteTomlToolchainPin(tomlPath, "upx", "0.3.0"))
+    assertEq(upxTcReadTomlToolchainPin(tomlPath, "upx"), "0.3.0")
+    assert(upxTcWriteTomlToolchainPin(tomlPath, "upx", "0.3.1"))
+    assertEq(upxTcReadTomlToolchainPin(tomlPath, "upx"), "0.3.1")
+    rToml = upxTcResolveVersion(subDir)
+    assertEq(rToml.version, "0.3.1")
+    assertEq(rToml.source, "toml:upkg.toml")
+
+    # 4. .upx-version overrides upkg.toml
+    _ = file.writeAll(path.join(projDir, ".upx-version"), "v0.4.0 # team pin\n")
+    rFile = upxTcResolveVersion(subDir)
+    assertEq(rFile.version, "0.4.0")
+    assertEq(rFile.source, "file:.upx-version")
+
+    # 5. UPX_VERSION env overrides .upx-version
+    _ = os.setEnv("UPX_VERSION", "0.5.0")
+    rEnv = upxTcResolveVersion(subDir)
+    assertEq(rEnv.version, "0.5.0")
+    assertEq(rEnv.source, "env:UPX_VERSION")
+    _ = os.setEnv("UPX_VERSION", "")
+
+    # Shell exports & shim generation
+    assert(upxTcRenderEnvExports("bash", "0.2.0", "/b", "/h").contains("export UPX_VERSION=\"0.2.0\""))
+    assert(upxTcRenderEnvExports("fish", "0.2.0", "/b", "/h").contains("set -gx UPX_VERSION"))
+    assert(upxTcRenderEnvExports("pwsh", "0.2.0", "/b", "/h").contains("$env:UPX_VERSION"))
+    assert(upxTcRenderEnvExports("dotenv", "0.2.0", "/b", "/h").contains("UPX_VERSION=0.2.0"))
+    assert(upxTcRenderShimScript().contains(".upx-version"))
+    assertEq(upxTcDetectShellName("zsh"), "zsh")
+    assert(upxTcDetectShellName("") != "")
+
+    upxTcRemoveTree(tmp)
+    upxTcClearEnv()
+}
+
+test "upx toolchain: end-to-end upgrade, multi-version store, pin, env, and shim" {
+    upxTcClearEnv()
+    tmp = upxTcTmpDir("e2e")
+    upxHome = path.join(tmp, "upx-home")
+    installDir = path.join(tmp, "bin")
+    pkgDir = path.join(tmp, "pkg")
+    _ = file.mkdirAll(upxHome)
+    _ = file.mkdirAll(installDir)
+    _ = file.mkdirAll(pkgDir)
+
+    osName = upxTcDetectOs()
+    archName = upxTcDetectArch(osName)
+    binName = upxTcBinName(osName)
+    archiveName = "upx-v0.2.0-" + osName + "-" + archName + ".tar.gz"
+    rawName = "upx-" + osName + "-" + archName
+    if osName == "windows" { rawName = rawName + ".exe" }
+
+    fakeBin = path.join(pkgDir, binName)
+    _ = file.writeAll(fakeBin, "#!/bin/sh\necho 'upx 0.2.0'\n")
+    archivePath = path.join(tmp, archiveName)
+    tarCmd = "tar -czf " + upxTcShellQuote(archivePath) + " -C " + upxTcShellQuote(pkgDir) + " " + upxTcShellQuote(binName)
+    if os.platform() == "windows" {
+        tarCmd = "C:\\Windows\\System32\\tar.exe -czf \"" + archivePath.replace("/", "\\") + "\" -C \"" + pkgDir.replace("/", "\\") + "\" \"" + binName + "\""
+    }
+    assertEq(process.exec(tarCmd), 0)
+
+    rawBinPath = path.join(tmp, rawName)
+    _ = file.writeAll(rawBinPath, "#!/bin/sh\necho 'upx 0.1.0'\n")
+
+    digest = upxTcComputeFileSha256(archivePath)
+    assertEq(len(digest), 64)
+    sumsPath = path.join(tmp, "SHA256SUMS.txt")
+    _ = file.writeAll(sumsPath, digest + "  " + archiveName + "\n1234 *sub/other.tar.gz\n")
+    assertEq(upxTcParseSha256Sums(file.readAll(sumsPath), archiveName), digest)
+    assertEq(upxTcParseSha256Sums(file.readAll(sumsPath), "other.tar.gz"), "1234")
+    assertEq(upxTcParseSha256Sums(file.readAll(sumsPath), "nope"), "")
+
+    mockJson = "[{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://example.com/v0.2.0\",\"assets\":[{\"name\":\"" + archiveName + "\",\"browser_download_url\":\"file://" + archivePath + "\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"file://" + sumsPath + "\"}]},{\"tag_name\":\"v0.1.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"" + rawName + "\",\"browser_download_url\":\"file://" + rawBinPath + "\"}]}]"
+
+    _ = os.setEnv("UPX_HOME", upxHome)
+    _ = os.setEnv("UPX_INSTALL_DIR", installDir)
+    _ = os.setEnv("UPX_UPDATE_MOCK_JSON", mockJson)
+    _ = os.setEnv("UPX_NO_AUTO_DISPATCH", "1")
+
+    # Help & invalid options
+    assertEq(upxRunCli(["upx", "upgrade", "--help"]), 0)
+    assertEq(upxRunCli(["upx", "upgrade", "--bad-flag"]), 1)
+    assertEq(upxRunCli(["upx", "upgrade", "--version", "not-semver"]), 1)
+    assertEq(upxRunCli(["upx", "pin", "--help"]), 0)
+    assertEq(upxRunCli(["upx", "pin", "--bad"]), 1)
+    assertEq(upxRunCli(["upx", "pin", "invalid"]), 1)
+    assertEq(upxRunCli(["upx", "env", "--help"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--bad"]), 1)
+    assertEq(upxRunCli(["upx", "env", "--version", "bad"]), 1)
+
+    # Check & dry-run
+    assertEq(upxRunCli(["upx", "upgrade", "--check"]), 0)
+    assertEq(upxRunCli(["upx", "upgrade", "--check", "--json"]), 0)
+    assertEq(upxRunCli(["upx", "upgrade", "--dry-run"]), 0)
+    assertEq(upxRunCli(["upx", "upgrade", "--dry-run", "--json"]), 0)
+    assertEq(upxRunCli(["upx", "upgrade", "--list"]), 0)
+
+    # Install v0.2.0 from tar.gz + verify SHA256
+    assertEq(upxRunCli(["upx", "upgrade"]), 0)
+    assert(file.exists(upxTcVersionBinPath("0.2.0", osName)))
+    assert(file.exists(path.join(installDir, binName)))
+    assertEq(upxTcReadGlobalDefault(), "0.2.0")
+
+    # Install v0.1.0 side-by-side from raw binary with --no-default
+    assertEq(upxRunCli(["upx", "upgrade", "0.1.0", "--no-default", "--json"]), 0)
+    assert(file.exists(upxTcVersionBinPath("0.1.0", osName)))
+    assertEq(upxTcReadGlobalDefault(), "0.2.0")
+
+    # Fast local switch between already-installed versions!
+    assertEq(upxRunCli(["upx", "upgrade", "0.1.0"]), 0)
+    assertEq(upxTcReadGlobalDefault(), "0.1.0")
+    assertEq(upxRunCli(["upx", "upgrade", "0.2.0", "--json"]), 0)
+    assertEq(upxTcReadGlobalDefault(), "0.2.0")
+
+    # List, env inspect, export, which, json, shim
+    installed = upxTcListInstalled()
+    assertEq(len(installed), 2)
+    assertEq(upxRunCli(["upx", "env"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--list"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--which"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--export", "--shell", "bash"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--version", "0.1.0", "--shell", "fish"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--json"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--shim"]), 0)
+    assertEq(upxRunCli(["upx", "env", "--install-shim"]), 0)
+
+    # Global pin & unset
+    assertEq(upxRunCli(["upx", "pin"]), 0)
+    assertEq(upxRunCli(["upx", "pin", "--json"]), 0)
+    assertEq(upxRunCli(["upx", "pin", "--global", "0.1.0"]), 0)
+    assertEq(upxRunCli(["upx", "pin", "--global", "0.2.0", "--json"]), 0)
+    assertEq(upxRunCli(["upx", "pin", "--global", "--unset"]), 0)
+    assertEq(upxRunCli(["upx", "pin", "--global", "--unset", "--json"]), 0)
+
+    # Tampered checksum rejected
+    _ = file.writeAll(sumsPath, "0000000000000000000000000000000000000000000000000000000000000000  " + archiveName + "\n")
+    assertEq(upxRunCli(["upx", "upgrade", "--force"]), 1)
+
+    # Already up to date + error paths
+    _ = os.setEnv("UPX_UPDATE_MOCK_JSON", """[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[]}]""")
+    assertEq(upxRunCli(["upx", "upgrade", "--check"]), 0)
+    assertEq(upxRunCli(["upx", "upgrade"]), 0)
+    assertEq(upxRunCli(["upx", "upgrade", "--json"]), 0)
+
+    _ = os.setEnv("UPX_UPDATE_MOCK_JSON", "[]")
+    assertEq(upxRunCli(["upx", "upgrade", "--check"]), 1)
+
+    _ = os.setEnv("UPX_UPDATE_MOCK_JSON", "[{\"tag_name\":\"v0.5.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"upx-v0.5.0-" + osName + "-" + archName + ".tar.gz\",\"browser_download_url\":\"file://" + path.join(tmp, "missing.tar.gz") + "\"}]}]")
+    assertEq(upxRunCli(["upx", "upgrade"]), 1)
+
+    badTar = path.join(tmp, "bad.tar.gz")
+    _ = file.writeAll(badTar, "not a tar")
+    _ = os.setEnv("UPX_UPDATE_MOCK_JSON", "[{\"tag_name\":\"v0.5.1\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"upx-v0.5.1-" + osName + "-" + archName + ".tar.gz\",\"browser_download_url\":\"" + badTar + "\"}]}]")
+    assertEq(upxRunCli(["upx", "upgrade"]), 1)
+
+    # Auto-dispatch guard check
+    _ = os.setEnv("UPX_NO_AUTO_DISPATCH", "")
+    _ = os.setEnv("UPX_DISPATCHED_VERSION", "0.2.0")
+    assertEq(upxTcMaybeAutoDispatch(["upx", "version"]), -1)
+    _ = os.setEnv("UPX_DISPATCHED_VERSION", "")
+    assertEq(upxTcMaybeAutoDispatch(["upx", "upgrade"]), -1)
+
+    # Nested bin locator & direct file fetch
+    _ = os.setEnv("UPX_UPDATE_MOCK_JSON", "")
+    ext1 = path.join(tmp, "e1")
+    _ = file.mkdirAll(path.join(ext1, "bin"))
+    _ = file.writeAll(path.join(path.join(ext1, "bin"), "upx"), "x")
+    assert(upxTcLocateBin(ext1, "linux").endsWith("upx"))
+    ext2 = path.join(tmp, "e2")
+    _ = file.mkdirAll(path.join(path.join(ext2, "pkg"), "bin"))
+    _ = file.writeAll(path.join(path.join(path.join(ext2, "pkg"), "bin"), "upx"), "x")
+    assert(upxTcLocateBin(ext2, "linux").endsWith("upx"))
+    assertEq(upxTcLocateBin(path.join(tmp, "empty-none"), "linux"), "")
+    assert(upxTcFetchText("file://" + sumsPath).contains(archiveName))
+    assertEq(upxTcFetchText("file://" + path.join(tmp, "nope")), "")
+    assert(!upxTcDownloadFile("", ""))
+
+    upxTcRemoveTree(tmp)
+    upxTcClearEnv()
+}
