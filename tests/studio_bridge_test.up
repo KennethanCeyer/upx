@@ -1,0 +1,456 @@
+# UpStudio Extension Sandbox Hook Host Bridge & Bytecode VM Memory/Time Limit tests.
+
+import file
+import path
+import time
+import SandboxPolicy, sandboxStrict, sandboxExtension from sandbox
+import usParseSource from upx_parser
+import BcChunk, BcOp, BcHostContext, bcCompileProgram, bcCompileWithHost, bcRun, bcCallHook from bytecode
+import upxCmdRun from cli
+import StudioLimits, StudioExtension, StudioHookResult, StudioExtensionBridge, isValidStudioHook, studioDefaultLimits from studio_bridge
+
+test "upstudio bridge executes onOpen, onSave, onCommand, and onBuild in bytecode VM with all 8 host capabilities" {
+    assert(isValidStudioHook("onOpen"))
+    assert(isValidStudioHook("onSave"))
+    assert(isValidStudioHook("onCommand"))
+    assert(isValidStudioHook("onBuild"))
+    assert(!isValidStudioHook("onDelete"))
+
+    bridge = StudioExtensionBridge(studioDefaultLimits())
+    bridge.setBuildMeta("workspace", "/proj/demo")
+
+    src = """
+func onOpen(filePath: str, content: str) -> str {
+    if filePath.endsWith(".up") {
+        _ = hostSetStatus("lang", "up")
+    }
+    if content.contains("TODO") {
+        _ = hostEmitDiagnostic(filePath, 1, "TODO marker found")
+    }
+    print("opened:" + filePath)
+    return "open:" + filePath
+}
+
+func onSave(filePath: str, content: str) -> str {
+    cleaned = content.trim()
+    _ = hostWriteBuffer(filePath, cleaned + "\\n")
+    _ = hostSetStatus("fmt", "clean")
+    return "saved:" + str(len(cleaned))
+}
+
+func onCommand(cmd: str, arg: str) -> str {
+    if cmd.startsWith("inspect") {
+        buf = hostReadBuffer(arg)
+        prev = hostGetState("runs")
+        nextRuns = str(int(prev) + 1)
+        _ = hostSetState("runs", nextRuns)
+        _ = hostNotify("info", "inspected:" + arg)
+        return "cmd:" + nextRuns + ":" + str(len(buf))
+    }
+    return "unknown:" + cmd
+}
+
+func onBuild(target: str, profile: str) -> str {
+    ws = hostGetBuildInfo("workspace")
+    miss = hostGetBuildInfo("nonexistent")
+    _ = hostSetStatus("build", target + ":" + profile)
+    return "build:" + ws + ":" + target + ":" + profile + miss
+}
+"""
+    hooks = List<str>()
+    hooks.push("onOpen"); hooks.push("onSave"); hooks.push("onCommand"); hooks.push("onBuild")
+    caps = List<str>()
+    caps.push("editor.read"); caps.push("editor.write"); caps.push("status.badge")
+    caps.push("diagnostics.emit"); caps.push("notify"); caps.push("state.kv"); caps.push("build.meta")
+
+    ext = bridge.registerExtension("upstudio.fmt", "Up Formatter", "0.2.0", src, hooks, caps)
+    assertEq(ext.compileError, "")
+    assert(ext.compiled)
+    assertEq(bridge.count(), 1)
+    assertEq(len(bridge.listIds()), 1)
+    assertEq(bridge.listIds()[0], "upstudio.fmt")
+
+    # 1. onOpen
+    rOpen = bridge.dispatchOnOpen("src/app.up", "  # TODO: fix  ")
+    assertEq(len(rOpen), 1)
+    assertEq(rOpen[0].error, "")
+    assert(rOpen[0].ok && rOpen[0].handled)
+    assertEq(rOpen[0].output, "open:src/app.up")
+    assertEq(len(rOpen[0].logs), 1)
+    assertEq(rOpen[0].logs[0], "opened:src/app.up")
+    assertEq(bridge.statusBadges["lang"], "up")
+    assertEq(len(bridge.diagnostics), 1)
+    assertEq(bridge.diagnostics[0], "src/app.up:1:TODO marker found")
+
+    # 2. onSave (writes trimmed buffer)
+    rSave = bridge.dispatchOnSave("src/app.up", "  func main() {}  ")
+    assertEq(len(rSave), 1)
+    assertEq(rSave[0].error, "")
+    assertEq(rSave[0].output, "saved:14")
+    assertEq(bridge.pendingEdits["src/app.up"], "func main() {}\n")
+    assertEq(bridge.buffers["src/app.up"], "func main() {}\n")
+    assertEq(bridge.statusBadges["fmt"], "clean")
+
+    # 3. onCommand (reads edited buffer + increments persistent per-extension KV state + notifies)
+    rCmd1 = bridge.dispatchOnCommand("inspect.buf", "src/app.up")
+    assertEq(len(rCmd1), 1)
+    assertEq(rCmd1[0].error, "")
+    assertEq(rCmd1[0].output, "cmd:1:15")
+    rCmd2 = bridge.dispatchOnCommand("inspect.buf", "src/app.up")
+    assertEq(len(rCmd2), 1)
+    assertEq(rCmd2[0].error, "")
+    assertEq(rCmd2[0].output, "cmd:2:15")
+    assertEq(len(bridge.notifications), 2)
+    assertEq(bridge.notifications[0], "info:inspected:src/app.up")
+
+    # Also test reading buffer that is only in buffers (not edits) and missing buffer
+    bridge.setBuffer("src/raw.up", "abc")
+    rCmd3 = bridge.dispatchOnCommand("inspect.buf", "src/raw.up")
+    assertEq(rCmd3[0].output, "cmd:3:3")
+    rCmd4 = bridge.dispatchOnCommand("inspect.buf", "src/none.up")
+    assertEq(rCmd4[0].output, "cmd:4:0")
+
+    # 4. onBuild
+    rBuild = bridge.dispatchOnBuild("aarch64-macos", "release")
+    assertEq(len(rBuild), 1)
+    assertEq(rBuild[0].error, "")
+    assertEq(rBuild[0].output, "build:/proj/demo:aarch64-macos:release")
+    assertEq(bridge.statusBadges["build"], "aarch64-macos:release")
+    assert(rBuild[0].memoryBytesUsed > 0)
+}
+
+test "upstudio bridge enforces strict capabilities, transactional rollback, and cross-extension KV isolation" {
+    bridge = StudioExtensionBridge(studioDefaultLimits())
+    bridge.setBuffer("a.up", "hello")
+    bridge.setBuildMeta("target", "linux")
+
+    # Extension with NO capabilities tries each host function -> blocked by E_SANDBOX
+    probes = List<str>()
+    probes.push("func onCommand(c: str) -> str { return hostReadBuffer(c) }")
+    probes.push("func onCommand(c: str) -> str { return hostWriteBuffer(c, \"x\") }")
+    probes.push("func onCommand(c: str) -> str { return hostSetStatus(\"k\", c) }")
+    probes.push("func onCommand(c: str) -> str { return hostEmitDiagnostic(c, 1, \"m\") }")
+    probes.push("func onCommand(c: str) -> str { return hostNotify(\"info\", c) }")
+    probes.push("func onCommand(c: str) -> str { return hostGetState(c) }")
+    probes.push("func onCommand(c: str) -> str { return hostSetState(\"k\", c) }")
+    probes.push("func onCommand(c: str) -> str { return hostGetBuildInfo(c) }")
+
+    hCmd = List<str>(); hCmd.push("onCommand")
+    noCaps = List<str>()
+    for i in range(len(probes)) {
+        eid = "denied." + str(i)
+        ext = bridge.registerExtension(eid, "Denied", "0.1.0", probes[i], hCmd, noCaps)
+        assert(ext.compiled)
+        r = bridge.dispatchToExtension(eid, "onCommand", "a.up", "")
+        assert(!r.ok && !r.handled)
+        assert(r.error.contains("E_SANDBOX"))
+    }
+
+    # Transactional rollback: writes status badge then fails on missing editor.write -> badge NOT committed!
+    txSrc = """
+func onSave(p: str) -> str {
+    _ = hostSetStatus("tx_badge", "dirty")
+    _ = hostWriteBuffer(p, "hacked")
+    return "done"
+}
+"""
+    hSave = List<str>(); hSave.push("onSave")
+    capStatus = List<str>(); capStatus.push("status.badge")
+    eTx = bridge.registerExtension("tx.ext", "Tx", "0.1.0", txSrc, hSave, capStatus)
+    assert(eTx.compiled)
+    rTx = bridge.dispatchToExtension("tx.ext", "onSave", "a.up", "")
+    assert(!rTx.ok && rTx.error.contains("editor.write"))
+    assert(!bridge.statusBadges.has("tx_badge"))
+    assert(bridge.buffers["a.up"] == "hello")
+
+    # Cross-extension KV isolation: extA writes key "secret", extB reads key "secret" -> ""
+    kvCaps = List<str>(); kvCaps.push("state.kv")
+    srcA = "func onCommand(arg: str) -> str { _ = hostSetState(\"secret\", arg); return hostGetState(\"secret\") }"
+    srcB = "func onCommand(arg: str) -> str { return \"b:\" + hostGetState(\"secret\") }"
+    assert(bridge.registerExtension("ext.a", "A", "0.1.0", srcA, hCmd, kvCaps).compiled)
+    assert(bridge.registerExtension("ext.b", "B", "0.1.0", srcB, hCmd, kvCaps).compiled)
+    rA = bridge.dispatchToExtension("ext.a", "onCommand", "token123", "")
+    assert(rA.ok && rA.output == "token123")
+    rB = bridge.dispatchToExtension("ext.b", "onCommand", "", "")
+    assert(rB.ok && rB.output == "b:")
+}
+
+test "bytecode VM enforces maxMemoryBytes across strings, lists, listFill, stack growth, print, trim, and host state" {
+    hCmd = List<str>(); hCmd.push("onCommand")
+    capsAll = List<str>()
+    capsAll.push("editor.write"); capsAll.push("status.badge"); capsAll.push("diagnostics.emit")
+    capsAll.push("notify"); capsAll.push("state.kv")
+
+    # 1. String doubling memory bomb
+    bStr = StudioExtensionBridge(StudioLimits(4096, 100, 100000, 64))
+    srcStr = """
+func onCommand(arg: str) -> str {
+    s = "0123456789abcdef"
+    for i in range(20) {
+        s = s + s
+    }
+    return s
+}
+"""
+    assert(bStr.registerExtension("mem.str", "MemStr", "0.1.0", srcStr, hCmd, capsAll).compiled)
+    r1 = bStr.dispatchToExtension("mem.str", "onCommand", "", "")
+    assert(!r1.ok && r1.error.contains("E_SANDBOX_MEM"))
+
+    # 2. Huge listFill trapped BEFORE allocating host RAM
+    srcFill = """
+func onCommand(arg: str) -> str {
+    xs = listFill(10000000, 0)
+    return str(len(xs))
+}
+"""
+    assert(bStr.registerExtension("mem.fill", "MemFill", "0.1.0", srcFill, hCmd, capsAll).compiled)
+    r2 = bStr.dispatchToExtension("mem.fill", "onCommand", "", "")
+    assert(!r2.ok && r2.error.contains("E_SANDBOX_MEM"))
+
+    # 3. Repeated List.push exceeding memory budget
+    srcPush = """
+func onCommand(arg: str) -> str {
+    xs = List<int>()
+    for i in range(2000) {
+        xs.push(i)
+    }
+    return str(len(xs))
+}
+"""
+    assert(bStr.registerExtension("mem.push", "MemPush", "0.1.0", srcPush, hCmd, capsAll).compiled)
+    r3 = bStr.dispatchToExtension("mem.push", "onCommand", "", "")
+    assert(!r3.ok && r3.error.contains("E_SANDBOX_MEM"))
+
+    # 4. Register stack growth exceeding memory budget
+    srcRec = """
+func rec(n: int) -> int {
+    if n <= 0 { return 0 }
+    return 1 + rec(n - 1)
+}
+func onCommand(arg: str) -> str {
+    return str(rec(40))
+}
+"""
+    bStack = StudioExtensionBridge(StudioLimits(1024, 100, 100000, 64))
+    assert(bStack.registerExtension("mem.stack", "MemStack", "0.1.0", srcRec, hCmd, capsAll).compiled)
+    r4 = bStack.dispatchToExtension("mem.stack", "onCommand", "", "")
+    assert(!r4.ok && r4.error.contains("E_SANDBOX_MEM"))
+
+    # 5. Initial tiny memory budget (< initial frame) and large input arg exceeding budget
+    bTiny = StudioExtensionBridge(StudioLimits(64, 100, 10000, 16))
+    assert(bTiny.registerExtension("mem.tiny", "MemTiny", "0.1.0", "func onCommand(a: str) -> str => a", hCmd, capsAll).compiled)
+    r5 = bTiny.dispatchToExtension("mem.tiny", "onCommand", "hi", "")
+    assert(!r5.ok && r5.error.contains("E_SANDBOX_MEM"))
+
+    bArg = StudioExtensionBridge(StudioLimits(700, 100, 10000, 16))
+    assert(bArg.registerExtension("mem.arg", "MemArg", "0.1.0", "func onCommand(a: str) -> str => a", hCmd, capsAll).compiled)
+    bigArg = "01234567890123456789012345678901234567890123456789012345678901234567890123456789"
+    bigArg = bigArg + bigArg + bigArg + bigArg
+    r5b = bArg.dispatchToExtension("mem.arg", "onCommand", bigArg, "")
+    assert(!r5b.ok && r5b.error.contains("E_SANDBOX_MEM"))
+
+    # 6. Print flood, ToStr flood, ListNew flood, StrTrim flood
+    bSmall = StudioExtensionBridge(StudioLimits(1536, 100, 100000, 32))
+    srcPrint = "func onCommand(a: str) -> str { for i in range(100) { print(\"0123456789abcdef0123456789abcdef\") }; return \"ok\" }"
+    srcToStr = "func onCommand(a: str) -> str { s = \"\"; for i in range(200) { s = str(i) }; return s }"
+    srcLNew = "func onCommand(a: str) -> str { for i in range(50) { xs = List<int>() }; return \"ok\" }"
+    srcTrim = "func onCommand(a: str) -> str { s = \"\"; for i in range(100) { s = a.trim() }; return s }"
+    assert(bSmall.registerExtension("m.pr", "Pr", "0.1.0", srcPrint, hCmd, capsAll).compiled)
+    assert(bSmall.registerExtension("m.ts", "Ts", "0.1.0", srcToStr, hCmd, capsAll).compiled)
+    assert(bSmall.registerExtension("m.ln", "Ln", "0.1.0", srcLNew, hCmd, capsAll).compiled)
+    assert(bSmall.registerExtension("m.tr", "Tr", "0.1.0", srcTrim, hCmd, capsAll).compiled)
+    assert(bSmall.dispatchToExtension("m.pr", "onCommand", "", "").error.contains("E_SANDBOX_MEM"))
+    assert(bSmall.dispatchToExtension("m.ts", "onCommand", "", "").error.contains("E_SANDBOX_MEM"))
+    assert(bSmall.dispatchToExtension("m.ln", "onCommand", "", "").error.contains("E_SANDBOX_MEM"))
+    assert(bSmall.dispatchToExtension("m.tr", "onCommand", "  0123456789abcdef  ", "").error.contains("E_SANDBOX_MEM"))
+
+    # 7. Host state memory exhaustion across hostWriteBuffer, hostSetStatus, hostEmitDiagnostic, hostNotify, hostSetState
+    bHost = StudioExtensionBridge(StudioLimits(1200, 100, 100000, 32))
+    pad = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    srcHW = "func onCommand(a: str) -> str { for i in range(30) { _ = hostWriteBuffer(\"p\", a) }; return \"ok\" }"
+    srcHS = "func onCommand(a: str) -> str { for i in range(30) { _ = hostSetStatus(\"k\", a) }; return \"ok\" }"
+    srcHD = "func onCommand(a: str) -> str { for i in range(30) { _ = hostEmitDiagnostic(\"p\", 1, a) }; return \"ok\" }"
+    srcHN = "func onCommand(a: str) -> str { for i in range(30) { _ = hostNotify(\"info\", a) }; return \"ok\" }"
+    srcHK = "func onCommand(a: str) -> str { for i in range(30) { _ = hostSetState(\"k\", a) }; return \"ok\" }"
+    assert(bHost.registerExtension("h.w", "W", "0.1.0", srcHW, hCmd, capsAll).compiled)
+    assert(bHost.registerExtension("h.s", "S", "0.1.0", srcHS, hCmd, capsAll).compiled)
+    assert(bHost.registerExtension("h.d", "D", "0.1.0", srcHD, hCmd, capsAll).compiled)
+    assert(bHost.registerExtension("h.n", "N", "0.1.0", srcHN, hCmd, capsAll).compiled)
+    assert(bHost.registerExtension("h.k", "K", "0.1.0", srcHK, hCmd, capsAll).compiled)
+    assert(bHost.dispatchToExtension("h.w", "onCommand", pad, "").error.contains("E_SANDBOX_MEM"))
+    assert(bHost.dispatchToExtension("h.s", "onCommand", pad, "").error.contains("E_SANDBOX_MEM"))
+    assert(bHost.dispatchToExtension("h.d", "onCommand", pad, "").error.contains("E_SANDBOX_MEM"))
+    assert(bHost.dispatchToExtension("h.n", "onCommand", pad, "").error.contains("E_SANDBOX_MEM"))
+    assert(bHost.dispatchToExtension("h.k", "onCommand", pad, "").error.contains("E_SANDBOX_MEM"))
+}
+
+test "bytecode VM enforces maxTimeMs, maxSteps, and maxCallDepth in sandboxed extension hooks" {
+    hCmd = List<str>(); hCmd.push("onCommand")
+    caps = List<str>(); caps.push("status.badge")
+
+    # 1. Pure wall-clock time limit (maxSteps = 0, maxTimeMs = 3) traps while-true loop
+    bTime = StudioExtensionBridge(StudioLimits(2097152, 3, 0, 64))
+    srcInf = "func onCommand(a: str) -> str { x = 0; while true { x += 1 }; return str(x) }"
+    assert(bTime.registerExtension("t.while", "TWhile", "0.1.0", srcInf, hCmd, caps).compiled)
+    rW = bTime.dispatchToExtension("t.while", "onCommand", "", "")
+    assert(!rW.ok && rW.error.contains("E_SANDBOX_TIME"))
+
+    # 2. Pure wall-clock time limit traps long for-range loop
+    srcFor = "func onCommand(a: str) -> str { s = 0; for i in range(50000000) { s += i }; return str(s) }"
+    assert(bTime.registerExtension("t.for", "TFor", "0.1.0", srcFor, hCmd, caps).compiled)
+    rF = bTime.dispatchToExtension("t.for", "onCommand", "", "")
+    assert(!rF.ok && rF.error.contains("E_SANDBOX_TIME"))
+
+    # 3. Pure wall-clock time limit traps tight call loop and host-call loop
+    srcCall = """
+func bump(x: int) -> int => x + 1
+func onCommand(a: str) -> str {
+    x = 0
+    for i in range(5000000) {
+        x = bump(x)
+    }
+    return str(x)
+}
+"""
+    assert(bTime.registerExtension("t.call", "TCall", "0.1.0", srcCall, hCmd, caps).compiled)
+    rC = bTime.dispatchToExtension("t.call", "onCommand", "", "")
+    assert(!rC.ok && rC.error.contains("E_SANDBOX_TIME"))
+
+    srcHostTime = """
+func onCommand(a: str) -> str {
+    for i in range(5000000) {
+        _ = hostSetStatus("k", "v")
+    }
+    return "ok"
+}
+"""
+    bHostTime = StudioExtensionBridge(StudioLimits(0, 3, 0, 64))
+    assert(bHostTime.registerExtension("t.host", "THost", "0.1.0", srcHostTime, hCmd, caps).compiled)
+    rH = bHostTime.dispatchToExtension("t.host", "onCommand", "", "")
+    assert(!rH.ok && rH.error.contains("E_SANDBOX_TIME"))
+
+    # 4. Step limit traps host call loop deterministically
+    bStep = StudioExtensionBridge(StudioLimits(2097152, 500, 10, 64))
+    assert(bStep.registerExtension("s.host", "SHost", "0.1.0", srcHostTime, hCmd, caps).compiled)
+    rS = bStep.dispatchToExtension("s.host", "onCommand", "", "")
+    assert(!rS.ok && rS.error.contains("E_SANDBOX"))
+
+    # 5. Call depth limit traps runaway recursion
+    bDepth = StudioExtensionBridge(StudioLimits(2097152, 500, 100000, 12))
+    srcRec = "func deep(n: int) -> int => deep(n + 1)\nfunc onCommand(a: str) -> str => str(deep(0))"
+    assert(bDepth.registerExtension("s.depth", "SDepth", "0.1.0", srcRec, hCmd, caps).compiled)
+    rD = bDepth.dispatchToExtension("s.depth", "onCommand", "", "")
+    assert(!rD.ok && rD.error.contains("max call depth"))
+}
+
+test "upstudio bridge loads extension.json manifests, directories, manages lifecycle, and rejects invalid inputs" {
+    bridge = StudioExtensionBridge(studioDefaultLimits())
+
+    # 1. registerFromManifestJson with default version and 0-arg hook
+    mfJson = "{\"id\":\"ext.json\",\"name\":\"Json Ext\",\"hooks\":[\"onBuild\"],\"capabilities\":[\"status.badge\"]}"
+    src0 = "func onBuild() -> str { _ = hostSetStatus(\"j\", \"ok\"); return \"built0\" }"
+    eJ = bridge.registerFromManifestJson(mfJson, src0)
+    assert(eJ.compiled && eJ.version == "0.1.0")
+    rJ = bridge.dispatchOnBuild("linux", "debug")
+    assert(len(rJ) == 1 && rJ[0].ok && rJ[0].output == "built0")
+
+    # 2. registerFromDir using a temporary extension directory
+    tmpDir = "/tmp/upx_studio_ext_test_" + str(time.nowUs())
+    file.mkdirAll(tmpDir)
+    file.writeAll(path.join(tmpDir, "extension.json"), "{\"id\":\"ext.dir\",\"name\":\"Dir Ext\",\"version\":\"1.0.0\",\"entry\":\"main.up\",\"hooks\":[\"onCommand\"],\"capabilities\":[]}\n")
+    file.writeAll(path.join(tmpDir, "main.up"), "func onCommand(arg: str) -> str => \"dir:\" + arg\n")
+    eDir = bridge.registerFromDir(tmpDir)
+    assert(eDir.compiled && eDir.id == "ext.dir")
+    rDir = bridge.dispatchOnCommand("hello", "")
+    assert(len(rDir) == 1 && rDir[0].ok && rDir[0].output == "dir:hello")
+
+    # Also test default entry ("main.up" omitted from extension.json)
+    tmpDir2 = tmpDir + "_def"
+    file.mkdirAll(tmpDir2)
+    file.writeAll(path.join(tmpDir2, "extension.json"), "{\"id\":\"ext.dir2\",\"name\":\"Dir2\",\"hooks\":[\"onCommand\"]}\n")
+    file.writeAll(path.join(tmpDir2, "main.up"), "func onCommand(arg: str) -> str => \"d2:\" + arg\n")
+    assert(bridge.registerFromDir(tmpDir2).compiled)
+
+    # Enable / disable / uninstall lifecycle
+    assert(bridge.setEnabled("ext.dir", false))
+    assert(!bridge.setEnabled("no.such", false))
+    rDisabled = bridge.dispatchToExtension("ext.dir", "onCommand", "x", "")
+    assert(rDisabled.ok && !rDisabled.handled)
+    # Hook not subscribed by extension returns ok=true, handled=false
+    rUnsub = bridge.dispatchToExtension("ext.dir2", "onSave", "a.up", "")
+    assert(rUnsub.ok && !rUnsub.handled)
+    # Multi-extension broadcast skips disabled ext.dir and runs ext.dir2
+    rBcast = bridge.dispatchOnCommand("ping", "")
+    assert(len(rBcast) == 1 && rBcast[0].extensionId == "ext.dir2" && rBcast[0].output == "d2:ping")
+    assert(bridge.uninstall("ext.dir"))
+    assert(!bridge.uninstall("ext.dir"))
+
+    # 3. Rejection paths: invalid manifests, missing files, invalid hooks, parse errors, imports, type errors, unsupported bytecode, missing hook fn, arity > 2
+    assert(!bridge.registerFromManifestJson("[]", "").compiled)
+    assert(!bridge.registerFromDir(tmpDir + "_missing").compiled)
+    file.writeAll(path.join(tmpDir, "extension.json"), "[]")
+    assert(!bridge.registerFromDir(tmpDir).compiled)
+    file.writeAll(path.join(tmpDir, "extension.json"), "{\"id\":\"m\",\"name\":\"M\",\"entry\":\"nope.up\"}")
+    assert(!bridge.registerFromDir(tmpDir).compiled)
+
+    hCmd = List<str>(); hCmd.push("onCommand")
+    hBad = List<str>(); hBad.push("onInvalid")
+    noCaps = List<str>()
+    assert(bridge.registerExtension("", "NoId", "0.1.0", "", hCmd, noCaps).compileError.contains("E_EXT_MANIFEST"))
+    assert(bridge.registerExtension("bad.h", "BadHook", "0.1.0", "", hBad, noCaps).compileError.contains("E_HOOK_UNKNOWN"))
+    assert(bridge.registerExtension("bad.p", "BadParse", "0.1.0", "func ( {", hCmd, noCaps).compileError.contains("E_PARSE"))
+    assert(bridge.registerExtension("bad.i", "BadImport", "0.1.0", "import file\nfunc onCommand(a: str) -> str => a", hCmd, noCaps).compileError.contains("E_SANDBOX"))
+    assert(bridge.registerExtension("bad.t", "BadType", "0.1.0", "func onCommand(a: any) -> str => \"x\"", hCmd, noCaps).compileError.contains("E_DYNAMIC_TYPE"))
+    assert(bridge.registerExtension("bad.bc", "BadBc", "0.1.0", "class C {}\nfunc onCommand(a: str) -> str => a", hCmd, noCaps).compileError.contains("E_BYTECODE_UNSUPPORTED"))
+
+    # Dispatch error paths: unknown hook, missing ext, missing hook fn, arity > 2
+    assert(bridge.dispatchToExtension("ext.dir2", "onBogus", "", "").error.contains("E_HOOK_UNKNOWN"))
+    assert(bridge.dispatchToExtension("no.ext", "onCommand", "", "").error.contains("E_EXT_NOT_FOUND"))
+    rBadHookList = bridge.dispatchHook("onBogus", "", "")
+    assert(len(rBadHookList) == 1 && rBadHookList[0].error.contains("E_HOOK_UNKNOWN"))
+
+    assert(bridge.registerExtension("miss.fn", "MissFn", "0.1.0", "func helper() -> int => 1", hCmd, noCaps).compiled)
+    assert(bridge.dispatchToExtension("miss.fn", "onCommand", "", "").error.contains("E_HOOK_MISSING"))
+    assert(bridge.registerExtension("bad.arity", "BadArity", "0.1.0", "func onCommand(a: str, b: str, c: str) -> str => a + b + c", hCmd, noCaps).compiled)
+    assert(bridge.dispatchToExtension("bad.arity", "onCommand", "1", "2").error.contains("E_HOOK_ARITY"))
+
+    # Direct BcHostContext & BcOp.HostCall disabled-host / unknown-host / host-return-mem checks
+    pHost = usParseSource("func onCommand(a: str) -> str => hostReadBuffer(a)\nfunc main() { _ = onCommand(\"x\") }", "dh.up")
+    hn = List<str>(); hn.push("hostReadBuffer")
+    ha = List<int>(); ha.push(1)
+    chHost = bcCompileWithHost(pHost, "dh.up", hn, ha)
+    assert(chHost.ok)
+    assert(bcRun(chHost, sandboxStrict(), List<str>()).contains("host bridge is disabled"))
+
+    ctx = BcHostContext()
+    _ = ctx.invoke("noSuchHostFn", List<str>())
+    assert(ctx.lastErr.contains("unknown host function"))
+
+    # Host return exceeding memory budget
+    ctxBig = BcHostContext()
+    ctxBig.grantCapability("editor.read")
+    bigBuf = "0123456789abcdef"
+    for bi in range(6) { bigBuf = bigBuf + bigBuf }
+    ctxBig.buffers["big.up"] = bigBuf
+    polTight = sandboxExtension(900, 100, 10000)
+    argsOne = List<str>(); argsOne.push("big.up")
+    rBigRet = bcCallHook(chHost, "onCommand", argsOne, polTight, ctxBig, List<str>())
+    assert(!rBigRet.ok && rBigRet.error.contains("E_SANDBOX_MEM"))
+
+    # CLI --max-mem and --max-time integration
+    cliFile = path.join(tmpDir, "cli_mem.up")
+    file.writeAll(cliFile, "func main() { xs = listFill(1000000, 0); print(len(xs)) }\n")
+    cliArgs = List<str>()
+    cliArgs.push("upx"); cliArgs.push("run"); cliArgs.push("--sandbox")
+    cliArgs.push("--max-mem"); cliArgs.push("4096")
+    cliArgs.push("--max-time"); cliArgs.push("50")
+    cliArgs.push(cliFile)
+    assert(upxCmdRun(cliArgs) == 1)
+
+    # Clean up temp files
+    file.remove(path.join(tmpDir, "extension.json"))
+    file.remove(path.join(tmpDir, "main.up"))
+    file.remove(cliFile)
+    file.remove(path.join(tmpDir2, "extension.json"))
+    file.remove(path.join(tmpDir2, "main.up"))
+}

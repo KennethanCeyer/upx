@@ -5,7 +5,10 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "docs/logo*.svg"
+      - "docs/assets/logo*.svg"
       - "scripts/verify-snippets.mjs"
+      - "scripts/verify-brand-logos.mjs"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
 
@@ -39,8 +42,10 @@ jobs:
           npm run build
           test -f dist/index.html
 
-      - name: Verify all runnable website snippets
-        run: node scripts/verify-snippets.mjs
+      - name: Verify canonical brand logos and runnable website snippets
+        run: |
+          node scripts/verify-brand-logos.mjs
+          node scripts/verify-snippets.mjs
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2

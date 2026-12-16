@@ -11,6 +11,8 @@ class SandboxPolicy {
     maxSteps: int
     maxCallDepth: int
     maxObjects: int
+    maxMemoryBytes: int
+    maxTimeMs: int
     allowJit: bool
     allowedModules: List<str>
 
@@ -23,6 +25,8 @@ class SandboxPolicy {
         this.maxSteps = maxSteps
         this.maxCallDepth = maxCallDepth
         this.maxObjects = maxObjects
+        this.maxMemoryBytes = 0
+        this.maxTimeMs = 0
         this.allowJit = true
         this.allowedModules = List<str>()
         this.allowedModules.push("math")
@@ -59,6 +63,16 @@ class SandboxPolicy {
 # Strict sandbox for untrusted game mods / plugins (zero FS, zero net, zero syscalls, bounded fuel).
 func sandboxStrict() -> SandboxPolicy {
     return SandboxPolicy(false, false, false, false, false, 500000, 128, 32768)
+}
+
+# Strict Bytecode VM sandbox for UpStudio IDE extensions (zero FS/net/OS/env/threads,
+# JIT disabled for deterministic memory & wall-clock time enforcement).
+func sandboxExtension(maxMemoryBytes: int, maxTimeMs: int, maxSteps: int) -> SandboxPolicy {
+    p = SandboxPolicy(false, false, false, false, false, maxSteps, 64, 4096)
+    p.maxMemoryBytes = maxMemoryBytes
+    p.maxTimeMs = maxTimeMs
+    p.allowJit = false
+    return p
 }
 
 # Trusted policy for standalone CLI UpScript execution (`upx run`, Lua/Python replacement).

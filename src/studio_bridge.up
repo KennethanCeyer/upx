@@ -1,0 +1,445 @@
+# upx core: UpStudio Extension Sandbox Hook Host Bridge.
+# Pre-compiles untrusted UpStudio IDE extensions (.up + extension.json) into
+# flat-register upx bytecode and executes lifecycle hooks (onOpen, onSave,
+# onCommand, onBuild) under strict capability, memory, wall-clock time, step,
+# and call-depth budgets.
+
+import file
+import path
+import json
+import SandboxPolicy, sandboxExtension from sandbox
+import usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import BcChunk, BcHostContext, BcExecResult, bcCompileWithHost, bcCallHook from bytecode
+
+func isValidStudioHook(hook: str) -> bool {
+    return hook == "onOpen" || hook == "onSave" || hook == "onCommand" || hook == "onBuild"
+}
+
+func studioHostFunctionNames() -> List<str> {
+    names = List<str>()
+    names.push("hostReadBuffer")
+    names.push("hostWriteBuffer")
+    names.push("hostSetStatus")
+    names.push("hostEmitDiagnostic")
+    names.push("hostNotify")
+    names.push("hostGetState")
+    names.push("hostSetState")
+    names.push("hostGetBuildInfo")
+    return names
+}
+
+func studioHostFunctionArities() -> List<int> {
+    arities = List<int>()
+    arities.push(1)
+    arities.push(2)
+    arities.push(2)
+    arities.push(3)
+    arities.push(2)
+    arities.push(1)
+    arities.push(2)
+    arities.push(1)
+    return arities
+}
+
+func registerStudioHostTypes(reg: TypeRegistry) -> nil {
+    p1 = List<str>(); p1.push("a")
+    t1 = List<str>(); t1.push("str")
+    p2 = List<str>(); p2.push("a"); p2.push("b")
+    t2 = List<str>(); t2.push("str"); t2.push("str")
+    p3 = List<str>(); p3.push("path"); p3.push("line"); p3.push("msg")
+    t3 = List<str>(); t3.push("str"); t3.push("int"); t3.push("str")
+
+    _ = reg.registerFunc("__global__", "hostReadBuffer", p1, t1, "str", "upstudio.d.type")
+    _ = reg.registerFunc("__global__", "hostWriteBuffer", p2, t2, "str", "upstudio.d.type")
+    _ = reg.registerFunc("__global__", "hostSetStatus", p2, t2, "str", "upstudio.d.type")
+    _ = reg.registerFunc("__global__", "hostEmitDiagnostic", p3, t3, "str", "upstudio.d.type")
+    _ = reg.registerFunc("__global__", "hostNotify", p2, t2, "str", "upstudio.d.type")
+    _ = reg.registerFunc("__global__", "hostGetState", p1, t1, "str", "upstudio.d.type")
+    _ = reg.registerFunc("__global__", "hostSetState", p2, t2, "str", "upstudio.d.type")
+    _ = reg.registerFunc("__global__", "hostGetBuildInfo", p1, t1, "str", "upstudio.d.type")
+}
+
+class StudioLimits {
+    maxMemoryBytes: int
+    maxTimeMs: int
+    maxSteps: int
+    maxCallDepth: int
+
+    func init(maxMemoryBytes: int, maxTimeMs: int, maxSteps: int, maxCallDepth: int) {
+        this.maxMemoryBytes = maxMemoryBytes
+        this.maxTimeMs = maxTimeMs
+        this.maxSteps = maxSteps
+        this.maxCallDepth = maxCallDepth
+    }
+
+    func toSandboxPolicy() -> SandboxPolicy {
+        pol = sandboxExtension(this.maxMemoryBytes, this.maxTimeMs, this.maxSteps)
+        if this.maxCallDepth > 0 { pol.maxCallDepth = this.maxCallDepth }
+        return pol
+    }
+}
+
+func studioDefaultLimits() -> StudioLimits {
+    return StudioLimits(2097152, 50, 200000, 64)
+}
+
+class StudioExtension {
+    id: str
+    name: str
+    version: str
+    fileName: str
+    hooks: List<str>
+    capabilities: List<str>
+    enabled: bool
+    compiled: bool
+    compileError: str
+    chunk: BcChunk
+
+    func init(id: str, name: str, version: str, fileName: str) {
+        this.id = id
+        this.name = name
+        this.version = version
+        this.fileName = fileName
+        this.hooks = List<str>()
+        this.capabilities = List<str>()
+        this.enabled = true
+        this.compiled = false
+        this.compileError = ""
+        this.chunk = BcChunk()
+    }
+
+    func hasHook(hook: str) -> bool {
+        for i in range(len(this.hooks)) {
+            if this.hooks[i] == hook { return true }
+        }
+        return false
+    }
+}
+
+class StudioHookResult {
+    extensionId: str
+    hook: str
+    ok: bool
+    handled: bool
+    output: str
+    error: str
+    stepsUsed: int
+    memoryBytesUsed: int
+    elapsedUs: int
+    logs: List<str>
+    edits: Map<str, str>
+    diagnostics: List<str>
+    statusBadges: Map<str, str>
+    notifications: List<str>
+
+    func init(extensionId: str, hook: str, ok: bool, handled: bool, output: str, error: str) {
+        this.extensionId = extensionId
+        this.hook = hook
+        this.ok = ok
+        this.handled = handled
+        this.output = output
+        this.error = error
+        this.stepsUsed = 0
+        this.memoryBytesUsed = 0
+        this.elapsedUs = 0
+        this.logs = List<str>()
+        this.edits = Map<str, str>()
+        this.diagnostics = List<str>()
+        this.statusBadges = Map<str, str>()
+        this.notifications = List<str>()
+    }
+}
+
+class StudioExtensionBridge {
+    limits: StudioLimits
+    extensions: Map<str, StudioExtension>
+    order: List<str>
+    buffers: Map<str, str>
+    bufferKeys: List<str>
+    buildMeta: Map<str, str>
+    buildMetaKeys: List<str>
+    kvStore: Map<str, str>
+    kvKeys: List<str>
+    statusBadges: Map<str, str>
+    diagnostics: List<str>
+    notifications: List<str>
+    pendingEdits: Map<str, str>
+
+    func init(limits: StudioLimits) {
+        this.limits = limits
+        this.extensions = Map<str, StudioExtension>()
+        this.order = List<str>()
+        this.buffers = Map<str, str>()
+        this.bufferKeys = List<str>()
+        this.buildMeta = Map<str, str>()
+        this.buildMetaKeys = List<str>()
+        this.kvStore = Map<str, str>()
+        this.kvKeys = List<str>()
+        this.statusBadges = Map<str, str>()
+        this.diagnostics = List<str>()
+        this.notifications = List<str>()
+        this.pendingEdits = Map<str, str>()
+    }
+
+    func setBuffer(filePath: str, content: str) -> nil {
+        if !this.buffers.has(filePath) { this.bufferKeys.push(filePath) }
+        this.buffers[filePath] = content
+    }
+
+    func setBuildMeta(key: str, val: str) -> nil {
+        if !this.buildMeta.has(key) { this.buildMetaKeys.push(key) }
+        this.buildMeta[key] = val
+    }
+
+    func registerExtension(id: str, name: str, version: str, source: str, hooks: List<str>, capabilities: List<str>) -> StudioExtension {
+        fileName = id + ".up"
+        ext = StudioExtension(id, name, version, fileName)
+        if id.trim() == "" || name.trim() == "" {
+            ext.compileError = "E_EXT_MANIFEST: extension id and name are required"
+            return ext
+        }
+        for hi in range(len(hooks)) {
+            if !isValidStudioHook(hooks[hi]) {
+                ext.compileError = "E_HOOK_UNKNOWN: unsupported hook '" + hooks[hi] + "'"
+                return ext
+            }
+            ext.hooks.push(hooks[hi])
+        }
+        for ci in range(len(capabilities)) {
+            ext.capabilities.push(capabilities[ci])
+        }
+
+        p = usParseSource(source, fileName)
+        if len(p.errs) > 0 {
+            ext.compileError = "E_PARSE: " + p.errs[0]
+            return ext
+        }
+        if len(p.imports) > 0 {
+            ext.compileError = "E_SANDBOX: imports are forbidden in sandboxed UpStudio extensions"
+            return ext
+        }
+
+        reg = TypeRegistry()
+        registerStudioHostTypes(reg)
+        diags = usCheckProgram(p, reg)
+        if len(diags) > 0 {
+            ext.compileError = diags[0].code + ": " + diags[0].msg
+            return ext
+        }
+
+        ch = bcCompileWithHost(p, fileName, studioHostFunctionNames(), studioHostFunctionArities())
+        if !ch.ok {
+            ext.compileError = "E_BYTECODE_UNSUPPORTED: extension uses construct unsupported by sandboxed Bytecode VM"
+            return ext
+        }
+
+        ext.chunk = ch
+        ext.compiled = true
+        if !this.extensions.has(id) {
+            this.order.push(id)
+        }
+        this.extensions[id] = ext
+        return ext
+    }
+
+    func registerFromManifestJson(manifestJson: str, source: str) -> StudioExtension {
+        obj = json.parse(manifestJson)
+        if obj.kind() != "object" {
+            bad = StudioExtension("", "", "", "")
+            bad.compileError = "E_EXT_MANIFEST: manifest must be a JSON object"
+            return bad
+        }
+        id = obj.get("id").asStr().trim()
+        name = obj.get("name").asStr().trim()
+        ver = obj.get("version").asStr().trim()
+        if ver == "" { ver = "0.1.0" }
+        hooks = List<str>()
+        if obj.has("hooks") {
+            hs = obj.get("hooks")
+            for i in range(hs.len()) { hooks.push(hs.at(i).asStr()) }
+        }
+        caps = List<str>()
+        if obj.has("capabilities") {
+            cs = obj.get("capabilities")
+            for i in range(cs.len()) { caps.push(cs.at(i).asStr()) }
+        }
+        return this.registerExtension(id, name, ver, source, hooks, caps)
+    }
+
+    func registerFromDir(extDir: str) -> StudioExtension {
+        mfPath = path.join(extDir, "extension.json")
+        if !file.exists(mfPath) {
+            bad = StudioExtension("", "", "", mfPath)
+            bad.compileError = "E_EXT_MANIFEST: missing extension.json in " + extDir
+            return bad
+        }
+        raw = file.readAll(mfPath)
+        obj = json.parse(raw)
+        if obj.kind() != "object" {
+            bad = StudioExtension("", "", "", mfPath)
+            bad.compileError = "E_EXT_MANIFEST: invalid JSON object in " + mfPath
+            return bad
+        }
+        entry = obj.get("entry").asStr().trim()
+        if entry == "" { entry = "main.up" }
+        entryPath = path.join(extDir, entry)
+        if !file.exists(entryPath) {
+            bad = StudioExtension("", "", "", entryPath)
+            bad.compileError = "E_EXT_ENTRY: missing entry script " + entryPath
+            return bad
+        }
+        src = file.readAll(entryPath)
+        return this.registerFromManifestJson(raw, src)
+    }
+
+    func setEnabled(extId: str, enabled: bool) -> bool {
+        if !this.extensions.has(extId) { return false }
+        ext = this.extensions[extId]
+        ext.enabled = enabled
+        return true
+    }
+
+    func uninstall(extId: str) -> bool {
+        if !this.extensions.has(extId) { return false }
+        this.extensions.delete(extId)
+        for i in range(len(this.order)) {
+            if this.order[i] == extId {
+                this.order.remove(i)
+                break
+            }
+        }
+        return true
+    }
+
+    func count() -> int {
+        return len(this.order)
+    }
+
+    func listIds() -> List<str> {
+        return this.order
+    }
+
+    func buildHostContext(ext: StudioExtension) -> BcHostContext {
+        ctx = BcHostContext()
+        ctx.extensionId = ext.id
+        ctx.maxStateBytes = this.limits.maxMemoryBytes
+        for ci in range(len(ext.capabilities)) {
+            ctx.grantCapability(ext.capabilities[ci])
+        }
+        for bi in range(len(this.bufferKeys)) {
+            bk = this.bufferKeys[bi]
+            ctx.buffers[bk] = this.buffers[bk]
+        }
+        for mi in range(len(this.buildMetaKeys)) {
+            mk = this.buildMetaKeys[mi]
+            ctx.buildMeta[mk] = this.buildMeta[mk]
+        }
+        prefix = ext.id + ":"
+        for ki in range(len(this.kvKeys)) {
+            kk = this.kvKeys[ki]
+            if kk.startsWith(prefix) {
+                ctx.kvStore[kk] = this.kvStore[kk]
+            }
+        }
+        return ctx
+    }
+
+    func commitHostContext(ctx: BcHostContext) -> nil {
+        for ei in range(len(ctx.editKeys)) {
+            ek = ctx.editKeys[ei]
+            ev = ctx.edits[ek]
+            this.pendingEdits[ek] = ev
+            this.setBuffer(ek, ev)
+        }
+        for si in range(len(ctx.statusKeys)) {
+            sk = ctx.statusKeys[si]
+            this.statusBadges[sk] = ctx.statusBadges[sk]
+        }
+        for di in range(len(ctx.diagnostics)) {
+            this.diagnostics.push(ctx.diagnostics[di])
+        }
+        for ni in range(len(ctx.notifications)) {
+            this.notifications.push(ctx.notifications[ni])
+        }
+        for ki in range(len(ctx.kvKeys)) {
+            kk = ctx.kvKeys[ki]
+            if !this.kvStore.has(kk) { this.kvKeys.push(kk) }
+            this.kvStore[kk] = ctx.kvStore[kk]
+        }
+    }
+
+    func dispatchToExtension(extId: str, hookName: str, arg0: str, arg1: str) -> StudioHookResult {
+        if !isValidStudioHook(hookName) {
+            return StudioHookResult(extId, hookName, false, false, "", "E_HOOK_UNKNOWN: unsupported hook '" + hookName + "'")
+        }
+        if !this.extensions.has(extId) {
+            return StudioHookResult(extId, hookName, false, false, "", "E_EXT_NOT_FOUND: extension '" + extId + "' is not registered")
+        }
+        ext = this.extensions[extId]
+        if !ext.enabled {
+            return StudioHookResult(extId, hookName, true, false, "", "")
+        }
+        if !ext.hasHook(hookName) {
+            return StudioHookResult(extId, hookName, true, false, "", "")
+        }
+
+        ctx = this.buildHostContext(ext)
+        pol = this.limits.toSandboxPolicy()
+        args = List<str>()
+        args.push(arg0)
+        args.push(arg1)
+        logs = List<str>()
+
+        execRes = bcCallHook(ext.chunk, hookName, args, pol, ctx, logs)
+        hr = StudioHookResult(extId, hookName, execRes.ok, execRes.ok, execRes.retStr, execRes.error)
+        hr.stepsUsed = execRes.stepsUsed
+        hr.memoryBytesUsed = execRes.memoryBytesUsed + ctx.stateBytesUsed
+        hr.elapsedUs = execRes.elapsedUs
+        hr.logs = logs
+        if execRes.ok {
+            this.commitHostContext(ctx)
+            hr.edits = ctx.edits
+            hr.diagnostics = ctx.diagnostics
+            hr.statusBadges = ctx.statusBadges
+            hr.notifications = ctx.notifications
+        }
+        return hr
+    }
+
+    func dispatchHook(hookName: str, arg0: str, arg1: str) -> List<StudioHookResult> {
+        results = List<StudioHookResult>()
+        if !isValidStudioHook(hookName) {
+            results.push(StudioHookResult("", hookName, false, false, "", "E_HOOK_UNKNOWN: unsupported hook '" + hookName + "'"))
+            return results
+        }
+        for i in range(len(this.order)) {
+            eid = this.order[i]
+            ext = this.extensions[eid]
+            if !ext.enabled || !ext.hasHook(hookName) { continue }
+            results.push(this.dispatchToExtension(eid, hookName, arg0, arg1))
+        }
+        return results
+    }
+
+    func dispatchOnOpen(filePath: str, content: str) -> List<StudioHookResult> {
+        this.setBuffer(filePath, content)
+        return this.dispatchHook("onOpen", filePath, content)
+    }
+
+    func dispatchOnSave(filePath: str, content: str) -> List<StudioHookResult> {
+        this.setBuffer(filePath, content)
+        return this.dispatchHook("onSave", filePath, content)
+    }
+
+    func dispatchOnCommand(command: str, arg: str) -> List<StudioHookResult> {
+        return this.dispatchHook("onCommand", command, arg)
+    }
+
+    func dispatchOnBuild(target: str, profile: str) -> List<StudioHookResult> {
+        this.setBuildMeta("target", target)
+        this.setBuildMeta("profile", profile)
+        return this.dispatchHook("onBuild", target, profile)
+    }
+}

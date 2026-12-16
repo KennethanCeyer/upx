@@ -100,6 +100,8 @@ func upxCmdRun(args: List<str>) -> int {
     useSandbox = false
     noJit = false
     maxSteps = 0
+    maxMem = 0
+    maxTime = 0
     filePath = ""
     i = 2
     while i < len(args) {
@@ -107,6 +109,8 @@ func upxCmdRun(args: List<str>) -> int {
         if a == "--sandbox" { useSandbox = true }
         else if a == "--no-jit" { noJit = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
+        else if a == "--max-mem" && i + 1 < len(args) { i += 1; maxMem = args[i].toInt() }
+        else if a == "--max-time" && i + 1 < len(args) { i += 1; maxTime = args[i].toInt() }
         else if !a.startsWith("-") { filePath = a }
         i += 1
     }
@@ -119,6 +123,8 @@ func upxCmdRun(args: List<str>) -> int {
     pol = sandboxTrusted()
     if useSandbox { pol = sandboxStrict() }
     if maxSteps > 0 { pol.maxSteps = maxSteps }
+    if maxMem > 0 { pol.maxMemoryBytes = maxMem; pol.allowJit = false }
+    if maxTime > 0 { pol.maxTimeMs = maxTime; pol.allowJit = false }
     if noJit { pol.allowJit = false }
 
     # Fast startup path: parse -> check -> JIT / Bytecode VM without allocating full AST interpreter state
