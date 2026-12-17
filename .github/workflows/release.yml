@@ -1,0 +1,451 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to package and publish (e.g. v0.2.0)'
+        required: true
+        default: 'v0.2.0'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-binaries:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout up compiler core
+        uses: actions/checkout@v4
+        with:
+          repository: KennethanCeyer/up
+          path: up
+
+      - name: Checkout upx into up/upx
+        uses: actions/checkout@v4
+        with:
+          path: up/upx
+
+      - name: Resolve release tag and semver
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install Zig 0.13.0
+        run: |
+          mkdir -p "$HOME/.local/opt" "$HOME/.local/bin"
+          curl -fsSL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz \
+            | tar -xJ -C "$HOME/.local/opt"
+          ln -sf "$HOME/.local/opt/zig-linux-x86_64-0.13.0/zig" "$HOME/.local/bin/zig"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install latest released up compiler
+        working-directory: up
+        run: |
+          sh ./install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/up" version
+
+      - name: Cross-compile all platform binaries and build Linux packages
+        working-directory: up/upx
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+
+          UP_PATH=src:../src up build -O3 --no-cache -o /tmp/upx-linux-x86_64 src/main.up
+          /tmp/upx-linux-x86_64 version
+
+          UP_PATH=src:../src up build -O3 --no-cache --target aarch64-linux-gnu -o /tmp/upx-linux-aarch64 src/main.up
+          UP_PATH=src:../src up build -O3 --no-cache --target aarch64-macos -o /tmp/upx-darwin-arm64 src/main.up
+          UP_PATH=src:../src up build -O3 --no-cache --target x86_64-macos -o /tmp/upx-darwin-x86_64 src/main.up
+          UP_PATH=src:../src up build -O3 --no-cache --target x86_64-windows-gnu -o /tmp/upx-windows-x86_64.exe src/main.up
+
+          mkdir -p dist/release \
+            dist/staging/darwin-arm64/bin \
+            dist/staging/darwin-x86_64/bin \
+            dist/staging/windows-x86_64/bin
+
+          # 1. Linux x86_64 (.tar.gz + .deb)
+          mkdir -p dist/pkg-linux-x86_64/bin
+          cp /tmp/upx-linux-x86_64 dist/pkg-linux-x86_64/bin/upx
+          chmod 755 dist/pkg-linux-x86_64/bin/upx
+          tar -czf "dist/release/upx-${TAG}-linux-x86_64.tar.gz" -C dist/pkg-linux-x86_64 bin
+
+          mkdir -p dist/deb-amd64/DEBIAN dist/deb-amd64/usr/local/bin
+          cp /tmp/upx-linux-x86_64 dist/deb-amd64/usr/local/bin/upx
+          chmod 755 dist/deb-amd64/usr/local/bin/upx
+          cat > dist/deb-amd64/DEBIAN/control <<EOF
+          Package: upx-lang
+          Version: ${VER}
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Up Language <dev@uplang.dev>
+          Homepage: https://upx.uplang.dev
+          Description: Bytecode VM, JIT, and scripting runtime for up and .upx
+           Lightweight cross-platform bytecode virtual machine, JIT engine, and
+           capability-sandboxed scripting runtime for the up programming language.
+          EOF
+          dpkg-deb --build --root-owner-group dist/deb-amd64 "dist/release/upx-${TAG}-linux-x86_64.deb"
+
+          # 2. Linux aarch64 (.tar.gz + .deb)
+          mkdir -p dist/pkg-linux-aarch64/bin
+          cp /tmp/upx-linux-aarch64 dist/pkg-linux-aarch64/bin/upx
+          chmod 755 dist/pkg-linux-aarch64/bin/upx
+          tar -czf "dist/release/upx-${TAG}-linux-aarch64.tar.gz" -C dist/pkg-linux-aarch64 bin
+
+          mkdir -p dist/deb-arm64/DEBIAN dist/deb-arm64/usr/local/bin
+          cp /tmp/upx-linux-aarch64 dist/deb-arm64/usr/local/bin/upx
+          chmod 755 dist/deb-arm64/usr/local/bin/upx
+          cat > dist/deb-arm64/DEBIAN/control <<EOF
+          Package: upx-lang
+          Version: ${VER}
+          Section: devel
+          Priority: optional
+          Architecture: arm64
+          Maintainer: Up Language <dev@uplang.dev>
+          Homepage: https://upx.uplang.dev
+          Description: Bytecode VM, JIT, and scripting runtime for up and .upx
+           Lightweight cross-platform bytecode virtual machine, JIT engine, and
+           capability-sandboxed scripting runtime for the up programming language.
+          EOF
+          dpkg-deb --build --root-owner-group dist/deb-arm64 "dist/release/upx-${TAG}-linux-aarch64.deb"
+
+          # Stage macOS and Windows binaries
+          cp /tmp/upx-darwin-arm64 dist/staging/darwin-arm64/bin/upx
+          chmod 755 dist/staging/darwin-arm64/bin/upx
+          cp /tmp/upx-darwin-x86_64 dist/staging/darwin-x86_64/bin/upx
+          chmod 755 dist/staging/darwin-x86_64/bin/upx
+          cp /tmp/upx-windows-x86_64.exe dist/staging/windows-x86_64/bin/upx.exe
+          ls -lh dist/release/
+
+      - name: Upload Linux release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: up/upx/dist/release/*
+
+      - name: Upload macOS staging
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-macos
+          path: |
+            up/upx/dist/staging/darwin-arm64
+            up/upx/dist/staging/darwin-x86_64
+
+      - name: Upload Windows staging
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-windows
+          path: up/upx/dist/staging/windows-x86_64
+
+  package-macos-dmg:
+    needs: build-binaries
+    runs-on: macos-latest
+    steps:
+      - name: Download macOS staging
+        uses: actions/download-artifact@v4
+        with:
+          name: staging-macos
+          path: staging
+
+      - name: Package macOS .tar.gz and .dmg installers
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.build-binaries.outputs.tag }}"
+          chmod +x staging/darwin-arm64/bin/upx staging/darwin-x86_64/bin/upx
+          staging/darwin-arm64/bin/upx version
+
+          SIGN_READY=0
+          if [ -n "$APPLE_CERT_P12_BASE64" ] && [ -n "$APPLE_CERT_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "$APPLE_CERT_P12_BASE64" | base64 --decode > /tmp/devid.p12
+            security create-keychain -p "build-temp" build.keychain
+            security default-keychain -s build.keychain
+            security unlock-keychain -p "build-temp" build.keychain
+            security import /tmp/devid.p12 -k build.keychain -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "build-temp" build.keychain
+            SIGN_READY=1
+          fi
+
+          mkdir -p out
+          tar -czf "out/upx-${TAG}-darwin-arm64.tar.gz" -C staging/darwin-arm64 bin
+          tar -czf "out/upx-${TAG}-darwin-x86_64.tar.gz" -C staging/darwin-x86_64 bin
+
+          for ARCH in arm64 x86_64; do
+            STAGE="dmg-${ARCH}"
+            mkdir -p "$STAGE/bin"
+            cp "staging/darwin-${ARCH}/bin/upx" "$STAGE/bin/upx"
+            chmod 755 "$STAGE/bin/upx"
+            if [ "$SIGN_READY" = "1" ]; then
+              codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$STAGE/bin/upx"
+            fi
+
+            cat > "$STAGE/Install upx.command" <<'INSTALL_EOF'
+          #!/bin/bash
+          set -euo pipefail
+          SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+          TARGET_BIN="$HOME/.local/bin"
+          mkdir -p "$TARGET_BIN"
+          cp -f "$SRC_DIR/bin/upx" "$TARGET_BIN/upx"
+          chmod 755 "$TARGET_BIN/upx"
+          echo "Installed upx to $TARGET_BIN/upx"
+          if [[ ":$PATH:" != *":$TARGET_BIN:"* ]]; then
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.zshrc"
+            echo "Added $TARGET_BIN to ~/.zshrc (open a new terminal to run upx)."
+          fi
+          "$TARGET_BIN/upx" version || true
+          INSTALL_EOF
+            chmod 755 "$STAGE/Install upx.command"
+
+            cat > "$STAGE/README.txt" <<EOF
+          upx ${TAG} (macOS ${ARCH})
+          ==========================
+
+          Double-click "Install upx.command" to install upx into ~/.local/bin/upx.
+
+          Website: https://upx.uplang.dev
+          EOF
+
+            DMG_PATH="out/upx-${TAG}-darwin-${ARCH}.dmg"
+            hdiutil create \
+              -volname "upx ${TAG} (${ARCH})" \
+              -srcfolder "$STAGE" \
+              -ov \
+              -format UDZO \
+              "$DMG_PATH"
+
+            if [ "$SIGN_READY" = "1" ]; then
+              codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
+              if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+                xcrun notarytool submit "$DMG_PATH" \
+                  --apple-id "$APPLE_ID" \
+                  --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                  --team-id "$APPLE_TEAM_ID" \
+                  --wait
+                xcrun stapler staple "$DMG_PATH"
+              fi
+            fi
+          done
+          ls -lh out/
+
+      - name: Upload macOS release packages (.tar.gz + .dmg)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: out/*
+
+  package-windows-msi:
+    needs: build-binaries
+    runs-on: windows-latest
+    steps:
+      - name: Checkout packaging assets
+        uses: actions/checkout@v4
+
+      - name: Download Windows staging
+        uses: actions/download-artifact@v4
+        with:
+          name: staging-windows
+          path: staging
+
+      - name: Build Windows .zip, branded WiX v4 .msi, and Microsoft Store .msix
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Tag = "${{ needs.build-binaries.outputs.tag }}"
+          $Ver = "${{ needs.build-binaries.outputs.version }}"
+          New-Item -ItemType Directory -Path out -Force | Out-Null
+
+          & ".\staging\bin\upx.exe" version
+
+          $SignTool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $PfxPath = "$env:TEMP\upx-codesign.pfx"
+          $CanSign = $false
+          if ($env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD -and $SignTool) {
+            [IO.File]::WriteAllBytes($PfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $CanSign = $true
+            & $SignTool.FullName sign /f $PfxPath /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 "staging\bin\upx.exe"
+          }
+
+          Compress-Archive -Path "staging\bin" -DestinationPath "out\upx-$Tag-windows-x86_64.zip" -Force
+
+          dotnet tool install --global wix --version 4.0.5
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix extension add -g WixToolset.UI.wixext/4.0.5
+
+          $Wxs = @(
+            '<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">',
+            "  <Package Name=`"upx Runtime`" Manufacturer=`"Up Language`" Version=`"$Ver`" UpgradeCode=`"9C2E7B14-5A3D-48E1-B6F2-8D19A4C73E50`" Scope=`"perMachine`">",
+            '    <MajorUpgrade DowngradeErrorMessage="A newer version of upx is already installed." />',
+            '    <MediaTemplate EmbedCab="yes" />',
+            '    <Icon Id="UpxIcon.ico" SourceFile="packaging\windows\upx.ico" />',
+            '    <Property Id="ARPPRODUCTICON" Value="UpxIcon.ico" />',
+            '    <Property Id="ARPURLINFOABOUT" Value="https://upx.uplang.dev" />',
+            '    <WixVariable Id="WixUIBannerBmp" Value="packaging\windows\banner.bmp" />',
+            '    <WixVariable Id="WixUIDialogBmp" Value="packaging\windows\dialog.bmp" />',
+            '    <WixVariable Id="WixUILicenseRtf" Value="packaging\windows\License.rtf" />',
+            '    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />',
+            '    <StandardDirectory Id="ProgramFiles64Folder">',
+            '      <Directory Id="INSTALLFOLDER" Name="upx">',
+            '        <Directory Id="BINDIR" Name="bin" />',
+            '      </Directory>',
+            '    </StandardDirectory>',
+            '    <ComponentGroup Id="UpxFiles">',
+            '      <Component Id="UpxExeComp" Directory="BINDIR" Guid="2F74C9A1-6E8B-4D13-9A5C-3E17B8D42F61">',
+            '        <File Id="UpxExe" Source="staging\bin\upx.exe" KeyPath="yes" />',
+            '        <Environment Id="UpxPath" Name="PATH" Value="[BINDIR]" Permanent="no" Part="last" Action="set" System="yes" />',
+            '      </Component>',
+            '    </ComponentGroup>',
+            '    <Feature Id="MainFeature" Title="upx Bytecode VM &amp; Scripting Runtime" Level="1">',
+            '      <ComponentGroupRef Id="UpxFiles" />',
+            '    </Feature>',
+            '  </Package>',
+            '</Wix>'
+          ) -join "`n"
+
+          Set-Content -Path "upx.wxs" -Value $Wxs -Encoding UTF8
+          wix build -arch x64 -ext WixToolset.UI.wixext -o "out\upx-$Tag-windows-x86_64.msi" upx.wxs
+
+          # Build Microsoft Store MSIX package
+          $BaseVer = ($Ver -replace '-.*$', '')
+          $Parts = $BaseVer.Split('.')
+          while ($Parts.Count -lt 3) { $Parts += '0' }
+          $MsixVer = "$($Parts[0]).$($Parts[1]).$($Parts[2]).0"
+
+          $MsixStage = "msix-stage"
+          New-Item -ItemType Directory -Path "$MsixStage\bin", "$MsixStage\Assets" -Force | Out-Null
+          Copy-Item "staging\bin\upx.exe" "$MsixStage\bin\upx.exe" -Force
+          Copy-Item "packaging\windows\msix\Assets\*" "$MsixStage\Assets\" -Force
+          $Manifest = (Get-Content "packaging\windows\msix\AppxManifest.xml.template" -Raw).Replace("__MSIX_VERSION__", $MsixVer)
+          Set-Content -Path "$MsixStage\AppxManifest.xml" -Value $Manifest -Encoding UTF8
+
+          $MakeAppx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $MakeAppx) { throw "makeappx.exe not found in Windows Kits" }
+          & $MakeAppx.FullName pack /v /o /d $MsixStage /p "out\upx-$Tag-windows-x86_64.msix"
+          if ($LASTEXITCODE -ne 0) { throw "makeappx pack failed with exit code $LASTEXITCODE" }
+
+          if ($CanSign) {
+            & $SignTool.FullName sign /f $PfxPath /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 "out\upx-$Tag-windows-x86_64.msi"
+            & $SignTool.FullName sign /f $PfxPath /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 "out\upx-$Tag-windows-x86_64.msix"
+            Remove-Item $PfxPath -Force -ErrorAction SilentlyContinue
+          }
+          Get-ChildItem out\
+
+      - name: Verify silent MSI installation on Windows
+        shell: pwsh
+        run: |
+          $Tag = "${{ needs.build-binaries.outputs.tag }}"
+          $MsiPath = (Resolve-Path "out\upx-$Tag-windows-x86_64.msi").Path
+          $p2 = Start-Process msiexec.exe -ArgumentList "/i `"$MsiPath`" /qn /l*v msi_test.log" -Wait -PassThru
+          if ($p2.ExitCode -ne 0) {
+            Get-Content msi_test.log | Select-Object -Last 60
+            throw "msiexec silent install failed with exit code $($p2.ExitCode)"
+          }
+          & "C:\Program Files\upx\bin\upx.exe" version
+
+      - name: Upload Windows release packages (.zip + .msi + .msix)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            out/*.zip
+            out/*.msi
+            out/*.msix
+
+  publish-microsoft-store:
+    needs: [build-binaries, package-windows-msi]
+    runs-on: windows-latest
+    steps:
+      - name: Download Windows MSIX artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: store-artifacts
+
+      - name: Setup Microsoft Store Developer CLI
+        uses: microsoft/microsoft-store-apppublisher@v1.4
+
+      - name: Publish MSIX to Microsoft Store (when Entra ID secrets are configured)
+        shell: pwsh
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          MSSTORE_SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          MSSTORE_PRODUCT_ID: "9N3MP479238L"
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:AZURE_AD_TENANT_ID -or -not $env:AZURE_AD_APPLICATION_CLIENT_ID -or -not $env:AZURE_AD_APPLICATION_SECRET -or -not $env:MSSTORE_SELLER_ID) {
+            Write-Host "Microsoft Store Entra ID secrets are not configured yet; skipping automated Store submission."
+            exit 0
+          }
+          $SellerId = $env:MSSTORE_SELLER_ID
+          $Msix = Get-ChildItem "store-artifacts\*.msix" | Select-Object -First 1
+          if (-not $Msix) { throw "No .msix package found in store-artifacts" }
+
+          msstore reconfigure `
+            --tenantId $env:AZURE_AD_TENANT_ID `
+            --sellerId $SellerId `
+            --clientId $env:AZURE_AD_APPLICATION_CLIENT_ID `
+            --clientSecret $env:AZURE_AD_APPLICATION_SECRET
+          msstore publish $Msix.FullName -id $env:MSSTORE_PRODUCT_ID
+
+  publish-release:
+    needs: [build-binaries, package-macos-dmg, package-windows-msi]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: collected
+
+      - name: Generate SHA256SUMS.txt and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.build-binaries.outputs.tag }}"
+          mkdir -p final
+          find collected -type f -exec mv {} final/ \;
+          (cd final && sha256sum upx-* | sort -k2 > SHA256SUMS.txt)
+          cat final/SHA256SUMS.txt
+          ls -lh final/
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" final/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" final/* \
+              --repo "${{ github.repository }}" \
+              --title "upx ${TAG}" \
+              --generate-notes
+          fi
+
+      - name: Attest build provenance for all release packages
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'final/upx-*'
