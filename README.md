@@ -25,13 +25,11 @@
 
 ## Install
 
-Install the latest prebuilt release (SHA-256 verified, with automatic source fallback on platforms without a prebuilt binary):
+Download a native installer (`.dmg` for macOS, `.msi` & `.zip` for Windows, `.deb` & `.tar.gz` for Linux) from [GitHub Releases](https://github.com/KennethanCeyer/upx/releases), or install the latest prebuilt release (SHA-256 verified, with automatic source fallback on platforms without a prebuilt binary):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | sh
 ```
-
-Or download a standalone binary directly from [GitHub Releases](https://github.com/KennethanCeyer/upx/releases).
 
 <details>
 <summary>Other install options (wget, version pinning, upgrades, build from source)</summary>
