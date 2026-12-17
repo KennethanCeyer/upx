@@ -486,9 +486,14 @@ class BcCompiler {
                 return this.compileExpr(n.a, r)
             }
             saved = this.nextReg
-            tmp = this.allocReg()
-            if !this.compileExpr(n.a, tmp) { return false }
-            this.nextReg = saved
+            rhs = -1
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.locals.has(this.p.nodes[n.a].s1) {
+                rhs = this.locals[this.p.nodes[n.a].s1]
+            } else {
+                rhs = this.allocReg()
+                if !this.compileExpr(n.a, rhs) { return false }
+                this.nextReg = saved
+            }
             op = -1
             if n.i1 == TokKind.AddAssign { op = BcOp.Add }
             else if n.i1 == TokKind.SubAssign { op = BcOp.Sub }
@@ -496,7 +501,7 @@ class BcCompiler {
             else if n.i1 == TokKind.DivAssign { op = BcOp.Div }
             else if n.i1 == TokKind.ModAssign { op = BcOp.Mod }
             if op < 0 { this.failed = true; return false }
-            this.chunk.emit(op, r, r, tmp)
+            this.chunk.emit(op, r, r, rhs)
             return true
         }
         if k == NodeKind.IndexAssign {
@@ -933,10 +938,39 @@ func bcFailResult(err: str, steps: int, memBytes: int, startUs: int) -> BcExecRe
     return BcExecResult(false, 0, 0, 0.0, "", err, steps, memBytes, elapsed)
 }
 
+func bcStrCmp(a: str, b: str) -> int {
+    la = len(a)
+    lb = len(b)
+    n = la
+    if lb < n { n = lb }
+    for i in range(n) {
+        ba = a.byteAt(i)
+        bb = b.byteAt(i)
+        if ba < bb { return -1 }
+        if ba > bb { return 1 }
+    }
+    if la < lb { return -1 }
+    if la > lb { return 1 }
+    return 0
+}
+
+func bcErrMem(maxMem: int, steps: int, memBytes: int, startUs: int) -> BcExecResult {
+    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+}
+
+func bcErrStep(maxSteps: int, steps: int, memBytes: int, startUs: int) -> BcExecResult {
+    return bcFailResult("E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")", steps, memBytes, startUs)
+}
+
+func bcErrTime(maxTimeMs: int, steps: int, memBytes: int, startUs: int) -> BcExecResult {
+    return bcFailResult("E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)", steps, memBytes, startUs)
+}
+
 # Unified flat-register Bytecode VM execution loop with deterministic step, call-depth,
 # memory (maxMemoryBytes), and wall-clock time (maxTimeMs) sandbox enforcement.
 # Value kinds: 0=nil, 1=int, 2=float, 3=str, 4=bool, 5=List<int>, 6=List<float>, 7=List<infer>.
-func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, hookArgs: List<str>, hostCtx: BcHostContext, hasHost: bool, outputs: List<str>) -> BcExecResult {
+func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, hookArgs: List<str>, hostBox: List<BcHostContext>, outputs: List<str>) -> BcExecResult {
+    hasHost = len(hostBox) > 0
     startUs = time.nowUs()
     ops = ch.ops
     ra = ch.ra
@@ -955,16 +989,16 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
     deadlineUs = 0
     if maxTimeMs > 0 { deadlineUs = startUs + maxTimeMs * 1000 }
 
-    regCap = 64
+    regCap = 16
     if maxMem > 0 {
         regCap = startFrame * 2
         if regCap < 16 { regCap = 16 }
-    } else if startFrame * 4 > regCap {
-        regCap = startFrame * 4
+    } else if startFrame > regCap {
+        regCap = startFrame
     }
     memBytes = regCap * 32
     if maxMem > 0 && memBytes > maxMem {
-        return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", 0, memBytes, startUs)
+        return bcErrMem(maxMem, 0, memBytes, startUs)
     }
 
     regsK = listFill(regCap, 0)
@@ -980,17 +1014,18 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
         memBytes += len(hookArgs[hai])
     }
     if maxMem > 0 && memBytes > maxMem {
-        return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", 0, memBytes, startUs)
+        return bcErrMem(maxMem, 0, memBytes, startUs)
     }
 
     maxDepth = pol.maxCallDepth
     if maxDepth <= 0 { maxDepth = 512 }
     maxSteps = pol.maxSteps
 
-    retPc = listFill(maxDepth + 4, 0)
-    retFp = listFill(maxDepth + 4, 0)
-    retDst = listFill(maxDepth + 4, 0)
-    retFrame = listFill(maxDepth + 4, 0)
+    # Lazily grown call-frame stack: avoids 16+ KB upfront allocation on call-free scripts
+    retPc = List<int>()
+    retFp = List<int>()
+    retDst = List<int>()
+    retFrame = List<int>()
 
     pc = startPc
     fp = 0
@@ -1039,13 +1074,13 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if nv < regsI[fp + b] {
                 if maxSteps > 0 {
                     steps += 1
-                    if steps > maxSteps { return bcFailResult("E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")", steps, memBytes, startUs) }
+                    if steps > maxSteps { return bcErrStep(maxSteps, steps, memBytes, startUs) }
                 }
                 if maxTimeMs > 0 {
                     timeTicks += 1
                     if maxTimeMs <= 5 || (timeTicks & 63) == 0 {
                         if time.nowUs() >= deadlineUs {
-                            return bcFailResult("E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)", steps, memBytes, startUs)
+                            return bcErrTime(maxTimeMs, steps, memBytes, startUs)
                         }
                     }
                 }
@@ -1065,7 +1100,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
                 if maxMem > 0 {
                     memBytes += len(sb1) + len(sb2) + 16
                     if memBytes > maxMem {
-                        return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+                        return bcErrMem(maxMem, steps, memBytes, startUs)
                     }
                 }
                 regsK[ia] = 3
@@ -1115,6 +1150,8 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             regsK[ia] = 4
             if kb == 1 && kc == 1 {
                 if regsI[ib] <= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else if kb == 3 && kc == 3 {
+                if bcStrCmp(regsS[ib], regsS[ic]) <= 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
             } else {
                 fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
                 fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
@@ -1128,6 +1165,8 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             regsK[ia] = 4
             if kb == 1 && kc == 1 {
                 if regsI[ib] < regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else if kb == 3 && kc == 3 {
+                if bcStrCmp(regsS[ib], regsS[ic]) < 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
             } else {
                 fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
                 fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
@@ -1141,6 +1180,8 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             regsK[ia] = 4
             if kb == 1 && kc == 1 {
                 if regsI[ib] > regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else if kb == 3 && kc == 3 {
+                if bcStrCmp(regsS[ib], regsS[ic]) > 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
             } else {
                 fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
                 fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
@@ -1154,6 +1195,8 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             regsK[ia] = 4
             if kb == 1 && kc == 1 {
                 if regsI[ib] >= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            } else if kb == 3 && kc == 3 {
+                if bcStrCmp(regsS[ib], regsS[ic]) >= 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
             } else {
                 fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
                 fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
@@ -1193,13 +1236,13 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if a < pc {
                 if maxSteps > 0 {
                     steps += 1
-                    if steps > maxSteps { return bcFailResult("E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")", steps, memBytes, startUs) }
+                    if steps > maxSteps { return bcErrStep(maxSteps, steps, memBytes, startUs) }
                 }
                 if maxTimeMs > 0 {
                     timeTicks += 1
                     if maxTimeMs <= 5 || (timeTicks & 63) == 0 {
                         if time.nowUs() >= deadlineUs {
-                            return bcFailResult("E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)", steps, memBytes, startUs)
+                            return bcErrTime(maxTimeMs, steps, memBytes, startUs)
                         }
                     }
                 }
@@ -1211,25 +1254,25 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if depth >= maxDepth { return bcFailResult("E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")", steps, memBytes, startUs) }
             if maxSteps > 0 {
                 steps += 1
-                if steps > maxSteps { return bcFailResult("E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")", steps, memBytes, startUs) }
+                if steps > maxSteps { return bcErrStep(maxSteps, steps, memBytes, startUs) }
             }
             if maxTimeMs > 0 {
                 timeTicks += 1
                 if maxTimeMs <= 5 || (timeTicks & 63) == 0 {
                     if time.nowUs() >= deadlineUs {
-                        return bcFailResult("E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)", steps, memBytes, startUs)
+                        return bcErrTime(maxTimeMs, steps, memBytes, startUs)
                     }
                 }
             }
             newFp = fp + curFrame
             calleeFrame = fnFrame[b]
-            if newFp + calleeFrame >= regCap {
+            while newFp + calleeFrame >= regCap {
                 # Grow flat register arrays dynamically under memory budget
                 addN = regCap
                 if maxMem > 0 {
                     memBytes += addN * 32
                     if memBytes > maxMem {
-                        return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+                        return bcErrMem(maxMem, steps, memBytes, startUs)
                     }
                 }
                 for gi in range(addN) {
@@ -1248,10 +1291,17 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
                 if sk == 2 { regsF[dstI] = regsF[srcI] }
                 else if sk == 3 { regsS[dstI] = regsS[srcI] }
             }
-            retPc[depth] = pc
-            retFp[depth] = fp
-            retDst[depth] = fp + a
-            retFrame[depth] = curFrame
+            if depth >= len(retPc) {
+                retPc.push(pc)
+                retFp.push(fp)
+                retDst.push(fp + a)
+                retFrame.push(curFrame)
+            } else {
+                retPc[depth] = pc
+                retFp[depth] = fp
+                retDst[depth] = fp + a
+                retFrame[depth] = curFrame
+            }
             depth += 1
             fp = newFp
             curFrame = calleeFrame
@@ -1370,7 +1420,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if maxMem > 0 {
                 memBytes += len(line) + 16
                 if memBytes > maxMem {
-                    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+                    return bcErrMem(maxMem, steps, memBytes, startUs)
                 }
             }
             outputs.push(line)
@@ -1382,7 +1432,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if maxMem > 0 {
                 memBytes += len(sv) + 16
                 if memBytes > maxMem {
-                    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+                    return bcErrMem(maxMem, steps, memBytes, startUs)
                 }
             }
             regsS[ia] = sv
@@ -1434,7 +1484,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if maxMem > 0 {
                 memBytes += 64
                 if memBytes > maxMem {
-                    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+                    return bcErrMem(maxMem, steps, memBytes, startUs)
                 }
             }
             ia = fp + a
@@ -1455,7 +1505,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if maxMem > 0 {
                 memBytes += 8
                 if memBytes > maxMem {
-                    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+                    return bcErrMem(maxMem, steps, memBytes, startUs)
                 }
             }
             ia = fp + a; ib = fp + b
@@ -1521,7 +1571,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if maxMem > 0 {
                 estBytes = cnt * 8 + 64
                 if cnt > maxMem / 8 || memBytes + estBytes > maxMem {
-                    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes + estBytes, startUs)
+                    return bcErrMem(maxMem, steps, memBytes + estBytes, startUs)
                 }
                 memBytes += estBytes
             }
@@ -1542,10 +1592,10 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             }
             if maxSteps > 0 {
                 steps += 1
-                if steps > maxSteps { return bcFailResult("E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")", steps, memBytes, startUs) }
+                if steps > maxSteps { return bcErrStep(maxSteps, steps, memBytes, startUs) }
             }
             if maxTimeMs > 0 && time.nowUs() >= deadlineUs {
-                return bcFailResult("E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)", steps, memBytes, startUs)
+                return bcErrTime(maxTimeMs, steps, memBytes, startUs)
             }
             hName = hostNames[b]
             hArgc = hostArity[b]
@@ -1554,14 +1604,14 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
                 idx = fp + c + hai
                 hArgs.push(bcValStr(regsK[idx], regsI[idx], regsF[idx], regsS[idx]))
             }
-            resStr = hostCtx.invoke(hName, hArgs)
-            if hostCtx.lastErr != "" {
-                return bcFailResult(hostCtx.lastErr, steps, memBytes + hostCtx.stateBytesUsed, startUs)
+            resStr = hostBox[0].invoke(hName, hArgs)
+            if hostBox[0].lastErr != "" {
+                return bcFailResult(hostBox[0].lastErr, steps, memBytes + hostBox[0].stateBytesUsed, startUs)
             }
             if maxMem > 0 {
                 memBytes += len(resStr) + 16
-                if memBytes + hostCtx.stateBytesUsed > maxMem {
-                    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes + hostCtx.stateBytesUsed, startUs)
+                if memBytes + hostBox[0].stateBytesUsed > maxMem {
+                    return bcErrMem(maxMem, steps, memBytes + hostBox[0].stateBytesUsed, startUs)
                 }
             }
             ia = fp + a
@@ -1587,7 +1637,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             if maxMem > 0 {
                 memBytes += len(trimmed) + 16
                 if memBytes > maxMem {
-                    return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
+                    return bcErrMem(maxMem, steps, memBytes, startUs)
                 }
             }
             regsK[ia] = 3
@@ -1600,8 +1650,24 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
     return BcExecResult(true, 0, 0, 0.0, "", "", steps, memBytes, elapsed)
 }
 
+func bcWantsJit(ch: BcChunk) -> bool {
+    n = len(ch.ops)
+    if n >= 48 { return true }
+    calls = 0
+    for pc in range(n) {
+        op = ch.ops[pc]
+        if op == BcOp.ForStep { return true }
+        if op == BcOp.Jmp && ch.ra[pc] < pc { return true }
+        if op == BcOp.Call {
+            calls += 1
+            if calls >= 2 { return true }
+        }
+    }
+    return false
+}
+
 func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> str {
-    res = bcExecCore(ch, pol, ch.entryPc, ch.entryFrame, List<str>(), BcHostContext(), false, outputs)
+    res = bcExecCore(ch, pol, ch.entryPc, ch.entryFrame, List<str>(), List<BcHostContext>(), outputs)
     return res.error
 }
 
@@ -1619,5 +1685,7 @@ func bcCallHook(ch: BcChunk, fnName: str, args: List<str>, pol: SandboxPolicy, h
         if ai < len(args) { callArgs.push(args[ai]) }
         else { callArgs.push("") }
     }
-    return bcExecCore(ch, pol, ch.fnEntry[fid], ch.fnFrame[fid], callArgs, hostCtx, true, outputs)
+    hbox = List<BcHostContext>()
+    hbox.push(hostCtx)
+    return bcExecCore(ch, pol, ch.fnEntry[fid], ch.fnFrame[fid], callArgs, hbox, outputs)
 }

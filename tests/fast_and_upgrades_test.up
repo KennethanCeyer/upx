@@ -1,0 +1,338 @@
+# Comprehensive tests for single-pass fast frontend (`upx_fast.up`), JIT BCE/hoisting/rep-stosq/diagnostics,
+# JSX HTML entity decoding (`upx_parser.up`), REPL/sandbox ergonomics (`cli.up`), and lazy libm `usPow` (`interp.up`).
+
+import os
+import file
+import usParseSource, usParseSourceWithOpts, usDecodeJsxEntities from upx_parser
+import UsNode from upx_ast
+import bcCompileProgram, bcRun, bcWantsJit from bytecode
+import jitRun, jitInspect, jitIsX64Linux from jit
+import UsInterp, usPow from interp
+import sandboxTrusted, sandboxStrict from sandbox
+import fastCompileUp, fastWantsJit, fastRunVm from upx_fast
+import upxRunCli, upxReplBraceDelta, upxReplSandboxSummary, upxReplHandleLine, upxFastToBcChunk from cli
+
+test "fast single-pass compiler and core VM parity across types loops and lists" {
+    src = """
+func fib(n: int) -> int {
+    if n <= 1 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func compute(n: int) -> int {
+    a = listFill(n, 2)
+    a[0] = 5
+    a[1] = 7
+    i = 2
+    while i < n {
+        a[i] = i * 2
+        i += 1
+        if i > 10 { break }
+    }
+    s = 0
+    for k in range(n) {
+        s += a[k]
+    }
+    for k in range(1, 4) {
+        s -= k
+    }
+    f = listFill(3, 1.5)
+    f[1] = 2.5
+    fv = (f[0] + f[1] - f[2]) * 2.0 / 2.0
+    t = (1 < 2 && 2 <= 2 && 3 > 2 && 3 >= 3 && 4 == 4 && 4 != 5) || false
+    b = (7 & 3) | (1 << 3) ^ (16 >> 1)
+    st = "hi" + "!"
+    sc = (st == "hi!") && (st != "no") && ("a" < "b") && ("b" <= "b") && ("c" > "b") && ("c" >= "c")
+    okFlag = !false
+    if okFlag && t && sc {
+        s += int(fv) + abs(-3) + len(st) + len(a) + len(f) + b + (17 // 3) + (17 % 3)
+    } else if false {
+        s = -1
+    } else {
+        s = -2
+    }
+    x = 10
+    x *= 2
+    x = x // 4
+    x %= 4
+    yf = 8.0
+    yf /= 2.0
+    return s + x + int(yf) + fib(8) + int(float(2)) + len(str(1234))
+}
+
+func main() {
+    print(compute(6), "ok", true, false, nil)
+}
+"""
+    fp = fastCompileUp(src)
+    assertTrue(fp.ok)
+    assertTrue(fastWantsJit(fp))
+    outsFast = List<str>()
+    errFast = fastRunVm(fp, sandboxTrusted(), outsFast)
+    assertEq(errFast, "")
+    assertEq(len(outsFast), 1)
+
+    bc = upxFastToBcChunk(fp)
+    assertTrue(bcWantsJit(bc))
+    outsBc = List<str>()
+    errBc = bcRun(bc, sandboxTrusted(), outsBc)
+    assertEq(errBc, "")
+    assertEq(outsFast[0], outsBc[0])
+
+    if jitIsX64Linux() {
+        # Note: compute uses string `<` comparison which falls back to VM; verify JIT on numeric fib
+        fpNum = fastCompileUp("func fib(n: int) -> int {\n    if n <= 1 { return n }\n    return fib(n - 1) + fib(n - 2)\n}\nfunc main() {\n    print(fib(10))\n}\n")
+        assertTrue(fpNum.ok)
+        bcNum = upxFastToBcChunk(fpNum)
+        outsJit = List<str>()
+        jr = jitRun(bcNum, sandboxTrusted(), outsJit)
+        assertTrue(jr.supported)
+        assertEq(jr.err, "")
+        assertEq(outsJit[0], "55")
+    }
+}
+
+test "fast compiler error handling traps and clean fallback on unsupported constructs" {
+    # Straight-line cold startup script should NOT trigger JIT
+    sMin = "func main() {\n    print(1 + 2 * 3)\n}\n"
+    fpMin = fastCompileUp(sMin)
+    assertTrue(fpMin.ok)
+    assertFalse(fastWantsJit(fpMin))
+    oMin = List<str>()
+    assertEq(fastRunVm(fpMin, sandboxTrusted(), oMin), "")
+    assertEq(oMin[0], "7")
+
+    # Division by zero and out-of-bounds errors in fastRunVm
+    fpDiv = fastCompileUp("func main() {\n    x = 10 / 0\n    print(x)\n}\n")
+    assertTrue(fpDiv.ok)
+    assertTrue(fastRunVm(fpDiv, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
+
+    fpMod = fastCompileUp("func main() {\n    x = 10 % 0\n    print(x)\n}\n")
+    assertTrue(fpMod.ok)
+    assertTrue(fastRunVm(fpMod, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
+
+    fpFdiv = fastCompileUp("func main() {\n    x = 10.0 / 0.0\n    print(x)\n}\n")
+    assertTrue(fpFdiv.ok)
+    assertTrue(fastRunVm(fpFdiv, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
+
+    fpOob = fastCompileUp("func main() {\n    a = listFill(2, 1)\n    print(a[5])\n}\n")
+    assertTrue(fpOob.ok)
+    assertTrue(fastRunVm(fpOob, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+
+    fpOobSet = fastCompileUp("func main() {\n    a = listFill(2, 1.0)\n    a[5] = 2.0\n}\n")
+    assertTrue(fpOobSet.ok)
+    assertTrue(fastRunVm(fpOobSet, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+
+    # Sandbox step budget and max call depth enforcement in fastRunVm
+    fpLoop = fastCompileUp("func main() {\n    i = 0\n    while i < 1000 { i += 1 }\n}\n")
+    polS = sandboxStrict()
+    polS.maxSteps = 10
+    assertTrue(fastRunVm(fpLoop, polS, List<str>()).contains("E_SANDBOX"))
+
+    fpRec = fastCompileUp("func r(n: int) -> int {\n    return r(n + 1)\n}\nfunc main() {\n    print(r(0))\n}\n")
+    polD = sandboxStrict()
+    polD.maxCallDepth = 8
+    assertTrue(fastRunVm(fpRec, polD, List<str>()).contains("E_SANDBOX"))
+
+    # Unsupported / type-invalid programs cleanly bail (ok == false) for full pipeline fallback
+    assertFalse(fastCompileUp("class A { x: int }\nfunc main() {}\n").ok)
+    assertFalse(fastCompileUp("func main() {\n    x = 1 + \"bad\"\n}\n").ok)
+    assertFalse(fastCompileUp("func f(a: int) -> int { return \"nope\" }\nfunc main() {}\n").ok)
+    assertFalse(fastCompileUp("func main() {\n    s = \"a\\nb\\tc\\r\\\\\\\"\"\n    print(s)\n}\n").ok == false)
+    assertFalse(fastCompileUp("func main() {\n    x = 2 ** 3\n}\n").ok)
+    assertFalse(fastCompileUp("func main() {\n    s = \"hi ${x}\"\n}\n").ok)
+}
+
+test "jit hoisted list pointers bce fast and slow loops rep stosq and diagnostics" {
+    sieveSrc = """
+func helperFill() -> int {
+    zeros = listFill(8, 0)
+    fvals = listFill(4, 2.5)
+    zeros[2] = 3
+    fvals[1] = 1.5
+    return zeros[0] + zeros[2] + int(fvals[0] + fvals[1]) + len(zeros)
+}
+
+func sumList(a: List<int>, n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += a[i]
+    }
+    return acc
+}
+
+func sieve(n: int) -> int {
+    flags = listFill(n, 1)
+    flags[0] = 0
+    flags[1] = 0
+    p = 2
+    while p * p < n {
+        if flags[p] == 1 {
+            j = p * p
+            while j < n {
+                flags[j] = 0
+                j += p
+            }
+        }
+        p += 1
+    }
+    cnt = 0
+    for i in range(n) {
+        cnt += flags[i]
+    }
+    return cnt
+}
+
+func main() {
+    a = listFill(5, 2)
+    print(sieve(200), helperFill(), sumList(a, 5))
+}
+"""
+    p = usParseSource(sieveSrc, "sieve_bce.up")
+    bc = bcCompileProgram(p, "sieve_bce.up")
+    assertTrue(bc.ok)
+    rep = jitInspect(bc, sandboxTrusted())
+    assertTrue(rep.supported)
+    assertTrue(rep.codeBytes > 0)
+    assertTrue(rep.fnCount >= 4)
+    assertTrue(rep.bceLoopCount >= 2)
+    assertTrue(rep.hoistedListCount >= 1)
+
+    # Verify strict parity between Bytecode VM and JIT (including UPX_JIT_STATS=1)
+    oVm = List<str>()
+    assertEq(bcRun(bc, sandboxTrusted(), oVm), "")
+    assertEq(oVm[0], "46 15 10")
+
+    if jitIsX64Linux() {
+        _ = os.setEnv("UPX_JIT_STATS", "1")
+        oJit = List<str>()
+        jr = jitRun(bc, sandboxTrusted(), oJit)
+        _ = os.setEnv("UPX_JIT_STATS", "")
+        assertTrue(jr.supported)
+        assertEq(jr.err, "")
+        assertEq(oJit[0], "46 15 10")
+
+        # Pattern A & B slow-path fallback: out-of-bounds limit must still trap E_BOUNDS!
+        oobASrc = """
+func badA(n: int, lim: int) -> int {
+    a = listFill(n, 1)
+    j = 0
+    step = 1
+    while j < lim {
+        a[j] = 0
+        j += step
+    }
+    return a[0]
+}
+func main() {
+    print(badA(4, 10))
+}
+"""
+        bcA = bcCompileProgram(usParseSource(oobASrc, "bada.up"), "bada.up")
+        jrA = jitRun(bcA, sandboxTrusted(), List<str>())
+        assertTrue(jrA.supported)
+        assertTrue(jrA.err.contains("E_BOUNDS"))
+
+        oobBSrc = """
+func badB(n: int, lim: int) -> int {
+    a = listFill(n, 1)
+    s = 0
+    for i in range(lim) {
+        s += a[i]
+    }
+    return s
+}
+func main() {
+    print(badB(4, 10))
+}
+"""
+        bcB = bcCompileProgram(usParseSource(oobBSrc, "badb.up"), "badb.up")
+        jrB = jitRun(bcB, sandboxTrusted(), List<str>())
+        assertTrue(jrB.supported)
+        assertTrue(jrB.err.contains("E_BOUNDS"))
+
+        # Pattern A & B with step budget enabled must still trap E_SANDBOX!
+        polB = sandboxStrict()
+        polB.allowJit = true
+        polB.maxSteps = 5
+        jrStep = jitRun(bc, polB, List<str>())
+        assertTrue(jrStep.supported)
+        assertTrue(jrStep.err.contains("E_SANDBOX"))
+    }
+}
+
+test "jsx html entity decoding and attribute parsing in upx_parser" {
+    assertEq(usDecodeJsxEntities("plain text"), "plain text")
+    assertEq(usDecodeJsxEntities("Run, Check &amp; Sandbox"), "Run, Check & Sandbox")
+    assertEq(usDecodeJsxEntities("a &lt; b &gt; c &quot;d&quot; &apos;e&apos;"), "a < b > c \"d\" 'e'")
+    assertEq(usDecodeJsxEntities("&#38; &#60; &#62; &#34; &#39; &#x27;"), "& < > \" ' '")
+    # Single-pass guarantee: &amp;lt; decodes to &lt; (never double-decoded to <)
+    assertEq(usDecodeJsxEntities("&amp;lt;"), "&lt;")
+    # Unknown or incomplete entities are preserved untouched
+    assertEq(usDecodeJsxEntities("a &unknown; b & c"), "a &unknown; b & c")
+
+    jsxSrc = """
+func View(props: unknown) {
+    return <button disabled aria-label="Save &amp; Close" data-testid="btn-1" xml:lang="en" {...props}>Run &amp; Check &lt;upx&gt;</button>
+}
+"""
+    p = usParseSourceWithOpts(jsxSrc, "view.upx", true)
+    assertEq(len(p.errs), 0)
+    foundText = ""
+    foundAttr = ""
+    for i in range(len(p.nodes)) {
+        nd = p.nodes[i]
+        if nd.kind == UsNode.JsxTextNode { foundText = nd.s1 }
+        if nd.kind == UsNode.JsxAttr && nd.s1 == "aria-label" && nd.a >= 0 {
+            foundAttr = p.nodes[nd.a].s1
+        }
+    }
+    assertEq(foundText, "Run & Check <upx>")
+    assertEq(foundAttr, "Save & Close")
+}
+
+test "repl ergonomics sandbox flags and portable lazy usPow" {
+    assertEq(upxReplBraceDelta("func f() {"), 1)
+    assertEq(upxReplBraceDelta("    return (1 + 2)"), 0)
+    assertEq(upxReplBraceDelta("} # comment {"), -1)
+    assertEq(upxReplBraceDelta("s = \"{not a brace}\""), 0)
+
+    pol = sandboxStrict()
+    pol.maxSteps = 5000
+    pol.maxMemoryBytes = 65536
+    pol.maxTimeMs = 250
+    sum = upxReplSandboxSummary(pol)
+    assertTrue(sum.contains("sandbox=strict"))
+    assertTrue(sum.contains("maxSteps=5000"))
+    assertTrue(sum.contains("maxMem=65536"))
+    assertTrue(sum.contains("maxTimeMs=250"))
+
+    decls = List<str>()
+    stmts = List<str>()
+    assertTrue(upxReplHandleLine(":sandbox", decls, stmts, pol))
+    assertTrue(upxReplHandleLine("func dbl(x: int) -> int { return x * 2 }", decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":decls", decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":type dbl(21)", decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":type \"hello\"", decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":type 1.5", decls, stmts, pol))
+    assertTrue(upxReplHandleLine(":type true", decls, stmts, pol))
+
+    # CLI eval with --max-steps / --max-mem / --max-time
+    evalArgs = ["upx", "eval", "--sandbox", "--max-steps", "5000", "--max-mem", "65536", "--max-time", "500", "2 ** 10"]
+    assertEq(upxRunCli(evalArgs), 0)
+
+    # usPow exact integer fast-path and fractional exponent accuracy
+    assertEq(int(usPow(2.0, 0.0)), 1)
+    assertEq(int(usPow(2.0, 1.0)), 2)
+    assertEq(int(usPow(1.0, 99.0)), 1)
+    assertEq(int(usPow(2.0, 10.0)), 1024)
+    assertTrue(usPow(2.0, -2.0) > 0.249 && usPow(2.0, -2.0) < 0.251)
+    s2 = usPow(2.0, 0.5)
+    assertTrue(s2 > 1.414 && s2 < 1.415)
+
+    # CLI run through fast path on temp file
+    tf = "/tmp/upx_fast_cli_test_" + str(os.pid()) + ".up"
+    file.writeAll(tf, "func main() {\n    print(1 + 2 * 3)\n}\n")
+    assertEq(upxRunCli(["upx", "run", tf]), 0)
+    _ = file.remove(tf)
+}

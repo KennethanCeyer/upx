@@ -38,6 +38,7 @@ class TypeRegistry {
     loadedMods: Map<str, int>
     # Loaded declaration file paths for diagnostics/inspection
     loadedFiles: List<str>
+    coreBuiltinsLoaded: bool
     webAmbientLoaded: bool
 
     func init() {
@@ -46,8 +47,8 @@ class TypeRegistry {
         this.members = Map<str, str>()
         this.loadedMods = Map<str, int>()
         this.loadedFiles = List<str>()
+        this.coreBuiltinsLoaded = false
         this.webAmbientLoaded = false
-        this.registerCoreBuiltins()
     }
 
     func regKey(modSpec: str, symName: str) -> str {
@@ -83,17 +84,26 @@ class TypeRegistry {
     func hasSymbol(modSpec: str, symName: str) -> bool {
         k = this.regKey(modSpec, symName)
         if this.modIndex.has(k) { return true }
-        if modSpec == "__global__" && !this.webAmbientLoaded {
-            this.ensureWebAmbient()
-            return this.modIndex.has(k)
+        if modSpec == "__global__" {
+            if !this.coreBuiltinsLoaded {
+                this.registerCoreBuiltins()
+                if this.modIndex.has(k) { return true }
+            }
+            if !this.webAmbientLoaded {
+                this.ensureWebAmbient()
+                return this.modIndex.has(k)
+            }
         }
         return false
     }
 
     func getSymbol(modSpec: str, symName: str) -> TypeSymbol {
         k = this.regKey(modSpec, symName)
-        if !this.modIndex.has(k) && modSpec == "__global__" && !this.webAmbientLoaded {
-            this.ensureWebAmbient()
+        if !this.modIndex.has(k) && modSpec == "__global__" {
+            if !this.coreBuiltinsLoaded { this.registerCoreBuiltins() }
+            if !this.modIndex.has(k) && !this.webAmbientLoaded {
+                this.ensureWebAmbient()
+            }
         }
         idx = this.modIndex[k]
         return this.symbols[idx]
@@ -102,6 +112,10 @@ class TypeRegistry {
     func lookupGlobal(symName: str) -> int {
         k = this.regKey("__global__", symName)
         if this.modIndex.has(k) { return this.modIndex[k] }
+        if !this.coreBuiltinsLoaded {
+            this.registerCoreBuiltins()
+            if this.modIndex.has(k) { return this.modIndex[k] }
+        }
         if !this.webAmbientLoaded {
             this.ensureWebAmbient()
             if this.modIndex.has(k) { return this.modIndex[k] }
@@ -126,7 +140,9 @@ class TypeRegistry {
     }
 
     func registerCoreBuiltins() -> nil {
-        # Core `.up` ambient functions (always loaded; lightweight startup path)
+        if this.coreBuiltinsLoaded { return }
+        this.coreBuiltinsLoaded = true
+        # Core `.up` ambient functions (lazily loaded on first global lookup miss)
         p1 = List<str>(); p1.push("x")
         t1 = List<str>(); t1.push("unknown")
         this.registerFunc("__global__", "print", p1, t1, "nil", "<builtin>")

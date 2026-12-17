@@ -9,6 +9,7 @@ on:
       - "docs/assets/logo*.svg"
       - "scripts/verify-snippets.mjs"
       - "scripts/verify-brand-logos.mjs"
+      - "scripts/verify-html-entities.mjs"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
 
@@ -42,9 +43,10 @@ jobs:
           npm run build
           test -f dist/index.html
 
-      - name: Verify canonical brand logos and runnable website snippets
+      - name: Verify canonical brand logos, HTML entities, and runnable website snippets
         run: |
           node scripts/verify-brand-logos.mjs
+          node scripts/verify-html-entities.mjs
           node scripts/verify-snippets.mjs
 
       - name: Authenticate to Google Cloud

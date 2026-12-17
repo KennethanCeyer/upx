@@ -11,6 +11,46 @@ import UsTok, usIsIdentLike, usIsAssignOp from upx_tok
 import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
 import UsScanner from upx_lexer
 
+# Single-pass JSX HTML entity decoder (matches React/TSX spec without double-decoding).
+func usDecodeJsxEntities(raw: str) -> str {
+    if !raw.contains("&") { return raw }
+    n = len(raw)
+    sb = StrBuf()
+    i = 0
+    while i < n {
+        if raw.byteAt(i) == 38 {
+            semi = -1
+            j = i + 1
+            lim = i + 10
+            if lim > n { lim = n }
+            while j < lim {
+                b = raw.byteAt(j)
+                if b == 59 { semi = j; break }
+                if b == 38 || b == 32 || b == 10 { break }
+                j += 1
+            }
+            if semi > i + 1 {
+                ent = raw.readN(i + 1, semi - i - 1).toStr()
+                rep = ""
+                if ent == "amp" || ent == "#38" || ent == "#x26" { rep = "&" }
+                else if ent == "lt" || ent == "#60" || ent == "#x3c" || ent == "#x3C" { rep = "<" }
+                else if ent == "gt" || ent == "#62" || ent == "#x3e" || ent == "#x3E" { rep = ">" }
+                else if ent == "quot" || ent == "#34" || ent == "#x22" { rep = "\"" }
+                else if ent == "apos" || ent == "#39" || ent == "#x27" { rep = "'" }
+                else if ent == "nbsp" || ent == "#160" || ent == "#xa0" || ent == "#xA0" { rep = "\u00a0" }
+                if rep != "" {
+                    sb.append(rep)
+                    i = semi + 1
+                    continue
+                }
+            }
+        }
+        sb.append(raw.readN(i, 1).toStr())
+        i += 1
+    }
+    return sb.str()
+}
+
 class UsParserState {
     scanPos: int
     scanLine: int
@@ -2911,7 +2951,7 @@ class UsParser {
                 this.adv()
                 if this.curTok.kind == TokKind.Str {
                     st = this.adv()
-                    valE = this.addNode(NodeKind.StrLit, st.val, "", 0, -1, -1, -1, st)
+                    valE = this.addNode(NodeKind.StrLit, usDecodeJsxEntities(st.val), "", 0, -1, -1, -1, st)
                 } else if this.curTok.kind == TokKind.LBrace {
                     this.adv()
                     valE = this.parseExpr()
@@ -3003,7 +3043,7 @@ class UsParser {
             }
             txtTok = this.sc.scanJsxText()
             if len(txtTok.val) > 0 {
-                this.pushKid(eid, this.addNode(UsNode.JsxTextNode, txtTok.val, "", 0, -1, -1, -1, txtTok))
+                this.pushKid(eid, this.addNode(UsNode.JsxTextNode, usDecodeJsxEntities(txtTok.val), "", 0, -1, -1, -1, txtTok))
             }
         }
         this.curTok = this.sc.nextTok()

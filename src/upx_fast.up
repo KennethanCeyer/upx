@@ -1,0 +1,1523 @@
+# upx_fast: Compact single-pass `.up` frontend (lexer + parser + static type-checker + bytecode emitter)
+# and lightweight core VM for fast cold startup and minimal RSS.
+# Handles standard pure `.up` programs directly; any unsupported construct or syntax/type error
+# cleanly returns `ok = false` so `cli.up` delegates to the full UsParser/UsTypeChecker/UsInterp pipeline.
+
+import SandboxPolicy from sandbox
+
+# Exact BcOp numeric values shared with `bytecode.up`
+const FOP_HALT = 0
+const FOP_LOAD_INT = 1
+const FOP_LOAD_FLOAT = 2
+const FOP_LOAD_STR = 3
+const FOP_LOAD_BOOL = 4
+const FOP_LOAD_NIL = 5
+const FOP_MOV = 6
+const FOP_ADD = 7
+const FOP_SUB = 8
+const FOP_MUL = 9
+const FOP_DIV = 10
+const FOP_FLOOR_DIV = 11
+const FOP_MOD = 12
+const FOP_NEG = 13
+const FOP_NOT = 14
+const FOP_LT = 15
+const FOP_LE = 16
+const FOP_GT = 17
+const FOP_GE = 18
+const FOP_EQ = 19
+const FOP_NE = 20
+const FOP_BIT_AND = 21
+const FOP_BIT_OR = 22
+const FOP_BIT_XOR = 23
+const FOP_SHL = 24
+const FOP_SHR = 25
+const FOP_JMP = 26
+const FOP_JMP_FALSE = 27
+const FOP_FOR_STEP = 28
+const FOP_CALL = 29
+const FOP_RET = 30
+const FOP_PRINT = 31
+const FOP_TO_STR = 32
+const FOP_TO_INT = 33
+const FOP_ABS = 34
+const FOP_STR_LEN = 35
+const FOP_ADD_IMM = 36
+const FOP_SUB_IMM = 37
+const FOP_TO_FLOAT = 39
+const FOP_LIST_GET = 42
+const FOP_LIST_SET = 43
+const FOP_LIST_FILL = 44
+
+# Token kinds for single-pass lexer
+const FT_EOF = 0
+const FT_INT = 1
+const FT_FLOAT = 2
+const FT_STR = 3
+const FT_IDENT = 4
+const FT_LPAREN = 10
+const FT_RPAREN = 11
+const FT_LBRACE = 12
+const FT_RBRACE = 13
+const FT_LBRACK = 14
+const FT_RBRACK = 15
+const FT_COMMA = 16
+const FT_COLON = 17
+const FT_SEMI = 18
+const FT_ARROW = 19
+const FT_ASSIGN = 20
+const FT_ADD_ASGN = 21
+const FT_SUB_ASGN = 22
+const FT_MUL_ASGN = 23
+const FT_DIV_ASGN = 24
+const FT_MOD_ASGN = 25
+const FT_PLUS = 30
+const FT_MINUS = 31
+const FT_STAR = 32
+const FT_SLASH = 33
+const FT_FSLASH = 34
+const FT_MOD = 35
+const FT_LT = 36
+const FT_LE = 37
+const FT_GT = 38
+const FT_GE = 39
+const FT_EQ = 40
+const FT_NE = 41
+const FT_AND = 42
+const FT_OR = 43
+const FT_BANG = 44
+const FT_BAND = 45
+const FT_BOR = 46
+const FT_BXOR = 47
+const FT_SHL = 48
+const F_SHR = 49
+
+# Static type tags (identical to bcTypeHint: 0=unk, 1=int, 2=float, 3=str, 4=bool, 5=nil, 6=List<int>, 7=List<float>)
+const FTY_UNK = 0
+const FTY_INT = 1
+const FTY_FLT = 2
+const FTY_STR = 3
+const FTY_BOOL = 4
+const FTY_NIL = 5
+const FTY_LIST_I = 6
+const FTY_LIST_F = 7
+
+class FastProg {
+    ok: bool
+    ops: List<int>
+    ra: List<int>
+    rb: List<int>
+    rc: List<int>
+    fconsts: List<float>
+    sconsts: List<str>
+    fnEntry: List<int>
+    fnFrame: List<int>
+    fnArity: List<int>
+    fnNames: List<str>
+    fnParamHints: List<List<int>>
+    fnRetHint: List<int>
+    entryPc: int
+    entryFrame: int
+
+    func init() {
+        this.ok = false
+        this.ops = List<int>()
+        this.ra = List<int>()
+        this.rb = List<int>()
+        this.rc = List<int>()
+        this.fconsts = List<float>()
+        this.sconsts = List<str>()
+        this.fnEntry = List<int>()
+        this.fnFrame = List<int>()
+        this.fnArity = List<int>()
+        this.fnNames = List<str>()
+        this.fnParamHints = List<List<int>>()
+        this.fnRetHint = List<int>()
+        this.entryPc = 0
+        this.entryFrame = 8
+    }
+
+    func emit(op: int, a: int, b: int, c: int) -> int {
+        idx = len(this.ops)
+        this.ops.push(op)
+        this.ra.push(a)
+        this.rb.push(b)
+        this.rc.push(c)
+        return idx
+    }
+}
+
+func fastIsAlpha(b: int) -> bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+func fastIsDigit(b: int) -> bool {
+    return b >= 48 && b <= 57
+}
+
+func fastTypeTag(name: str) -> int {
+    if name == "int" { return FTY_INT }
+    if name == "float" { return FTY_FLT }
+    if name == "str" { return FTY_STR }
+    if name == "bool" { return FTY_BOOL }
+    if name == "nil" { return FTY_NIL }
+    return -1
+}
+
+class FastCompiler {
+    src: str
+    slen: int
+    pos: int
+    tok: int
+    tval: str
+    failed: bool
+    prog: FastProg
+    # Function-local symbol table (flat parallel lists to avoid Map overhead)
+    locNames: List<str>
+    locRegs: List<int>
+    locTypes: List<int>
+    nextReg: int
+    maxReg: int
+    curRetTy: int
+    loopDepth: int
+    breakPcs: List<int>
+    breakDepths: List<int>
+    lastReg: int
+    lastTy: int
+
+    func init(src: str) {
+        this.src = src
+        this.slen = len(src)
+        this.pos = 0
+        this.tok = FT_EOF
+        this.tval = ""
+        this.failed = false
+        this.prog = FastProg()
+        this.locNames = List<str>()
+        this.locRegs = List<int>()
+        this.locTypes = List<int>()
+        this.nextReg = 0
+        this.maxReg = 0
+        this.curRetTy = FTY_NIL
+        this.loopDepth = 0
+        this.breakPcs = List<int>()
+        this.breakDepths = List<int>()
+        this.lastReg = 0
+        this.lastTy = FTY_UNK
+    }
+
+    func fail() -> nil {
+        this.failed = true
+        this.tok = FT_EOF
+        this.tval = ""
+    }
+
+    func nextTok() -> nil {
+        if this.failed { this.tok = FT_EOF; this.tval = ""; return }
+        s = this.src
+        n = this.slen
+        p = this.pos
+        while p < n {
+            b = s.byteAt(p)
+            if b == 32 || b == 9 || b == 10 || b == 13 { p += 1; continue }
+            if b == 35 {
+                while p < n && s.byteAt(p) != 10 { p += 1 }
+                continue
+            }
+            if b == 47 && p + 1 < n && s.byteAt(p + 1) == 47 {
+                # Distinguish `//` comment vs floor-div only at line/stmt? In up, `//` is floor-div!
+                break
+            }
+            break
+        }
+        if p >= n {
+            this.pos = p
+            this.tok = FT_EOF
+            this.tval = ""
+            return
+        }
+        b = s.byteAt(p)
+        if fastIsAlpha(b) {
+            st = p
+            p += 1
+            while p < n && (fastIsAlpha(s.byteAt(p)) || fastIsDigit(s.byteAt(p))) { p += 1 }
+            this.pos = p
+            this.tok = FT_IDENT
+            this.tval = s.slice(st, p)
+            return
+        }
+        if fastIsDigit(b) {
+            st = p
+            isFlt = false
+            p += 1
+            while p < n && (fastIsDigit(s.byteAt(p)) || s.byteAt(p) == 95) { p += 1 }
+            if p + 1 < n && s.byteAt(p) == 46 && fastIsDigit(s.byteAt(p + 1)) {
+                isFlt = true
+                p += 1
+                while p < n && (fastIsDigit(s.byteAt(p)) || s.byteAt(p) == 95) { p += 1 }
+            }
+            if p < n && (s.byteAt(p) == 101 || s.byteAt(p) == 69 || s.byteAt(p) == 120 || s.byteAt(p) == 88) {
+                this.fail(); return
+            }
+            raw = s.slice(st, p)
+            if raw.contains("_") { raw = raw.replace("_", "") }
+            this.pos = p
+            this.tval = raw
+            if isFlt { this.tok = FT_FLOAT } else { this.tok = FT_INT }
+            return
+        }
+        if b == 34 {
+            # Triple-quoted strings fall back to full parser
+            if p + 2 < n && s.byteAt(p + 1) == 34 && s.byteAt(p + 2) == 34 { this.fail(); return }
+            p += 1
+            sb = StrBuf()
+            while p < n {
+                ch = s.byteAt(p)
+                if ch == 34 {
+                    this.pos = p + 1
+                    this.tok = FT_STR
+                    this.tval = sb.str()
+                    return
+                }
+                if ch == 10 || ch == 36 { this.fail(); return }
+                if ch == 92 {
+                    p += 1
+                    if p >= n { this.fail(); return }
+                    ec = s.byteAt(p)
+                    if ec == 110 { sb.append("\n") }
+                    else if ec == 116 { sb.append("\t") }
+                    else if ec == 114 { sb.append("\r") }
+                    else if ec == 92 { sb.append("\\") }
+                    else if ec == 34 { sb.append("\"") }
+                    else { this.fail(); return }
+                    p += 1
+                    continue
+                }
+                sb.append(s.readN(p, 1).toStr())
+                p += 1
+            }
+            this.fail()
+            return
+        }
+        b2 = 0
+        if p + 1 < n { b2 = s.byteAt(p + 1) }
+        this.pos = p + 1
+        this.tval = ""
+        if b == 40 { this.tok = FT_LPAREN; return }
+        if b == 41 { this.tok = FT_RPAREN; return }
+        if b == 123 { this.tok = FT_LBRACE; return }
+        if b == 125 { this.tok = FT_RBRACE; return }
+        if b == 91 { this.tok = FT_LBRACK; return }
+        if b == 93 { this.tok = FT_RBRACK; return }
+        if b == 44 { this.tok = FT_COMMA; return }
+        if b == 58 { this.tok = FT_COLON; return }
+        if b == 59 { this.tok = FT_SEMI; return }
+        if b == 43 {
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_ADD_ASGN; return }
+            this.tok = FT_PLUS; return
+        }
+        if b == 45 {
+            if b2 == 62 { this.pos = p + 2; this.tok = FT_ARROW; return }
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_SUB_ASGN; return }
+            this.tok = FT_MINUS; return
+        }
+        if b == 42 {
+            if b2 == 42 { this.fail(); return }
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_MUL_ASGN; return }
+            this.tok = FT_STAR; return
+        }
+        if b == 47 {
+            if b2 == 47 { this.pos = p + 2; this.tok = FT_FSLASH; return }
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_DIV_ASGN; return }
+            this.tok = FT_SLASH; return
+        }
+        if b == 37 {
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_MOD_ASGN; return }
+            this.tok = FT_MOD; return
+        }
+        if b == 61 {
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_EQ; return }
+            if b2 == 62 { this.fail(); return }
+            this.tok = FT_ASSIGN; return
+        }
+        if b == 33 {
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_NE; return }
+            this.tok = FT_BANG; return
+        }
+        if b == 60 {
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_LE; return }
+            if b2 == 60 { this.pos = p + 2; this.tok = FT_SHL; return }
+            this.tok = FT_LT; return
+        }
+        if b == 62 {
+            if b2 == 61 { this.pos = p + 2; this.tok = FT_GE; return }
+            if b2 == 62 { this.pos = p + 2; this.tok = F_SHR; return }
+            this.tok = FT_GT; return
+        }
+        if b == 38 {
+            if b2 == 38 { this.pos = p + 2; this.tok = FT_AND; return }
+            this.tok = FT_BAND; return
+        }
+        if b == 124 {
+            if b2 == 124 { this.pos = p + 2; this.tok = FT_OR; return }
+            this.tok = FT_BOR; return
+        }
+        if b == 94 { this.tok = FT_BXOR; return }
+        this.fail()
+    }
+
+    func expect(k: int) -> bool {
+        if this.tok != k { this.fail(); return false }
+        this.nextTok()
+        return true
+    }
+
+    func parseType() -> int {
+        if this.tok != FT_IDENT { this.fail(); return -1 }
+        tn = this.tval
+        this.nextTok()
+        if tn == "List" && this.tok == FT_LT {
+            this.nextTok()
+            if this.tok != FT_IDENT { this.fail(); return -1 }
+            et = this.tval
+            this.nextTok()
+            if !this.expect(FT_GT) { return -1 }
+            if et == "int" { return FTY_LIST_I }
+            if et == "float" { return FTY_LIST_F }
+            this.fail()
+            return -1
+        }
+        tag = fastTypeTag(tn)
+        if tag < 0 { this.fail(); return -1 }
+        return tag
+    }
+
+    func findFn(name: str) -> int {
+        for i in range(len(this.prog.fnNames)) {
+            if this.prog.fnNames[i] == name { return i }
+        }
+        return -1
+    }
+
+    func findLocalIdx(name: str) -> int {
+        for i in range(len(this.locNames)) {
+            if this.locNames[i] == name { return i }
+        }
+        return -1
+    }
+
+    func findLocal(name: str) -> int {
+        idx = this.findLocalIdx(name)
+        if idx < 0 { return -1 }
+        return this.locRegs[idx]
+    }
+
+    func localType(name: str) -> int {
+        idx = this.findLocalIdx(name)
+        if idx < 0 { return FTY_UNK }
+        return this.locTypes[idx]
+    }
+
+    func allocReg() -> int {
+        r = this.nextReg
+        this.nextReg += 1
+        if this.nextReg > this.maxReg { this.maxReg = this.nextReg }
+        return r
+    }
+
+    func ensureLocal(name: str, ty: int) -> int {
+        idx = this.findLocalIdx(name)
+        if idx >= 0 {
+            if this.locTypes[idx] != FTY_UNK && ty != FTY_UNK && this.locTypes[idx] != ty {
+                this.fail()
+                return -1
+            }
+            if this.locTypes[idx] == FTY_UNK { this.locTypes[idx] = ty }
+            return this.locRegs[idx]
+        }
+        r = this.allocReg()
+        this.locNames.push(name)
+        this.locRegs.push(r)
+        this.locTypes.push(ty)
+        return r
+    }
+
+    func scanFuncHeaders() -> bool {
+        this.pos = 0
+        this.nextTok()
+        while !this.failed && this.tok != FT_EOF {
+            if this.tok != FT_IDENT || this.tval != "func" { this.fail(); return false }
+            this.nextTok()
+            if this.tok != FT_IDENT { this.fail(); return false }
+            fname = this.tval
+            this.nextTok()
+            if this.tok != FT_LPAREN { this.fail(); return false }
+            this.nextTok()
+            ph = List<int>()
+            while !this.failed && this.tok != FT_RPAREN {
+                if this.tok != FT_IDENT { this.fail(); return false }
+                this.nextTok()
+                if !this.expect(FT_COLON) { return false }
+                pt = this.parseType()
+                if pt < 0 { return false }
+                ph.push(pt)
+                if this.tok == FT_COMMA { this.nextTok() } else { break }
+            }
+            if !this.expect(FT_RPAREN) { return false }
+            retTy = FTY_NIL
+            if this.tok == FT_ARROW {
+                this.nextTok()
+                retTy = this.parseType()
+                if retTy < 0 { return false }
+            }
+            if this.findFn(fname) >= 0 { this.fail(); return false }
+            this.prog.fnNames.push(fname)
+            this.prog.fnEntry.push(0)
+            this.prog.fnFrame.push(8)
+            this.prog.fnArity.push(len(ph))
+            this.prog.fnParamHints.push(ph)
+            this.prog.fnRetHint.push(retTy)
+            # Skip balanced `{ ... }` body
+            if this.tok != FT_LBRACE { this.fail(); return false }
+            depth = 1
+            this.nextTok()
+            while !this.failed && this.tok != FT_EOF && depth > 0 {
+                if this.tok == FT_LBRACE { depth += 1 }
+                else if this.tok == FT_RBRACE { depth -= 1 }
+                this.nextTok()
+            }
+            if depth != 0 { this.fail(); return false }
+        }
+        return !this.failed && this.findFn("main") >= 0
+    }
+
+    func compilePrimary(dst: int) -> int {
+        if this.failed { return -1 }
+        tk = this.tok
+        if tk == FT_INT {
+            iv = this.tval.toInt()
+            this.nextTok()
+            _ = this.prog.emit(FOP_LOAD_INT, dst, iv, 0)
+            return FTY_INT
+        }
+        if tk == FT_FLOAT {
+            fv = this.tval.toFloat()
+            this.nextTok()
+            ci = len(this.prog.fconsts)
+            this.prog.fconsts.push(fv)
+            _ = this.prog.emit(FOP_LOAD_FLOAT, dst, ci, 0)
+            return FTY_FLT
+        }
+        if tk == FT_STR {
+            sv = this.tval
+            this.nextTok()
+            ci = len(this.prog.sconsts)
+            this.prog.sconsts.push(sv)
+            _ = this.prog.emit(FOP_LOAD_STR, dst, ci, 0)
+            return FTY_STR
+        }
+        if tk == FT_LPAREN {
+            this.nextTok()
+            ty = this.compileExpr(dst)
+            if !this.expect(FT_RPAREN) { return -1 }
+            return ty
+        }
+        if tk == FT_IDENT {
+            nm = this.tval
+            this.nextTok()
+            if nm == "true" {
+                _ = this.prog.emit(FOP_LOAD_BOOL, dst, 1, 0)
+                return FTY_BOOL
+            }
+            if nm == "false" {
+                _ = this.prog.emit(FOP_LOAD_BOOL, dst, 0, 0)
+                return FTY_BOOL
+            }
+            if nm == "nil" {
+                _ = this.prog.emit(FOP_LOAD_NIL, dst, 0, 0)
+                return FTY_NIL
+            }
+            if this.tok == FT_LPAREN {
+                this.nextTok()
+                return this.compileCall(nm, dst)
+            }
+            lidx = this.findLocalIdx(nm)
+            if lidx < 0 { this.fail(); return -1 }
+            lr = this.locRegs[lidx]
+            ty = this.locTypes[lidx]
+            if this.tok == FT_LBRACK {
+                this.nextTok()
+                saved = this.nextReg
+                rIdx = this.allocReg()
+                ity = this.compileExpr(rIdx)
+                if ity != FTY_INT || !this.expect(FT_RBRACK) { this.fail(); return -1 }
+                this.nextReg = saved
+                if ty == FTY_LIST_I {
+                    _ = this.prog.emit(FOP_LIST_GET, dst, lr, rIdx)
+                    return FTY_INT
+                }
+                if ty == FTY_LIST_F {
+                    _ = this.prog.emit(FOP_LIST_GET, dst, lr, rIdx)
+                    return FTY_FLT
+                }
+                this.fail()
+                return -1
+            }
+            if lr != dst { _ = this.prog.emit(FOP_MOV, dst, lr, 0) }
+            return ty
+        }
+        this.fail()
+        return -1
+    }
+
+    func compileCall(fname: str, dst: int) -> int {
+        if fname == "print" {
+            saved = this.nextReg
+            base = this.nextReg
+            argc = 0
+            while !this.failed && this.tok != FT_RPAREN {
+                r = this.allocReg()
+                ty = this.compileExpr(r)
+                if ty < 0 { return -1 }
+                argc += 1
+                if this.tok == FT_COMMA { this.nextTok() } else { break }
+            }
+            if !this.expect(FT_RPAREN) { return -1 }
+            _ = this.prog.emit(FOP_PRINT, base, argc, 0)
+            _ = this.prog.emit(FOP_LOAD_NIL, dst, 0, 0)
+            this.nextReg = saved
+            return FTY_NIL
+        }
+        if fname == "str" || fname == "int" || fname == "float" || fname == "abs" || fname == "len" {
+            ty = this.compileExpr(dst)
+            if ty < 0 || !this.expect(FT_RPAREN) { return -1 }
+            if fname == "str" { _ = this.prog.emit(FOP_TO_STR, dst, dst, 0); return FTY_STR }
+            if fname == "int" { _ = this.prog.emit(FOP_TO_INT, dst, dst, 0); return FTY_INT }
+            if fname == "float" { _ = this.prog.emit(FOP_TO_FLOAT, dst, dst, 0); return FTY_FLT }
+            if fname == "abs" {
+                if ty != FTY_INT && ty != FTY_FLT { this.fail(); return -1 }
+                _ = this.prog.emit(FOP_ABS, dst, dst, 0)
+                return ty
+            }
+            if ty != FTY_STR && ty != FTY_LIST_I && ty != FTY_LIST_F { this.fail(); return -1 }
+            _ = this.prog.emit(FOP_STR_LEN, dst, dst, 0)
+            return FTY_INT
+        }
+        if fname == "listFill" {
+            saved = this.nextReg
+            rN = this.allocReg()
+            tN = this.compileExpr(rN)
+            if tN != FTY_INT || !this.expect(FT_COMMA) { this.fail(); return -1 }
+            rV = this.allocReg()
+            tV = this.compileExpr(rV)
+            if !this.expect(FT_RPAREN) { return -1 }
+            this.nextReg = saved
+            if tV == FTY_INT {
+                _ = this.prog.emit(FOP_LIST_FILL, dst, rN, rV)
+                return FTY_LIST_I
+            }
+            if tV == FTY_FLT {
+                _ = this.prog.emit(FOP_LIST_FILL, dst, rN, rV)
+                return FTY_LIST_F
+            }
+            this.fail()
+            return -1
+        }
+        fid = this.findFn(fname)
+        if fid < 0 { this.fail(); return -1 }
+        expArity = this.prog.fnArity[fid]
+        ph = this.prog.fnParamHints[fid]
+        saved = this.nextReg
+        argBase = this.nextReg
+        argc = 0
+        while !this.failed && this.tok != FT_RPAREN {
+            if argc >= expArity { this.fail(); return -1 }
+            ar = this.allocReg()
+            at = this.compileExpr(ar)
+            if at < 0 || (ph[argc] != FTY_UNK && at != ph[argc]) { this.fail(); return -1 }
+            argc += 1
+            if this.tok == FT_COMMA { this.nextTok() } else { break }
+        }
+        if argc != expArity || !this.expect(FT_RPAREN) { this.fail(); return -1 }
+        _ = this.prog.emit(FOP_CALL, dst, fid, argBase)
+        this.nextReg = saved
+        return this.prog.fnRetHint[fid]
+    }
+
+    func compileUnary(dst: int) -> int {
+        if this.tok == FT_MINUS {
+            this.nextTok()
+            ty = this.compileUnary(dst)
+            if ty != FTY_INT && ty != FTY_FLT { this.fail(); return -1 }
+            _ = this.prog.emit(FOP_NEG, dst, dst, 0)
+            return ty
+        }
+        if this.tok == FT_BANG {
+            this.nextTok()
+            ty = this.compileUnary(dst)
+            if ty < 0 { return -1 }
+            _ = this.prog.emit(FOP_NOT, dst, dst, 0)
+            return FTY_BOOL
+        }
+        return this.compilePrimary(dst)
+    }
+
+    func binPrec(tk: int) -> int {
+        if tk == FT_OR { return 1 }
+        if tk == FT_AND { return 2 }
+        if tk == FT_BOR { return 3 }
+        if tk == FT_BXOR { return 4 }
+        if tk == FT_BAND { return 5 }
+        if tk == FT_EQ || tk == FT_NE { return 6 }
+        if tk == FT_LT || tk == FT_LE || tk == FT_GT || tk == FT_GE { return 7 }
+        if tk == FT_SHL || tk == F_SHR { return 8 }
+        if tk == FT_PLUS || tk == FT_MINUS { return 9 }
+        if tk == FT_STAR || tk == FT_SLASH || tk == FT_FSLASH || tk == FT_MOD { return 10 }
+        return 0
+    }
+
+    # Evaluates a unary expression; when `allowLocal` is true and the expression is a plain
+    # local variable, returns its register directly in `this.lastReg` without emitting Mov.
+    func compileUnaryRef(tmpDst: int, allowLocal: bool) -> bool {
+        if this.failed { return false }
+        if allowLocal && this.tok == FT_IDENT && this.tval != "true" && this.tval != "false" && this.tval != "nil" {
+            nm = this.tval
+            savedPos = this.pos
+            this.nextTok()
+            if this.tok != FT_LPAREN && this.tok != FT_LBRACK {
+                lidx = this.findLocalIdx(nm)
+                if lidx < 0 { this.fail(); return false }
+                this.lastReg = this.locRegs[lidx]
+                this.lastTy = this.locTypes[lidx]
+                return true
+            }
+            this.pos = savedPos
+            this.tok = FT_IDENT
+            this.tval = nm
+        }
+        ty = this.compileUnary(tmpDst)
+        if ty < 0 { return false }
+        this.lastReg = tmpDst
+        this.lastTy = ty
+        return true
+    }
+
+    func compileBinRhsRef(curReg: int, lhsTy: int, finalDst: int, minPrec: int, isTop: bool) -> bool {
+        lhsReg = curReg
+        curTy = lhsTy
+        while !this.failed {
+            opTk = this.tok
+            prec = this.binPrec(opTk)
+            if prec < minPrec { break }
+            this.nextTok()
+            if opTk == FT_AND {
+                outR = finalDst
+                if lhsReg != outR { _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0) }
+                jEnd = this.prog.emit(FOP_JMP_FALSE, outR, 0, 0)
+                rt = this.compileUnary(outR)
+                if rt < 0 { return false }
+                if !this.compileBinRhsRef(outR, rt, outR, prec + 1, false) { return false }
+                if this.lastReg != outR { _ = this.prog.emit(FOP_MOV, outR, this.lastReg, 0) }
+                this.prog.rb[jEnd] = len(this.prog.ops)
+                lhsReg = outR
+                curTy = FTY_BOOL
+                continue
+            }
+            if opTk == FT_OR {
+                outR = finalDst
+                if lhsReg != outR { _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0) }
+                jRhs = this.prog.emit(FOP_JMP_FALSE, outR, 0, 0)
+                jEnd = this.prog.emit(FOP_JMP, 0, 0, 0)
+                this.prog.rb[jRhs] = len(this.prog.ops)
+                rt = this.compileUnary(outR)
+                if rt < 0 { return false }
+                if !this.compileBinRhsRef(outR, rt, outR, prec + 1, false) { return false }
+                if this.lastReg != outR { _ = this.prog.emit(FOP_MOV, outR, this.lastReg, 0) }
+                this.prog.ra[jEnd] = len(this.prog.ops)
+                lhsReg = outR
+                curTy = FTY_BOOL
+                continue
+            }
+            # Immediate fast-path for `int + intLit` / `int - intLit`
+            if curTy == FTY_INT && (opTk == FT_PLUS || opTk == FT_MINUS) && this.tok == FT_INT {
+                savedPos = this.pos
+                iv = this.tval.toInt()
+                this.nextTok()
+                nextPrec = this.binPrec(this.tok)
+                if nextPrec <= prec {
+                    outR = finalDst
+                    if !isTop || nextPrec >= minPrec {
+                        outR = this.allocReg()
+                    }
+                    if opTk == FT_PLUS { _ = this.prog.emit(FOP_ADD_IMM, outR, lhsReg, iv) }
+                    else { _ = this.prog.emit(FOP_SUB_IMM, outR, lhsReg, iv) }
+                    lhsReg = outR
+                    continue
+                }
+                this.pos = savedPos
+                this.tok = FT_INT
+                this.tval = str(iv)
+            }
+            saved = this.nextReg
+            rR = this.allocReg()
+            if !this.compileUnaryRef(rR, true) { return false }
+            rhsReg = this.lastReg
+            rt = this.lastTy
+            if this.binPrec(this.tok) > prec {
+                if !this.compileBinRhsRef(rhsReg, rt, rR, prec + 1, false) { return false }
+                rhsReg = this.lastReg
+                rt = this.lastTy
+            }
+            this.nextReg = saved
+
+            op = -1
+            resTy = FTY_INT
+            if opTk == FT_PLUS {
+                op = FOP_ADD
+                if curTy == FTY_INT && rt == FTY_INT { resTy = FTY_INT }
+                else if curTy == FTY_FLT && rt == FTY_FLT { resTy = FTY_FLT }
+                else if curTy == FTY_STR && rt == FTY_STR { resTy = FTY_STR }
+                else { this.fail(); return false }
+            } else if opTk == FT_MINUS || opTk == FT_STAR || opTk == FT_SLASH {
+                if opTk == FT_MINUS { op = FOP_SUB }
+                else if opTk == FT_STAR { op = FOP_MUL }
+                else { op = FOP_DIV }
+                if opTk == FT_SLASH {
+                    if (curTy == FTY_INT || curTy == FTY_FLT) && (rt == FTY_INT || rt == FTY_FLT) { resTy = FTY_FLT }
+                    else { this.fail(); return false }
+                } else if curTy == FTY_INT && rt == FTY_INT { resTy = FTY_INT }
+                else if curTy == FTY_FLT && rt == FTY_FLT { resTy = FTY_FLT }
+                else { this.fail(); return false }
+            } else if opTk == FT_FSLASH || opTk == FT_MOD {
+                if curTy != FTY_INT || rt != FTY_INT { this.fail(); return false }
+                if opTk == FT_FSLASH { op = FOP_FLOOR_DIV } else { op = FOP_MOD }
+                resTy = FTY_INT
+            } else if opTk == FT_BAND || opTk == FT_BOR || opTk == FT_BXOR || opTk == FT_SHL || opTk == F_SHR {
+                if curTy != FTY_INT || rt != FTY_INT { this.fail(); return false }
+                if opTk == FT_BAND { op = FOP_BIT_AND }
+                else if opTk == FT_BOR { op = FOP_BIT_OR }
+                else if opTk == FT_BXOR { op = FOP_BIT_XOR }
+                else if opTk == FT_SHL { op = FOP_SHL }
+                else { op = FOP_SHR }
+                resTy = FTY_INT
+            } else if opTk == FT_LT || opTk == FT_LE || opTk == FT_GT || opTk == FT_GE || opTk == FT_EQ || opTk == FT_NE {
+                if curTy != rt { this.fail(); return false }
+                if opTk == FT_LT { op = FOP_LT }
+                else if opTk == FT_LE { op = FOP_LE }
+                else if opTk == FT_GT { op = FOP_GT }
+                else if opTk == FT_GE { op = FOP_GE }
+                else if opTk == FT_EQ { op = FOP_EQ }
+                else { op = FOP_NE }
+                resTy = FTY_BOOL
+            } else {
+                this.fail(); return false
+            }
+            # Only write directly into finalDst on the very last top-level operator so local vars are never clobbered mid-expression!
+            outR = finalDst
+            if !isTop || this.binPrec(this.tok) >= minPrec {
+                outR = this.allocReg()
+            }
+            _ = this.prog.emit(op, outR, lhsReg, rhsReg)
+            lhsReg = outR
+            curTy = resTy
+        }
+        this.lastReg = lhsReg
+        this.lastTy = curTy
+        return true
+    }
+
+    func compileExpr(dst: int) -> int {
+        saved = this.nextReg
+        rTmp = this.allocReg()
+        if !this.compileUnaryRef(rTmp, true) { this.nextReg = saved; return -1 }
+        if this.binPrec(this.tok) >= 1 {
+            if !this.compileBinRhsRef(this.lastReg, this.lastTy, dst, 1, true) { this.nextReg = saved; return -1 }
+        }
+        if this.lastReg != dst {
+            _ = this.prog.emit(FOP_MOV, dst, this.lastReg, 0)
+        }
+        this.nextReg = saved
+        return this.lastTy
+    }
+
+    func compileBlock() -> bool {
+        if !this.expect(FT_LBRACE) { return false }
+        while !this.failed && this.tok != FT_RBRACE && this.tok != FT_EOF {
+            while this.tok == FT_SEMI { this.nextTok() }
+            if this.tok == FT_RBRACE { break }
+            if !this.compileStmt() { return false }
+            while this.tok == FT_SEMI { this.nextTok() }
+        }
+        return this.expect(FT_RBRACE)
+    }
+
+    func compileStmt() -> bool {
+        if this.failed { return false }
+        if this.tok == FT_LBRACE { return this.compileBlock() }
+        if this.tok == FT_IDENT && this.tval == "return" {
+            this.nextTok()
+            if this.tok == FT_RBRACE || this.tok == FT_SEMI {
+                if this.curRetTy != FTY_NIL { this.fail(); return false }
+                r0 = this.allocReg()
+                _ = this.prog.emit(FOP_LOAD_NIL, r0, 0, 0)
+                _ = this.prog.emit(FOP_RET, r0, 0, 0)
+                return true
+            }
+            saved = this.nextReg
+            r = this.allocReg()
+            rt = this.compileExpr(r)
+            if rt < 0 || (this.curRetTy != FTY_UNK && rt != this.curRetTy) { this.fail(); return false }
+            _ = this.prog.emit(FOP_RET, r, 0, 0)
+            this.nextReg = saved
+            return true
+        }
+        if this.tok == FT_IDENT && this.tval == "if" {
+            this.nextTok()
+            saved = this.nextReg
+            rc = this.allocReg()
+            ct = this.compileExpr(rc)
+            if ct < 0 { return false }
+            jElse = this.prog.emit(FOP_JMP_FALSE, rc, 0, 0)
+            this.nextReg = saved
+            if !this.compileBlock() { return false }
+            if this.tok == FT_IDENT && this.tval == "else" {
+                this.nextTok()
+                jEnd = this.prog.emit(FOP_JMP, 0, 0, 0)
+                this.prog.rb[jElse] = len(this.prog.ops)
+                if this.tok == FT_IDENT && this.tval == "if" {
+                    if !this.compileStmt() { return false }
+                } else {
+                    if !this.compileBlock() { return false }
+                }
+                this.prog.ra[jEnd] = len(this.prog.ops)
+            } else {
+                this.prog.rb[jElse] = len(this.prog.ops)
+            }
+            return true
+        }
+        if this.tok == FT_IDENT && this.tval == "while" {
+            this.nextTok()
+            loopStart = len(this.prog.ops)
+            saved = this.nextReg
+            rc = this.allocReg()
+            ct = this.compileExpr(rc)
+            if ct < 0 { return false }
+            jExit = this.prog.emit(FOP_JMP_FALSE, rc, 0, 0)
+            this.nextReg = saved
+            this.loopDepth += 1
+            curDepth = this.loopDepth
+            if !this.compileBlock() { return false }
+            this.loopDepth -= 1
+            _ = this.prog.emit(FOP_JMP, loopStart, 0, 0)
+            exitPc = len(this.prog.ops)
+            this.prog.rb[jExit] = exitPc
+            this.patchBreaks(curDepth, exitPc)
+            return true
+        }
+        if this.tok == FT_IDENT && this.tval == "for" {
+            this.nextTok()
+            if this.tok != FT_IDENT { this.fail(); return false }
+            varName = this.tval
+            this.nextTok()
+            if this.tok != FT_IDENT || this.tval != "in" { this.fail(); return false }
+            this.nextTok()
+            if this.tok != FT_IDENT || this.tval != "range" { this.fail(); return false }
+            this.nextTok()
+            if !this.expect(FT_LPAREN) { return false }
+            rVar = this.ensureLocal(varName, FTY_INT)
+            if rVar < 0 { return false }
+            rLim = this.allocReg()
+            t1 = this.compileExpr(rLim)
+            if t1 != FTY_INT { this.fail(); return false }
+            if this.tok == FT_COMMA {
+                this.nextTok()
+                _ = this.prog.emit(FOP_MOV, rVar, rLim, 0)
+                t2 = this.compileExpr(rLim)
+                if t2 != FTY_INT { this.fail(); return false }
+            } else {
+                _ = this.prog.emit(FOP_LOAD_INT, rVar, 0, 0)
+            }
+            if !this.expect(FT_RPAREN) { return false }
+            rCmp = this.allocReg()
+            _ = this.prog.emit(FOP_LT, rCmp, rVar, rLim)
+            jSkip = this.prog.emit(FOP_JMP_FALSE, rCmp, 0, 0)
+            bodyStart = len(this.prog.ops)
+            this.loopDepth += 1
+            curDepth = this.loopDepth
+            if !this.compileBlock() { return false }
+            this.loopDepth -= 1
+            _ = this.prog.emit(FOP_FOR_STEP, rVar, rLim, bodyStart)
+            exitPc = len(this.prog.ops)
+            this.prog.rb[jSkip] = exitPc
+            this.patchBreaks(curDepth, exitPc)
+            return true
+        }
+        if this.tok == FT_IDENT && this.tval == "break" {
+            if this.loopDepth <= 0 { this.fail(); return false }
+            this.nextTok()
+            j = this.prog.emit(FOP_JMP, 0, 0, 0)
+            this.breakPcs.push(j)
+            this.breakDepths.push(this.loopDepth)
+            return true
+        }
+        if this.tok == FT_IDENT {
+            # Lookahead: assignment `name = ...`, `name += ...`, `name[idx] = ...`, or expression stmt
+            name = this.tval
+            savedPos = this.pos
+            this.nextTok()
+            if this.tok == FT_ASSIGN || this.tok == FT_ADD_ASGN || this.tok == FT_SUB_ASGN || this.tok == FT_MUL_ASGN || this.tok == FT_DIV_ASGN || this.tok == FT_MOD_ASGN {
+                aop = this.tok
+                this.nextTok()
+                if aop == FT_ASSIGN {
+                    eidx = this.findLocalIdx(name)
+                    if eidx >= 0 {
+                        existing = this.locRegs[eidx]
+                        vt = this.compileExpr(existing)
+                        if vt < 0 || (this.locTypes[eidx] != FTY_UNK && this.locTypes[eidx] != vt) { this.fail(); return false }
+                        return true
+                    }
+                    r = this.ensureLocal(name, FTY_UNK)
+                    if r < 0 { return false }
+                    nidx = this.findLocalIdx(name)
+                    vt = this.compileExpr(r)
+                    if vt < 0 { return false }
+                    this.locTypes[nidx] = vt
+                    return true
+                }
+                lidx = this.findLocalIdx(name)
+                if lidx < 0 { this.fail(); return false }
+                r = this.locRegs[lidx]
+                lt = this.locTypes[lidx]
+                # Direct local RHS when RHS is a plain local variable (avoid redundant Mov!)
+                rhsReg = -1
+                rt = -1
+                saved = this.nextReg
+                if this.tok == FT_IDENT {
+                    candName = this.tval
+                    candPos = this.pos
+                    this.nextTok()
+                    if this.binPrec(this.tok) == 0 && this.tok != FT_LPAREN && this.tok != FT_LBRACK {
+                        cidx = this.findLocalIdx(candName)
+                        if cidx >= 0 {
+                            rhsReg = this.locRegs[cidx]
+                            rt = this.locTypes[cidx]
+                        }
+                    }
+                    if rhsReg < 0 {
+                        this.pos = candPos
+                        this.tok = FT_IDENT
+                        this.tval = candName
+                    }
+                }
+                if rhsReg < 0 {
+                    rhsReg = this.allocReg()
+                    rt = this.compileExpr(rhsReg)
+                    this.nextReg = saved
+                }
+                if rt < 0 || lt != rt { this.fail(); return false }
+                bop = -1
+                if aop == FT_ADD_ASGN { bop = FOP_ADD }
+                else if aop == FT_SUB_ASGN { bop = FOP_SUB }
+                else if aop == FT_MUL_ASGN { bop = FOP_MUL }
+                else if aop == FT_DIV_ASGN {
+                    if lt != FTY_FLT { this.fail(); return false }
+                    bop = FOP_DIV
+                }
+                else if aop == FT_MOD_ASGN {
+                    if lt != FTY_INT { this.fail(); return false }
+                    bop = FOP_MOD
+                }
+                _ = this.prog.emit(bop, r, r, rhsReg)
+                return true
+            }
+            if this.tok == FT_LBRACK {
+                lidx = this.findLocalIdx(name)
+                if lidx < 0 { this.fail(); return false }
+                lr = this.locRegs[lidx]
+                lty = this.locTypes[lidx]
+                if lty != FTY_LIST_I && lty != FTY_LIST_F { this.fail(); return false }
+                this.nextTok()
+                saved = this.nextReg
+                rI = -1
+                if this.tok == FT_IDENT {
+                    iName = this.tval
+                    iPos = this.pos
+                    this.nextTok()
+                    if this.tok == FT_RBRACK {
+                        iidx = this.findLocalIdx(iName)
+                        if iidx >= 0 && this.locTypes[iidx] == FTY_INT { rI = this.locRegs[iidx] }
+                    }
+                    if rI < 0 {
+                        this.pos = iPos
+                        this.tok = FT_IDENT
+                        this.tval = iName
+                    }
+                }
+                if rI < 0 {
+                    rI = this.allocReg()
+                    it = this.compileExpr(rI)
+                    if it != FTY_INT { this.fail(); return false }
+                }
+                if !this.expect(FT_RBRACK) { return false }
+                if this.tok != FT_ASSIGN { this.fail(); return false }
+                this.nextTok()
+                rV = this.allocReg()
+                vt = this.compileExpr(rV)
+                if (lty == FTY_LIST_I && vt != FTY_INT) || (lty == FTY_LIST_F && vt != FTY_FLT) {
+                    this.fail(); return false
+                }
+                _ = this.prog.emit(FOP_LIST_SET, lr, rI, rV)
+                this.nextReg = saved
+                return true
+            }
+            # Otherwise restore and compile as expression statement
+            this.pos = savedPos
+            this.tok = FT_IDENT
+            this.tval = name
+        }
+        saved = this.nextReg
+        r = this.allocReg()
+        et = this.compileExpr(r)
+        this.nextReg = saved
+        return et >= 0
+    }
+
+    func patchBreaks(depth: int, targetPc: int) -> nil {
+        i = len(this.breakPcs) - 1
+        while i >= 0 && this.breakDepths[i] == depth {
+            this.prog.ra[this.breakPcs[i]] = targetPc
+            _ = this.breakPcs.pop()
+            _ = this.breakDepths.pop()
+            i -= 1
+        }
+    }
+
+    func compileAll() -> FastProg {
+        if !this.scanFuncHeaders() { return this.prog }
+        jMain = this.prog.emit(FOP_JMP, 0, 0, 0)
+        this.pos = 0
+        this.nextTok()
+        fi = 0
+        while !this.failed && this.tok != FT_EOF {
+            this.nextTok() # func
+            this.nextTok() # name
+            if !this.expect(FT_LPAREN) { return this.prog }
+            this.locNames = List<str>()
+            this.locRegs = List<int>()
+            this.locTypes = List<int>()
+            ph = this.prog.fnParamHints[fi]
+            pi = 0
+            while !this.failed && this.tok != FT_RPAREN {
+                pname = this.tval
+                this.nextTok()
+                if !this.expect(FT_COLON) { return this.prog }
+                _ = this.parseType()
+                this.locNames.push(pname)
+                this.locRegs.push(pi)
+                this.locTypes.push(ph[pi])
+                pi += 1
+                if this.tok == FT_COMMA { this.nextTok() } else { break }
+            }
+            if !this.expect(FT_RPAREN) { return this.prog }
+            if this.tok == FT_ARROW {
+                this.nextTok()
+                _ = this.parseType()
+            }
+            this.nextReg = len(this.locNames)
+            this.maxReg = this.nextReg
+            this.curRetTy = this.prog.fnRetHint[fi]
+            this.prog.fnEntry[fi] = len(this.prog.ops)
+            if !this.compileBlock() { return this.prog }
+            rNil = this.allocReg()
+            _ = this.prog.emit(FOP_LOAD_NIL, rNil, 0, 0)
+            _ = this.prog.emit(FOP_RET, rNil, 0, 0)
+            this.prog.fnFrame[fi] = this.maxReg + 2
+            fi += 1
+        }
+        if this.failed { return this.prog }
+        mainId = this.findFn("main")
+        if mainId < 0 || this.prog.fnArity[mainId] != 0 { return this.prog }
+        entryPc = len(this.prog.ops)
+        this.prog.ra[jMain] = entryPc
+        this.prog.entryPc = entryPc
+        _ = this.prog.emit(FOP_CALL, 0, mainId, 1)
+        _ = this.prog.emit(FOP_HALT, 0, 0, 0)
+        this.prog.entryFrame = 8
+        this.prog.ok = true
+        return this.prog
+    }
+}
+
+func fastCompileUp(src: str) -> FastProg {
+    fc = FastCompiler(src)
+    return fc.compileAll()
+}
+
+func fastWantsJit(fp: FastProg) -> bool {
+    n = len(fp.ops)
+    if n >= 48 { return true }
+    calls = 0
+    for pc in range(n) {
+        op = fp.ops[pc]
+        if op == FOP_FOR_STEP { return true }
+        if op == FOP_JMP && fp.ra[pc] < pc { return true }
+        if op == FOP_CALL {
+            calls += 1
+            if calls >= 2 { return true }
+        }
+    }
+    return false
+}
+
+func fastStrCmp(a: str, b: str) -> int {
+    la = len(a)
+    lb = len(b)
+    n = la
+    if lb < n { n = lb }
+    for i in range(n) {
+        ba = a.byteAt(i)
+        bb = b.byteAt(i)
+        if ba < bb { return -1 }
+        if ba > bb { return 1 }
+    }
+    if la < lb { return -1 }
+    if la > lb { return 1 }
+    return 0
+}
+
+func fastValStr(k: int, iv: int, fv: float, sv: str) -> str {
+    if k == 0 { return "nil" }
+    if k == 1 { return str(iv) }
+    if k == 2 { return str(fv) }
+    if k == 3 { return sv }
+    if k == 4 {
+        if iv != 0 { return "true" }
+        return "false"
+    }
+    return "<list>"
+}
+
+# Lightweight register VM for straight-line / tiny scripts (zero heavy module paging).
+func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
+    ops = ch.ops
+    ra = ch.ra
+    rb = ch.rb
+    rc = ch.rc
+    fconsts = ch.fconsts
+    sconsts = ch.sconsts
+    fnEntry = ch.fnEntry
+    fnFrame = ch.fnFrame
+    fnArity = ch.fnArity
+
+    regCap = ch.entryFrame + 8
+    if regCap < 16 { regCap = 16 }
+    regsK = listFill(regCap, 0)
+    regsI = listFill(regCap, 0)
+    regsF = listFill(regCap, 0.0)
+    regsS = listFill(regCap, "")
+    intLists = List<List<int>>()
+    fltLists = List<List<float>>()
+    retPc = List<int>()
+    retFp = List<int>()
+    retDst = List<int>()
+    retFrame = List<int>()
+
+    maxDepth = pol.maxCallDepth
+    if maxDepth <= 0 { maxDepth = 512 }
+    maxSteps = pol.maxSteps
+    pc = ch.entryPc
+    fp = 0
+    curFrame = ch.entryFrame
+    depth = 0
+    steps = 0
+
+    while true {
+        op = ops[pc]
+        a = ra[pc]
+        b = rb[pc]
+        c = rc[pc]
+        pc += 1
+        if op == FOP_HALT { return "" }
+        if op == FOP_LOAD_INT { ia = fp + a; regsK[ia] = 1; regsI[ia] = b; continue }
+        if op == FOP_LOAD_FLOAT { ia = fp + a; regsK[ia] = 2; regsF[ia] = fconsts[b]; continue }
+        if op == FOP_LOAD_STR { ia = fp + a; regsK[ia] = 3; regsS[ia] = sconsts[b]; continue }
+        if op == FOP_LOAD_BOOL { ia = fp + a; regsK[ia] = 4; regsI[ia] = b; continue }
+        if op == FOP_LOAD_NIL { regsK[fp + a] = 0; continue }
+        if op == FOP_MOV {
+            ia = fp + a; ib = fp + b
+            k = regsK[ib]
+            regsK[ia] = k
+            regsI[ia] = regsI[ib]
+            if k == 2 { regsF[ia] = regsF[ib] }
+            else if k == 3 { regsS[ia] = regsS[ib] }
+            continue
+        }
+        if op == FOP_ADD_IMM { ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] + c; continue }
+        if op == FOP_SUB_IMM { ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] - c; continue }
+        if op == FOP_ADD {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            if kb == 1 && kc == 1 { regsK[ia] = 1; regsI[ia] = regsI[ib] + regsI[ic] }
+            else if kb == 3 || kc == 3 {
+                regsK[ia] = 3
+                regsS[ia] = fastValStr(kb, regsI[ib], regsF[ib], regsS[ib]) + fastValStr(kc, regsI[ic], regsF[ic], regsS[ic])
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                regsK[ia] = 2; regsF[ia] = fb + fc
+            }
+            continue
+        }
+        if op == FOP_SUB || op == FOP_MUL {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            if kb == 1 && kc == 1 {
+                if op == FOP_SUB { regsK[ia] = 1; regsI[ia] = regsI[ib] - regsI[ic] }
+                else { regsK[ia] = 1; regsI[ia] = regsI[ib] * regsI[ic] }
+            } else {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                if op == FOP_SUB { regsK[ia] = 2; regsF[ia] = fb - fc }
+                else { regsK[ia] = 2; regsF[ia] = fb * fc }
+            }
+            continue
+        }
+        if op == FOP_DIV {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            fb = regsF[ib]; if regsK[ib] == 1 { fb = float(regsI[ib]) }
+            fc = regsF[ic]; if regsK[ic] == 1 { fc = float(regsI[ic]) }
+            if fc == 0.0 { return "E_DIV_ZERO: division by zero" }
+            regsK[ia] = 2; regsF[ia] = fb / fc
+            continue
+        }
+        if op == FOP_FLOOR_DIV || op == FOP_MOD {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            if regsI[ic] == 0 { return "E_DIV_ZERO: division by zero" }
+            regsK[ia] = 1
+            if op == FOP_FLOOR_DIV { regsI[ia] = regsI[ib] / regsI[ic] }
+            else { regsI[ia] = regsI[ib] % regsI[ic] }
+            continue
+        }
+        if op == FOP_NEG {
+            ia = fp + a; ib = fp + b
+            if regsK[ib] == 2 { regsK[ia] = 2; regsF[ia] = 0.0 - regsF[ib] }
+            else { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
+            continue
+        }
+        if op == FOP_NOT {
+            ia = fp + a; ib = fp + b; kb = regsK[ib]
+            t = kb != 0 && ((kb == 1 || kb == 4) && regsI[ib] != 0 || (kb == 2 && regsF[ib] != 0.0) || (kb == 3 && len(regsS[ib]) > 0) || kb >= 5)
+            regsK[ia] = 4
+            if t { regsI[ia] = 0 } else { regsI[ia] = 1 }
+            continue
+        }
+        if op >= FOP_LT && op <= FOP_NE {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            kb = regsK[ib]; kc = regsK[ic]
+            res = false
+            if kb == 2 || kc == 2 {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                if op == FOP_LT { res = fb < fc }
+                else if op == FOP_LE { res = fb <= fc }
+                else if op == FOP_GT { res = fb > fc }
+                else if op == FOP_GE { res = fb >= fc }
+                else if op == FOP_EQ { res = fb == fc }
+                else { res = fb != fc }
+            } else if kb == 3 && kc == 3 {
+                if op == FOP_EQ { res = regsS[ib] == regsS[ic] }
+                else if op == FOP_NE { res = regsS[ib] != regsS[ic] }
+                else {
+                    cmp = fastStrCmp(regsS[ib], regsS[ic])
+                    if op == FOP_LT { res = cmp < 0 }
+                    else if op == FOP_LE { res = cmp <= 0 }
+                    else if op == FOP_GT { res = cmp > 0 }
+                    else { res = cmp >= 0 }
+                }
+            } else {
+                vb = regsI[ib]; vc = regsI[ic]
+                if op == FOP_LT { res = vb < vc }
+                else if op == FOP_LE { res = vb <= vc }
+                else if op == FOP_GT { res = vb > vc }
+                else if op == FOP_GE { res = vb >= vc }
+                else if op == FOP_EQ { res = vb == vc }
+                else { res = vb != vc }
+            }
+            regsK[ia] = 4
+            if res { regsI[ia] = 1 } else { regsI[ia] = 0 }
+            continue
+        }
+        if op >= FOP_BIT_AND && op <= FOP_SHR {
+            ia = fp + a; vb = regsI[fp + b]; vc = regsI[fp + c]
+            regsK[ia] = 1
+            if op == FOP_BIT_AND { regsI[ia] = vb & vc }
+            else if op == FOP_BIT_OR { regsI[ia] = vb | vc }
+            else if op == FOP_BIT_XOR { regsI[ia] = vb ^ vc }
+            else if op == FOP_SHL { regsI[ia] = vb << vc }
+            else { regsI[ia] = vb >> vc }
+            continue
+        }
+        if op == FOP_JMP {
+            if a < pc && maxSteps > 0 {
+                steps += 1
+                if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+            }
+            pc = a
+            continue
+        }
+        if op == FOP_JMP_FALSE {
+            ia = fp + a; ka = regsK[ia]
+            truthy = ka != 0 && ((ka == 1 || ka == 4) && regsI[ia] != 0 || (ka == 2 && regsF[ia] != 0.0) || (ka == 3 && len(regsS[ia]) > 0) || ka >= 5)
+            if !truthy { pc = b }
+            continue
+        }
+        if op == FOP_FOR_STEP {
+            ia = fp + a; ib = fp + b
+            nv = regsI[ia] + 1
+            regsI[ia] = nv
+            if nv < regsI[ib] {
+                if maxSteps > 0 {
+                    steps += 1
+                    if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+                }
+                pc = c
+            }
+            continue
+        }
+        if op == FOP_CALL {
+            if depth >= maxDepth { return "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")" }
+            if maxSteps > 0 {
+                steps += 1
+                if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+            }
+            newFp = fp + curFrame
+            calleeFrame = fnFrame[b]
+            while newFp + calleeFrame >= regCap {
+                addN = regCap
+                for _ in range(addN) { regsK.push(0); regsI.push(0); regsF.push(0.0); regsS.push("") }
+                regCap += addN
+            }
+            argc = fnArity[b]
+            for ai in range(argc) {
+                si = fp + c + ai; di = newFp + ai
+                sk = regsK[si]; regsK[di] = sk; regsI[di] = regsI[si]
+                if sk == 2 { regsF[di] = regsF[si] }
+                else if sk == 3 { regsS[di] = regsS[si] }
+            }
+            if depth >= len(retPc) {
+                retPc.push(pc); retFp.push(fp); retDst.push(fp + a); retFrame.push(curFrame)
+            } else {
+                retPc[depth] = pc; retFp[depth] = fp; retDst[depth] = fp + a; retFrame[depth] = curFrame
+            }
+            depth += 1; fp = newFp; curFrame = calleeFrame; pc = fnEntry[b]
+            continue
+        }
+        if op == FOP_RET {
+            if depth <= 0 { return "" }
+            ia = fp + a
+            depth -= 1
+            di = retDst[depth]
+            rk = regsK[ia]; regsK[di] = rk; regsI[di] = regsI[ia]
+            if rk == 2 { regsF[di] = regsF[ia] }
+            else if rk == 3 { regsS[di] = regsS[ia] }
+            pc = retPc[depth]; fp = retFp[depth]; curFrame = retFrame[depth]
+            continue
+        }
+        if op == FOP_PRINT {
+            sb = StrBuf()
+            for pi in range(b) {
+                if pi > 0 { sb.append(" ") }
+                idx = fp + a + pi
+                sb.append(fastValStr(regsK[idx], regsI[idx], regsF[idx], regsS[idx]))
+            }
+            outputs.push(sb.str())
+            continue
+        }
+        if op == FOP_TO_STR {
+            ia = fp + a; ib = fp + b
+            sVal = fastValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib])
+            regsK[ia] = 3
+            regsS[ia] = sVal
+            continue
+        }
+        if op == FOP_TO_INT {
+            ia = fp + a; ib = fp + b; kb = regsK[ib]
+            regsK[ia] = 1
+            if kb == 1 || kb == 4 { regsI[ia] = regsI[ib] }
+            else if kb == 2 { regsI[ia] = int(regsF[ib]) }
+            else if kb == 3 { regsI[ia] = regsS[ib].toInt() }
+            else { regsI[ia] = 0 }
+            continue
+        }
+        if op == FOP_TO_FLOAT {
+            ia = fp + a; ib = fp + b; kb = regsK[ib]
+            regsK[ia] = 2
+            if kb == 2 { regsF[ia] = regsF[ib] }
+            else if kb == 1 || kb == 4 { regsF[ia] = float(regsI[ib]) }
+            else if kb == 3 { regsF[ia] = regsS[ib].toFloat() }
+            else { regsF[ia] = 0.0 }
+            continue
+        }
+        if op == FOP_ABS {
+            ia = fp + a; ib = fp + b
+            if regsK[ib] == 2 {
+                fv = regsF[ib]; if fv < 0.0 { fv = 0.0 - fv }
+                regsK[ia] = 2; regsF[ia] = fv
+            } else {
+                iv = regsI[ib]; if iv < 0 { iv = -iv }
+                regsK[ia] = 1; regsI[ia] = iv
+            }
+            continue
+        }
+        if op == FOP_STR_LEN {
+            ia = fp + a; ib = fp + b; kb = regsK[ib]
+            regsK[ia] = 1
+            if kb == 3 { regsI[ia] = len(regsS[ib]) }
+            else if kb == 5 { regsI[ia] = len(intLists[regsI[ib]]) }
+            else if kb == 6 { regsI[ia] = len(fltLists[regsI[ib]]) }
+            else { regsI[ia] = 0 }
+            continue
+        }
+        if op == FOP_LIST_FILL {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            cnt = regsI[ib]; if cnt < 0 { cnt = 0 }
+            if regsK[ic] == 2 {
+                lid = len(fltLists); fltLists.push(listFill(cnt, regsF[ic]))
+                regsK[ia] = 6; regsI[ia] = lid
+            } else {
+                lid = len(intLists); intLists.push(listFill(cnt, regsI[ic]))
+                regsK[ia] = 5; regsI[ia] = lid
+            }
+            continue
+        }
+        if op == FOP_LIST_GET {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            idx = regsI[ic]
+            if regsK[ib] == 6 {
+                fl = fltLists[regsI[ib]]
+                if idx < 0 || idx >= len(fl) { return "E_BOUNDS: index out of bounds" }
+                regsK[ia] = 2; regsF[ia] = fl[idx]
+            } else {
+                il = intLists[regsI[ib]]
+                if idx < 0 || idx >= len(il) { return "E_BOUNDS: index out of bounds" }
+                regsK[ia] = 1; regsI[ia] = il[idx]
+            }
+            continue
+        }
+        if op == FOP_LIST_SET {
+            ia = fp + a; ib = fp + b; ic = fp + c
+            idx = regsI[ib]
+            if regsK[ia] == 6 {
+                fl = fltLists[regsI[ia]]
+                if idx < 0 || idx >= len(fl) { return "E_BOUNDS: index out of bounds" }
+                fl[idx] = regsF[ic]
+            } else {
+                il = intLists[regsI[ia]]
+                if idx < 0 || idx >= len(il) { return "E_BOUNDS: index out of bounds" }
+                il[idx] = regsI[ic]
+            }
+            continue
+        }
+    }
+    return ""
+}

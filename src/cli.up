@@ -1,7 +1,6 @@
 # upx: Pure Bytecode VM and capability-sandboxed interpreter engine for `.up`.
 # Shares core frontend/diagnostics layers directly with `up` (`../src/`).
 
-import c
 import os
 import io
 import file
@@ -13,24 +12,10 @@ import usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
 import upxDbgParseBreak from debugger
-import bcCompileProgram, bcRun from bytecode
+import bcCompileProgram, bcRun, bcWantsJit, BcChunk from bytecode
 import jitRun, jitIsX64Linux from jit
 import upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
-
-@c.extern(lib = "libc.so.6", sym = "fopen")
-func cliFopen(path: str, mode: str) -> Ptr
-
-@c.extern(lib = "libc.so.6", sym = "fseek")
-func cliFseek(fp: Ptr, off: int64, whence: int32) -> int32
-
-@c.extern(lib = "libc.so.6", sym = "ftell")
-func cliFtell(fp: Ptr) -> int64
-
-@c.extern(lib = "libc.so.6", sym = "fread")
-func cliFread(buf: Ptr, sz: uint64, cnt: uint64, fp: Ptr) -> uint64
-
-@c.extern(lib = "libc.so.6", sym = "fclose")
-func cliFclose(fp: Ptr) -> int32
+import FastProg, fastCompileUp, fastWantsJit, fastRunVm from upx_fast
 
 class CliReadRes {
     ok: bool
@@ -42,27 +27,7 @@ class CliReadRes {
 }
 
 func upxTryReadFile(path: str) -> CliReadRes {
-    if path == "" || file.isDir(path) { return CliReadRes(false, "") }
-    if c.hasSym("libc.so.6", "fopen") {
-        fp = cliFopen(path, "rb")
-        if fp.isNull() { return CliReadRes(false, "") }
-        _ = cliFseek(fp, 0, 2)
-        sz = int(cliFtell(fp))
-        if sz < 0 {
-            _ = cliFclose(fp)
-            return CliReadRes(false, "")
-        }
-        _ = cliFseek(fp, 0, 0)
-        if sz == 0 {
-            _ = cliFclose(fp)
-            return CliReadRes(true, "")
-        }
-        buf = c.alloc(sz + 1)
-        got = int(cliFread(buf.ptr(), 1, sz, fp))
-        _ = cliFclose(fp)
-        return CliReadRes(true, buf.ptr().readStrN(got))
-    }
-    if !file.exists(path) { return CliReadRes(false, "") }
+    if path == "" || file.isDir(path) || !file.exists(path) { return CliReadRes(false, "") }
     return CliReadRes(true, file.readAll(path))
 }
 
@@ -77,23 +42,46 @@ func upxUsage() -> str {
     return upxEngineBanner() + """
 
 Usage:
-  upx                                                       Start interactive REPL
-  upx repl [--sandbox] [--max-steps N] [--no-jit]           Start interactive REPL
-  upx run [--sandbox] [--max-steps N] [--no-jit] <file.up>  Type-check and run (JIT + Bytecode VM)
-  upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>  Interactive VM debugger (udb)
-  upx eval [--sandbox] [--no-jit] "<code>"                  Evaluate an inline .up snippet
-  upx check <file.up|dir>                                   Strict static type-check
-  upx test [paths...]                                       Run `test "..."` blocks in .up files
-  upx upgrade [ver] [--check|--pin|--list|--dry-run|--json] Upgrade or switch upx versions
-  upx pin [ver|--toml|--global|--unset]                     Pin upx version per project or globally
-  upx env [--export|--shell S|--list|--which|--shim|--json] Inspect or export per-environment config
-  upx version                                               Print version"""
+  upx                                                                        Start interactive REPL
+  upx repl [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit]  Start interactive REPL
+  upx run [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] <file.up>  Type-check and run (JIT + Bytecode VM)
+  upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up> Interactive VM debugger (udb)
+  upx eval [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] "<code>"  Evaluate an inline .up snippet
+  upx check <file.up|dir>                                                    Strict static type-check
+  upx test [paths...]                                                        Run `test "..."` blocks in .up files
+  upx upgrade [ver] [--check|--pin|--list|--dry-run|--json]                  Upgrade or switch upx versions
+  upx pin [ver|--toml|--global|--unset]                                      Pin upx version per project or globally
+  upx env [--export|--shell S|--list|--which|--shim|--json]                  Inspect or export per-environment config
+  upx version                                                                Print version"""
 }
 
 func upxPrintDiags(diags: List<Diag>, sources: Map<str, str>) -> nil {
     for i in range(len(diags)) {
         io.eprintln(diagRender(diags[i], sources))
     }
+}
+
+func upxFastToBcChunk(fp: FastProg) -> BcChunk {
+    ch = BcChunk()
+    ch.ok = fp.ok
+    ch.ops = fp.ops
+    ch.ra = fp.ra
+    ch.rb = fp.rb
+    ch.rc = fp.rc
+    ch.fconsts = fp.fconsts
+    ch.sconsts = fp.sconsts
+    ch.fnEntry = fp.fnEntry
+    ch.fnFrame = fp.fnFrame
+    ch.fnArity = fp.fnArity
+    ch.fnNames = fp.fnNames
+    ch.fnParamHints = fp.fnParamHints
+    ch.fnRetHint = fp.fnRetHint
+    for i in range(len(fp.fnNames)) {
+        ch.fnIds[fp.fnNames[i]] = i
+    }
+    ch.entryPc = fp.entryPc
+    ch.entryFrame = fp.entryFrame
+    return ch
 }
 
 func upxCmdRun(args: List<str>) -> int {
@@ -127,7 +115,36 @@ func upxCmdRun(args: List<str>) -> int {
     if maxTime > 0 { pol.maxTimeMs = maxTime; pol.allowJit = false }
     if noJit { pol.allowJit = false }
 
-    # Fast startup path: parse -> check -> JIT / Bytecode VM without allocating full AST interpreter state
+    # Single-pass fast frontend + lightweight VM / JIT path for pure `.up` programs
+    if filePath.endsWith(".up") && pol.maxMemoryBytes == 0 && pol.maxTimeMs == 0 {
+        fp = fastCompileUp(src)
+        if fp.ok {
+            outs = List<str>()
+            runErr = ""
+            ranJit = false
+            if pol.allowJit && fastWantsJit(fp) {
+                bc = upxFastToBcChunk(fp)
+                jr = jitRun(bc, pol, outs)
+                if jr.supported {
+                    ranJit = true
+                    runErr = jr.err
+                }
+            }
+            if !ranJit {
+                runErr = fastRunVm(fp, pol, outs)
+            }
+            for oi in range(len(outs)) {
+                print(outs[oi])
+            }
+            if runErr != "" {
+                io.eprintln("runtime error: " + runErr)
+                return 1
+            }
+            return 0
+        }
+    }
+
+    # Full frontend fallback: parse -> check -> JIT / Bytecode VM / AST interpreter
     p = usParseSource(src, filePath)
     if len(p.errs) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
@@ -146,10 +163,15 @@ func upxCmdRun(args: List<str>) -> int {
         if bc.ok {
             outs = List<str>()
             runErr = ""
-            jr = jitRun(bc, pol, outs)
-            if jr.supported {
-                runErr = jr.err
-            } else {
+            ranJit = false
+            if pol.allowJit && bcWantsJit(bc) {
+                jr = jitRun(bc, pol, outs)
+                if jr.supported {
+                    ranJit = true
+                    runErr = jr.err
+                }
+            }
+            if !ranJit {
                 runErr = bcRun(bc, pol, outs)
             }
             for oi in range(len(outs)) {
@@ -178,12 +200,18 @@ func upxCmdRun(args: List<str>) -> int {
 func upxCmdEval(args: List<str>) -> int {
     useSandbox = false
     noJit = false
+    maxSteps = 0
+    maxMem = 0
+    maxTime = 0
     code = ""
     i = 2
     while i < len(args) {
         a = args[i]
         if a == "--sandbox" { useSandbox = true }
         else if a == "--no-jit" { noJit = true }
+        else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
+        else if a == "--max-mem" && i + 1 < len(args) { i += 1; maxMem = args[i].toInt() }
+        else if a == "--max-time" && i + 1 < len(args) { i += 1; maxTime = args[i].toInt() }
         else if !a.startsWith("-") { code = a }
         i += 1
     }
@@ -193,6 +221,9 @@ func upxCmdEval(args: List<str>) -> int {
     }
     pol = sandboxTrusted()
     if useSandbox { pol = sandboxStrict() }
+    if maxSteps > 0 { pol.maxSteps = maxSteps }
+    if maxMem > 0 { pol.maxMemoryBytes = maxMem; pol.allowJit = false }
+    if maxTime > 0 { pol.maxTimeMs = maxTime; pol.allowJit = false }
     if noJit { pol.allowJit = false }
     vm = UsInterp(code, "<eval>", pol)
     res = vm.runProgram()
@@ -348,6 +379,42 @@ func upxReplBuildSource(decls: List<str>, stmts: List<str>, extra: str) -> str {
     return sb.str()
 }
 
+func upxReplBraceDelta(line: str) -> int {
+    delta = 0
+    inStr = false
+    quote = 0
+    i = 0
+    n = len(line)
+    while i < n {
+        b = line.byteAt(i)
+        if inStr {
+            if b == 92 { i += 2; continue }
+            if b == quote { inStr = false }
+            i += 1
+            continue
+        }
+        if b == 35 { break }
+        if b == 34 || b == 39 {
+            inStr = true
+            quote = b
+            i += 1
+            continue
+        }
+        if b == 123 || b == 40 || b == 91 { delta += 1 }
+        else if b == 125 || b == 41 || b == 93 { delta -= 1 }
+        i += 1
+    }
+    return delta
+}
+
+func upxReplSandboxSummary(pol: SandboxPolicy) -> str {
+    mode = "trusted"
+    if !pol.allowFs && !pol.allowNet && !pol.allowProcess { mode = "strict" }
+    jitStr = "off"
+    if pol.allowJit { jitStr = "on" }
+    return "sandbox=" + mode + " jit=" + jitStr + " maxSteps=" + str(pol.maxSteps) + " maxMem=" + str(pol.maxMemoryBytes) + " maxTimeMs=" + str(pol.maxTimeMs) + " maxCallDepth=" + str(pol.maxCallDepth)
+}
+
 func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: SandboxPolicy) -> bool {
     line = raw.trim()
     if line == "" { return true }
@@ -355,7 +422,11 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
         return false
     }
     if line == ":help" {
-        print("Commands: :vars, :load <file>, :reset, exit()")
+        print("Commands: :vars, :decls, :type <expr>, :sandbox, :load <file>, :reset, exit()")
+        return true
+    }
+    if line == ":sandbox" {
+        print(upxReplSandboxSummary(pol))
         return true
     }
     if line == ":reset" {
@@ -366,6 +437,43 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
     }
     if line == ":vars" {
         for si in range(len(stmts)) { print(" ", stmts[si]) }
+        return true
+    }
+    if line == ":decls" {
+        for di in range(len(decls)) { print(" ", decls[di]) }
+        return true
+    }
+    if line.startsWith(":type ") {
+        expr = line.slice(6, len(line)).trim()
+        cand = upxReplBuildSource(decls, stmts, expr)
+        p = usParseSource(cand, "<repl>")
+        if len(p.errs) > 0 {
+            srcs = Map<str, str>(); srcs["<repl>"] = cand
+            upxPrintDiags(p.diags, srcs)
+            return true
+        }
+        reg = TypeRegistry()
+        td = usCheckProgram(p, reg)
+        if len(td) > 0 {
+            srcs = Map<str, str>(); srcs["<repl>"] = cand
+            upxPrintDiags(td, srcs)
+            return true
+        }
+        vm = UsInterp(cand, "<repl>", pol)
+        res = vm.runProgram()
+        if vm.hasError {
+            io.eprintln("runtime error: " + vm.errMsg)
+            return true
+        }
+        tk = "nil"
+        if res.kind == 1 { tk = "bool" }
+        else if res.kind == 2 { tk = "int" }
+        else if res.kind == 3 { tk = "float" }
+        else if res.kind == 4 { tk = "str" }
+        else if res.kind == 5 { tk = "List" }
+        else if res.kind == 6 { tk = "Object" }
+        else if res.kind == 7 { tk = "Func" }
+        print(expr + " : " + tk)
         return true
     }
     if line.startsWith(":load ") {
@@ -414,29 +522,47 @@ func upxCmdRepl(args: List<str>) -> int {
     useSandbox = false
     noJit = false
     maxSteps = 0
+    maxMem = 0
+    maxTime = 0
     i = 2
     while i < len(args) {
         a = args[i]
         if a == "--sandbox" { useSandbox = true }
         else if a == "--no-jit" { noJit = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
+        else if a == "--max-mem" && i + 1 < len(args) { i += 1; maxMem = args[i].toInt() }
+        else if a == "--max-time" && i + 1 < len(args) { i += 1; maxTime = args[i].toInt() }
         i += 1
     }
     pol = sandboxTrusted()
     if useSandbox { pol = sandboxStrict() }
     if maxSteps > 0 { pol.maxSteps = maxSteps }
+    if maxMem > 0 { pol.maxMemoryBytes = maxMem; pol.allowJit = false }
+    if maxTime > 0 { pol.maxTimeMs = maxTime; pol.allowJit = false }
     if noJit { pol.allowJit = false }
 
     print("upx interactive REPL (JIT + Bytecode VM). Type :help or exit() to quit.")
     decls = List<str>()
     stmts = List<str>()
+    pending = ""
+    openDepth = 0
 
     while true {
-        io.print("upx> ")
+        if openDepth > 0 { io.print("...  ") } else { io.print("upx> ") }
         io.flush()
         raw = io.read_line()
         if raw == "" { break }
-        if !upxReplHandleLine(raw, decls, stmts, pol) { break }
+        if pending == "" {
+            pending = raw
+        } else {
+            pending = pending + "\n" + raw
+        }
+        openDepth += upxReplBraceDelta(raw)
+        if openDepth > 0 { continue }
+        openDepth = 0
+        lineToRun = pending
+        pending = ""
+        if !upxReplHandleLine(lineToRun, decls, stmts, pol) { break }
     }
     return 0
 }
@@ -518,9 +644,22 @@ func upxCmdDebug(args: List<str>) -> int {
     return 0
 }
 
+func upxHasInstalledToolchainVersions() -> bool {
+    root = os.env("UPX_HOME").trim()
+    if root == "" {
+        home = os.env("HOME").trim()
+        if home == "" { home = os.env("USERPROFILE").trim() }
+        if home == "" { return false }
+        root = home + "/.upx"
+    }
+    return file.isDir(root + "/versions")
+}
+
 func upxRunCli(args: List<str>) -> int {
-    dispRc = upxTcMaybeAutoDispatch(args)
-    if dispRc >= 0 { return dispRc }
+    if upxHasInstalledToolchainVersions() {
+        dispRc = upxTcMaybeAutoDispatch(args)
+        if dispRc >= 0 { return dispRc }
+    }
     if len(args) < 2 {
         return upxCmdRepl(args)
     }

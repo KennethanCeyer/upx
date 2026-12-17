@@ -4,6 +4,7 @@
 # side coroutines, Pipe, FlowGroup), enforces SandboxPolicy capabilities & fuel budgets,
 # and backs `up`/`down` lightweight threads with `up`'s native M:N work-stealing pool.
 
+import c
 import file
 import os
 import time
@@ -22,6 +23,75 @@ import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import BcChunk, bcCompileProgram, bcRun from bytecode
 import JitModule, jitRun, jitCompileModule, JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit
 import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
+
+@c.extern(lib = "libm.so.6", sym = "pow")
+func usPowLinux(base: float, exp: float) -> float
+
+@c.extern(lib = "libSystem.B.dylib", sym = "pow")
+func usPowMac(base: float, exp: float) -> float
+
+@c.extern(lib = "ucrtbase.dll", sym = "pow")
+func usPowWin(base: float, exp: float) -> float
+
+func usPow(base: float, exp: float) -> float {
+    if exp == 0.0 { return 1.0 }
+    if exp == 1.0 { return base }
+    if base == 1.0 { return 1.0 }
+    # Exact fast path for integer exponents (no libm load needed)
+    ie = int(exp)
+    if float(ie) == exp && ie >= -1024 && ie <= 1024 {
+        neg = ie < 0
+        e = ie
+        if neg { e = -e }
+        acc = 1.0
+        b = base
+        while e > 0 {
+            if (e & 1) == 1 { acc = acc * b }
+            e = e >> 1
+            if e > 0 { b = b * b }
+        }
+        if neg { return 1.0 / acc }
+        return acc
+    }
+    if c.hasSym("libm.so.6", "pow") { return usPowLinux(base, exp) }
+    if c.hasSym("libSystem.B.dylib", "pow") { return usPowMac(base, exp) }
+    if c.hasSym("ucrtbase.dll", "pow") { return usPowWin(base, exp) }
+    # Pure-up fallback for fractional exponents when no platform libm is dynamically loadable
+    if base == 0.0 { return 0.0 }
+    if base < 0.0 { return 0.0 / 0.0 }
+    if exp == 0.5 { return sqrt(base) }
+    # Compute exp(exp * ln(base)) via range-reduced ln and exp Taylor series
+    x = base
+    k = 0
+    while x >= 2.0 { x = x * 0.5; k += 1 }
+    while x < 1.0 { x = x * 2.0; k -= 1 }
+    u = (x - 1.0) / (x + 1.0)
+    u2 = u * u
+    term = u
+    lnX = 0.0
+    for n in range(12) {
+        lnX = lnX + term / float(2 * n + 1)
+        term = term * u2
+    }
+    lnBase = 2.0 * lnX + float(k) * 0.6931471805599453
+    y = exp * lnBase
+    # exp(y) via y = m * ln2 + r
+    m = int(round(y / 0.6931471805599453))
+    r = y - float(m) * 0.6931471805599453
+    er = 1.0
+    et = 1.0
+    for n in range(1, 18) {
+        et = et * r / float(n)
+        er = er + et
+    }
+    scale = 1.0
+    if m > 0 {
+        for _ in range(m) { scale = scale * 2.0 }
+    } else if m < 0 {
+        for _ in range(-m) { scale = scale * 0.5 }
+    }
+    return er * scale
+}
 
 enum ValKind {
     VNil = 0
@@ -2040,7 +2110,7 @@ class UsInterp {
             return vFloat(vNum(lv) - float(usFloorInt(vNum(lv) / d)) * d)
         }
         if op == TokKind.Pow {
-            res = pow(vNum(lv), vNum(rv))
+            res = usPow(vNum(lv), vNum(rv))
             if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 { return vInt(int(res)) }
             return vFloat(res)
         }
@@ -2629,7 +2699,7 @@ class UsInterp {
             return vFloat(0.0)
         }
         if name == "sqrt" && len(args) >= 1 { return vFloat(sqrt(vNum(args[0]))) }
-        if name == "pow" && len(args) >= 2 { return vFloat(pow(vNum(args[0]), vNum(args[1]))) }
+        if name == "pow" && len(args) >= 2 { return vFloat(usPow(vNum(args[0]), vNum(args[1]))) }
         if name == "floor" && len(args) >= 1 { return vFloat(floor(vNum(args[0]))) }
         if name == "ceil" && len(args) >= 1 { return vFloat(ceil(vNum(args[0]))) }
         if name == "round" && len(args) >= 1 { return vFloat(round(vNum(args[0]))) }
@@ -3285,7 +3355,7 @@ class UsInterp {
                         return vFloat(xv)
                     }
                     if mname == "sqrt" && len(args) >= 1 { return vFloat(sqrt(vNum(args[0]))) }
-                    if mname == "pow" && len(args) >= 2 { return vFloat(pow(vNum(args[0]), vNum(args[1]))) }
+                    if mname == "pow" && len(args) >= 2 { return vFloat(usPow(vNum(args[0]), vNum(args[1]))) }
                     if mname == "min" && len(args) >= 2 {
                         if vNum(args[0]) <= vNum(args[1]) { return args[0] }
                         return args[1]

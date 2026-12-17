@@ -5,9 +5,10 @@
   "type": "module",
   "description": "Official upx.uplang.dev website for the upx Bytecode VM and capability-sandboxed interpreter engine for up.",
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && node ../scripts/verify-html-entities.mjs",
     "dev": "node scripts/build.mjs && node scripts/serve.mjs",
     "preview": "node scripts/serve.mjs",
+    "verify:entities": "node ../scripts/verify-html-entities.mjs",
     "verify:snippets": "node ../scripts/verify-snippets.mjs"
   },
   "dependencies": {

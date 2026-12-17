@@ -5,6 +5,7 @@
 # native SysV ABI calls, and full SandboxPolicy (step/depth/div0) trap enforcement.
 
 import c
+import io
 import os
 import BcOp, BcChunk from bytecode
 import SandboxPolicy from sandbox
@@ -129,6 +130,7 @@ const JCC_E = 0x84
 const JCC_NE = 0x85
 const JCC_BE = 0x86
 const JCC_A = 0x87
+const JCC_S = 0x88
 const JCC_P = 0x8A
 const JCC_L = 0x8C
 const JCC_GE = 0x8D
@@ -276,11 +278,36 @@ class JitHost {
         return 0
     }
 
+    func allocListLen(n: int) -> int {
+        cnt = n
+        if cnt < 0 { cnt = 0 }
+        cap = cnt
+        if cap < 8 { cap = 8 }
+        hdrAddr = this.allocList(cap)
+        if hdrAddr == 0 { return 0 }
+        c.ptr(hdrAddr).writeI64(8, cnt)
+        return hdrAddr
+    }
+
     func fillListI(n: int, val: int) -> int {
         cnt = n
         if cnt < 0 { cnt = 0 }
         cap = cnt
         if cap < 8 { cap = 8 }
+        if val == 0 {
+            hdr = c.malloc(24)
+            if hdr.isNull() { return 0 }
+            data = c.calloc(cap, 8)
+            if data.isNull() {
+                c.free(hdr)
+                return 0
+            }
+            hdr.writeI64(0, data.addr())
+            hdr.writeI64(8, cnt)
+            hdr.writeI64(16, cap)
+            this.listHdrs.push(hdr.addr())
+            return hdr.addr()
+        }
         hdrAddr = this.allocList(cap)
         if hdrAddr == 0 { return 0 }
         hdr = c.ptr(hdrAddr)
@@ -438,6 +465,13 @@ func jitCbListGrow(ctx: Ptr, hdrAddr: int64) -> int64 {
 }
 
 @c.callback
+@c.callback
+func jitCbListAllocLen(ctx: Ptr, n: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.allocListLen(int(n))
+}
+
+@c.callback
 func jitCbListFillI(ctx: Ptr, n: int64, val: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
     return h.fillListI(int(n), int(val))
@@ -525,6 +559,13 @@ class JitAsm {
     }
 
     func ret() -> nil { this.b1(0xC3) }
+
+    # rep stosq: fills RCX qwords at [RDI] with RAX (hardware ERMS memory bandwidth)
+    func repStosq() -> nil {
+        this.b1(0xF3)
+        this.b1(0x48)
+        this.b1(0xAB)
+    }
 
     func movRR(dst: int, src: int) -> nil {
         if dst == src { return }
@@ -717,6 +758,35 @@ class JitAsm {
             this.b1(0)
         } else {
             this.modrm(0, src, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # mov qword ptr [base + idx*8], imm32 (sign-extended to 64-bit, idx != RSP)
+    func movMIIdx8(base: int, idx: int, imm: int) -> nil {
+        this.rex(1, 0, idx, base)
+        this.b1(0xC7)
+        if (base & 7) == 5 {
+            this.modrm(1, 0, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, 0, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+        this.i32(imm)
+    }
+
+    # add dst, qword ptr [base + idx*8]  (idx != RSP)
+    func addRMIdx8(dst: int, base: int, idx: int) -> nil {
+        this.rex(1, dst, idx, base)
+        this.b1(0x03)
+        if (base & 7) == 5 {
+            this.modrm(1, dst, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dst, 4)
             this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
         }
     }
@@ -1094,6 +1164,10 @@ class JitFuncInfo {
     magicDivs: List<int>
     magicRegs: List<int>
     hasHoistedMagics: bool
+    hoistListVreg: int
+    hoistListPtrReg: int
+    hoistListLenReg: int
+    bceLoopCount: int
     trackDepth: bool
     trampOff: int
     savedGprs: List<int>
@@ -1125,6 +1199,10 @@ class JitFuncInfo {
         this.magicDivs = List<int>()
         this.magicRegs = List<int>()
         this.hasHoistedMagics = false
+        this.hoistListVreg = -1
+        this.hoistListPtrReg = -1
+        this.hoistListLenReg = -1
+        this.bceLoopCount = 0
         this.trackDepth = false
         this.trampOff = -1
         this.savedGprs = List<int>()
@@ -2037,6 +2115,68 @@ class JitCompiler {
             }
         }
 
+        # Hoist loop-invariant List data pointer & length for a non-growing list into spare GPRs!
+        listUses = listFill(fn.frame, 0)
+        listBad = listFill(fn.frame, 0)
+        for pc in range(fn.startPc, fn.endPc) {
+            op = this.ch.ops[pc]
+            pa = this.ch.ra[pc]
+            pb = this.ch.rb[pc]
+            if op == BcOp.ListGet {
+                if pb >= 0 && pb < fn.frame { listUses[pb] += 1 }
+                if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+            } else if op == BcOp.ListSet {
+                if pa >= 0 && pa < fn.frame { listUses[pa] += 1 }
+            } else if op == BcOp.ListPush {
+                if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+            } else if op == BcOp.Call {
+                if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+                cAr = this.funcs[pb].arity
+                cBase = this.ch.rc[pc]
+                for ai in range(cAr) {
+                    av = cBase + ai
+                    if av >= 0 && av < fn.frame { listBad[av] = 1 }
+                }
+            } else if op != BcOp.ListFill && op != BcOp.ListNew && op != BcOp.Jmp && op != BcOp.JmpFalse && op != BcOp.ForStep && op != BcOp.Ret && op != BcOp.Print && op != BcOp.Halt {
+                if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+            }
+        }
+        bestLst = -1
+        bestLstUses = 0
+        for r in range(fn.frame) {
+            if listUses[r] > bestLstUses && listBad[r] == 0 {
+                bestLst = r
+                bestLstUses = listUses[r]
+            }
+        }
+        if bestLst >= 0 {
+            ptrReg = -1
+            if fn.isLeaf && nextLeaf < len(leafPool) {
+                ptrReg = leafPool[nextLeaf]
+                nextLeaf += 1
+                if ptrReg == RBX || ptrReg == R12 || ptrReg == R13 { usedSaved.push(ptrReg) }
+            } else if !fn.isLeaf && nextCallee < len(calleePool) {
+                ptrReg = calleePool[nextCallee]
+                nextCallee += 1
+                usedSaved.push(ptrReg)
+            }
+            if ptrReg >= 0 {
+                fn.hoistListVreg = bestLst
+                fn.hoistListPtrReg = ptrReg
+                lenReg = -1
+                if fn.isLeaf && nextLeaf < len(leafPool) {
+                    lenReg = leafPool[nextLeaf]
+                    nextLeaf += 1
+                    if lenReg == RBX || lenReg == R12 || lenReg == R13 { usedSaved.push(lenReg) }
+                } else if !fn.isLeaf && nextCallee < len(calleePool) {
+                    lenReg = calleePool[nextCallee]
+                    nextCallee += 1
+                    usedSaved.push(lenReg)
+                }
+                fn.hoistListLenReg = lenReg
+            }
+        }
+
         fn.trackDepth = !this.hasSteps && !fn.isLeaf && fi != this.entryFi
         fn.savedGprs = usedSaved
         fn.spillCount = spills
@@ -2186,6 +2326,13 @@ class JitCompiler {
             for mi in range(len(fn.magicDivs)) {
                 mg = jitMagicSigned64(fn.magicDivs[mi])
                 this.asm.movAbs(fn.magicRegs[mi], mg.m)
+            }
+        }
+        if fn.hoistListVreg >= 0 && fn.hoistListVreg < fn.arity && fn.hoistListPtrReg >= 0 {
+            gLst = this.loadGpr(fn, fn.hoistListVreg, RAX)
+            this.asm.movRM(fn.hoistListPtrReg, gLst, 0)
+            if fn.hoistListLenReg >= 0 {
+                this.asm.movRM(fn.hoistListLenReg, gLst, 8)
             }
         }
     }
@@ -2370,6 +2517,12 @@ class JitCompiler {
             if nc == a && nb != a { return true }
             return false
         }
+        if nop == BcOp.ListSet && this.pcDstTy[pc + 1] != JT_LIST_F {
+            if nc == a && this.ch.ra[pc + 1] != a && nb != a && imm >= -2147483648 && imm <= 2147483647 {
+                return true
+            }
+            return false
+        }
         return false
     }
 
@@ -2470,6 +2623,242 @@ class JitCompiler {
             a = this.ch.ra[pc]
             b = this.ch.rb[pc]
             c = this.ch.rc[pc]
+
+            # General Loop-Preheader BCE + Bottom-Tested Fast Loop (Pattern A):
+            # Strided `while idx < limit { list[idx] = val; idx += step }` on List<int>.
+            if isLoopHead[relPc] == 1 && op == BcOp.Lt && this.pcBTy[pc] == JT_INT && this.pcCTy[pc] == JT_INT && b != c && pc + 4 < fn.endPc && isTarget[relPc + 1] == 0 && this.ch.ops[pc + 1] == BcOp.JmpFalse && this.ch.ra[pc + 1] == a {
+                exitPc = this.ch.rb[pc + 1]
+                vIdx = b
+                vLim = c
+                hasImmVal = false
+                immVal = 0
+                vVal = -1
+                setPc = pc + 2
+                if isTarget[relPc + 2] == 0 && this.ch.ops[pc + 2] == BcOp.LoadInt {
+                    iv = this.ch.rb[pc + 2]
+                    if iv >= -2147483648 && iv <= 2147483647 {
+                        hasImmVal = true
+                        immVal = iv
+                        vVal = this.ch.ra[pc + 2]
+                        setPc = pc + 3
+                    }
+                }
+                stepPc = setPc + 1
+                jmpPc = stepPc + 1
+                if jmpPc < fn.endPc && exitPc == jmpPc + 1 && isTarget[setPc - fn.startPc] == 0 && isTarget[stepPc - fn.startPc] == 0 && isTarget[jmpPc - fn.startPc] == 0 && this.ch.ops[setPc] == BcOp.ListSet && this.pcDstTy[setPc] == JT_LIST_I && this.ch.rb[setPc] == vIdx && this.ch.ops[jmpPc] == BcOp.Jmp && this.ch.ra[jmpPc] == pc {
+                    vLst = this.ch.ra[setPc]
+                    vSetVal = this.ch.rc[setPc]
+                    valOk = (!hasImmVal && vSetVal != vIdx && vSetVal != vLim && vSetVal != vLst) || (hasImmVal && vSetVal == vVal && vVal != vIdx && vVal != vLim && vVal != vLst)
+                    stepOp = this.ch.ops[stepPc]
+                    stepOk = false
+                    isImmStep = false
+                    vStep = -1
+                    stepImm = 0
+                    if stepOp == BcOp.Add && this.pcDstTy[stepPc] == JT_INT && this.ch.ra[stepPc] == vIdx {
+                        if this.ch.rb[stepPc] == vIdx && this.ch.rc[stepPc] != vIdx {
+                            vStep = this.ch.rc[stepPc]
+                            stepOk = true
+                        } else if this.ch.rc[stepPc] == vIdx && this.ch.rb[stepPc] != vIdx {
+                            vStep = this.ch.rb[stepPc]
+                            stepOk = true
+                        }
+                    } else if stepOp == BcOp.AddImm && this.ch.ra[stepPc] == vIdx && this.ch.rb[stepPc] == vIdx && this.ch.rc[stepPc] > 0 && this.ch.rc[stepPc] <= 2147483647 {
+                        isImmStep = true
+                        stepImm = this.ch.rc[stepPc]
+                        stepOk = true
+                    }
+                    if valOk && stepOk && vLst != vIdx && vLst != vLim && (!hasImmVal || vVal != vStep) && fn.vlocGpr[vIdx] >= 0 && fn.vlocGpr[vLim] >= 0 && fn.vlocGpr[vLst] >= 0 && (isImmStep || fn.vlocGpr[vStep] >= 0) && (hasImmVal || fn.vlocGpr[vSetVal] >= 0) {
+                        gIdx = fn.vlocGpr[vIdx]
+                        gLim = fn.vlocGpr[vLim]
+                        gLst = fn.vlocGpr[vLst]
+                        gStep = -1
+                        if !isImmStep { gStep = fn.vlocGpr[vStep] }
+                        gVal = -1
+                        if !hasImmVal { gVal = fn.vlocGpr[vSetVal] }
+
+                        # 1. Entry condition: if idx >= limit, skip loop completely
+                        this.asm.cmpRR(gIdx, gLim)
+                        brOffs.push(this.asm.jccRel32(JCC_GE))
+                        brTargets.push(exitPc)
+
+                        # 2. Pre-loop BCE guard (checked ONCE before entering fast inner loop):
+                        #    idx >= 0 && step > 0 && (uint64)limit <= len && (uint64)step <= len
+                        this.asm.testRR(gIdx, gIdx)
+                        jSlow1 = this.asm.jccRel32(JCC_S)
+                        jSlow2 = -1
+                        if !isImmStep {
+                            this.asm.testRR(gStep, gStep)
+                            jSlow2 = this.asm.jccRel32(JCC_LE)
+                        }
+                        lenR = RCX
+                        if fn.hoistListVreg == vLst && fn.hoistListLenReg >= 0 {
+                            lenR = fn.hoistListLenReg
+                        } else {
+                            this.asm.movRM(RCX, gLst, 8)
+                        }
+                        this.asm.cmpRR(gLim, lenR)
+                        jSlow3 = this.asm.jccRel32(JCC_A)
+                        if isImmStep {
+                            this.asm.movRI(RAX, stepImm)
+                            this.asm.cmpRR(RAX, lenR)
+                        } else {
+                            this.asm.cmpRR(gStep, lenR)
+                        }
+                        jSlow4 = this.asm.jccRel32(JCC_A)
+
+                        ptrR = RDX
+                        if fn.hoistListVreg == vLst && fn.hoistListPtrReg >= 0 {
+                            ptrR = fn.hoistListPtrReg
+                        } else {
+                            this.asm.movRM(RDX, gLst, 0)
+                        }
+
+                        # 3. Fast bottom-tested inner loop (4 instructions, 0 bounds checks, 0 dataPtr loads!)
+                        this.asm.align16()
+                        fastHead = this.asm.pos
+                        if hasImmVal {
+                            this.asm.movMIIdx8(ptrR, gIdx, immVal)
+                        } else {
+                            this.asm.movMRIdx8(ptrR, gIdx, gVal)
+                        }
+                        if isImmStep {
+                            this.asm.addRI(gIdx, stepImm)
+                        } else {
+                            this.asm.addRR(gIdx, gStep)
+                        }
+                        if this.hasSteps {
+                            this.asm.decR(R15)
+                            this.trapStepPatches.push(this.asm.jccRel32(JCC_LE))
+                        }
+                        this.asm.cmpRR(gIdx, gLim)
+                        jFastBack = this.asm.jccRel32(JCC_L)
+                        this.asm.patchRel32(jFastBack, fastHead)
+                        brOffs.push(this.asm.jmpRel32())
+                        brTargets.push(exitPc)
+
+                        # 4. Exact bounds-checked fallback loop for edge cases (negative idx/step, out-of-bounds)
+                        slowHead = this.asm.pos
+                        this.asm.patchRel32(jSlow1, slowHead)
+                        if jSlow2 >= 0 { this.asm.patchRel32(jSlow2, slowHead) }
+                        this.asm.patchRel32(jSlow3, slowHead)
+                        this.asm.patchRel32(jSlow4, slowHead)
+                        slowLoop = this.asm.pos
+                        this.asm.cmpRM(gIdx, gLst, 8)
+                        this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                        this.asm.movRM(RDX, gLst, 0)
+                        if hasImmVal {
+                            this.asm.movMIIdx8(RDX, gIdx, immVal)
+                        } else {
+                            this.asm.movMRIdx8(RDX, gIdx, gVal)
+                        }
+                        if isImmStep {
+                            this.asm.addRI(gIdx, stepImm)
+                        } else {
+                            this.asm.addRR(gIdx, gStep)
+                        }
+                        if this.hasSteps {
+                            this.asm.decR(R15)
+                            this.trapStepPatches.push(this.asm.jccRel32(JCC_LE))
+                        }
+                        this.asm.cmpRR(gIdx, gLim)
+                        jSlowBack = this.asm.jccRel32(JCC_L)
+                        this.asm.patchRel32(jSlowBack, slowLoop)
+
+                        fn.bceLoopCount += 1
+                        cValid[a] = 0; cValid[vIdx] = 0
+                        if hasImmVal { cValid[vVal] = 0 }
+                        pc = exitPc
+                        continue
+                    }
+                }
+            }
+
+            # General Loop-Preheader BCE + Fused Reduction Loop (Pattern B):
+            # Counted `for i in range(n) { acc += list[i] }` on List<int>.
+            if isLoopHead[relPc] == 1 && op == BcOp.ListGet && this.pcDstTy[pc] == JT_INT && fn.hasLiveness && pc + 2 < fn.endPc && isTarget[relPc + 1] == 0 && isTarget[relPc + 2] == 0 && this.ch.ops[pc + 1] == BcOp.Add && this.pcDstTy[pc + 1] == JT_INT && this.ch.ops[pc + 2] == BcOp.ForStep && this.ch.rc[pc + 2] == pc && ((fn.liveOut[relPc + 1] >> a) & 1) == 0 {
+                vTmp = a
+                vLst = b
+                vI = c
+                vLim = this.ch.rb[pc + 2]
+                vAcc = this.ch.ra[pc + 1]
+                accOk = (this.ch.rb[pc + 1] == vAcc && this.ch.rc[pc + 1] == vTmp) || (this.ch.rc[pc + 1] == vAcc && this.ch.rb[pc + 1] == vTmp)
+                if accOk && this.ch.ra[pc + 2] == vI && vAcc != vI && vAcc != vLim && vAcc != vLst && vLst != vI && vLim != vI && fn.vlocGpr[vI] >= 0 && fn.vlocGpr[vLim] >= 0 && fn.vlocGpr[vLst] >= 0 && fn.vlocGpr[vAcc] >= 0 {
+                    gI = fn.vlocGpr[vI]
+                    gLim = fn.vlocGpr[vLim]
+                    gLst = fn.vlocGpr[vLst]
+                    gAcc = fn.vlocGpr[vAcc]
+
+                    # Pre-loop BCE guard: i >= 0 && i < lim && (uint64)lim <= len
+                    this.asm.testRR(gI, gI)
+                    jSlow1 = this.asm.jccRel32(JCC_S)
+                    this.asm.cmpRR(gI, gLim)
+                    jSlow2 = this.asm.jccRel32(JCC_GE)
+                    lenR = RCX
+                    if fn.hoistListVreg == vLst && fn.hoistListLenReg >= 0 {
+                        lenR = fn.hoistListLenReg
+                    } else {
+                        this.asm.movRM(RCX, gLst, 8)
+                    }
+                    this.asm.cmpRR(gLim, lenR)
+                    jSlow3 = this.asm.jccRel32(JCC_A)
+
+                    ptrR = RDX
+                    if fn.hoistListVreg == vLst && fn.hoistListPtrReg >= 0 {
+                        ptrR = fn.hoistListPtrReg
+                    } else {
+                        this.asm.movRM(RDX, gLst, 0)
+                    }
+
+                    # Fast inner reduction loop: 4 instructions (fused add gAcc, [ptrR + gI*8]!)
+                    this.asm.align16()
+                    fastHead = this.asm.pos
+                    this.asm.addRMIdx8(gAcc, ptrR, gI)
+                    this.asm.incR(gI)
+                    this.asm.cmpRR(gI, gLim)
+                    if this.hasSteps {
+                        jDoneFast = this.asm.jccRel32(JCC_GE)
+                        this.asm.decR(R15)
+                        this.trapStepPatches.push(this.asm.jccRel32(JCC_LE))
+                        jFastBack = this.asm.jmpRel32()
+                        this.asm.patchRel32(jFastBack, fastHead)
+                        this.asm.patchRel32(jDoneFast, this.asm.pos)
+                    } else {
+                        jFastBack = this.asm.jccRel32(JCC_L)
+                        this.asm.patchRel32(jFastBack, fastHead)
+                    }
+                    jExit = this.asm.jmpRel32()
+
+                    # Exact checked fallback loop for edge cases
+                    slowLoop = this.asm.pos
+                    this.asm.patchRel32(jSlow1, slowLoop)
+                    this.asm.patchRel32(jSlow2, slowLoop)
+                    this.asm.patchRel32(jSlow3, slowLoop)
+                    this.asm.cmpRM(gI, gLst, 8)
+                    this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                    this.asm.movRM(RAX, gLst, 0)
+                    this.asm.addRMIdx8(gAcc, RAX, gI)
+                    this.asm.incR(gI)
+                    this.asm.cmpRR(gI, gLim)
+                    if this.hasSteps {
+                        jDoneSlow = this.asm.jccRel32(JCC_GE)
+                        this.asm.decR(R15)
+                        this.trapStepPatches.push(this.asm.jccRel32(JCC_LE))
+                        jSlowBack = this.asm.jmpRel32()
+                        this.asm.patchRel32(jSlowBack, slowLoop)
+                        this.asm.patchRel32(jDoneSlow, this.asm.pos)
+                    } else {
+                        jSlowBack = this.asm.jccRel32(JCC_L)
+                        this.asm.patchRel32(jSlowBack, slowLoop)
+                    }
+                    this.asm.patchRel32(jExit, this.asm.pos)
+
+                    fn.bceLoopCount += 1
+                    cValid[vTmp] = 0; cValid[vAcc] = 0; cValid[vI] = 0
+                    fcReg[vTmp] = -1; fcReg[vAcc] = -1; fcReg[vI] = -1
+                    pc += 3
+                    continue
+                }
+            }
 
             if op == BcOp.Halt {
                 this.emitEpilogue(fn)
@@ -3323,10 +3712,14 @@ class JitCompiler {
             if op == BcOp.StrLen {
                 tb = this.pcBTy[pc]
                 if tb == JT_LIST_I || tb == JT_LIST_F {
-                    gLst = this.loadGpr(fn, b, RAX)
-                    d = this.dstGpr(fn, a, RAX)
-                    this.asm.movRM(d, gLst, 8)
-                    this.finishGpr(fn, a, d)
+                    if fn.hoistListVreg == b && fn.hoistListLenReg >= 0 {
+                        this.storeGpr(fn, a, fn.hoistListLenReg)
+                    } else {
+                        gLst = this.loadGpr(fn, b, RAX)
+                        d = this.dstGpr(fn, a, RAX)
+                        this.asm.movRM(d, gLst, 8)
+                        this.finishGpr(fn, a, d)
+                    }
                 } else {
                     gb = this.loadGpr(fn, b, RAX)
                     this.asm.movRR(RDI, R14)
@@ -3346,6 +3739,10 @@ class JitCompiler {
                 this.asm.movRI(RSI, 16)
                 this.asm.callM(R14, 136)  # cbListNew
                 this.storeGpr(fn, a, RAX)
+                if fn.hoistListVreg == a && fn.hoistListPtrReg >= 0 {
+                    this.asm.movRM(fn.hoistListPtrReg, RAX, 0)
+                    if fn.hoistListLenReg >= 0 { this.asm.movRM(fn.hoistListLenReg, RAX, 8) }
+                }
                 for ci in range(fn.frame) { fcReg[ci] = -1; fcNonZero[ci] = 0 }
                 if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
                 cValid[a] = 0
@@ -3357,18 +3754,56 @@ class JitCompiler {
                 gn = this.loadGpr(fn, b, RAX)
                 if this.pcDstTy[pc] == JT_LIST_F {
                     xv = this.loadFlt(fn, c, this.pcCTy[pc], 14, fcReg)
-                    this.asm.movsdMX(R14, 120, xv)
-                    this.asm.movRR(RDI, R14)
+                    this.asm.movqRX(RDX, xv)
+                    this.asm.push(gn)
+                    this.asm.push(RDX)
                     this.asm.movRR(RSI, gn)
-                    this.asm.callM(R14, 160)  # cbListFillF
+                    this.asm.movRR(RDI, R14)
+                    this.asm.callM(R14, 160)  # cbListAllocLen
+                    this.asm.pop(RDX)
+                    this.asm.pop(RCX)
+                } else if cValid[c] == 1 && cVal[c] == 0 {
+                    this.asm.movRI(RDX, 0)
+                    this.asm.movRR(RSI, gn)
+                    this.asm.movRR(RDI, R14)
+                    this.asm.callM(R14, 152)  # cbListFillI (calloc zero-fill fast path)
+                    this.storeGpr(fn, a, RAX)
+                    if fn.hoistListVreg == a && fn.hoistListPtrReg >= 0 {
+                        this.asm.movRM(fn.hoistListPtrReg, RAX, 0)
+                        if fn.hoistListLenReg >= 0 { this.asm.movRM(fn.hoistListLenReg, RAX, 8) }
+                    }
+                    for ci in range(fn.frame) { fcReg[ci] = -1; fcNonZero[ci] = 0 }
+                    if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
+                    cValid[a] = 0
+                    pc += 1
+                    continue
                 } else {
                     gv = this.loadGpr(fn, c, RCX)
-                    this.asm.movRR(RDX, gv)
+                    this.asm.push(gn)
+                    this.asm.push(gv)
                     this.asm.movRR(RSI, gn)
                     this.asm.movRR(RDI, R14)
-                    this.asm.callM(R14, 152)  # cbListFillI
+                    this.asm.callM(R14, 160)  # cbListAllocLen
+                    this.asm.pop(RDX)
+                    this.asm.pop(RCX)
                 }
+                # Inline hardware rep stosq fill: RAX=hdr, RCX=cnt, RDX=raw64 val
+                this.asm.testRR(RAX, RAX)
+                jSkip1 = this.asm.jccRel32(JCC_E)
+                this.asm.testRR(RCX, RCX)
+                jSkip2 = this.asm.jccRel32(JCC_LE)
+                this.asm.movRM(RDI, RAX, 0)
+                this.asm.movRR(RSI, RAX)
+                this.asm.movRR(RAX, RDX)
+                this.asm.repStosq()
+                this.asm.movRR(RAX, RSI)
+                this.asm.patchRel32(jSkip1, this.asm.pos)
+                this.asm.patchRel32(jSkip2, this.asm.pos)
                 this.storeGpr(fn, a, RAX)
+                if fn.hoistListVreg == a && fn.hoistListPtrReg >= 0 {
+                    this.asm.movRM(fn.hoistListPtrReg, RAX, 0)
+                    if fn.hoistListLenReg >= 0 { this.asm.movRM(fn.hoistListLenReg, RAX, 8) }
+                }
                 for ci in range(fn.frame) { fcReg[ci] = -1; fcNonZero[ci] = 0 }
                 if this.needFconstReloadAfter(fn, pc) { this.emitReloadFconsts(fn) }
                 cValid[a] = 0
@@ -3408,22 +3843,50 @@ class JitCompiler {
             }
 
             if op == BcOp.ListGet {
-                gLst = this.loadGpr(fn, b, RDX)
                 gIdx = this.loadGpr(fn, c, RCX)
-                this.asm.cmpRM(gIdx, gLst, 8)
-                this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
-                this.asm.movRM(RAX, gLst, 0)
+                dataR = RAX
+                if fn.hoistListVreg == b && fn.hoistListPtrReg >= 0 {
+                    if fn.hoistListLenReg >= 0 {
+                        this.asm.cmpRR(gIdx, fn.hoistListLenReg)
+                    } else {
+                        gLst = this.loadGpr(fn, b, RDX)
+                        this.asm.cmpRM(gIdx, gLst, 8)
+                    }
+                    this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                    dataR = fn.hoistListPtrReg
+                } else {
+                    gLst = this.loadGpr(fn, b, RDX)
+                    this.asm.cmpRM(gIdx, gLst, 8)
+                    this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                    this.asm.movRM(RAX, gLst, 0)
+                }
                 if this.pcDstTy[pc] == JT_FLT {
                     dx = fn.vlocFlt[a]
                     if dx >= 0 {
-                        this.asm.movsdXMIdx8(dx, RAX, gIdx)
+                        this.asm.movsdXMIdx8(dx, dataR, gIdx)
                     } else {
-                        this.asm.movsdXMIdx8(14, RAX, gIdx)
+                        this.asm.movsdXMIdx8(14, dataR, gIdx)
                         this.storeFlt(fn, a, 14)
                     }
                 } else {
+                    # Peephole: fuse `tmp = list[i]; acc = acc + tmp` -> `add acc, [dataR + i*8]`!
+                    fusedAdd = false
+                    if fn.hasLiveness && pc + 1 < fn.endPc && isTarget[relPc + 1] == 0 && this.ch.ops[pc + 1] == BcOp.Add && this.pcDstTy[pc + 1] == JT_INT && ((fn.liveOut[relPc + 1] >> a) & 1) == 0 {
+                        na = this.ch.ra[pc + 1]
+                        nb = this.ch.rb[pc + 1]
+                        nc = this.ch.rc[pc + 1]
+                        if ((nb == na && nc == a) || (nc == na && nb == a)) && fn.vlocGpr[na] >= 0 && na != a {
+                            this.asm.addRMIdx8(fn.vlocGpr[na], dataR, gIdx)
+                            cValid[a] = 0; cValid[na] = 0
+                            fcReg[a] = -1; fcReg[na] = -1
+                            fcNonZero[a] = 0; fcNonZero[na] = 0
+                            pc += 2
+                            fusedAdd = true
+                        }
+                    }
+                    if fusedAdd { continue }
                     d = this.dstGpr(fn, a, RAX)
-                    this.asm.movRMIdx8(d, RAX, gIdx)
+                    this.asm.movRMIdx8(d, dataR, gIdx)
                     this.finishGpr(fn, a, d)
                 }
                 cValid[a] = 0; fcReg[a] = -1; fcNonZero[a] = 0
@@ -3432,18 +3895,31 @@ class JitCompiler {
             }
 
             if op == BcOp.ListSet {
-                gLst = this.loadGpr(fn, a, RDX)
                 gIdx = this.loadGpr(fn, b, RCX)
-                this.asm.cmpRM(gIdx, gLst, 8)
-                this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                dataR = RDX
+                if fn.hoistListVreg == a && fn.hoistListPtrReg >= 0 {
+                    if fn.hoistListLenReg >= 0 {
+                        this.asm.cmpRR(gIdx, fn.hoistListLenReg)
+                    } else {
+                        gLst = this.loadGpr(fn, a, RDX)
+                        this.asm.cmpRM(gIdx, gLst, 8)
+                    }
+                    this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                    dataR = fn.hoistListPtrReg
+                } else {
+                    gLst = this.loadGpr(fn, a, RDX)
+                    this.asm.cmpRM(gIdx, gLst, 8)
+                    this.trapBoundsPatches.push(this.asm.jccRel32(JCC_AE))
+                    this.asm.movRM(RDX, gLst, 0)
+                }
                 if this.pcDstTy[pc] == JT_LIST_F {
                     xv = this.loadFlt(fn, c, this.pcCTy[pc], 14, fcReg)
-                    this.asm.movRM(RDX, gLst, 0)
-                    this.asm.movsdMXIdx8(RDX, gIdx, xv)
+                    this.asm.movsdMXIdx8(dataR, gIdx, xv)
+                } else if cValid[c] == 1 && cVal[c] >= -2147483648 && cVal[c] <= 2147483647 {
+                    this.asm.movMIIdx8(dataR, gIdx, cVal[c])
                 } else {
-                    this.asm.movRM(RDX, gLst, 0)
                     gv = this.loadGpr(fn, c, RAX)
-                    this.asm.movMRIdx8(RDX, gIdx, gv)
+                    this.asm.movMRIdx8(dataR, gIdx, gv)
                 }
                 pc += 1
                 continue
@@ -3661,7 +4137,7 @@ func jitInitCtx(ctx: CMem, host: JitHost, pol: SandboxPolicy) -> int {
     ctx.writePtr(136, c.fnPtr(jitCbListNew))
     ctx.writePtr(144, c.fnPtr(jitCbListGrow))
     ctx.writePtr(152, c.fnPtr(jitCbListFillI))
-    ctx.writePtr(160, c.fnPtr(jitCbListFillF))
+    ctx.writePtr(160, c.fnPtr(jitCbListAllocLen))
     return maxDepth
 }
 
@@ -3905,6 +4381,50 @@ func jitShouldCompile(ch: BcChunk) -> bool {
     return false
 }
 
+class JitReport {
+    supported: bool
+    fnCount: int
+    codeBytes: int
+    hoistedListCount: int
+    bceLoopCount: int
+    hoistedMagicCount: int
+    hoistedFconstCount: int
+    spillCount: int
+
+    func init() {
+        this.supported = false
+        this.fnCount = 0
+        this.codeBytes = 0
+        this.hoistedListCount = 0
+        this.bceLoopCount = 0
+        this.hoistedMagicCount = 0
+        this.hoistedFconstCount = 0
+        this.spillCount = 0
+    }
+}
+
+func jitInspect(ch: BcChunk, pol: SandboxPolicy) -> JitReport {
+    rep = JitReport()
+    if !pol.allowJit { return rep }
+    buf = c.alloc(65536)
+    asm = JitAsm(buf.ptr(), 65536)
+    jc = JitCompiler(ch, pol, asm, false)
+    if !jc.compile() { return rep }
+    rep.supported = true
+    rep.codeBytes = asm.pos
+    for fi in range(len(jc.funcs)) {
+        fn = jc.funcs[fi]
+        if !fn.isCalled { continue }
+        rep.fnCount += 1
+        if fn.hoistListVreg >= 0 { rep.hoistedListCount += 1 }
+        rep.bceLoopCount += fn.bceLoopCount
+        if fn.hasHoistedMagics { rep.hoistedMagicCount += len(fn.magicDivs) }
+        if fn.hasHoistedFconsts { rep.hoistedFconstCount += 1 }
+        rep.spillCount += fn.spillCount
+    }
+    return rep
+}
+
 func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitResult {
     if !pol.allowJit { return JitResult(false, "") }
     if os.env("UPX_NO_JIT") == "1" { return JitResult(false, "") }
@@ -3925,6 +4445,21 @@ func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitRes
     if !comp.compile() {
         _ = jitSysMunmap(mem, codeSize)
         return JitResult(false, "")
+    }
+    if os.env("UPX_JIT_STATS") == "1" {
+        fnCnt = 0
+        bceCnt = 0
+        hlCnt = 0
+        spCnt = 0
+        for fi in range(len(comp.funcs)) {
+            fn = comp.funcs[fi]
+            if !fn.isCalled { continue }
+            fnCnt += 1
+            bceCnt += fn.bceLoopCount
+            if fn.hoistListVreg >= 0 { hlCnt += 1 }
+            spCnt += fn.spillCount
+        }
+        io.eprintln("[upx jit] funcs=" + str(fnCnt) + " code=" + str(asm.pos) + "B hoisted_lists=" + str(hlCnt) + " bce_loops=" + str(bceCnt) + " spills=" + str(spCnt))
     }
 
     if jitSysMprotect(mem, codeSize, 5) != 0 {
