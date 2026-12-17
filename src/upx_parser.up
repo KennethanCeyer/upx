@@ -38,6 +38,28 @@ func usDecodeJsxEntities(raw: str) -> str {
                 else if ent == "quot" || ent == "#34" || ent == "#x22" { rep = "\"" }
                 else if ent == "apos" || ent == "#39" || ent == "#x27" { rep = "'" }
                 else if ent == "nbsp" || ent == "#160" || ent == "#xa0" || ent == "#xA0" { rep = "\u00a0" }
+                else if ent == "copy" { rep = "©" }
+                else if ent == "reg" { rep = "®" }
+                else if ent == "trade" { rep = "™" }
+                else if ent == "mdash" { rep = "—" }
+                else if ent == "ndash" { rep = "–" }
+                else if ent == "hellip" { rep = "…" }
+                else if ent == "middot" { rep = "·" }
+                else if ent == "bull" { rep = "•" }
+                else if ent == "rarr" { rep = "→" }
+                else if ent == "larr" { rep = "←" }
+                else if ent == "uarr" { rep = "↑" }
+                else if ent == "darr" { rep = "↓" }
+                else if ent == "times" { rep = "×" }
+                else if ent == "divide" { rep = "÷" }
+                else if ent == "plusmn" { rep = "±" }
+                else if ent == "deg" { rep = "°" }
+                else if ent == "laquo" { rep = "«" }
+                else if ent == "raquo" { rep = "»" }
+                else if ent == "euro" { rep = "€" }
+                else if ent == "pound" { rep = "£" }
+                else if ent == "yen" { rep = "¥" }
+                else if ent == "check" { rep = "✓" }
                 if rep != "" {
                     sb.append(rep)
                     i = semi + 1
@@ -95,6 +117,12 @@ class UsParser {
     emptyS: List<str>
     emptyT: List<str>
     allowJsx: bool
+    hasFatArrow: bool
+    hasPeek: bool
+    peekTokCache: Tok
+    peekScanPos: int
+    peekScanLine: int
+    peekScanCol: int
     noIn: bool
     noAs: bool
     inCondHeader: bool
@@ -123,6 +151,12 @@ class UsParser {
         this.emptyS = List<str>()
         this.emptyT = List<str>()
         this.allowJsx = false
+        this.hasFatArrow = src.contains("=>")
+        this.hasPeek = false
+        this.peekTokCache = this.prevTok
+        this.peekScanPos = 0
+        this.peekScanLine = 1
+        this.peekScanCol = 1
         this.noIn = false
         this.noAs = false
         this.inCondHeader = false
@@ -137,6 +171,7 @@ class UsParser {
             this.addErr("E_NESTING_LIMIT", "maximum nesting depth (256) exceeded", "simplify deeply nested expressions, blocks, or types", t)
         }
         this.sc.pos = this.sc.n
+        this.hasPeek = false
         this.curTok = Tok(TokKind.EOF, "", this.curTok.line, this.curTok.col, this.sc.n, this.sc.n, this.curTok.file)
     }
 
@@ -146,12 +181,20 @@ class UsParser {
         return this.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, this.curTok)
     }
 
-    func cur() -> Tok { return this.cloneTok(this.curTok) }
+    func cur() -> Tok { return this.curTok }
 
     func adv() -> Tok {
-        t = this.cloneTok(this.curTok)
-        this.prevTok = this.cloneTok(this.curTok)
-        this.curTok = this.sc.nextTok()
+        t = this.curTok
+        this.prevTok = t
+        if this.hasPeek {
+            this.curTok = this.peekTokCache
+            this.sc.pos = this.peekScanPos
+            this.sc.line = this.peekScanLine
+            this.sc.col = this.peekScanCol
+            this.hasPeek = false
+        } else {
+            this.curTok = this.sc.nextTok()
+        }
         return t
     }
 
@@ -160,34 +203,40 @@ class UsParser {
     }
 
     func save() -> UsParserState {
-        return UsParserState(this.sc.pos, this.sc.line, this.sc.col, this.cloneTok(this.curTok), this.cloneTok(this.prevTok), len(this.diags), len(this.errs), len(this.nodes))
+        return UsParserState(this.sc.pos, this.sc.line, this.sc.col, this.curTok, this.prevTok, len(this.diags), len(this.errs), len(this.nodes))
     }
 
     func restore(st: UsParserState) -> nil {
         this.sc.pos = st.scanPos
         this.sc.line = st.scanLine
         this.sc.col = st.scanCol
-        this.curTok = this.cloneTok(st.curTok)
-        this.prevTok = this.cloneTok(st.prevTok)
+        this.curTok = st.curTok
+        this.prevTok = st.prevTok
+        this.hasPeek = false
         while len(this.diags) > st.diagLen { this.diags.pop() }
         while len(this.errs) > st.errLen { this.errs.pop() }
         while len(this.nodes) > st.nodeLen { this.nodes.pop() }
     }
 
-    func peekKind() -> int {
-        st = this.save()
-        this.adv()
-        k = this.cur().kind
-        this.restore(st)
-        return k
+    func peekTok() -> Tok {
+        if !this.hasPeek {
+            p0 = this.sc.pos
+            l0 = this.sc.line
+            c0 = this.sc.col
+            this.peekTokCache = this.sc.nextTok()
+            this.peekScanPos = this.sc.pos
+            this.peekScanLine = this.sc.line
+            this.peekScanCol = this.sc.col
+            this.sc.pos = p0
+            this.sc.line = l0
+            this.sc.col = c0
+            this.hasPeek = true
+        }
+        return this.peekTokCache
     }
 
-    func peekTok() -> Tok {
-        st = this.save()
-        this.adv()
-        t = this.cur()
-        this.restore(st)
-        return t
+    func peekKind() -> int {
+        return this.peekTok().kind
     }
 
     func addNode(k: int, s1: str, s2: str, i1: int, a: int, b: int, c: int, t: Tok) -> int {
@@ -252,16 +301,19 @@ class UsParser {
             return true
         }
         if t.kind == TokKind.Shr {
+            this.hasPeek = false
             this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
             this.curTok = Tok(TokKind.Gt, ">", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
             return true
         }
         if t.kind == UsTok.UShr {
+            this.hasPeek = false
             this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
             this.curTok = Tok(TokKind.Shr, ">>", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
             return true
         }
         if t.kind == TokKind.Ge {
+            this.hasPeek = false
             this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
             this.curTok = Tok(TokKind.Assign, "=", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
             return true
@@ -2247,8 +2299,13 @@ class UsParser {
             return this.addNode(UsNode.YieldExpr, "", "", delg, ev, -1, -1, t)
         }
         # Tentative arrow function: `[async] x => ...` or `[async] (params)[: R] => ...`
-        arrow = this.tryParseArrowFunc()
-        if arrow >= 0 { return arrow }
+        if this.hasFatArrow {
+            tk = this.curTok.kind
+            if tk == TokKind.LParen || tk == TokKind.Lt || tk == UsTok.KwAsync || (usIsIdentLike(tk) && this.peekKind() == TokKind.FatArrow) {
+                arrow = this.tryParseArrowFunc()
+                if arrow >= 0 { return arrow }
+            }
+        }
         left = this.parseCondExpr()
         if usIsAssignOp(this.curTok.kind) {
             opTok = this.adv()
@@ -2342,7 +2399,7 @@ class UsParser {
     }
 
     func parseCondExpr() -> int {
-        left = this.parsePipeExpr()
+        left = this.parseBinPrec(1)
         if this.curTok.kind == TokKind.Question {
             qt = this.adv()
             prevNoIn = this.noIn
@@ -2356,95 +2413,43 @@ class UsParser {
         return left
     }
 
-    func parsePipeExpr() -> int {
-        left = this.parseNullish()
-        while this.curTok.kind == TokKind.PipeFwd {
-            t = this.adv()
-            right = this.parseNullish()
-            left = this.addNode(UsNode.PipeExpr, "", "", 0, left, right, -1, t)
-        }
-        return left
+    func binOpPrec(k: int) -> int {
+        if k == TokKind.Star || k == TokKind.Slash || k == TokKind.Percent || k == TokKind.Pow || k == TokKind.FloorDiv { return 12 }
+        if k == TokKind.Plus || k == TokKind.Minus { return 11 }
+        if k == TokKind.Shl || k == TokKind.Shr || k == UsTok.UShr { return 10 }
+        if k == TokKind.Lt || k == TokKind.Gt || k == TokKind.Le || k == TokKind.Ge || k == UsTok.KwInstanceof || k == TokKind.KwIs || k == UsTok.KwSatisfies || k == UsTok.RangeDot { return 9 }
+        if k == TokKind.KwIn && !this.noIn { return 9 }
+        if k == TokKind.KwAs && !this.noAs { return 9 }
+        if k == TokKind.Eq || k == TokKind.Ne || k == UsTok.StrictEq || k == UsTok.StrictNe { return 8 }
+        if k == TokKind.Amp { return 7 }
+        if k == TokKind.Caret { return 6 }
+        if k == TokKind.Pipe { return 5 }
+        if k == TokKind.And { return 4 }
+        if k == TokKind.Or { return 3 }
+        if k == UsTok.Nullish { return 2 }
+        if k == TokKind.Question && this.peekKind() == TokKind.Colon { return 2 }
+        if k == TokKind.PipeFwd { return 1 }
+        return 0
     }
 
-    func parseNullish() -> int {
-        left = this.parseOr()
-        while this.curTok.kind == UsTok.Nullish || (this.curTok.kind == TokKind.Question && this.peekKind() == TokKind.Colon) {
-            t = this.adv()
-            if t.kind == TokKind.Question { this.adv() }
-            right = this.parseOr()
-            left = this.addNode(NodeKind.Binary, "??", "", UsTok.Nullish, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseOr() -> int {
-        left = this.parseAnd()
-        while this.curTok.kind == TokKind.Or {
-            t = this.adv()
-            right = this.parseAnd()
-            left = this.addNode(NodeKind.Binary, "||", "", TokKind.Or, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseAnd() -> int {
-        left = this.parseBitor()
-        while this.curTok.kind == TokKind.And {
-            t = this.adv()
-            right = this.parseBitor()
-            left = this.addNode(NodeKind.Binary, "&&", "", TokKind.And, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseBitor() -> int {
-        left = this.parseBitxor()
-        while this.curTok.kind == TokKind.Pipe {
-            t = this.adv()
-            right = this.parseBitxor()
-            left = this.addNode(NodeKind.Binary, "|", "", TokKind.Pipe, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseBitxor() -> int {
-        left = this.parseBitand()
-        while this.curTok.kind == TokKind.Caret {
-            t = this.adv()
-            right = this.parseBitand()
-            left = this.addNode(NodeKind.Binary, "^", "", TokKind.Caret, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseBitand() -> int {
-        left = this.parseEq()
-        while this.curTok.kind == TokKind.Amp {
-            t = this.adv()
-            right = this.parseEq()
-            left = this.addNode(NodeKind.Binary, "&", "", TokKind.Amp, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseEq() -> int {
-        left = this.parseRel()
-        while this.curTok.kind == TokKind.Eq || this.curTok.kind == TokKind.Ne || this.curTok.kind == UsTok.StrictEq || this.curTok.kind == UsTok.StrictNe {
-            t = this.adv()
-            right = this.parseRel()
-            left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseRel() -> int {
-        left = this.parseShift()
+    # Flat Pratt precedence-climbing loop replacing 12 nested recursive-descent levels.
+    func parseBinPrec(minPrec: int) -> int {
+        left = this.parseUnary()
         while true {
-            k = this.cur().kind
-            if k == TokKind.Lt || k == TokKind.Gt || k == TokKind.Le || k == TokKind.Ge || k == UsTok.KwInstanceof || (k == TokKind.KwIn && !this.noIn) {
+            k = this.curTok.kind
+            prec = this.binOpPrec(k)
+            if prec < minPrec { break }
+            if k == TokKind.PipeFwd {
                 t = this.adv()
-                right = this.parseShift()
-                left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
+                right = this.parseBinPrec(prec + 1)
+                left = this.addNode(UsNode.PipeExpr, "", "", 0, left, right, -1, t)
+                continue
+            }
+            if k == TokKind.Question {
+                t = this.adv()
+                this.adv()
+                right = this.parseBinPrec(prec + 1)
+                left = this.addNode(NodeKind.Binary, "??", "", UsTok.Nullish, left, right, -1, t)
                 continue
             }
             if k == TokKind.KwIs {
@@ -2453,7 +2458,7 @@ class UsParser {
                 left = this.addNode(NodeKind.IsExpr, ts, "", 0, left, -1, -1, t)
                 continue
             }
-            if k == TokKind.KwAs && !this.noAs {
+            if k == TokKind.KwAs {
                 t = this.adv()
                 isSafe = 0
                 if this.curTok.kind == TokKind.Question {
@@ -2472,44 +2477,18 @@ class UsParser {
             }
             if k == UsTok.RangeDot {
                 t = this.adv()
-                right = this.parseShift()
+                right = this.parseBinPrec(prec + 1)
                 left = this.addNode(UsNode.RangeExpr, "", "", 0, left, right, -1, t)
                 continue
             }
-            break
-        }
-        return left
-    }
-
-    func parseShift() -> int {
-        left = this.parseAdd()
-        while this.curTok.kind == TokKind.Shl || this.curTok.kind == TokKind.Shr || this.curTok.kind == UsTok.UShr {
             t = this.adv()
-            right = this.parseAdd()
+            right = this.parseBinPrec(prec + 1)
             left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
         }
         return left
     }
 
-    func parseAdd() -> int {
-        left = this.parseMul()
-        while this.curTok.kind == TokKind.Plus || this.curTok.kind == TokKind.Minus {
-            t = this.adv()
-            right = this.parseMul()
-            left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
-        }
-        return left
-    }
-
-    func parseMul() -> int {
-        left = this.parseUnary()
-        while this.curTok.kind == TokKind.Star || this.curTok.kind == TokKind.Slash || this.curTok.kind == TokKind.Percent || this.curTok.kind == TokKind.Pow || this.curTok.kind == TokKind.FloorDiv {
-            t = this.adv()
-            right = this.parseUnary()
-            left = this.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
-        }
-        return left
-    }
+    func parsePipeExpr() -> int { return this.parseBinPrec(1) }
 
     func parseUnary() -> int {
         t = this.cur()
@@ -2689,30 +2668,33 @@ class UsParser {
             t = this.cur()
             # Generic call `fn<TypeArgs>(args...)` or tagged template `` fn<T>`...` ``
             if t.kind == TokKind.Lt {
-                st = this.save()
-                ta = this.parseTypeArgList()
-                if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
-                    en = this.nodes[expr]
-                    if en.kind == NodeKind.Ident {
-                        cid = this.addNode(NodeKind.Call, en.s1, ta, 0, -1, -1, -1, t)
-                        this.nodes[cid].line = en.line
-                        this.nodes[cid].col = en.col
-                        this.parseCallArgs(cid)
-                        expr = cid
+                nxk = this.peekKind()
+                if nxk != TokKind.Int && nxk != TokKind.Float && nxk != TokKind.Minus && nxk != TokKind.Plus {
+                    st = this.save()
+                    ta = this.parseTypeArgList()
+                    if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
+                        en = this.nodes[expr]
+                        if en.kind == NodeKind.Ident {
+                            cid = this.addNode(NodeKind.Call, en.s1, ta, 0, -1, -1, -1, t)
+                            this.nodes[cid].line = en.line
+                            this.nodes[cid].col = en.col
+                            this.parseCallArgs(cid)
+                            expr = cid
+                            continue
+                        }
+                        if en.kind == NodeKind.Field {
+                            mid = this.addNode(NodeKind.MethodCall, en.s1, ta, 0, en.a, -1, -1, t)
+                            this.parseCallArgs(mid)
+                            expr = mid
+                            continue
+                        }
+                        cid2 = this.addNode(UsNode.CallExpr, "", ta, 0, expr, -1, -1, t)
+                        this.parseCallArgs(cid2)
+                        expr = cid2
                         continue
                     }
-                    if en.kind == NodeKind.Field {
-                        mid = this.addNode(NodeKind.MethodCall, en.s1, ta, 0, en.a, -1, -1, t)
-                        this.parseCallArgs(mid)
-                        expr = mid
-                        continue
-                    }
-                    cid2 = this.addNode(UsNode.CallExpr, "", ta, 0, expr, -1, -1, t)
-                    this.parseCallArgs(cid2)
-                    expr = cid2
-                    continue
+                    this.restore(st)
                 }
-                this.restore(st)
             }
             # Direct call `expr(args...)`
             if t.kind == TokKind.LParen {
@@ -2889,6 +2871,7 @@ class UsParser {
                 break
             }
             # Resume template scan right after `}`
+            this.hasPeek = false
             this.prevTok = this.cur()
             nextChunk = this.sc.scanTemplateChunk(false)
             this.curTok = nextChunk
@@ -2986,6 +2969,7 @@ class UsParser {
             return
         }
         # Rewind scanner to byte right after `>`
+        this.hasPeek = false
         this.sc.pos = gtTok.endByte
         this.sc.line = gtTok.line
         this.sc.col = gtTok.col + 1
@@ -2998,6 +2982,7 @@ class UsParser {
                 if this.sc.peekByte(1) == 47 {
                     this.sc.advByte()
                     this.sc.advByte()
+                    this.hasPeek = false
                     this.curTok = this.sc.nextTok()
                     if openTag != "" {
                         # Consume closing tag name (`Foo` or `Foo.Bar`)
@@ -3011,11 +2996,13 @@ class UsParser {
                     return
                 }
                 # Nested JSX element/fragment
+                this.hasPeek = false
                 this.curTok = this.sc.nextTok()
                 child = this.parseJsxElement()
                 this.pushKid(eid, child)
                 # After parseJsxElement() returns, `this.curTok` was pre-fetched after the child's `>`!
                 # Rewind scanner back to `this.prevTok.endByte` (right after child's closing `>`)!
+                this.hasPeek = false
                 this.sc.pos = this.prevTok.endByte
                 this.sc.line = this.prevTok.line
                 this.sc.col = this.prevTok.col + 1
@@ -3023,6 +3010,7 @@ class UsParser {
             }
             if b == 123 {
                 # JSX expression `{ expr }`
+                this.hasPeek = false
                 this.curTok = this.sc.nextTok()
                 lt = this.expect(TokKind.LBrace)
                 if this.curTok.kind != TokKind.RBrace {
@@ -3035,6 +3023,7 @@ class UsParser {
                     return
                 }
                 # Rewind scanner to immediately after `}` so next JSX text is raw
+                this.hasPeek = false
                 this.prevTok = rb
                 this.sc.pos = rb.endByte
                 this.sc.line = rb.line
@@ -3046,6 +3035,7 @@ class UsParser {
                 this.pushKid(eid, this.addNode(UsNode.JsxTextNode, usDecodeJsxEntities(txtTok.val), "", 0, -1, -1, -1, txtTok))
             }
         }
+        this.hasPeek = false
         this.curTok = this.sc.nextTok()
     }
 
@@ -3069,6 +3059,7 @@ class UsParser {
 
         # Regex literal `/pattern/flags` (re-scanned cleanly from `/` or `/=` startByte!)
         if t.kind == TokKind.Slash || t.kind == TokKind.DivAssign {
+            this.hasPeek = false
             rxTok = this.sc.scanRegexFrom(t.startByte, t.line, t.col)
             this.prevTok = rxTok
             this.curTok = this.sc.nextTok()

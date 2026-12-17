@@ -439,15 +439,38 @@ class UsScanner {
             }
         }
         isFloat = false
-        while this.pos < this.n && (lexIsDigit(this.src.byteAt(this.pos)) || this.src.byteAt(this.pos) == 95) {
-            this.advByte()
+        hasUs = false
+        p = this.pos
+        while p < this.n {
+            db = this.src.byteAt(p)
+            if db >= 48 && db <= 57 {
+                p += 1
+            } else if db == 95 {
+                hasUs = true
+                p += 1
+            } else {
+                break
+            }
         }
+        this.col += (p - this.pos)
+        this.pos = p
         if this.peekByte(0) == 46 && lexIsDigit(this.peekByte(1)) {
             isFloat = true
             this.advByte()
-            while this.pos < this.n && (lexIsDigit(this.src.byteAt(this.pos)) || this.src.byteAt(this.pos) == 95) {
-                this.advByte()
+            p = this.pos
+            while p < this.n {
+                db = this.src.byteAt(p)
+                if db >= 48 && db <= 57 {
+                    p += 1
+                } else if db == 95 {
+                    hasUs = true
+                    p += 1
+                } else {
+                    break
+                }
             }
+            this.col += (p - this.pos)
+            this.pos = p
         }
         if this.peekByte(0) == 101 || this.peekByte(0) == 69 {
             nx1 = this.peekByte(1)
@@ -456,12 +479,24 @@ class UsScanner {
                 isFloat = true
                 this.advByte()
                 if nx1 == 43 || nx1 == 45 { this.advByte() }
-                while this.pos < this.n && (lexIsDigit(this.src.byteAt(this.pos)) || this.src.byteAt(this.pos) == 95) {
-                    this.advByte()
+                p = this.pos
+                while p < this.n {
+                    db = this.src.byteAt(p)
+                    if db >= 48 && db <= 57 {
+                        p += 1
+                    } else if db == 95 {
+                        hasUs = true
+                        p += 1
+                    } else {
+                        break
+                    }
                 }
+                this.col += (p - this.pos)
+                this.pos = p
             }
         }
-        rawNum = lexStripUnderscores(this.sliceRaw(st, this.pos))
+        rawNum = this.sliceRaw(st, this.pos)
+        if hasUs { rawNum = lexStripUnderscores(rawNum) }
         if isFloat {
             return Tok(TokKind.Float, rawNum, sl, sc, st, this.pos, this.file)
         }
@@ -478,20 +513,37 @@ class UsScanner {
         st = this.pos
         b = this.src.byteAt(this.pos)
 
-        # Identifiers and keywords
-        if usIsIdentStart(b) {
-            this.advByte()
-            while this.pos < this.n && usIsIdentPart(this.src.byteAt(this.pos)) {
-                this.advByte()
+        # Identifiers and keywords (fast ASCII tight loop)
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || b == 36 {
+            p = st + 1
+            while p < this.n {
+                cb = this.src.byteAt(p)
+                if (cb >= 97 && cb <= 122) || (cb >= 65 && cb <= 90) || (cb >= 48 && cb <= 57) || cb == 95 || cb == 36 {
+                    p += 1
+                } else {
+                    break
+                }
             }
-            w = this.sliceRaw(st, this.pos)
-            return Tok(usKeywordKind(w), w, sl, sc, st, this.pos, this.file)
+            this.col += (p - st)
+            this.pos = p
+            w = this.sliceRaw(st, p)
+            return Tok(usKeywordKind(w), w, sl, sc, st, p, this.file)
         }
 
         # Numbers (including `.5` leading-dot floats)
-        if lexIsDigit(b) || (b == 46 && lexIsDigit(this.peekByte(1))) {
+        if (b >= 48 && b <= 57) || (b == 46 && lexIsDigit(this.peekByte(1))) {
             return this.scanNumber()
         }
+
+        # Fast-path unambiguous single-char delimiters `(`, `)`, `{`, `}`, `[`, `]`, `,`, `;`
+        if b == 40 { this.pos += 1; this.col += 1; return Tok(TokKind.LParen, "(", sl, sc, st, this.pos, this.file) }
+        if b == 41 { this.pos += 1; this.col += 1; return Tok(TokKind.RParen, ")", sl, sc, st, this.pos, this.file) }
+        if b == 123 { this.pos += 1; this.col += 1; return Tok(TokKind.LBrace, "{", sl, sc, st, this.pos, this.file) }
+        if b == 125 { this.pos += 1; this.col += 1; return Tok(TokKind.RBrace, "}", sl, sc, st, this.pos, this.file) }
+        if b == 91 { this.pos += 1; this.col += 1; return Tok(TokKind.LBracket, "[", sl, sc, st, this.pos, this.file) }
+        if b == 93 { this.pos += 1; this.col += 1; return Tok(TokKind.RBracket, "]", sl, sc, st, this.pos, this.file) }
+        if b == 44 { this.pos += 1; this.col += 1; return Tok(TokKind.Comma, ",", sl, sc, st, this.pos, this.file) }
+        if b == 59 { this.pos += 1; this.col += 1; return Tok(TokKind.Semicolon, ";", sl, sc, st, this.pos, this.file) }
 
         # String literals (`"..."`, `"""..."""`, `'...'`)
         if b == 34 || b == 39 {

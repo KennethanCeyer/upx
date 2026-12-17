@@ -67,6 +67,10 @@ enum UsTok {
 # Delegates first to up's shared tokKeywordKind so any new `up` keyword patch
 # is automatically supported in Isomorphic .up / .upx.
 func usKeywordKind(w: str) -> int {
+    n = len(w)
+    if n < 2 || n > 10 { return TokKind.Ident }
+    b0 = w.byteAt(0)
+    if b0 < 97 || b0 > 122 { return TokKind.Ident }
     base = tokKeywordKind(w)
     if base != TokKind.Ident {
         return base
