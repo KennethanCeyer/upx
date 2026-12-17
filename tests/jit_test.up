@@ -5,9 +5,9 @@
 import c
 import usParseSource from upx_parser
 import bcCompileProgram, bcRun from bytecode
-import jitMagicSigned64, jitIsX86_64Linux, jitShouldCompile, jitRun, jitRunDirect, JitAsm, JitCompiler from jit
+import jitMagicSigned64, jitIsX64Linux, jitShouldCompile, jitRun, jitRunDirect, JitAsm, JitCompiler from jit
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import UsInterp, UpEngine, vInt, vFloat from interp
+import UsInterp, UpEngine, UsVal, vInt, vFloat from interp
 import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 
@@ -24,7 +24,7 @@ func runJitVsVm(src: str, forceJit: bool) -> str {
         outsJit = List<str>()
         jr = jitRunDirect(bc, polJit, outsJit)
     }
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         assertTrue(jr.supported)
     }
     assertEq(jr.err, "")
@@ -170,7 +170,7 @@ test "jit sandbox step budget and call depth traps" {
     pol1.maxSteps = 50
     outs1 = List<str>()
     r1 = jitRunDirect(bc1, pol1, outs1)
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         assertTrue(r1.supported)
         assertTrue(r1.err.contains("E_SANDBOX"))
         assertTrue(r1.err.contains("step budget"))
@@ -189,7 +189,7 @@ func main() {
     pol2.maxCallDepth = 10
     outs2 = List<str>()
     r2 = jitRunDirect(bc2, pol2, outs2)
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         assertTrue(r2.supported)
         assertTrue(r2.err.contains("E_SANDBOX"))
         assertTrue(r2.err.contains("call depth"))
@@ -207,7 +207,7 @@ test "jit div mod and floordiv by zero traps" {
         bc = bcCompileProgram(p, "div0.up")
         outs = List<str>()
         r = jitRunDirect(bc, sandboxTrusted(), outs)
-        if jitIsX86_64Linux() {
+        if jitIsX64Linux() {
             assertTrue(r.supported)
             assertTrue(r.err.contains("E_DIV_ZERO"))
         }
@@ -357,7 +357,7 @@ test "jit string mixed concat while step budget and nullish fallback" {
     polW.maxSteps = 40
     outsW = List<str>()
     rW = jitRunDirect(bcW, polW, outsW)
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         assertTrue(rW.supported)
         assertTrue(rW.err.contains("E_SANDBOX"))
     }
@@ -413,7 +413,7 @@ func main() {
     bcOob = bcCompileProgram(pOob, "oob.up")
     outsJ = List<str>()
     rJ = jitRunDirect(bcOob, sandboxTrusted(), outsJ)
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         assertTrue(rJ.supported)
         assertTrue(rJ.err.contains("E_BOUNDS"))
     }
@@ -448,7 +448,7 @@ func spin(n: int) -> int {
     return s
 }
 """, "game_ai.up", pol)
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         assertTrue(eng.jitMod.supported)
     }
     assertEq(eng.callInt0("answer"), 42)

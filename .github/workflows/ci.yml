@@ -12,6 +12,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  UP_TOOLCHAIN_VERSION: "0.3.0"
+
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.label }})
@@ -21,25 +24,20 @@ jobs:
         include:
           - label: Linux x86_64
             os: ubuntu-latest
-            zig_arch: linux-x86_64
-            bootstrap_target: ""
             coverage_gate: true
           - label: macOS arm64
             os: macos-latest
-            zig_arch: macos-aarch64
-            bootstrap_target: "aarch64-macos"
             coverage_gate: false
           - label: Windows x86_64
             os: windows-latest
-            zig_arch: windows-x86_64
-            bootstrap_target: "x86_64-windows-gnu"
             coverage_gate: false
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout up compiler core
+      - name: Checkout up compiler core (v0.3.0)
         uses: actions/checkout@v4
         with:
           repository: KennethanCeyer/up
+          ref: v0.3.0
           path: up
 
       - name: Checkout upx into up/upx
@@ -47,106 +45,47 @@ jobs:
         with:
           path: up/upx
 
-      - name: Install Zig 0.13.0 (Unix)
+      - name: Install standalone up v0.3.0 (Unix)
         if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p "$HOME/.local/opt" "$HOME/.local/bin"
-          curl -fsSL "https://ziglang.org/download/0.13.0/zig-${{ matrix.zig_arch }}-0.13.0.tar.xz" \
-            | tar -xJ -C "$HOME/.local/opt"
-          ln -sf "$HOME/.local/opt/zig-${{ matrix.zig_arch }}-0.13.0/zig" "$HOME/.local/bin/zig"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/zig" version
-
-      - name: Install Zig 0.13.0 (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ZigDir = Join-Path $env:RUNNER_TEMP "zig"
-          New-Item -ItemType Directory -Path $ZigDir -Force | Out-Null
-          $ZipPath = Join-Path $ZigDir "zig.zip"
-          Invoke-WebRequest -Uri "https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip" -OutFile $ZipPath -UseBasicParsing
-          tar.exe -xf $ZipPath -C $ZigDir
-          $ZigBin = Join-Path $ZigDir "zig-windows-x86_64-0.13.0"
-          Add-Content -Path $env:GITHUB_PATH -Value $ZigBin
-          & (Join-Path $ZigBin "zig.exe") version
-
-      - name: Bootstrap and build up compiler from core (Unix)
-        if: runner.os != 'Windows'
-        working-directory: up
         shell: bash
         run: |
           set -euo pipefail
-          sh ./install.sh
-          export UP_RUNTIME_DIR="$PWD/runtime"
-          if [ -n "${{ matrix.bootstrap_target }}" ]; then
-            UP_NO_SPLIT=1 up build -O2 --no-cache --target ${{ matrix.bootstrap_target }} -o "${RUNNER_TEMP:-/tmp}/up-stage1" src/main.up
-            UP_NO_SPLIT=1 "${RUNNER_TEMP:-/tmp}/up-stage1" build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage2" src/main.up
-          else
-            up build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage1" src/main.up
-            "${RUNNER_TEMP:-/tmp}/up-stage1" build -O2 --no-cache -o "${RUNNER_TEMP:-/tmp}/up-stage2" src/main.up
-          fi
-          mv -f "${RUNNER_TEMP:-/tmp}/up-stage2" "$HOME/.local/bin/up"
-          chmod +x "$HOME/.local/bin/up"
-          rm -rf "$HOME/.local/share/up/runtime" "$HOME/.local/share/up/docs"
-          mkdir -p "$HOME/.local/share/up"
-          cp -R runtime "$HOME/.local/share/up/runtime"
-          cp -R docs "$HOME/.local/share/up/docs"
-          up version
+          UP_VERSION="v${UP_TOOLCHAIN_VERSION}" sh up/install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/up" version --verbose
+          "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Bootstrap and build up compiler from core (Windows)
+      - name: Install standalone up v0.3.0 (Windows)
         if: runner.os == 'Windows'
-        working-directory: up
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
-          pwsh -NoProfile -File .\install.ps1
-          $UpRoot = Join-Path $env:LOCALAPPDATA "up"
-          $UpBinDir = Join-Path $UpRoot "bin"
+          $env:UP_VERSION = "v$env:UP_TOOLCHAIN_VERSION"
+          pwsh -NoProfile -File .\up\install.ps1
+          $UpBinDir = Join-Path $env:LOCALAPPDATA "up\bin"
           Add-Content -Path $env:GITHUB_PATH -Value $UpBinDir
-
-          Get-ChildItem -Path "runtime\*.ll" | ForEach-Object {
-            $txt = [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n")
-            [IO.File]::WriteAllText($_.FullName, $txt, (New-Object System.Text.UTF8Encoding($false)))
+          & (Join-Path $UpBinDir "up.exe") version --verbose
+          $ver = (& (Join-Path $UpBinDir "up.exe") version | Out-String).Trim()
+          if ($ver -notlike "up $($env:UP_TOOLCHAIN_VERSION)*") {
+            throw "Expected up $($env:UP_TOOLCHAIN_VERSION), got: $ver"
           }
-          $OrigPath = $env:PATH
-          $env:PATH = "C:\Program Files\Git\usr\bin;$UpBinDir;$OrigPath"
-          $env:UP_RUNTIME_DIR = (Resolve-Path "runtime").Path
-          $env:UP_NO_SPLIT = "1"
-          $env:UP_CACHE_DIR = Join-Path $env:RUNNER_TEMP "up-boot-cache"
 
-          $Stage1 = Join-Path $env:RUNNER_TEMP "up-stage1.exe"
-          $Stage2 = Join-Path $env:RUNNER_TEMP "up-stage2.exe"
-          & (Join-Path $UpBinDir "up.exe") build -O2 --no-cache --target x86_64-windows-gnu -o $Stage1 src/main.up
-          if (-not (Test-Path $Stage1)) {
-            $CachedExe = Get-ChildItem -Path $env:UP_CACHE_DIR -Filter "bin_*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-            if ($CachedExe) { Copy-Item -Path $CachedExe.FullName -Destination $Stage1 -Force }
-          }
-          if (-not (Test-Path $Stage1)) { throw "Failed to bootstrap up stage1 compiler (exit $LASTEXITCODE)" }
-
-          $env:PATH = "$UpBinDir;$OrigPath"
-          Remove-Item Env:\UP_NO_SPLIT -ErrorAction SilentlyContinue
-          $env:UP_CACHE_DIR = Join-Path $env:RUNNER_TEMP "up-native-cache"
-          & $Stage1 build -O2 --no-cache -o $Stage2 src/main.up
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Stage2)) { throw "Failed to build native Windows up stage2 compiler (exit $LASTEXITCODE)" }
-
-          Copy-Item -Path $Stage2 -Destination (Join-Path $UpBinDir "up.exe") -Force
-          $RtDst = Join-Path $UpRoot "runtime"
-          if (Test-Path $RtDst) { Remove-Item -Path $RtDst -Recurse -Force }
-          Copy-Item -Path "runtime" -Destination $RtDst -Recurse -Force
-          $DocsDst = Join-Path $UpRoot "docs"
-          if (Test-Path $DocsDst) { Remove-Item -Path $DocsDst -Recurse -Force }
-          Copy-Item -Path "docs" -Destination $DocsDst -Recurse -Force
-
-          & (Join-Path $UpBinDir "up.exe") version
+      - name: Run up lint (0 issues) (Linux)
+        if: matrix.coverage_gate
+        working-directory: up/upx
+        shell: bash
+        run: |
+          set -euo pipefail
+          up lint
 
       - name: Build upx binary (-O3) (Unix)
         if: runner.os != 'Windows'
         working-directory: up/upx
         shell: bash
         run: |
+          set -euo pipefail
           UP_PATH=src:../src up build -O3 --no-cache -o "$HOME/.local/bin/upx" src/main.up
           upx version
 
@@ -170,11 +109,26 @@ jobs:
           set -euo pipefail
           UP_PATH=src:../src up test --coverage --min-coverage 95 --cov-profile /tmp/upx.cov tests/
 
+      - name: Run strict 0-byte memory leak checks (Linux)
+        if: matrix.coverage_gate
+        working-directory: up/upx
+        shell: bash
+        run: |
+          set -euo pipefail
+          UP_PATH=src:../src UP_BIN="$HOME/.local/bin/up" UP_LEAK_STRICT=1 OPT=0 \
+            bash scripts/check_leaks.sh \
+              tests/memory_leak_test.up \
+              tests/bytecode_vm_test.up \
+              tests/studio_bridge_test.up \
+              tests/interp_test.up \
+              tests/jit_test.up
+
       - name: Run full upx test suite (macOS)
         if: runner.os == 'macOS'
         working-directory: up/upx
         shell: bash
         run: |
+          set -euo pipefail
           UP_PATH=src:../src up test --coverage --no-cache tests/
 
       - name: Run full upx test suite (Windows)
@@ -192,6 +146,7 @@ jobs:
         working-directory: up/upx
         shell: bash
         run: |
+          set -euo pipefail
           out_up=$(up run benchmarks/data_pipeline/main.up)
           out_upx=$(upx run benchmarks/data_pipeline/main.up)
           out_script=$(up --script benchmarks/data_pipeline/main.up)
@@ -220,7 +175,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP:-/tmp}/up-musl-art"
+          mkdir -p "$HOME/.local/opt" "$HOME/.local/bin" "${RUNNER_TEMP:-/tmp}/up-musl-art"
+          curl -fsSL "https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz" \
+            | tar -xJ -C "$HOME/.local/opt"
+          ln -sf "$HOME/.local/opt/zig-linux-x86_64-0.13.0/zig" "$HOME/.local/bin/zig"
+          export PATH="$HOME/.local/bin:$PATH"
           export UP_RUNTIME_DIR="$PWD/runtime"
           "$HOME/.local/bin/up" build -O2 --no-cache --target x86_64-linux-musl -o "${RUNNER_TEMP:-/tmp}/up-musl-art/up-musl" src/main.up
           chmod +x "${RUNNER_TEMP:-/tmp}/up-musl-art/up-musl"
@@ -245,22 +204,27 @@ jobs:
             image: ubuntu:24.04
             distro: ubuntu
             musl: false
+            needs_zig: false
           - label: Debian 12 (glibc)
             image: debian:bookworm-slim
             distro: debian
             musl: false
+            needs_zig: true
           - label: Alpine 3.20 (musl)
             image: alpine:3.20
             distro: alpine
             musl: true
+            needs_zig: true
           - label: Fedora 41 (glibc)
             image: fedora:41
             distro: fedora
             musl: false
+            needs_zig: false
           - label: Arch Linux (glibc)
             image: archlinux:latest
             distro: arch
             musl: false
+            needs_zig: false
     container:
       image: ${{ matrix.image }}
     steps:
@@ -285,10 +249,11 @@ jobs:
               ;;
           esac
 
-      - name: Checkout up compiler core
+      - name: Checkout up compiler core (v0.3.0)
         uses: actions/checkout@v4
         with:
           repository: KennethanCeyer/up
+          ref: v0.3.0
           path: up
 
       - name: Checkout upx into up/upx
@@ -303,7 +268,8 @@ jobs:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
 
-      - name: Install Zig 0.13.0
+      - name: Install Zig 0.13.0 (musl / legacy glibc fallback)
+        if: matrix.needs_zig
         shell: bash
         run: |
           set -euo pipefail
@@ -314,35 +280,32 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/zig" version
 
-      - name: Build up + upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.3.0, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/bin:$PATH"
-          export UP_RUNTIME_DIR="$PWD/up/runtime"
 
           if [ "${{ matrix.musl }}" = "true" ]; then
+            mkdir -p "$HOME/.local/bin"
             chmod +x /tmp/up-musl-boot/up-musl
             cp -f /tmp/up-musl-boot/up-musl "$HOME/.local/bin/up"
+            export UP_RUNTIME_DIR="$PWD/up/runtime"
           else
-            (
-              cd up
-              sh ./install.sh
-              up build -O2 --no-cache -o /tmp/up-stage1 src/main.up
-              /tmp/up-stage1 build -O2 --no-cache -o "$HOME/.local/bin/up" src/main.up
-              rm -f /tmp/up-stage1
-            )
+            UP_VERSION="v${UP_TOOLCHAIN_VERSION}" sh up/install.sh
           fi
           chmod +x "$HOME/.local/bin/up"
-          up version
+          up version --verbose
 
           cd up/upx
           UP_PATH=src:../src up build -O3 --no-cache -o "$HOME/.local/bin/upx" src/main.up
           upx version
 
           UP_PATH=src:../src up test --no-cache \
+            tests/memory_leak_test.up \
             tests/adversarial_stability_test.up \
             tests/bytecode_vm_test.up \
+            tests/studio_bridge_test.up \
             tests/jit_test.up \
             tests/frontend_test.up \
             tests/types_test.up \

@@ -1,0 +1,124 @@
+# Permanent 0-byte / 0-object memory leak regression tests for upx under up v0.3.0.
+# Verified both under `up test` (runtime memLive() delta == 0) and `scripts/check_leaks.sh`
+# (malloc/calloc/realloc/free tracker with UP_LEAK_STRICT=1).
+
+import usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRun from bytecode
+import jitRun from jit
+import UsInterp, UpEngine from interp
+import StudioExtensionBridge, studioDefaultLimits from studio_bridge
+
+func runFrontendRound(idx: int) -> int {
+    src = "func calc(n: int) -> int {\n    acc = 0\n    for i in range(n) {\n        acc += i * 2 + " + str(idx) + "\n    }\n    return acc\n}\nfunc main() { print(calc(10)) }\n"
+    p = usParseSource(src, "leak_frontend.up")
+    if len(p.errs) != 0 { return -1 }
+    reg = TypeRegistry()
+    diags = usCheckProgram(p, reg)
+    if len(diags) != 0 { return -2 }
+    return len(p.nodes)
+}
+
+func runVmAndJitRound(n: int) -> int {
+    src = """
+func sumLoop(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += (i * 3) % 7
+    }
+    return acc
+}
+func main() {
+    print(sumLoop(40))
+}
+"""
+    p = usParseSource(src, "leak_vm.up")
+    bc = bcCompileProgram(p, "leak_vm.up")
+    if !bc.ok { return -1 }
+
+    pol = sandboxStrict()
+    pol.maxSteps = 50000
+    outsVm = List<str>()
+    vmErr = bcRun(bc, pol, outsVm)
+    if vmErr != "" || len(outsVm) != 1 { return -2 }
+
+    outsJit = List<str>()
+    polJit = sandboxStrict()
+    polJit.maxSteps = 50000
+    jitRes = jitRun(bc, polJit, outsJit)
+    if jitRes.supported && jitRes.err == "" && len(outsJit) == 1 && outsJit[0] != outsVm[0] { return -3 }
+
+    eng = UpEngine("""
+func tick(v: int) -> int {
+    return v * 2 + 1
+}
+""", "leak_eng.up", sandboxStrict())
+    total = 0
+    for k in range(n) {
+        total += eng.callInt("tick", k)
+    }
+    return total
+}
+
+func runInterpRound() -> str {
+    src = """
+class Acc {
+    sum: int
+    func init(s: int) { this.sum = s }
+    func add(x: int) -> int {
+        this.sum += x
+        return this.sum
+    }
+}
+func main() {
+    a = Acc(10)
+    xs = [1, 2, 3, 4]
+    for v in xs { _ = a.add(v) }
+    print(str(a.sum) + ":" + chr(65) + ":" + str(ord("Z")))
+}
+"""
+    vm = UsInterp(src, "leak_interp.up", sandboxTrusted())
+    vm.runProgram()
+    if vm.hasError || len(vm.outputs) != 1 { return "" }
+    return vm.outputs[0]
+}
+
+func runStudioBridgeRound() -> bool {
+    bridge = StudioExtensionBridge(studioDefaultLimits())
+    bridge.setBuffer("main.up", "func main() { print(1) }\n")
+    hooks = ["onSave"]
+    caps = ["editor.read", "status.badge", "state.kv"]
+    src = """
+func onSave(path: str, text: str) -> str {
+    cur = hostGetState("saves")
+    nxt = "1"
+    if cur != "" { nxt = cur + "1" }
+    _ = hostSetState("saves", nxt)
+    _ = hostSetStatus("saved", path)
+    return "ok:" + str(len(text))
+}
+"""
+    ext = bridge.registerExtension("leak.ext", "LeakExt", "0.1.0", src, hooks, caps)
+    if !ext.compiled { return false }
+    results = bridge.dispatchOnSave("main.up", "func main() { print(1) }\n")
+    return len(results) == 1 && results[0].ok && results[0].output.startsWith("ok:")
+}
+
+test "memory leak: frontend, bytecode VM, JIT, UpEngine, interpreter, and studio bridge have zero live-object leaks" {
+    # Warm up once to stabilize any first-run caches
+    assertTrue(runFrontendRound(1) > 0)
+    assertEq(runVmAndJitRound(5), 25)
+    assertEq(runInterpRound(), "20:A:90")
+    assertTrue(runStudioBridgeRound())
+
+    base = memLive()
+    for i in range(8) {
+        assertTrue(runFrontendRound(i) > 0)
+        assertEq(runVmAndJitRound(5), 25)
+        assertEq(runInterpRound(), "20:A:90")
+        assertTrue(runStudioBridgeRound())
+    }
+    assertEq(memLive(), base)
+}

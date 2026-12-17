@@ -3,5 +3,8 @@ name = "upx"
 version = "0.1.0"
 description = "Lightweight cross-platform Bytecode VM and capability-sandboxed interpreter engine for up"
 
+[toolchain]
+up = "0.3.0"
+
 [dependencies]
 up = ".."

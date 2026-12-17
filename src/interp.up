@@ -21,7 +21,7 @@ import usCheckProgram, usNormalizeType, usStripOpt, usIsIntType, usIsFloatType f
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import BcChunk, bcCompileProgram, bcRun from bytecode
 import JitModule, jitRun, jitCompileModule, JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit
-import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
+import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
 
 enum ValKind {
     VNil = 0
@@ -851,8 +851,8 @@ class UsInterp {
             head = cmdLine
             rest = ""
             if sp >= 0 {
-                head = cmdLine.slice(0, sp).trim()
-                rest = cmdLine.slice(sp + 1, len(cmdLine)).trim()
+                head = upxDbgSliceTrim(cmdLine, 0, sp)
+                rest = upxDbgSliceTrim(cmdLine, sp + 1, len(cmdLine))
             }
             if head == "q" || head == "quit" || head == "exit" {
                 this.dbg.emit("udb(vm) session ended.")
@@ -1079,7 +1079,7 @@ class UsInterp {
                     cnt = len(this.dbg.trKind)
                     lim = 25
                     if rest.startsWith("events ") {
-                        argN = rest.slice(7, len(rest)).trim()
+                        argN = upxDbgSliceTrim(rest, 7, len(rest))
                         if upxDbgIsDigits(argN) { lim = argN.toInt() }
                     }
                     this.dbg.emit("Exact VM Trace Events (" + str(cnt) + " recorded):")
@@ -1094,7 +1094,7 @@ class UsInterp {
                         ti += 1
                     }
                 } else if rest.startsWith("export ") {
-                    ep = rest.slice(7, len(rest)).trim()
+                    ep = upxDbgSliceTrim(rest, 7, len(rest))
                     if ep == "" { this.dbg.emit("usage: trace export <path.json>") }
                     else {
                         file.writeAll(ep, this.dbg.exportTraceJson())

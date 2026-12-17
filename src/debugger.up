@@ -247,11 +247,20 @@ func upxDbgIsDigits(s: str) -> bool {
 func upxDbgBaseName(p: str) -> str {
     n = len(p)
     i = n - 1
+    slash = -1
     while i >= 0 {
-        if p.byteAt(i) == 47 { return p.slice(i + 1, n) }
+        if p.byteAt(i) == 47 {
+            slash = i
+            break
+        }
         i -= 1
     }
+    if slash >= 0 { return p.slice(slash + 1, n) }
     return p
+}
+
+func upxDbgSliceTrim(s: str, start: int, end: int) -> str {
+    return s.slice(start, end).trim()
 }
 
 func upxDbgFileMatch(bpFile: str, curFile: str) -> bool {

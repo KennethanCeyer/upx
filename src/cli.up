@@ -14,7 +14,7 @@ import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
 import upxDbgParseBreak from debugger
 import bcCompileProgram, bcRun from bytecode
-import jitRun, jitIsX86_64Linux from jit
+import jitRun, jitIsX64Linux from jit
 import upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
 
 @c.extern(lib = "libc.so.6", sym = "fopen")
@@ -67,7 +67,7 @@ func upxTryReadFile(path: str) -> CliReadRes {
 }
 
 func upxEngineBanner() -> str {
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         return "upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)"
     }
     return "upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine)"
@@ -248,7 +248,9 @@ func upxWalkFiles(dir: str, testsOnly: bool, out: List<str>) {
 func upxDiscoverFiles(target: str, testsOnly: bool) -> List<str> {
     out = List<str>()
     t = target.replace("\\", "/")
-    while len(t) > 1 && t.endsWith("/") { t = t.slice(0, len(t) - 1) }
+    end = len(t)
+    while end > 1 && t.byteAt(end - 1) == 47 { end -= 1 }
+    if end < len(t) { t = t.slice(0, end) }
     if file.isDir(t) { upxWalkFiles(t, testsOnly, out) }
     out.sort()
     return out

@@ -10,7 +10,7 @@ import usParseSource, usParseSourceWithOpts from upx_parser
 import TypeRegistry, usLoadDTypeSource from upx_d_type
 import UsTypeChecker, usCheckProgram from upx_types
 import BcChunk, BcOp, bcCompileProgram, bcRun from bytecode
-import JitAsm, JitCompiler, jitIsX86_64Linux, jitRun, jitRunDirect, jitCompileModule from jit
+import JitAsm, JitCompiler, jitIsX64Linux, jitRun, jitRunDirect, jitCompileModule from jit
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UpEngine, UsVal, vInt, vFloat, vBool from interp
 import upxRunCli from cli
@@ -673,7 +673,7 @@ func main() {
     outsJit = List<str>()
     jr = jitRunDirect(bc, sandboxTrusted(), outsJit)
     assertEq(jr.err, "")
-    if jitIsX86_64Linux() {
+    if jitIsX64Linux() {
         assertTrue(jr.supported)
     }
     if jr.supported {

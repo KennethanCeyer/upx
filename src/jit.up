@@ -21,7 +21,7 @@ func jitSysMunmap(addr: Ptr, length: uint64) -> int32
 @c.extern(lib = "libc.so.6", sym = "uname")
 func jitSysUname(buf: Ptr) -> int32
 
-func jitIsX86_64Linux() -> bool {
+func jitIsX64Linux() -> bool {
     if !c.hasSym("libc.so.6", "mmap") || !c.hasSym("libc.so.6", "uname") {
         return false
     }
@@ -3838,7 +3838,7 @@ class JitModule {
 
 func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitModule {
     mod = JitModule(pol, outputs)
-    if !pol.allowJit || os.env("UPX_NO_JIT") == "1" || !jitIsX86_64Linux() { return mod }
+    if !pol.allowJit || os.env("UPX_NO_JIT") == "1" || !jitIsX64Linux() { return mod }
 
     useAvx = false
     if jitChunkUsesFloat(ch) { useAvx = jitDetectAvx() }
@@ -3908,7 +3908,7 @@ func jitShouldCompile(ch: BcChunk) -> bool {
 func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitResult {
     if !pol.allowJit { return JitResult(false, "") }
     if os.env("UPX_NO_JIT") == "1" { return JitResult(false, "") }
-    if !jitIsX86_64Linux() { return JitResult(false, "") }
+    if !jitIsX64Linux() { return JitResult(false, "") }
 
     useAvx = false
     if jitChunkUsesFloat(ch) { useAvx = jitDetectAvx() }

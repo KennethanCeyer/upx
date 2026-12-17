@@ -7,7 +7,7 @@ import UsParser, usParseSource, usParseSourceWithOpts from upx_parser
 import TypeRegistry, usLoadDTypeSource, usLoadDTypeFile from upx_d_type
 import UsTypeChecker, usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import UsInterp, UpEngine, vInt, vFloat, vStr, vBool, vNil, vIsTruthy from interp
+import UsInterp, UpEngine, UsVal, vInt, vFloat, vStr, vBool, vNil, vIsTruthy from interp
 import upxRunCli from cli
 
 test "edge: interp values, parallel 4-flow batch, loops, pipes, errors, and sandbox caps" {

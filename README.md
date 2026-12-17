@@ -52,10 +52,11 @@ upx pin 0.1.0
 eval "$(upx env --export)"
 ```
 
-Build manually from source with [`up`](https://uplang.dev):
+Build manually from source with standalone [`up` v0.3.0](https://uplang.dev) (no Zig or external LLVM toolchain required):
 
 ```bash
-git clone https://github.com/KennethanCeyer/up.git
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.3.0/install.sh | UP_VERSION=v0.3.0 sh
+git clone --depth 1 --branch v0.3.0 https://github.com/KennethanCeyer/up.git
 git clone https://github.com/KennethanCeyer/upx.git
 cd upx
 UP_PATH=src:../up/src up build -O3 -o ~/.local/bin/upx src/main.up

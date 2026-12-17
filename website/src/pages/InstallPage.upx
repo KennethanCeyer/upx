@@ -35,11 +35,12 @@ upx check src/
 upx run --sandbox --max-steps 50000 mod_script.up`}
             />
 
-            <h2 className="sub-heading">Build from Source</h2>
+            <h2 className="sub-heading">Build from Source (Standalone up v0.3.0)</h2>
             <CodeBlock
                 title="shell"
                 lang="bash"
-                code={`git clone https://github.com/KennethanCeyer/up.git
+                code={`curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.3.0/install.sh | UP_VERSION=v0.3.0 sh
+git clone --depth 1 --branch v0.3.0 https://github.com/KennethanCeyer/up.git
 git clone https://github.com/KennethanCeyer/upx.git
 cd upx
 UP_PATH=src:../up/src up build -O3 -o ~/.local/bin/upx src/main.up`}
