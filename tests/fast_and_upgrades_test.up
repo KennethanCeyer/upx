@@ -331,7 +331,8 @@ test "repl ergonomics sandbox flags and portable lazy usPow" {
     assertTrue(s2 > 1.414 && s2 < 1.415)
 
     # CLI run through fast path on temp file
-    tf = "/tmp/upx_fast_cli_test_" + str(os.pid()) + ".up"
+    td = file.tempDir().replace("\\", "/")
+    tf = td + "/upx_fast_cli_test_" + str(os.pid()) + ".up"
     file.writeAll(tf, "func main() {\n    print(1 + 2 * 3)\n}\n")
     assertEq(upxRunCli(["upx", "run", tf]), 0)
     _ = file.remove(tf)
