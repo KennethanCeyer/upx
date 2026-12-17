@@ -106,8 +106,10 @@ class UsTypeChecker {
     p: UsParser
     reg: TypeRegistry
     diags: List<Diag>
-    # Scope stack of variable name -> static type
-    scopes: List<Map<str, str>>
+    # Flat zero-allocation lexical scope stack (varNames, varTypes, scopeMarks)
+    varNames: List<str>
+    varTypes: List<str>
+    scopeMarks: List<int>
     # Unsettled UpFlow<T> tracking via zero-overhead flat stack (name, scopeDepth, declNid/-1)
     flowNames: List<str>
     flowDepths: List<int>
@@ -135,7 +137,9 @@ class UsTypeChecker {
         this.p = p
         this.reg = reg
         this.diags = List<Diag>()
-        this.scopes = List<Map<str, str>>()
+        this.varNames = List<str>()
+        this.varTypes = List<str>()
+        this.scopeMarks = List<int>()
         this.flowNames = List<str>()
         this.flowDepths = List<int>()
         this.flowNids = List<int>()
@@ -156,12 +160,12 @@ class UsTypeChecker {
     }
 
     func pushScope() -> nil {
-        this.scopes.push(Map<str, str>())
+        this.scopeMarks.push(len(this.varNames))
     }
 
     func trackFlow(name: str, ty: str, nid: int) -> nil {
         if !ty.startsWith("UpFlow<") { return }
-        depth = len(this.scopes) - 1
+        depth = len(this.scopeMarks) - 1
         i = len(this.flowNames) - 1
         while i >= 0 && this.flowDepths[i] == depth {
             if this.flowNames[i] == name {
@@ -194,8 +198,8 @@ class UsTypeChecker {
     }
 
     func popScope() -> nil {
-        if len(this.scopes) > 1 {
-            depth = len(this.scopes) - 1
+        if len(this.scopeMarks) > 1 {
+            depth = len(this.scopeMarks) - 1
             while len(this.flowDepths) > 0 && this.flowDepths[len(this.flowDepths) - 1] == depth {
                 nm = this.flowNames.pop()
                 _ = this.flowDepths.pop()
@@ -204,20 +208,33 @@ class UsTypeChecker {
                     this.addErr("E_FLOW_UNHANDLED", "upflow '" + nm + "' must be settled with 'down' before scope exits", "await the handle with 'down " + nm + "' or return/pass it explicitly", this.p.nodes[nid])
                 }
             }
-            this.scopes.pop()
+            mark = this.scopeMarks.pop()
+            while len(this.varNames) > mark {
+                _ = this.varNames.pop()
+                _ = this.varTypes.pop()
+            }
         }
     }
 
     func bindVar(name: str, ty: str) -> nil {
-        top = this.scopes[len(this.scopes) - 1]
-        top[name] = usNormalizeType(ty)
+        nt = usNormalizeType(ty)
+        mark = this.scopeMarks[len(this.scopeMarks) - 1]
+        i = len(this.varNames) - 1
+        while i >= mark {
+            if this.varNames[i] == name {
+                this.varTypes[i] = nt
+                return
+            }
+            i -= 1
+        }
+        this.varNames.push(name)
+        this.varTypes.push(nt)
     }
 
     func lookupVar(name: str) -> str {
-        i = len(this.scopes) - 1
+        i = len(this.varNames) - 1
         while i >= 0 {
-            sc = this.scopes[i]
-            if sc.has(name) { return sc[name] }
+            if this.varNames[i] == name { return this.varTypes[i] }
             i -= 1
         }
         return ""
@@ -228,6 +245,9 @@ class UsTypeChecker {
     }
 
     func rejectAnyType(ty: str, n: Node) -> nil {
+        if ty == "" || ty == "int" || ty == "str" || ty == "float" || ty == "bool" || ty == "nil" || ty == "unknown" {
+            return
+        }
         if this.strictNoAny && usTypeContainsAny(ty) {
             this.addErr("E_DYNAMIC_TYPE", "dynamic type 'any' is disallowed in upx strict static mode", "use an explicit static type, union type, generic <T>, or 'unknown' with narrowing", n)
         }
@@ -997,9 +1017,67 @@ class UsTypeChecker {
         if nid < 0 || nid >= len(this.p.nodes) { return "unknown" }
         n = this.p.nodes[nid]
         k = n.kind
+        if k == NodeKind.Ident {
+            if n.s1 == "_" {
+                this.addErr("E_INVALID_DISCARD", "cannot use '_' as a value", "'_' is a discard placeholder and cannot be read as an expression", n)
+                return "unknown"
+            }
+            t = this.lookupVar(n.s1)
+            if t != "" { return t }
+            if this.fnRets.has(n.s1) { return "func" }
+            if this.clsParents.has(n.s1) { return "class:" + n.s1 }
+            if this.enums.has(n.s1) { return "enum:" + n.s1 }
+            gIdx = this.reg.lookupGlobal(n.s1)
+            if gIdx >= 0 { return usNormalizeType(this.reg.symbols[gIdx].typeStr) }
+            if this.isKnownBuiltinOrGlobal(n.s1) { return "unknown" }
+            this.addErr("E_UNDEFINED_NAME", "undefined identifier '" + n.s1 + "'", "", n)
+            return "unknown"
+        }
         if k == NodeKind.IntLit { return "int" }
-        if k == NodeKind.FloatLit { return "float" }
+        if k == NodeKind.Binary {
+            lt = this.checkExpr(n.a)
+            rt = this.checkExpr(n.b)
+            op = n.i1
+            if lt == "int" && rt == "int" {
+                if op == TokKind.Plus || op == TokKind.Minus || op == TokKind.Star || op == TokKind.Percent || op == TokKind.Slash || op == TokKind.FloorDiv || op == TokKind.Amp || op == TokKind.Pipe || op == TokKind.Caret || op == TokKind.Shl || op == TokKind.Shr {
+                    return "int"
+                }
+                if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge {
+                    return "bool"
+                }
+            }
+            lb = usStripOpt(usNormalizeType(lt))
+            rb = usStripOpt(usNormalizeType(rt))
+            if (usIsIntType(lb) && usIsFloatType(rb)) || (usIsFloatType(lb) && usIsIntType(rb)) {
+                this.addErr("E_TYPE_MISMATCH", "cannot mix " + lt + " and " + rt + " without explicit cast", "cast explicitly with `as float` or `as int`", n)
+            }
+            if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge || op == UsTok.KwInstanceof || op == TokKind.KwIn {
+                return "bool"
+            }
+            if op == TokKind.And || op == TokKind.Or {
+                if lt == "bool" && rt == "bool" { return "bool" }
+                return rt
+            }
+            if op == UsTok.Nullish {
+                return usStripOpt(lt)
+            }
+            if op == TokKind.Plus {
+                if lt == "str" || rt == "str" { return "str" }
+                if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
+                if usIsIntType(lb) && usIsIntType(rb) { return "int" }
+                return lt
+            }
+            if op == TokKind.FloorDiv { return "int" }
+            if op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent || op == TokKind.Pow {
+                if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
+                if usIsIntType(lb) && usIsIntType(rb) { return "int" }
+                if lb == "unknown" || rb == "unknown" || lb == "any" || rb == "any" { return "unknown" }
+                return "float"
+            }
+            return "int"
+        }
         if k == NodeKind.StrLit { return "str" }
+        if k == NodeKind.FloatLit { return "float" }
         if k == NodeKind.BoolLit { return "bool" }
         if k == NodeKind.NilLit { return "nil" }
         if k == UsNode.RegexLit { return "RegExp" }
@@ -1013,22 +1091,6 @@ class UsTypeChecker {
             if n.a >= 0 { this.checkExpr(n.a) }
             for i in range(len(n.kids)) { this.checkExpr(n.kids[i]) }
             return "str"
-        }
-        if k == NodeKind.Ident {
-            if n.s1 == "_" {
-                this.addErr("E_INVALID_DISCARD", "cannot use '_' as a value", "'_' is a discard placeholder and cannot be read as an expression", n)
-                return "unknown"
-            }
-            t = this.lookupVar(n.s1)
-            if t != "" { return t }
-            gIdx = this.reg.lookupGlobal(n.s1)
-            if gIdx >= 0 { return usNormalizeType(this.reg.symbols[gIdx].typeStr) }
-            if this.fnRets.has(n.s1) { return "func" }
-            if this.clsParents.has(n.s1) { return "class:" + n.s1 }
-            if this.enums.has(n.s1) { return "enum:" + n.s1 }
-            if this.isKnownBuiltinOrGlobal(n.s1) { return "unknown" }
-            this.addErr("E_UNDEFINED_NAME", "undefined identifier '" + n.s1 + "'", "", n)
-            return "unknown"
         }
         if k == NodeKind.FreezeExpr {
             et = this.checkExpr(n.a)
@@ -1118,40 +1180,6 @@ class UsTypeChecker {
         }
         if k == UsNode.PostfixOp {
             return this.checkExpr(n.a)
-        }
-        if k == NodeKind.Binary {
-            lt = this.checkExpr(n.a)
-            rt = this.checkExpr(n.b)
-            op = n.i1
-            lb = usStripOpt(usNormalizeType(lt))
-            rb = usStripOpt(usNormalizeType(rt))
-            if (usIsIntType(lb) && usIsFloatType(rb)) || (usIsFloatType(lb) && usIsIntType(rb)) {
-                this.addErr("E_TYPE_MISMATCH", "cannot mix " + lt + " and " + rt + " without explicit cast", "cast explicitly with `as float` or `as int`", n)
-            }
-            if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge || op == UsTok.KwInstanceof || op == TokKind.KwIn {
-                return "bool"
-            }
-            if op == TokKind.And || op == TokKind.Or {
-                if lt == "bool" && rt == "bool" { return "bool" }
-                return rt
-            }
-            if op == UsTok.Nullish {
-                return usStripOpt(lt)
-            }
-            if op == TokKind.Plus {
-                if lt == "str" || rt == "str" { return "str" }
-                if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
-                if usIsIntType(lb) && usIsIntType(rb) { return "int" }
-                return lt
-            }
-            if op == TokKind.FloorDiv { return "int" }
-            if op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent || op == TokKind.Pow {
-                if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
-                if usIsIntType(lb) && usIsIntType(rb) { return "int" }
-                if lb == "unknown" || rb == "unknown" || lb == "any" || rb == "any" { return "unknown" }
-                return "float"
-            }
-            return "int"
         }
         if k == UsNode.Ternary {
             this.checkExpr(n.a)
@@ -1289,6 +1317,7 @@ class UsTypeChecker {
                 }
             }
             if this.fnRets.has(fname) { return this.fnRets[fname] }
+            if this.importedSyms.has(fname) { return "unknown" }
             if this.clsParents.has(fname) { return fname }
             if fname == "Number" { return "float" }
             if fname == "Boolean" { return "bool" }

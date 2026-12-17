@@ -183,6 +183,19 @@ class UsParser {
 
     func cur() -> Tok { return this.curTok }
 
+    func advance() -> nil {
+        this.prevTok = this.curTok
+        if this.hasPeek {
+            this.curTok = this.peekTokCache
+            this.sc.pos = this.peekScanPos
+            this.sc.line = this.peekScanLine
+            this.sc.col = this.peekScanCol
+            this.hasPeek = false
+        } else {
+            this.curTok = this.sc.nextTok()
+        }
+    }
+
     func adv() -> Tok {
         t = this.curTok
         this.prevTok = t
@@ -274,17 +287,28 @@ class UsParser {
 
     func skipSemi() -> nil {
         while this.curTok.kind == TokKind.Semicolon {
-            this.adv()
+            this.advance()
         }
     }
 
     func expect(k: int) -> Tok {
-        t = this.cur()
-        if t.kind == k { return this.adv() }
+        if this.curTok.kind == k { return this.adv() }
+        t = this.curTok
         desc = t.val
         if desc == "" { desc = "end of file" }
         this.addErr("E_PARSE", "unexpected '" + desc + "'", "", t)
         return t
+    }
+
+    func expectSkip(k: int) -> nil {
+        if this.curTok.kind == k {
+            this.advance()
+            return
+        }
+        t = this.curTok
+        desc = t.val
+        if desc == "" { desc = "end of file" }
+        this.addErr("E_PARSE", "unexpected '" + desc + "'", "", t)
     }
 
     func expectIdentName() -> Tok {
@@ -820,6 +844,7 @@ class UsParser {
     }
 
     func parseAnnotations() -> List<int> {
+        if this.curTok.kind != TokKind.At { return this.emptyKids }
         res = List<int>()
         while this.curTok.kind == TokKind.At {
             t0 = this.adv()
@@ -2145,10 +2170,25 @@ class UsParser {
             c0 = this.parseExpr()
             if this.curTok.kind == TokKind.RParen {
                 this.adv()
-                # Check if `(` was just grouping an expression like `if (a || b) && c { ... }`
-                if this.curTok.kind == TokKind.And || this.curTok.kind == TokKind.Or || this.curTok.kind == TokKind.Eq || this.curTok.kind == TokKind.Ne || this.curTok.kind == UsTok.StrictEq || this.curTok.kind == UsTok.StrictNe || this.curTok.kind == TokKind.Dot || this.curTok.kind == UsTok.OptChain || this.curTok.kind == TokKind.Plus || this.curTok.kind == TokKind.Minus || this.curTok.kind == TokKind.Star || this.curTok.kind == TokKind.Slash || this.curTok.kind == TokKind.Question {
-                    this.restore(st)
-                    cond = this.parseExpr()
+                # If `(` was grouping an expression like `if (a || b) && c` or `if (v % 3) == 0`,
+                # continue directly from `c0` without backtracking or re-parsing `c0`!
+                nk = this.curTok.kind
+                if this.binOpPrec(nk) > 0 || nk == TokKind.Dot || nk == UsTok.OptChain || nk == TokKind.Question {
+                    prevCondI0 = this.inCondHeader
+                    this.inCondHeader = true
+                    p0 = this.parsePostfixLoop(c0)
+                    cond = this.parseBinPrecFrom(p0, 1)
+                    if this.curTok.kind == TokKind.Question {
+                        qt = this.adv()
+                        prevNoInI = this.noIn
+                        this.noIn = false
+                        trI = this.parseAssignExpr()
+                        this.noIn = prevNoInI
+                        this.expect(TokKind.Colon)
+                        flI = this.parseAssignExpr()
+                        cond = this.addNode(UsNode.Ternary, "", "", 0, cond, trI, flI, qt)
+                    }
+                    this.inCondHeader = prevCondI0
                 } else {
                     cond = c0
                 }
@@ -2321,39 +2361,39 @@ class UsParser {
         if this.depth > 256 {
             return this.failNestingExpr()
         }
-        res = this.parseAssignExprInner()
-        this.depth -= 1
-        return res
-    }
-
-    func parseAssignExprInner() -> int {
-        t = this.cur()
+        tk = this.curTok.kind
         # `yield [*] expr`
-        if t.kind == UsTok.KwYield {
-            this.adv()
+        if tk == UsTok.KwYield {
+            t = this.adv()
             delg = 0
-            if this.curTok.kind == TokKind.Star { delg = 1; this.adv() }
+            if this.curTok.kind == TokKind.Star { delg = 1; this.advance() }
             ev = -1
-            nx = this.cur()
-            if nx.kind != TokKind.Semicolon && nx.kind != TokKind.RBrace && nx.kind != TokKind.RParen && nx.kind != TokKind.EOF && nx.line == t.line {
+            nxk = this.curTok.kind
+            if nxk != TokKind.Semicolon && nxk != TokKind.RBrace && nxk != TokKind.RParen && nxk != TokKind.EOF && this.curTok.line == t.line {
                 ev = this.parseAssignExpr()
             }
+            this.depth -= 1
             return this.addNode(UsNode.YieldExpr, "", "", delg, ev, -1, -1, t)
         }
         # Tentative arrow function: `[async] x => ...` or `[async] (params)[: R] => ...`
         if this.hasFatArrow {
-            tk = this.curTok.kind
             if tk == TokKind.LParen || tk == TokKind.Lt || tk == UsTok.KwAsync || (usIsIdentLike(tk) && this.peekKind() == TokKind.FatArrow) {
                 arrow = this.tryParseArrowFunc()
-                if arrow >= 0 { return arrow }
+                if arrow >= 0 {
+                    this.depth -= 1
+                    return arrow
+                }
             }
         }
         left = this.parseCondExpr()
-        if usIsAssignOp(this.curTok.kind) {
+        nk = this.curTok.kind
+        if nk == TokKind.Assign || (nk >= TokKind.AddAssign && usIsAssignOp(nk)) {
             opTok = this.adv()
             right = this.parseAssignExpr()
+            this.depth -= 1
             return this.addNode(UsNode.AssignExpr, opTok.val, "", opTok.kind, left, right, -1, opTok)
         }
+        this.depth -= 1
         return left
     }
 
@@ -2456,27 +2496,43 @@ class UsParser {
     }
 
     func binOpPrec(k: int) -> int {
-        if k == TokKind.Star || k == TokKind.Slash || k == TokKind.Percent || k == TokKind.Pow || k == TokKind.FloorDiv { return 12 }
-        if k == TokKind.Plus || k == TokKind.Minus { return 11 }
-        if k == TokKind.Shl || k == TokKind.Shr || k == UsTok.UShr { return 10 }
-        if k == TokKind.Lt || k == TokKind.Gt || k == TokKind.Le || k == TokKind.Ge || k == UsTok.KwInstanceof || k == TokKind.KwIs || k == UsTok.KwSatisfies || k == UsTok.RangeDot { return 9 }
-        if k == TokKind.KwIn && !this.noIn { return 9 }
-        if k == TokKind.KwAs && !this.noAs { return 9 }
-        if k == TokKind.Eq || k == TokKind.Ne || k == UsTok.StrictEq || k == UsTok.StrictNe { return 8 }
-        if k == TokKind.Amp { return 7 }
-        if k == TokKind.Caret { return 6 }
-        if k == TokKind.Pipe { return 5 }
-        if k == TokKind.And { return 4 }
-        if k == TokKind.Or { return 3 }
-        if k == UsTok.Nullish { return 2 }
-        if k == TokKind.Question && this.peekKind() == TokKind.Colon { return 2 }
-        if k == TokKind.PipeFwd { return 1 }
-        return 0
+        match k {
+            TokKind.Star, TokKind.Slash, TokKind.Percent, TokKind.Pow, TokKind.FloorDiv => return 12
+            TokKind.Plus, TokKind.Minus => return 11
+            TokKind.Shl, TokKind.Shr, UsTok.UShr => return 10
+            TokKind.Lt, TokKind.Gt, TokKind.Le, TokKind.Ge, UsTok.KwInstanceof, TokKind.KwIs, UsTok.KwSatisfies, UsTok.RangeDot => return 9
+            TokKind.KwIn => {
+                if !this.noIn { return 9 }
+                return 0
+            }
+            TokKind.KwAs => {
+                if !this.noAs { return 9 }
+                return 0
+            }
+            TokKind.Eq, TokKind.Ne, UsTok.StrictEq, UsTok.StrictNe => return 8
+            TokKind.Amp => return 7
+            TokKind.Caret => return 6
+            TokKind.Pipe => return 5
+            TokKind.And => return 4
+            TokKind.Or => return 3
+            UsTok.Nullish => return 2
+            TokKind.Question => {
+                if this.peekKind() == TokKind.Colon { return 2 }
+                return 0
+            }
+            TokKind.PipeFwd => return 1
+            _ => return 0
+        }
     }
 
     # Flat Pratt precedence-climbing loop replacing 12 nested recursive-descent levels.
     func parseBinPrec(minPrec: int) -> int {
         left = this.parseUnary()
+        return this.parseBinPrecFrom(left, minPrec)
+    }
+
+    func parseBinPrecFrom(initLeft: int, minPrec: int) -> int {
+        left = initLeft
         while true {
             k = this.curTok.kind
             prec = this.binOpPrec(k)
@@ -2533,11 +2589,17 @@ class UsParser {
     func parsePipeExpr() -> int { return this.parseBinPrec(1) }
 
     func parseUnary() -> int {
-        t = this.cur()
-        if t.kind == TokKind.Minus || t.kind == TokKind.Plus || t.kind == TokKind.Bang || t.kind == TokKind.Tilde || t.kind == UsTok.KwTypeof || t.kind == UsTok.KwDelete || t.kind == UsTok.KwVoid || t.kind == UsTok.Inc || t.kind == UsTok.Dec {
-            this.adv()
+        tk = this.curTok.kind
+        # Fast-path the 5 most common non-unary expression starts (Ident, Int, LParen, Str, Float)
+        if tk == TokKind.Ident || tk == TokKind.Int || tk == TokKind.LParen || tk == TokKind.Str || tk == TokKind.Float {
+            expr = this.parsePrimary()
+            return this.parsePostfixLoop(expr)
+        }
+        t = this.curTok
+        if tk == TokKind.Minus || tk == TokKind.Plus || tk == TokKind.Bang || tk == TokKind.Tilde || tk == UsTok.KwTypeof || tk == UsTok.KwDelete || tk == UsTok.KwVoid || tk == UsTok.Inc || tk == UsTok.Dec {
+            this.advance()
             sub = this.parseUnary()
-            return this.addNode(NodeKind.Unary, t.val, "", t.kind, sub, -1, -1, t)
+            return this.addNode(NodeKind.Unary, t.val, "", tk, sub, -1, -1, t)
         }
         if t.kind == UsTok.KwAwait {
             this.adv()
@@ -2602,7 +2664,7 @@ class UsParser {
     }
 
     func parseCallArgs(callNode: int) -> nil {
-        this.expect(TokKind.LParen)
+        this.expectSkip(TokKind.LParen)
         prevCondA = this.inCondHeader
         this.inCondHeader = false
         while this.curTok.kind != TokKind.RParen && this.curTok.kind != TokKind.EOF {
@@ -2613,17 +2675,17 @@ class UsParser {
                 this.pushS(callNode, "")
             } else if usIsIdentLike(this.curTok.kind) && this.peekKind() == TokKind.Assign {
                 argName = this.adv().val
-                this.adv()
+                this.advance()
                 this.pushKid(callNode, this.parseAssignExpr())
                 this.pushS(callNode, argName)
             } else {
                 this.pushKid(callNode, this.parseAssignExpr())
                 this.pushS(callNode, "")
             }
-            if this.curTok.kind == TokKind.Comma { this.adv() } else { break }
+            if this.curTok.kind == TokKind.Comma { this.advance() } else { break }
         }
         this.inCondHeader = prevCondA
-        this.expect(TokKind.RParen)
+        this.expectSkip(TokKind.RParen)
     }
 
     # Parse Kotlin/up trailing lambda `{ it * 2 }`, `{ acc, x => acc + x }`, or multi-statement `{ it.text("A"); it.text("B") }`
@@ -2707,38 +2769,13 @@ class UsParser {
     func parsePostfixLoop(startExpr: int) -> int {
         expr = startExpr
         while true {
-            t = this.cur()
-            # Generic call `fn<TypeArgs>(args...)` or tagged template `` fn<T>`...` ``
-            if t.kind == TokKind.Lt {
-                nxk = this.peekKind()
-                if nxk != TokKind.Int && nxk != TokKind.Float && nxk != TokKind.Minus && nxk != TokKind.Plus {
-                    st = this.save()
-                    ta = this.parseTypeArgList()
-                    if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
-                        en = this.nodes[expr]
-                        if en.kind == NodeKind.Ident {
-                            cid = this.addNode(NodeKind.Call, en.s1, ta, 0, -1, -1, -1, t)
-                            this.nodes[cid].line = en.line
-                            this.nodes[cid].col = en.col
-                            this.parseCallArgs(cid)
-                            expr = cid
-                            continue
-                        }
-                        if en.kind == NodeKind.Field {
-                            mid = this.addNode(NodeKind.MethodCall, en.s1, ta, 0, en.a, -1, -1, t)
-                            this.parseCallArgs(mid)
-                            expr = mid
-                            continue
-                        }
-                        cid2 = this.addNode(UsNode.CallExpr, "", ta, 0, expr, -1, -1, t)
-                        this.parseCallArgs(cid2)
-                        expr = cid2
-                        continue
-                    }
-                    this.restore(st)
-                }
+            tk = this.curTok.kind
+            match tk {
+                TokKind.LParen, TokKind.Dot, TokKind.LBracket, TokKind.Lt, TokKind.LBrace, UsTok.OptChain, UsTok.TmplFull, UsTok.TmplHead, UsTok.Inc, UsTok.Dec, TokKind.Bang, TokKind.KwAs => {}
+                _ => return expr
             }
-            # Direct call `expr(args...)`
+            t = this.curTok
+            # Direct call `expr(args...)` (most common postfix op)
             if t.kind == TokKind.LParen {
                 en = this.nodes[expr]
                 if en.kind == NodeKind.Ident {
@@ -2769,6 +2806,36 @@ class UsParser {
                 this.parseCallArgs(cid2)
                 expr = cid2
                 continue
+            }
+            # Generic call `fn<TypeArgs>(args...)` or tagged template `` fn<T>`...` ``
+            if t.kind == TokKind.Lt {
+                nxk = this.peekKind()
+                if nxk != TokKind.Int && nxk != TokKind.Float && nxk != TokKind.Minus && nxk != TokKind.Plus {
+                    st = this.save()
+                    ta = this.parseTypeArgList()
+                    if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
+                        en = this.nodes[expr]
+                        if en.kind == NodeKind.Ident {
+                            cid = this.addNode(NodeKind.Call, en.s1, ta, 0, -1, -1, -1, t)
+                            this.nodes[cid].line = en.line
+                            this.nodes[cid].col = en.col
+                            this.parseCallArgs(cid)
+                            expr = cid
+                            continue
+                        }
+                        if en.kind == NodeKind.Field {
+                            mid = this.addNode(NodeKind.MethodCall, en.s1, ta, 0, en.a, -1, -1, t)
+                            this.parseCallArgs(mid)
+                            expr = mid
+                            continue
+                        }
+                        cid2 = this.addNode(UsNode.CallExpr, "", ta, 0, expr, -1, -1, t)
+                        this.parseCallArgs(cid2)
+                        expr = cid2
+                        continue
+                    }
+                    this.restore(st)
+                }
             }
             if !this.inCondHeader && t.kind == TokKind.LBrace {
                 enB = this.nodes[expr]
@@ -3084,9 +3151,10 @@ class UsParser {
     # --- Primary Expressions ---
 
     func parsePrimary() -> int {
-        t = this.cur()
+        t = this.curTok
+        tk = t.kind
         # Fast-path the 4 most common expression primaries: Ident, Int, LParen, Str
-        if t.kind == TokKind.Ident {
+        if tk == TokKind.Ident {
             b0 = 0
             if len(t.val) > 0 { b0 = t.val.byteAt(0) }
             if (b0 == 76 || b0 == 77 || b0 == 83) && (t.val == "List" || t.val == "Map" || t.val == "Set") && this.peekKind() == TokKind.Lt {
@@ -3094,9 +3162,9 @@ class UsParser {
                 cname = this.adv().val
                 ta = this.parseTypeArgList()
                 if len(this.diags) == st.diagLen && this.curTok.kind == TokKind.LParen {
-                    this.adv()
-                    this.expect(TokKind.RParen)
-                    inner = ta.readN(1, len(ta) - 2).toStr()
+                    this.advance()
+                    this.expectSkip(TokKind.RParen)
+                    inner = ta.slice(1, len(ta) - 1)
                     depth = 0
                     commas = 0
                     for ci in range(len(inner)) {
@@ -3114,18 +3182,18 @@ class UsParser {
                 }
                 this.restore(st)
             } else if b0 == 102 && t.val == "freeze" && this.peekKind() == TokKind.LParen {
-                this.adv()
-                this.adv()
+                this.advance()
+                this.advance()
                 inner = this.parseAssignExpr()
-                this.expect(TokKind.RParen)
+                this.expectSkip(TokKind.RParen)
                 return this.addNode(NodeKind.FreezeExpr, "", "", 0, inner, -1, -1, t)
             }
-            this.adv()
+            this.advance()
             return this.addNode(NodeKind.Ident, t.val, "", 0, -1, -1, -1, t)
         }
-        if t.kind == TokKind.Int { this.adv(); return this.addNode(NodeKind.IntLit, t.val, "", 0, -1, -1, -1, t) }
-        if t.kind == TokKind.LParen {
-            this.adv()
+        if tk == TokKind.Int { this.advance(); return this.addNode(NodeKind.IntLit, t.val, "", 0, -1, -1, -1, t) }
+        if tk == TokKind.LParen {
+            this.advance()
             prevNoIn = this.noIn
             this.noIn = false
             first = this.parseAssignExpr()
@@ -3133,16 +3201,16 @@ class UsParser {
                 tid = this.addNode(NodeKind.TupleLit, "", "", 0, -1, -1, -1, t)
                 this.pushKid(tid, first)
                 while this.curTok.kind == TokKind.Comma {
-                    this.adv()
+                    this.advance()
                     if this.curTok.kind == TokKind.RParen { break }
                     this.pushKid(tid, this.parseAssignExpr())
                 }
                 this.noIn = prevNoIn
-                this.expect(TokKind.RParen)
+                this.expectSkip(TokKind.RParen)
                 return tid
             }
             this.noIn = prevNoIn
-            this.expect(TokKind.RParen)
+            this.expectSkip(TokKind.RParen)
             return first
         }
         if t.kind == TokKind.Str { this.adv(); return this.addNode(NodeKind.StrLit, t.val, "", 0, -1, -1, -1, t) }

@@ -75,7 +75,7 @@ class UsScanner {
 
     func sliceRaw(startB: int, endB: int) -> str {
         if endB <= startB { return "" }
-        return this.src.readN(startB, endB - startB).toStr()
+        return this.src.slice(startB, endB)
     }
 
     func skipWsAndComments() -> nil {
@@ -556,7 +556,7 @@ class UsScanner {
                 this.pos = p
             }
         }
-        rawNum = this.sliceRaw(st, this.pos)
+        rawNum = this.src.slice(st, this.pos)
         if hasUs { rawNum = lexStripUnderscores(rawNum) }
         if isFloat {
             return Tok(TokKind.Float, rawNum, sl, sc, st, this.pos, this.file)
@@ -574,20 +574,28 @@ class UsScanner {
         st = this.pos
         b = this.src.byteAt(this.pos)
 
-        # Identifiers and keywords (fast ASCII tight loop)
+        # Identifiers and keywords (fast ASCII tight loop; skip keyword lookup if non-lowercase/digits/out-of-range)
         if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || b == 36 {
+            onlyLower = (b >= 97 && b <= 122)
             p = st + 1
             while p < this.n {
                 cb = this.src.byteAt(p)
-                if (cb >= 97 && cb <= 122) || (cb >= 65 && cb <= 90) || (cb >= 48 && cb <= 57) || cb == 95 || cb == 36 {
+                if cb >= 97 && cb <= 122 {
+                    p += 1
+                } else if (cb >= 65 && cb <= 90) || (cb >= 48 && cb <= 57) || cb == 95 || cb == 36 {
+                    onlyLower = false
                     p += 1
                 } else {
                     break
                 }
             }
-            this.col += (p - st)
+            wlen = p - st
+            this.col += wlen
             this.pos = p
-            w = this.sliceRaw(st, p)
+            w = this.src.slice(st, p)
+            if !onlyLower || wlen < 2 || wlen > 10 {
+                return Tok(TokKind.Ident, w, sl, sc, st, p, this.file)
+            }
             return Tok(usKeywordKind(w), w, sl, sc, st, p, this.file)
         }
 
