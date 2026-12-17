@@ -125,14 +125,14 @@ Measured on an isolated GCP `n2-standard-8` VM (Intel Ice Lake Xeon @ 2.60 GHz, 
   <img src="./docs/assets/bench_memory_light.svg#gh-light-mode-only" width="820" alt="up and upx peak memory RSS benchmarks" />
 </p>
 
-| Runtime | `fib(34)` (ms) | `10M int mod` (ms) | `2M pipeline` (ms) | `5M float` (ms) | `1M sieve` (ms) | Peak RSS (MB) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `up` (LLVM -O3) | 17.27 | 5.96 | 2.92 | 34.17 | 7.64 | 1.4 - 9.1 |
-| `upx` (JIT) | 28.06 | 14.29 | 4.63 | 35.40 | 10.10 | 3.4 - 11.1 |
-| LuaJIT 2.1 | 51.20 | 15.97 | 6.83 | 35.03 | 10.74 | 2.5 - 10.5 |
-| Bun 1.4.5 | 46.39 | 21.89 | 9.20 | 39.39 | 12.56 | 27.2 - 33.4 |
-| Deno 2.9.9 | 73.10 | 34.12 | 18.65 | 48.61 | 23.32 | 30.3 - 37.3 |
-| Node.js v24 (V8) | 89.82 | 46.26 | 30.39 | 62.73 | 35.96 | 49.3 - 54.0 |
+| Runtime | `fib(34)` (ms) | `10M int mod` (ms) | `2M pipeline` (ms) | `5M float` (ms) | `1M sieve` (ms) | Cold Start (ms) | Cold RSS (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `up` (LLVM -O3) | 16.67 | 6.19 | 3.04 | 34.63 | 9.26 | 1.07 | 1.43 |
+| `upx` (JIT) | 28.14 | 14.93 | 4.24 | 35.81 | 10.87 | 1.30 | 1.95 |
+| LuaJIT 2.1 | 62.45 | 16.42 | 7.06 | 35.84 | 12.44 | 1.42 | 2.49 |
+| Bun | 48.32 | 23.45 | 9.74 | 40.97 | 14.27 | 4.67 | 19.69 |
+| Deno | 74.30 | 36.69 | 20.91 | 51.06 | 24.75 | 14.70 | 26.52 |
+| Node.js (V8) | 91.48 | 48.68 | 32.07 | 66.43 | 41.07 | 26.53 | 43.75 |
 
 ## Documentation
 

@@ -68,10 +68,10 @@ const ADVANTAGES = [
         id: "flat-vm",
         icon: "ri-cpu-line",
         title: "Native x86-64 JIT with automatic Bytecode VM fallback",
-        meta: "1.7x vs LuaJIT",
-        body: "Hot loops and functions compile to native x86-64 machine code (W^X pages, AVX/SSE2 scalar floats, hoisted 64-bit magic-multiplier division, inline bounds-checked List<int>/List<float>). Non-x86-64 hosts or --no-jit run automatically on the portable register Bytecode VM.",
+        meta: "2.2x vs LuaJIT",
+        body: "Hot loops and functions compile to native x86-64 machine code (W^X pages, AVX/SSE2 scalar floats, hoisted 64-bit magic-multiplier division, hoisted List<int> base/length registers with pre-loop BCE guards). Non-x86-64 hosts or --no-jit run automatically on the portable register Bytecode VM.",
         bullets: [
-            "3.2 to 3.5 MB peak RSS with zero tracing GC pauses",
+            "1.95 MB cold peak RSS with lazy JIT/compiler allocation and zero tracing GC pauses",
             "Identical classes, generics, enums, extensions, and match arms as native up"
         ]
     },
@@ -101,8 +101,8 @@ const ADVANTAGES = [
         id: "embed",
         icon: "ri-plug-line",
         title: "Persistent UpEngine for native hosts",
-        meta: "128 ns / tick",
-        body: "Compile .up scripts once inside a persistent UpEngine instance, then invoke per-frame or per-request callbacks at 7.8M ticks/sec (128.3 ns/tick) with zero per-call recompilation.",
+        meta: "113.6 ns / tick",
+        body: "Compile .up scripts once inside a persistent UpEngine instance, then invoke per-frame or per-request callbacks at 8.8M ticks/sec (113.6 ns/tick) with zero per-call recompilation.",
         bullets: [
             "Zero shared mutable globals: 16 isolated JIT VMs scale cleanly on upflow threads",
             "Share identical .up libraries with native up LLVM binaries"
@@ -114,7 +114,7 @@ const FAQ_ITEMS = [
     {
         id: "upx-vs-up",
         title: "When should I use `upx` instead of the native `up` compiler?",
-        body: "Use [up](https://uplang.dev) when shipping standalone LLVM `-O3` native binaries. Use `upx` when you need zero-compile script execution, persistent `UpEngine` plugin hooks (128 ns/tick), or capability-sandboxed untrusted code with strict `--max-steps` budgets.",
+        body: "Use [up](https://uplang.dev) when shipping standalone LLVM `-O3` native binaries. Use `upx` when you need zero-compile script execution, persistent `UpEngine` plugin hooks (113.6 ns/tick), or capability-sandboxed untrusted code with strict `--max-steps` budgets.",
         docHref: "/docs/overview",
         docLabel: "Show more in Overview"
     },
@@ -328,7 +328,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
             <div className="impact-grid">
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">6.15 ms</span>
+                        <span className="impact-num tnum">1.30 ms</span>
                         <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
                             <span>Cold start</span>
                             <i className="ri-arrow-right-up-line" aria-hidden="true" />
@@ -338,87 +338,87 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                     <div className="mini-bars">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">upx</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "16%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">6.15 ms</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "6%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">1.30 ms</span>
                         </div>
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl">Bun</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "50%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">18.89 ms</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "18%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">4.67 ms</span>
                         </div>
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl">Node</span>
                             <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">37.70 ms</span>
+                            <span className="mini-bar-val tnum">26.53 ms</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">10.31 ms</span>
+                        <span className="impact-num tnum">10.87 ms</span>
                         <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
-                            <span>data_pipeline</span>
+                            <span>1M sieve</span>
                             <i className="ri-arrow-right-up-line" aria-hidden="true" />
                         </a>
                     </div>
-                    <p className="impact-sub">Register VM pipeline workload</p>
+                    <p className="impact-sub">Native {"List<int>"} JIT sieve workload</p>
                     <div className="mini-bars">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">upx</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "15%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">10.31 ms</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "26%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">10.87 ms</span>
                         </div>
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">Bun</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "43%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">29.12 ms</span>
+                            <span className="mini-bar-lbl">LuaJIT</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "30%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">12.44 ms</span>
                         </div>
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl">Node</span>
                             <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">67.02 ms</span>
+                            <span className="mini-bar-val tnum">41.07 ms</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">28.39 ms</span>
+                        <span className="impact-num tnum">28.14 ms</span>
                         <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
-                            <span>fib(22) + 50k</span>
+                            <span>fib(34)</span>
                             <i className="ri-arrow-right-up-line" aria-hidden="true" />
                         </a>
                     </div>
-                    <p className="impact-sub">Recursive + loop execution</p>
+                    <p className="impact-sub">Recursive x86-64 JIT execution</p>
                     <div className="mini-bars">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">upx</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "44%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">28.39 ms</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill is-up" style={{ width: animReady ? "31%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">28.14 ms</span>
                         </div>
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">Python</span>
-                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "73%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">46.99 ms</span>
+                            <span className="mini-bar-lbl">LuaJIT</span>
+                            <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "68%" : "0%" }} /></div>
+                            <span className="mini-bar-val tnum">62.45 ms</span>
                         </div>
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl">Node</span>
                             <div className="mini-bar-track"><div className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></div>
-                            <span className="mini-bar-val tnum">64.42 ms</span>
+                            <span className="mini-bar-val tnum">91.48 ms</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">0 ms</span>
+                        <span className="impact-num tnum">1.95 MB</span>
                         <a href="/benchmarks" className="impact-tag impact-tag-link" onClick={(e) => go(e, "/benchmarks")}>
-                            <span>GC pause</span>
+                            <span>Cold RSS</span>
                             <i className="ri-arrow-right-up-line" aria-hidden="true" />
                         </a>
                     </div>
-                    <p className="impact-sub">Arena-backed memory with 3.4 MB peak RSS</p>
+                    <p className="impact-sub">0 ms GC pause; smaller than LuaJIT (2.49 MB)</p>
                     <svg className="gc-spark" viewBox="0 0 180 34" aria-hidden="true">
                         <path className={animReady ? "gc-spark-up is-drawn" : "gc-spark-up"} d="M2 22 L178 22" fill="none" strokeWidth="2" />
                     </svg>

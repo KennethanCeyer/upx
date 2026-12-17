@@ -1,7 +1,7 @@
 // Measured upx Native x86-64 JIT, Bytecode VM, and Peak RSS benchmarks from benchmarks/results.json
 
 export const UPX_BENCH_ENV = {
-    method: "Median of 7 runs after 2 warmups on AMD Ryzen 9 3900X (Linux x86_64); Peak RSS measured via /usr/bin/time -f %M. up (LLVM -O3) and upx (JIT) execute the exact same .up source file.",
+    method: "Isolated ephemeral GCP n2-standard-8 VM (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04 LTS); OS page caches dropped before timing; Peak RSS measured via /usr/bin/time -f %M. up (LLVM -O3) and upx (JIT) execute the exact same .up source file.",
     rules: [
         "Strict byte-for-byte stdout parity verified across all runtimes before recording times.",
         "Every runtime executes identical algorithms with zero cross-run caching.",
@@ -17,14 +17,14 @@ export const UPX_BENCH_SUITES = [
         title: "fib(34) Recursive Compute Latency",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "31.16 ms on upx native x86-64 JIT (1.70x faster than LuaJIT, 2.04x faster than Bun, 3.58x faster than Node.js).",
+        note: "28.14 ms on upx native x86-64 JIT (1.72x faster than Bun, 2.22x faster than LuaJIT, 3.25x faster than Node.js).",
         rows: [
-            { name: "up (LLVM -O3)", val: 19.37, highlight: true },
-            { name: "upx (JIT)", val: 31.16, highlight: true },
-            { name: "LuaJIT", val: 52.84, highlight: false },
-            { name: "Bun", val: 63.53, highlight: false },
-            { name: "Deno", val: 107.22, highlight: false },
-            { name: "Node.js (V8)", val: 111.66, highlight: false }
+            { name: "up (LLVM -O3)", val: 16.67, highlight: true },
+            { name: "upx (JIT)", val: 28.14, highlight: true },
+            { name: "Bun", val: 48.32, highlight: false },
+            { name: "LuaJIT", val: 62.45, highlight: false },
+            { name: "Deno", val: 74.30, highlight: false },
+            { name: "Node.js (V8)", val: 91.48, highlight: false }
         ]
     },
     {
@@ -33,14 +33,14 @@ export const UPX_BENCH_SUITES = [
         title: "2M Data Pipeline Latency",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "14.56 ms on upx JIT with hoisted 64-bit magic-multiplier strength reduction (1.56x faster than LuaJIT, 1.85x faster than Bun).",
+        note: "4.24 ms on upx JIT with hoisted 64-bit magic-multiplier strength reduction (1.67x faster than LuaJIT, 2.30x faster than Bun, 7.56x faster than Node.js).",
         rows: [
-            { name: "up (LLVM -O3)", val: 7.28, highlight: true },
-            { name: "upx (JIT)", val: 14.56, highlight: true },
-            { name: "LuaJIT", val: 22.66, highlight: false },
-            { name: "Bun", val: 26.88, highlight: false },
-            { name: "Node.js (V8)", val: 36.07, highlight: false },
-            { name: "Deno", val: 46.20, highlight: false }
+            { name: "up (LLVM -O3)", val: 3.04, highlight: true },
+            { name: "upx (JIT)", val: 4.24, highlight: true },
+            { name: "LuaJIT", val: 7.06, highlight: false },
+            { name: "Bun", val: 9.74, highlight: false },
+            { name: "Deno", val: 20.91, highlight: false },
+            { name: "Node.js (V8)", val: 32.07, highlight: false }
         ]
     },
     {
@@ -49,14 +49,14 @@ export const UPX_BENCH_SUITES = [
         title: "10M Integer Modulo Loop Latency",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "20.15 ms on upx JIT (ahead of LuaJIT 20.96 ms, 1.76x faster than Bun, 2.62x faster than Node.js).",
+        note: "14.93 ms on upx JIT (1.10x faster than LuaJIT, 1.57x faster than Bun, 3.26x faster than Node.js).",
         rows: [
-            { name: "up (LLVM -O3)", val: 10.49, highlight: true },
-            { name: "upx (JIT)", val: 20.15, highlight: true },
-            { name: "LuaJIT", val: 20.96, highlight: false },
-            { name: "Bun", val: 35.49, highlight: false },
-            { name: "Node.js (V8)", val: 52.88, highlight: false },
-            { name: "Deno", val: 57.83, highlight: false }
+            { name: "up (LLVM -O3)", val: 6.19, highlight: true },
+            { name: "upx (JIT)", val: 14.93, highlight: true },
+            { name: "LuaJIT", val: 16.42, highlight: false },
+            { name: "Bun", val: 23.45, highlight: false },
+            { name: "Deno", val: 36.69, highlight: false },
+            { name: "Node.js (V8)", val: 48.68, highlight: false }
         ]
     },
     {
@@ -65,14 +65,14 @@ export const UPX_BENCH_SUITES = [
         title: "5M Floating-Point Loop Latency",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "33.11 ms with AVX 3-operand float codegen and constant non-zero divisor zero-check elision (matching LuaJIT 33.13 ms).",
+        note: "35.81 ms with AVX 3-operand float codegen and constant non-zero divisor zero-check elision (ahead of LuaJIT 35.84 ms, 1.14x faster than Bun, 1.86x faster than Node.js).",
         rows: [
-            { name: "up (LLVM -O3)", val: 27.96, highlight: true },
-            { name: "upx (JIT)", val: 33.11, highlight: true },
-            { name: "LuaJIT", val: 33.13, highlight: false },
-            { name: "Bun", val: 45.98, highlight: false },
-            { name: "Node.js (V8)", val: 63.93, highlight: false },
-            { name: "Deno", val: 67.32, highlight: false }
+            { name: "up (LLVM -O3)", val: 34.63, highlight: true },
+            { name: "upx (JIT)", val: 35.81, highlight: true },
+            { name: "LuaJIT", val: 35.84, highlight: false },
+            { name: "Bun", val: 40.97, highlight: false },
+            { name: "Deno", val: 51.06, highlight: false },
+            { name: "Node.js (V8)", val: 66.43, highlight: false }
         ]
     },
     {
@@ -81,14 +81,14 @@ export const UPX_BENCH_SUITES = [
         title: "1M Sieve of Eratosthenes (List<int>)",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "16.50 ms using inline bounds-checked native List<int> JIT instructions (1.56x faster than Bun, 2.58x faster than Node.js).",
+        note: "10.87 ms with hoisted List<int> base/length registers, pre-loop BCE guards, and inline rep stosq fill (1.14x faster than LuaJIT, 1.31x faster than Bun, 3.78x faster than Node.js).",
         rows: [
-            { name: "up (LLVM -O3)", val: 8.92, highlight: true },
-            { name: "LuaJIT", val: 12.66, highlight: false },
-            { name: "upx (JIT)", val: 16.50, highlight: true },
-            { name: "Bun", val: 25.66, highlight: false },
-            { name: "Node.js (V8)", val: 42.60, highlight: false },
-            { name: "Deno", val: 46.41, highlight: false }
+            { name: "up (LLVM -O3)", val: 9.26, highlight: true },
+            { name: "upx (JIT)", val: 10.87, highlight: true },
+            { name: "LuaJIT", val: 12.44, highlight: false },
+            { name: "Bun", val: 14.27, highlight: false },
+            { name: "Deno", val: 24.75, highlight: false },
+            { name: "Node.js (V8)", val: 41.07, highlight: false }
         ]
     },
     {
@@ -97,17 +97,17 @@ export const UPX_BENCH_SUITES = [
         title: "Process Cold Startup",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "8.52 ms single-binary boot via tiered Bytecode VM fast path (ahead of LuaJIT 9.46 ms, 2.7x faster than Bun, 4.0x faster than Node.js).",
+        note: "1.30 ms single-binary boot via compact fast-path VM (ahead of LuaJIT 1.42 ms, 3.59x faster than Bun, 20.4x faster than Node.js).",
         rows: [
-            { name: "up (LLVM -O3)", val: 4.37, highlight: true },
-            { name: "upx (JIT)", val: 8.52, highlight: true },
-            { name: "LuaJIT", val: 9.46, highlight: false },
-            { name: "Lua", val: 12.24, highlight: false },
-            { name: "Bun", val: 23.14, highlight: false },
-            { name: "Python 3.13", val: 25.35, highlight: false },
-            { name: "Node.js (V8)", val: 34.32, highlight: false },
-            { name: "Deno", val: 42.22, highlight: false },
-            { name: "Node-TS", val: 70.66, highlight: false }
+            { name: "up (LLVM -O3)", val: 1.07, highlight: true },
+            { name: "upx (JIT)", val: 1.30, highlight: true },
+            { name: "LuaJIT", val: 1.42, highlight: false },
+            { name: "Lua", val: 1.58, highlight: false },
+            { name: "Bun", val: 4.67, highlight: false },
+            { name: "Deno", val: 14.70, highlight: false },
+            { name: "Python 3.13", val: 16.51, highlight: false },
+            { name: "Node.js (V8)", val: 26.53, highlight: false },
+            { name: "Node-TS", val: 60.02, highlight: false }
         ]
     },
     {
@@ -116,17 +116,17 @@ export const UPX_BENCH_SUITES = [
         title: "Cold Startup Peak Memory (RSS)",
         unit: "MB",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "3.20 MB peak RSS with zero tracing GC heap reserve (7.1x smaller than Bun, 10.0x smaller than Deno, 13.9x smaller than Node.js).",
+        note: "1.95 MB peak RSS with lazy JIT/compiler allocation and zero tracing GC reserve (1.28x smaller than LuaJIT, 10.1x smaller than Bun, 13.6x smaller than Deno, 22.4x smaller than Node.js).",
         rows: [
-            { name: "up (LLVM -O3)", val: 1.49, highlight: true },
-            { name: "LuaJIT", val: 2.32, highlight: false },
-            { name: "Lua", val: 2.55, highlight: false },
-            { name: "upx (JIT)", val: 3.20, highlight: true },
-            { name: "Python 3.13", val: 9.18, highlight: false },
-            { name: "Bun", val: 22.77, highlight: false },
-            { name: "Deno", val: 31.92, highlight: false },
-            { name: "Node.js (V8)", val: 44.58, highlight: false },
-            { name: "Node-TS", val: 60.01, highlight: false }
+            { name: "up (LLVM -O3)", val: 1.43, highlight: true },
+            { name: "upx (JIT)", val: 1.95, highlight: true },
+            { name: "Lua", val: 2.41, highlight: false },
+            { name: "LuaJIT", val: 2.49, highlight: false },
+            { name: "Python 3.13", val: 9.95, highlight: false },
+            { name: "Bun", val: 19.69, highlight: false },
+            { name: "Deno", val: 26.52, highlight: false },
+            { name: "Node.js (V8)", val: 43.75, highlight: false },
+            { name: "Node-TS", val: 58.38, highlight: false }
         ]
     }
 ]
