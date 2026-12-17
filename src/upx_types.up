@@ -13,6 +13,7 @@ import UsParser from upx_parser
 import TypeRegistry, TypeSymbol from upx_d_type
 
 func usNormalizeType(t: str) -> str {
+    if t == "" || t == "int" || t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" { return t }
     s = t.trim()
     if s == "" { return "" }
     match s {
@@ -25,6 +26,8 @@ func usNormalizeType(t: str) -> str {
 }
 
 func usIsIntType(t: str) -> bool {
+    if t == "int" { return true }
+    if t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
     nt = usNormalizeType(t)
     match nt {
         "int", "byte", "int4", "uint4", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "uint" => return true
@@ -33,15 +36,19 @@ func usIsIntType(t: str) -> bool {
 }
 
 func usIsFloatType(t: str) -> bool {
+    if t == "float" { return true }
+    if t == "int" || t == "str" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
     nt = usNormalizeType(t)
     return nt == "float" || nt == "float32" || nt == "float64"
 }
 
 func usIsNumericType(t: str) -> bool {
+    if t == "int" || t == "float" { return true }
     return usIsIntType(t) || usIsFloatType(t)
 }
 
 func usStripOpt(t: str) -> str {
+    if t == "int" || t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return t }
     s = t.trim()
     if s.endsWith("?") {
         return s.readN(0, len(s) - 1).toStr().trim()
@@ -101,9 +108,10 @@ class UsTypeChecker {
     diags: List<Diag>
     # Scope stack of variable name -> static type
     scopes: List<Map<str, str>>
-    # Unsettled UpFlow<T> tracking per scope (name -> declaration node id, -1 when settled)
-    flowScopes: List<Map<str, int>>
-    flowScopeNames: List<List<str>>
+    # Unsettled UpFlow<T> tracking via zero-overhead flat stack (name, scopeDepth, declNid/-1)
+    flowNames: List<str>
+    flowDepths: List<int>
+    flowNids: List<int>
     # Frozen variable tracking (`freeze x` immutability enforcement)
     frozenVars: Map<str, int>
     # Declared symbols in current module
@@ -128,8 +136,9 @@ class UsTypeChecker {
         this.reg = reg
         this.diags = List<Diag>()
         this.scopes = List<Map<str, str>>()
-        this.flowScopes = List<Map<str, int>>()
-        this.flowScopeNames = List<List<str>>()
+        this.flowNames = List<str>()
+        this.flowDepths = List<int>()
+        this.flowNids = List<int>()
         this.frozenVars = Map<str, int>()
         this.fnRets = Map<str, str>()
         this.fnParamTypes = Map<str, List<str>>()
@@ -148,27 +157,29 @@ class UsTypeChecker {
 
     func pushScope() -> nil {
         this.scopes.push(Map<str, str>())
-        this.flowScopes.push(Map<str, int>())
-        this.flowScopeNames.push(List<str>())
     }
 
     func trackFlow(name: str, ty: str, nid: int) -> nil {
-        nt = usNormalizeType(ty)
-        if nt.startsWith("UpFlow<") {
-            top = this.flowScopes[len(this.flowScopes) - 1]
-            if !top.has(name) {
-                this.flowScopeNames[len(this.flowScopeNames) - 1].push(name)
+        if !ty.startsWith("UpFlow<") { return }
+        depth = len(this.scopes) - 1
+        i = len(this.flowNames) - 1
+        while i >= 0 && this.flowDepths[i] == depth {
+            if this.flowNames[i] == name {
+                this.flowNids[i] = nid
+                return
             }
-            top[name] = nid
+            i -= 1
         }
+        this.flowNames.push(name)
+        this.flowDepths.push(depth)
+        this.flowNids.push(nid)
     }
 
     func settleFlow(name: str) -> nil {
-        i = len(this.flowScopes) - 1
+        i = len(this.flowNames) - 1
         while i >= 0 {
-            fs = this.flowScopes[i]
-            if fs.has(name) {
-                fs[name] = -1
+            if this.flowNames[i] == name {
+                this.flowNids[i] = -1
                 return
             }
             i -= 1
@@ -176,7 +187,7 @@ class UsTypeChecker {
     }
 
     func settleExpr(nid: int) -> nil {
-        if nid < 0 || nid >= len(this.p.nodes) { return }
+        if len(this.flowNames) == 0 || nid < 0 || nid >= len(this.p.nodes) { return }
         en = this.p.nodes[nid]
         if en.kind == NodeKind.Ident { this.settleFlow(en.s1) }
         else if en.kind == NodeKind.Index && en.a >= 0 { this.settleExpr(en.a) }
@@ -184,11 +195,11 @@ class UsTypeChecker {
 
     func popScope() -> nil {
         if len(this.scopes) > 1 {
-            topF = this.flowScopes.pop()
-            topNames = this.flowScopeNames.pop()
-            for i in range(len(topNames)) {
-                nm = topNames[i]
-                nid = topF[nm]
+            depth = len(this.scopes) - 1
+            while len(this.flowDepths) > 0 && this.flowDepths[len(this.flowDepths) - 1] == depth {
+                nm = this.flowNames.pop()
+                _ = this.flowDepths.pop()
+                nid = this.flowNids.pop()
                 if nid >= 0 && nid < len(this.p.nodes) {
                     this.addErr("E_FLOW_UNHANDLED", "upflow '" + nm + "' must be settled with 'down' before scope exits", "await the handle with 'down " + nm + "' or return/pass it explicitly", this.p.nodes[nid])
                 }
@@ -482,7 +493,9 @@ class UsTypeChecker {
         for i in range(len(this.p.stmts)) {
             this.checkStmt(this.p.stmts[i])
         }
-        this.diags = diagDedup(this.diags)
+        if len(this.diags) > 1 {
+            this.diags = diagDedup(this.diags)
+        }
     }
 
     func collectDecl(nid: int) -> nil {

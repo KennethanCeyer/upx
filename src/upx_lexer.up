@@ -79,51 +79,84 @@ class UsScanner {
     }
 
     func skipWsAndComments() -> nil {
-        while this.pos < this.n {
-            b = this.src.byteAt(this.pos)
-            # Space, tab, CR, LF, form feed
-            if b == 32 || b == 9 || b == 10 || b == 13 || b == 12 {
-                this.advByte()
+        p = this.pos
+        n = this.n
+        ln = this.line
+        col = this.col
+        while p < n {
+            b = this.src.byteAt(p)
+            # Fast-path ASCII whitespace (space, tab, LF, CR, FF)
+            if b == 32 || b == 9 || b == 12 {
+                p += 1
+                col += 1
+                continue
+            }
+            if b == 10 {
+                p += 1
+                ln += 1
+                col = 1
+                continue
+            }
+            if b == 13 {
+                p += 1
                 continue
             }
             # up `#` single-line comment (and shebang `#!`)
             if b == 35 {
-                while this.pos < this.n && this.src.byteAt(this.pos) != 10 {
-                    this.advByte()
+                p += 1
+                col += 1
+                while p < n && this.src.byteAt(p) != 10 {
+                    p += 1
+                    col += 1
                 }
                 continue
             }
             # JS `//` single-line comment (disabled in isomorphic `.up` mode where `//` is floor division!)
-            if !this.isUpMode && b == 47 && this.peekByte(1) == 47 {
-                while this.pos < this.n && this.src.byteAt(this.pos) != 10 {
-                    this.advByte()
-                }
-                continue
-            }
-            # Block comment `/* ... */`
-            if b == 47 && this.peekByte(1) == 42 {
-                sl = this.line
-                sc = this.col
-                sb = this.pos
-                this.advByte()
-                this.advByte()
-                closed = false
-                while this.pos < this.n {
-                    if this.src.byteAt(this.pos) == 42 && this.peekByte(1) == 47 {
-                        this.advByte()
-                        this.advByte()
-                        closed = true
-                        break
+            if b == 47 && p + 1 < n {
+                nb = this.src.byteAt(p + 1)
+                if !this.isUpMode && nb == 47 {
+                    p += 2
+                    col += 2
+                    while p < n && this.src.byteAt(p) != 10 {
+                        p += 1
+                        col += 1
                     }
-                    this.advByte()
+                    continue
                 }
-                if !closed {
-                    this.diags.push(Diag("E_UNTERMINATED_COMMENT", "unterminated block comment", "close the comment with '*/'", this.file, sl, sc, sb, this.pos))
+                if nb == 42 {
+                    sl = ln
+                    sc = col
+                    sb = p
+                    p += 2
+                    col += 2
+                    closed = false
+                    while p < n {
+                        cb = this.src.byteAt(p)
+                        if cb == 42 && p + 1 < n && this.src.byteAt(p + 1) == 47 {
+                            p += 2
+                            col += 2
+                            closed = true
+                            break
+                        }
+                        p += 1
+                        if cb == 10 {
+                            ln += 1
+                            col = 1
+                        } else if cb != 13 && (cb < 128 || cb >= 192) {
+                            col += 1
+                        }
+                    }
+                    if !closed {
+                        this.diags.push(Diag("E_UNTERMINATED_COMMENT", "unterminated block comment", "close the comment with '*/'", this.file, sl, sc, sb, p))
+                    }
+                    continue
                 }
-                continue
             }
             break
         }
+        this.pos = p
+        this.line = ln
+        this.col = col
     }
 
     func decodeEscape(sb: StrBuf) -> nil {
@@ -231,7 +264,35 @@ class UsScanner {
             }
             return Tok(TokKind.Str, sb.str(), sl, sc, st, this.pos, this.file)
         }
-        this.advByte()
+        this.pos += 1
+        this.col += 1
+        # Zero-allocation fast path for plain strings with no backslash escapes
+        p = this.pos
+        n = this.n
+        hasEsc = false
+        closed = false
+        while p < n {
+            c = this.src.byteAt(p)
+            if c == quote {
+                closed = true
+                break
+            }
+            if c == 10 {
+                break
+            }
+            if c == 92 {
+                hasEsc = true
+                break
+            }
+            p += 1
+        }
+        if closed && !hasEsc {
+            val = this.sliceRaw(this.pos, p)
+            # Track UTF-8 column advancement accurately only if non-ASCII bytes could exist
+            this.col += (p - this.pos) + 1
+            this.pos = p + 1
+            return Tok(TokKind.Str, val, sl, sc, st, this.pos, this.file)
+        }
         sb = StrBuf()
         closed = false
         while this.pos < this.n {
@@ -535,142 +596,197 @@ class UsScanner {
             return this.scanNumber()
         }
 
-        # Fast-path unambiguous single-char delimiters `(`, `)`, `{`, `}`, `[`, `]`, `,`, `;`
-        if b == 40 { this.pos += 1; this.col += 1; return Tok(TokKind.LParen, "(", sl, sc, st, this.pos, this.file) }
-        if b == 41 { this.pos += 1; this.col += 1; return Tok(TokKind.RParen, ")", sl, sc, st, this.pos, this.file) }
-        if b == 123 { this.pos += 1; this.col += 1; return Tok(TokKind.LBrace, "{", sl, sc, st, this.pos, this.file) }
-        if b == 125 { this.pos += 1; this.col += 1; return Tok(TokKind.RBrace, "}", sl, sc, st, this.pos, this.file) }
-        if b == 91 { this.pos += 1; this.col += 1; return Tok(TokKind.LBracket, "[", sl, sc, st, this.pos, this.file) }
-        if b == 93 { this.pos += 1; this.col += 1; return Tok(TokKind.RBracket, "]", sl, sc, st, this.pos, this.file) }
-        if b == 44 { this.pos += 1; this.col += 1; return Tok(TokKind.Comma, ",", sl, sc, st, this.pos, this.file) }
-        if b == 59 { this.pos += 1; this.col += 1; return Tok(TokKind.Semicolon, ";", sl, sc, st, this.pos, this.file) }
-
-        # String literals (`"..."`, `"""..."""`, `'...'`)
-        if b == 34 || b == 39 {
-            return this.scanString(b)
-        }
-
-        # Template literals (`` `...` ``)
-        if b == 96 {
-            return this.scanTemplateChunk(true)
-        }
-
-        b1 = this.peekByte(1)
-        b2 = this.peekByte(2)
-        b3 = this.peekByte(3)
-
-        # 4-char operators
-        if b == 62 && b1 == 62 && b2 == 62 && b3 == 61 {
-            this.advByte(); this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.UShrAssign, ">>>=", sl, sc, st, this.pos, this.file)
-        }
-
-        # 3-char operators
-        if b == 61 && b1 == 61 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.StrictEq, "===", sl, sc, st, this.pos, this.file)
-        }
-        if b == 33 && b1 == 61 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.StrictNe, "!==", sl, sc, st, this.pos, this.file)
-        }
-        if b == 46 && b1 == 46 && b2 == 46 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(TokKind.Ellipsis, "...", sl, sc, st, this.pos, this.file)
-        }
-        if b == 62 && b1 == 62 && b2 == 62 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.UShr, ">>>", sl, sc, st, this.pos, this.file)
-        }
-        if b == 60 && b1 == 60 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(TokKind.ShlAssign, "<<=", sl, sc, st, this.pos, this.file)
-        }
-        if b == 62 && b1 == 62 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(TokKind.ShrAssign, ">>=", sl, sc, st, this.pos, this.file)
-        }
-        if b == 42 && b1 == 42 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.PowAssign, "**=", sl, sc, st, this.pos, this.file)
-        }
-        if b == 63 && b1 == 63 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.NullishAssign, "??=", sl, sc, st, this.pos, this.file)
-        }
-        if b == 38 && b1 == 38 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.AndLogAssign, "&&=", sl, sc, st, this.pos, this.file)
-        }
-        if b == 124 && b1 == 124 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.OrLogAssign, "||=", sl, sc, st, this.pos, this.file)
-        }
-        if b == 126 && b1 == 47 && b2 == 61 {
-            this.advByte(); this.advByte(); this.advByte()
-            return Tok(UsTok.FloorDivAssign, "~/=", sl, sc, st, this.pos, this.file)
-        }
-
-        # 2-char operators
-        if b == 61 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.Eq, "==", sl, sc, st, this.pos, this.file) }
-        if b == 33 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.Ne, "!=", sl, sc, st, this.pos, this.file) }
-        if b == 60 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.Le, "<=", sl, sc, st, this.pos, this.file) }
-        if b == 62 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.Ge, ">=", sl, sc, st, this.pos, this.file) }
-        if b == 38 && b1 == 38 { this.advByte(); this.advByte(); return Tok(TokKind.And, "&&", sl, sc, st, this.pos, this.file) }
-        if b == 124 && b1 == 124 { this.advByte(); this.advByte(); return Tok(TokKind.Or, "||", sl, sc, st, this.pos, this.file) }
-        if b == 61 && b1 == 62 { this.advByte(); this.advByte(); return Tok(TokKind.FatArrow, "=>", sl, sc, st, this.pos, this.file) }
-        if b == 45 && b1 == 62 { this.advByte(); this.advByte(); return Tok(TokKind.Arrow, "->", sl, sc, st, this.pos, this.file) }
-        if b == 43 && b1 == 43 { this.advByte(); this.advByte(); return Tok(UsTok.Inc, "++", sl, sc, st, this.pos, this.file) }
-        if b == 45 && b1 == 45 { this.advByte(); this.advByte(); return Tok(UsTok.Dec, "--", sl, sc, st, this.pos, this.file) }
-        if b == 43 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.AddAssign, "+=", sl, sc, st, this.pos, this.file) }
-        if b == 45 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.SubAssign, "-=", sl, sc, st, this.pos, this.file) }
-        if b == 42 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.MulAssign, "*=", sl, sc, st, this.pos, this.file) }
-        if b == 47 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.DivAssign, "/=", sl, sc, st, this.pos, this.file) }
-        if b == 37 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.ModAssign, "%=", sl, sc, st, this.pos, this.file) }
-        if b == 38 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.AndAssign, "&=", sl, sc, st, this.pos, this.file) }
-        if b == 124 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.OrAssign, "|=", sl, sc, st, this.pos, this.file) }
-        if b == 94 && b1 == 61 { this.advByte(); this.advByte(); return Tok(TokKind.XorAssign, "^=", sl, sc, st, this.pos, this.file) }
-        if b == 42 && b1 == 42 { this.advByte(); this.advByte(); return Tok(TokKind.Pow, "**", sl, sc, st, this.pos, this.file) }
-        if b == 126 && b1 == 47 { this.advByte(); this.advByte(); return Tok(TokKind.FloorDiv, "~/", sl, sc, st, this.pos, this.file) }
-        if this.isUpMode && b == 47 && b1 == 47 { this.advByte(); this.advByte(); return Tok(TokKind.FloorDiv, "//", sl, sc, st, this.pos, this.file) }
-        if b == 60 && b1 == 60 { this.advByte(); this.advByte(); return Tok(TokKind.Shl, "<<", sl, sc, st, this.pos, this.file) }
-        if b == 62 && b1 == 62 { this.advByte(); this.advByte(); return Tok(TokKind.Shr, ">>", sl, sc, st, this.pos, this.file) }
-        if b == 124 && b1 == 62 { this.advByte(); this.advByte(); return Tok(TokKind.PipeFwd, "|>", sl, sc, st, this.pos, this.file) }
-        if b == 60 && b1 == 124 { this.advByte(); this.advByte(); return Tok(TokKind.PipeBack, "<|", sl, sc, st, this.pos, this.file) }
-        if b == 63 && b1 == 63 { this.advByte(); this.advByte(); return Tok(UsTok.Nullish, "??", sl, sc, st, this.pos, this.file) }
-        if b == 63 && b1 == 46 && !lexIsDigit(b2) { this.advByte(); this.advByte(); return Tok(UsTok.OptChain, "?.", sl, sc, st, this.pos, this.file) }
-        if b == 46 && b1 == 46 { this.advByte(); this.advByte(); return Tok(UsTok.RangeDot, "..", sl, sc, st, this.pos, this.file) }
-
-        # Single-char tokens
-        this.advByte()
-        ch = this.sliceRaw(st, this.pos)
+        # Fast-path unambiguous delimiters and jump-table operator dispatch (zero heap string allocs!)
+        b1 = -1
+        if st + 1 < this.n { b1 = this.src.byteAt(st + 1) }
         match b {
-            40 => return Tok(TokKind.LParen, ch, sl, sc, st, this.pos, this.file)
-            41 => return Tok(TokKind.RParen, ch, sl, sc, st, this.pos, this.file)
-            123 => return Tok(TokKind.LBrace, ch, sl, sc, st, this.pos, this.file)
-            125 => return Tok(TokKind.RBrace, ch, sl, sc, st, this.pos, this.file)
-            91 => return Tok(TokKind.LBracket, ch, sl, sc, st, this.pos, this.file)
-            93 => return Tok(TokKind.RBracket, ch, sl, sc, st, this.pos, this.file)
-            44 => return Tok(TokKind.Comma, ch, sl, sc, st, this.pos, this.file)
-            46 => return Tok(TokKind.Dot, ch, sl, sc, st, this.pos, this.file)
-            58 => return Tok(TokKind.Colon, ch, sl, sc, st, this.pos, this.file)
-            59 => return Tok(TokKind.Semicolon, ch, sl, sc, st, this.pos, this.file)
-            43 => return Tok(TokKind.Plus, ch, sl, sc, st, this.pos, this.file)
-            45 => return Tok(TokKind.Minus, ch, sl, sc, st, this.pos, this.file)
-            42 => return Tok(TokKind.Star, ch, sl, sc, st, this.pos, this.file)
-            47 => return Tok(TokKind.Slash, ch, sl, sc, st, this.pos, this.file)
-            37 => return Tok(TokKind.Percent, ch, sl, sc, st, this.pos, this.file)
-            61 => return Tok(TokKind.Assign, ch, sl, sc, st, this.pos, this.file)
-            33 => return Tok(TokKind.Bang, ch, sl, sc, st, this.pos, this.file)
-            60 => return Tok(TokKind.Lt, ch, sl, sc, st, this.pos, this.file)
-            62 => return Tok(TokKind.Gt, ch, sl, sc, st, this.pos, this.file)
-            38 => return Tok(TokKind.Amp, ch, sl, sc, st, this.pos, this.file)
-            124 => return Tok(TokKind.Pipe, ch, sl, sc, st, this.pos, this.file)
-            94 => return Tok(TokKind.Caret, ch, sl, sc, st, this.pos, this.file)
-            63 => return Tok(TokKind.Question, ch, sl, sc, st, this.pos, this.file)
-            126 => return Tok(TokKind.Tilde, ch, sl, sc, st, this.pos, this.file)
-            64 => return Tok(TokKind.At, ch, sl, sc, st, this.pos, this.file)
+            40 => { this.pos += 1; this.col += 1; return Tok(TokKind.LParen, "(", sl, sc, st, this.pos, this.file) }
+            41 => { this.pos += 1; this.col += 1; return Tok(TokKind.RParen, ")", sl, sc, st, this.pos, this.file) }
+            123 => { this.pos += 1; this.col += 1; return Tok(TokKind.LBrace, "{", sl, sc, st, this.pos, this.file) }
+            125 => { this.pos += 1; this.col += 1; return Tok(TokKind.RBrace, "}", sl, sc, st, this.pos, this.file) }
+            91 => { this.pos += 1; this.col += 1; return Tok(TokKind.LBracket, "[", sl, sc, st, this.pos, this.file) }
+            93 => { this.pos += 1; this.col += 1; return Tok(TokKind.RBracket, "]", sl, sc, st, this.pos, this.file) }
+            44 => { this.pos += 1; this.col += 1; return Tok(TokKind.Comma, ",", sl, sc, st, this.pos, this.file) }
+            59 => { this.pos += 1; this.col += 1; return Tok(TokKind.Semicolon, ";", sl, sc, st, this.pos, this.file) }
+            58 => { this.pos += 1; this.col += 1; return Tok(TokKind.Colon, ":", sl, sc, st, this.pos, this.file) }
+            64 => { this.pos += 1; this.col += 1; return Tok(TokKind.At, "@", sl, sc, st, this.pos, this.file) }
+            34, 39 => return this.scanString(b)
+            96 => return this.scanTemplateChunk(true)
+            61 => {
+                if b1 == 61 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.StrictEq, "===", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.Eq, "==", sl, sc, st, this.pos, this.file)
+                }
+                if b1 == 62 { this.pos += 2; this.col += 2; return Tok(TokKind.FatArrow, "=>", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Assign, "=", sl, sc, st, this.pos, this.file)
+            }
+            43 => {
+                if b1 == 43 { this.pos += 2; this.col += 2; return Tok(UsTok.Inc, "++", sl, sc, st, this.pos, this.file) }
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.AddAssign, "+=", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Plus, "+", sl, sc, st, this.pos, this.file)
+            }
+            45 => {
+                if b1 == 62 { this.pos += 2; this.col += 2; return Tok(TokKind.Arrow, "->", sl, sc, st, this.pos, this.file) }
+                if b1 == 45 { this.pos += 2; this.col += 2; return Tok(UsTok.Dec, "--", sl, sc, st, this.pos, this.file) }
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.SubAssign, "-=", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Minus, "-", sl, sc, st, this.pos, this.file)
+            }
+            42 => {
+                if b1 == 42 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.PowAssign, "**=", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.Pow, "**", sl, sc, st, this.pos, this.file)
+                }
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.MulAssign, "*=", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Star, "*", sl, sc, st, this.pos, this.file)
+            }
+            37 => {
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.ModAssign, "%=", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Percent, "%", sl, sc, st, this.pos, this.file)
+            }
+            47 => {
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.DivAssign, "/=", sl, sc, st, this.pos, this.file) }
+                if this.isUpMode && b1 == 47 { this.pos += 2; this.col += 2; return Tok(TokKind.FloorDiv, "//", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Slash, "/", sl, sc, st, this.pos, this.file)
+            }
+            46 => {
+                if b1 == 46 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 46 {
+                        this.pos += 3; this.col += 3
+                        return Tok(TokKind.Ellipsis, "...", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(UsTok.RangeDot, "..", sl, sc, st, this.pos, this.file)
+                }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Dot, ".", sl, sc, st, this.pos, this.file)
+            }
+            33 => {
+                if b1 == 61 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.StrictNe, "!==", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.Ne, "!=", sl, sc, st, this.pos, this.file)
+                }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Bang, "!", sl, sc, st, this.pos, this.file)
+            }
+            60 => {
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.Le, "<=", sl, sc, st, this.pos, this.file) }
+                if b1 == 60 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(TokKind.ShlAssign, "<<=", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.Shl, "<<", sl, sc, st, this.pos, this.file)
+                }
+                if b1 == 124 { this.pos += 2; this.col += 2; return Tok(TokKind.PipeBack, "<|", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Lt, "<", sl, sc, st, this.pos, this.file)
+            }
+            62 => {
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.Ge, ">=", sl, sc, st, this.pos, this.file) }
+                if b1 == 62 {
+                    b2 = -1
+                    if st + 2 < this.n { b2 = this.src.byteAt(st + 2) }
+                    if b2 == 62 {
+                        if st + 3 < this.n && this.src.byteAt(st + 3) == 61 {
+                            this.pos += 4; this.col += 4
+                            return Tok(UsTok.UShrAssign, ">>>=", sl, sc, st, this.pos, this.file)
+                        }
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.UShr, ">>>", sl, sc, st, this.pos, this.file)
+                    }
+                    if b2 == 61 { this.pos += 3; this.col += 3; return Tok(TokKind.ShrAssign, ">>=", sl, sc, st, this.pos, this.file) }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.Shr, ">>", sl, sc, st, this.pos, this.file)
+                }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Gt, ">", sl, sc, st, this.pos, this.file)
+            }
+            38 => {
+                if b1 == 38 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.AndLogAssign, "&&=", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.And, "&&", sl, sc, st, this.pos, this.file)
+                }
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.AndAssign, "&=", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Amp, "&", sl, sc, st, this.pos, this.file)
+            }
+            124 => {
+                if b1 == 124 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.OrLogAssign, "||=", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.Or, "||", sl, sc, st, this.pos, this.file)
+                }
+                if b1 == 62 { this.pos += 2; this.col += 2; return Tok(TokKind.PipeFwd, "|>", sl, sc, st, this.pos, this.file) }
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.OrAssign, "|=", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Pipe, "|", sl, sc, st, this.pos, this.file)
+            }
+            94 => {
+                if b1 == 61 { this.pos += 2; this.col += 2; return Tok(TokKind.XorAssign, "^=", sl, sc, st, this.pos, this.file) }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Caret, "^", sl, sc, st, this.pos, this.file)
+            }
+            63 => {
+                if b1 == 63 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.NullishAssign, "??=", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(UsTok.Nullish, "??", sl, sc, st, this.pos, this.file)
+                }
+                if b1 == 46 {
+                    b2 = -1
+                    if st + 2 < this.n { b2 = this.src.byteAt(st + 2) }
+                    if !lexIsDigit(b2) {
+                        this.pos += 2; this.col += 2
+                        return Tok(UsTok.OptChain, "?.", sl, sc, st, this.pos, this.file)
+                    }
+                }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Question, "?", sl, sc, st, this.pos, this.file)
+            }
+            126 => {
+                if b1 == 47 {
+                    if st + 2 < this.n && this.src.byteAt(st + 2) == 61 {
+                        this.pos += 3; this.col += 3
+                        return Tok(UsTok.FloorDivAssign, "~/=", sl, sc, st, this.pos, this.file)
+                    }
+                    this.pos += 2; this.col += 2
+                    return Tok(TokKind.FloorDiv, "~/", sl, sc, st, this.pos, this.file)
+                }
+                this.pos += 1; this.col += 1
+                return Tok(TokKind.Tilde, "~", sl, sc, st, this.pos, this.file)
+            }
             _ => {
+                this.advByte()
+                ch = this.sliceRaw(st, this.pos)
                 this.diags.push(Diag("E_LEX", "unexpected character '" + ch + "'", "", this.file, sl, sc, st, this.pos))
                 return Tok(TokKind.Ident, ch, sl, sc, st, this.pos, this.file)
             }
