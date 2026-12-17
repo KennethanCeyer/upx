@@ -945,34 +945,9 @@ pre {
   font-weight: 600;
 }
 
-.docs-toc {
-  position: sticky;
-  top: calc(var(--header-height) + var(--space-6));
-  padding-left: var(--space-4);
-  border-left: 1px solid var(--border-subtle);
-}
 
-.docs-toc-title {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-tertiary);
-  margin: 0 0 var(--space-3) 0;
-}
 
-.docs-toc-link {
-  display: block;
-  padding: 4px 0;
-  font-size: 13px;
-  color: var(--text-secondary);
-  transition: color 0.15s ease;
-}
 
-.docs-toc-link:hover {
-  color: var(--text-primary);
-}
 
 /* Playground */
 .pg-shell {
@@ -1488,42 +1463,10 @@ pre {
 }
 
 /* Footer Ecosystem Strip */
-.footer-eco {
-  margin-top: var(--space-5);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--border-subtle);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
 
-.footer-eco-label {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-secondary);
-}
 
-.footer-eco a {
-  font-family: var(--font-mono);
-  color: var(--text-tertiary);
-  text-decoration: none;
-  transition: color 0.15s ease;
-}
 
-.footer-eco a:hover,
-.footer-eco a.is-current {
-  color: var(--text-primary);
-}
 
-.footer-eco a.is-current {
-  font-weight: 600;
-}
 
 @media (max-width: 768px) {
   .pg-cli-preview {
@@ -2171,22 +2114,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   background-color: var(--bg-subtle);
 }
 
-.docs-toc-edit {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 12.5px;
-  color: var(--text-tertiary);
-  text-decoration: none;
-  transition: color 0.15s ease;
-}
 
-.docs-toc-edit:hover {
-  color: var(--text-primary);
-}
 
 /* Interactive Hero Runner */
 .hero-runner {

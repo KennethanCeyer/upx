@@ -29,7 +29,7 @@ export func Footer({ navigate }) {
             { label: "uptrans", href: "https://uptrans.uplang.dev", external: true },
             { label: "GitHub", href: "https://github.com/KennethanCeyer/upx", external: true }
         ]}
-        ecosystemSites={ECOSYSTEM_SITES}
+        ecosystemCurrent="upx"
         ecosystemLabel="Ecosystem"
         navigate={navigate}
     />

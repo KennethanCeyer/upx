@@ -427,11 +427,11 @@ func main() {
         ]
     },
     {
-        slug: "check-test",
+        slug: "static-checker",
         group: "Embedding & Tooling",
-        title: "Static Checker & Test Runner",
-        shortDesc: "Validate .up types with upx check and run test blocks with upx test.",
-        description: "Verify script type safety and execute embedded test blocks without invoking LLVM.",
+        title: "Static Checker",
+        shortDesc: "Validate .up types with upx check without invoking LLVM.",
+        description: "Verify script type safety across single files or directory trees with `upx check`.",
         sections: [
             {
                 id: "static-check",
@@ -441,7 +441,16 @@ func main() {
                 codeLang: "bash",
                 code: `upx check src/
 upx check scripts/ai.up`
-            },
+            }
+        ]
+    },
+    {
+        slug: "test-runner",
+        group: "Embedding & Tooling",
+        title: "Test Runner",
+        shortDesc: "Run inline test blocks inside the VM with upx test.",
+        description: "Discover and run inline `test` blocks directly on the `upx` VM without invoking LLVM.",
+        sections: [
             {
                 id: "test-blocks",
                 heading: "Running Inline Test Blocks",
@@ -476,11 +485,11 @@ func main() {
         ]
     },
     {
-        slug: "web-with-uptrans",
+        slug: "web-dom",
         group: "Embedding & Tooling",
-        title: "Web & Frontend (with uptrans)",
-        shortDesc: "Pure .up DOM manipulation and .upx React components transpiled for the browser with uptrans.",
-        description: "Pair isomorphic `.up` and `.upx` modules with `uptrans` to target browser DOM APIs directly or build typed React 19 UIs without JavaScript build tools.",
+        title: "DOM Scripting (.up)",
+        shortDesc: "Pure .up DOM manipulation transpiled to ES2022 with uptrans.",
+        description: "Pair isomorphic `.up` modules with `uptrans emit-js` to target browser DOM APIs directly with zero framework overhead.",
         sections: [
             {
                 id: "uptrans-callout",
@@ -533,7 +542,16 @@ func mountCounter() {
 }
 
 document.addEventListener("DOMContentLoaded", mountCounter)`
-            },
+            }
+        ]
+    },
+    {
+        slug: "frontend-upx",
+        group: "Embedding & Tooling",
+        title: "React 19 & .upx Bundling",
+        shortDesc: "Typed .upx JSX components bundled natively via uptrans web bundle.",
+        description: "Build typed React 19 UIs in `.upx` and emit minified browser bundles with `uptrans web bundle`.",
+        sections: [
             {
                 id: "upx-react-component",
                 heading: ".upx React 19 Component (JSX + Native Web Bundler)",
@@ -581,11 +599,11 @@ uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html -
         ]
     },
     {
-        slug: "debugging-tracing",
+        slug: "debugger",
         group: "Embedding & Tooling",
-        title: "Interactive Debugger & Tracing",
-        shortDesc: "Debug .up scripts with upx debug (udb --vm), live expression eval, tracing, and jcmd.",
-        description: "Inspect call stacks, local bindings, arbitrary live expressions, VM arena allocations, and Perfetto call-tree traces with zero compile wait.",
+        title: "Interactive Debugger",
+        shortDesc: "Debug .up scripts with upx debug (udb --vm) and live expression eval.",
+        description: "Step through `.up` code immediately with breakpoints, conditional stops, watchpoints, and live lexical expression evaluation.",
         sections: [
             {
                 id: "upx-debug-start",
@@ -599,7 +617,16 @@ upx debug --trace app.up
 # Scripted batch session for bug reports or CI
 upx debug --trace --no-stop-entry -b compute \\
   --batch "bt; lv; p acc + i; fin; trace tree; jcmd vm; mem scopes; c" app.up`
-            },
+            }
+        ]
+    },
+    {
+        slug: "tracing",
+        group: "Embedding & Tooling",
+        title: "Tracing & Diagnostics",
+        shortDesc: "Perfetto call-tree traces, VM arena memory stats, and jcmd.",
+        description: "Capture nanosecond VM call spans, export Chrome Trace / Perfetto JSON, and inspect arena memory and runtime state with `jcmd`.",
+        sections: [
             {
                 id: "upx-debug-commands",
                 heading: "Interactive Commands, Tracing, and jcmd Diagnostics",
@@ -654,9 +681,16 @@ upx debug --trace --no-stop-entry -b compute \\
     }
 ]
 
+const UPX_DOC_ALIASES = {
+    "check-test": "static-checker",
+    "web-with-uptrans": "web-dom",
+    "debugging-tracing": "debugger"
+}
+
 export func findUpxDocChapter(slug) {
+    const resolved = UPX_DOC_ALIASES[slug] || slug
     for (let i = 0; i < UPX_DOC_CHAPTERS.length; i = i + 1) {
-        if UPX_DOC_CHAPTERS[i].slug === slug { return UPX_DOC_CHAPTERS[i] }
+        if UPX_DOC_CHAPTERS[i].slug === resolved { return UPX_DOC_CHAPTERS[i] }
     }
     return UPX_DOC_CHAPTERS[0]
 }
