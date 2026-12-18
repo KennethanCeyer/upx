@@ -26,7 +26,7 @@ export func getRouteMeta(route) {
     if p === "/install" {
         return {
             title: "Install | upx",
-            description: "Install or build the standalone upx Native x86-64 JIT, Bytecode VM, and capability-sandboxed interpreter engine."
+            description: "Install or build upx, the x86-64 JIT, Bytecode VM, and sandboxed script runner for up."
         }
     }
     if p === "/benchmarks" {
@@ -72,8 +72,8 @@ export func getRouteMeta(route) {
         }
     }
     return {
-        title: "upx | Native JIT, Bytecode VM & Sandboxed Scripting Engine for up",
-        description: "Native x86-64 JIT, portable flat-register Bytecode VM, and capability-sandboxed scripting engine for running and embedding .up with zero GC pauses."
+        title: "upx | JIT, Bytecode VM and Sandboxed Script Runner for up",
+        description: "x86-64 JIT, portable Bytecode VM, and sandboxed script runner for running and embedding .up without GC pauses."
     }
 }
 

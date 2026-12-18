@@ -17,7 +17,7 @@ export const UPX_BENCH_SUITES = [
         title: "fib(34) Recursive Compute Latency",
         unit: "ms",
         sourceUrl: "https://github.com/KennethanCeyer/upx/blob/main/benchmarks/run.up",
-        note: "28.14 ms on upx native x86-64 JIT (1.72x faster than Bun, 2.22x faster than LuaJIT, 3.25x faster than Node.js).",
+        note: "28.14 ms on upx x86-64 JIT (1.72x faster than Bun, 2.22x faster than LuaJIT, 3.25x faster than Node.js).",
         rows: [
             { name: "up (LLVM -O3)", val: 16.67, highlight: true },
             { name: "upx (JIT)", val: 28.14, highlight: true },

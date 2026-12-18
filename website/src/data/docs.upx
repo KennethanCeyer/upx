@@ -81,7 +81,7 @@ upx run --sandbox --max-steps 50000 plugin.up`
             {
                 id: "first-script",
                 heading: "Run a Script on the VM",
-                body: "Save standard .up code and run it directly with upx without compiling a native binary.",
+                body: "Save standard .up code and run it directly with upx without compiling ahead of time.",
                 codeTitle: "calc.up",
                 codeLang: "up",
                 runnable: true,
@@ -395,7 +395,7 @@ func onTick(dt: int) -> int {
             {
                 id: "tick-sim",
                 heading: "Simulated Frame Tick Script",
-                body: "Run a stateful entity script that mirrors a host-driven 6-frame game loop.",
+                body: "Run a stateful entity script that mirrors a host-driven 6 frame game loop.",
                 codeTitle: "entity.up",
                 codeLang: "up",
                 runnable: true,

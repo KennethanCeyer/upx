@@ -67,12 +67,12 @@ const ADVANTAGES = [
     {
         id: "flat-vm",
         icon: "ri-cpu-line",
-        title: "Native x86-64 JIT with automatic Bytecode VM fallback",
+        title: "x86-64 JIT with automatic Bytecode VM fallback",
         meta: "2.2x vs LuaJIT",
-        body: "Hot loops and functions compile to native x86-64 machine code (W^X pages, AVX/SSE2 scalar floats, hoisted 64-bit magic-multiplier division, hoisted List<int> base/length registers with pre-loop BCE guards). Non-x86-64 hosts or --no-jit run automatically on the portable register Bytecode VM.",
+        body: "Hot loops and functions compile to x86-64 machine code on Linux (W^X pages, AVX/SSE2 scalar floats, hoisted 64-bit magic-multiplier division, and bounds-checked List<int> loops). Non-x86-64 hosts or --no-jit run automatically on the portable Bytecode VM.",
         bullets: [
-            "1.95 MB cold peak RSS with lazy JIT/compiler allocation and zero tracing GC pauses",
-            "Identical classes, generics, enums, extensions, and match arms as native up"
+            "1.95 MB cold peak RSS with lazy compiler allocation and zero tracing GC pauses",
+            "Same classes, generics, enums, extensions, and match arms as compiled up"
         ]
     },
     {
@@ -82,8 +82,8 @@ const ADVANTAGES = [
         meta: "--sandbox",
         body: "Pass --sandbox or configure SandboxPolicy in host code to block filesystem, network, subprocess, and environment access before untrusted scripts touch the OS.",
         bullets: [
-            "Fine-grained per-capability flags for fs, net, proc, and env",
-            "Enforced identically in both native JIT and portable Bytecode VM modes"
+            "Per-capability flags for fs, net, proc, and env",
+            "Enforced identically in both JIT and Bytecode VM modes"
         ]
     },
     {
@@ -93,19 +93,19 @@ const ADVANTAGES = [
         meta: "--max-steps",
         body: "Bound every untrusted script with --max-steps, maximum call depth, and arena object caps so infinite loops halt predictably on every platform.",
         bullets: [
-            "Ideal for game mods, workflow hooks, and multi-tenant user scripts",
+            "Suited for game mods, workflow hooks, and multi-tenant user scripts",
             "Reproducible E_STEP_LIMIT and E_BOUNDS termination without crashing the host"
         ]
     },
     {
         id: "embed",
         icon: "ri-plug-line",
-        title: "Persistent UpEngine for native hosts",
+        title: "Persistent UpEngine for host applications",
         meta: "113.6 ns / tick",
-        body: "Compile .up scripts once inside a persistent UpEngine instance, then invoke per-frame or per-request callbacks at 8.8M ticks/sec (113.6 ns/tick) with zero per-call recompilation.",
+        body: "Compile .up scripts once inside a persistent UpEngine instance, then invoke per-frame or per-request callbacks at 8.8M ticks/sec (113.6 ns/tick) without per-call recompilation.",
         bullets: [
-            "Zero shared mutable globals: 16 isolated JIT VMs scale cleanly on upflow threads",
-            "Share identical .up libraries with native up LLVM binaries"
+            "No shared mutable globals: 16 isolated JIT VMs scale cleanly on upflow threads",
+            "Share identical .up libraries with ahead-of-time up binaries"
         ]
     }
 ]
@@ -113,29 +113,29 @@ const ADVANTAGES = [
 const FAQ_ITEMS = [
     {
         id: "upx-vs-up",
-        title: "When should I use `upx` instead of the native `up` compiler?",
-        body: "Use [up](https://uplang.dev) when shipping standalone LLVM `-O3` native binaries. Use `upx` when you need zero-compile script execution, persistent `UpEngine` plugin hooks (113.6 ns/tick), or capability-sandboxed untrusted code with strict `--max-steps` budgets.",
+        title: "When should I use `upx` instead of the `up` compiler?",
+        body: "Use [up](https://uplang.dev) when shipping standalone LLVM `-O3` binaries. Use `upx` when you want direct script execution, persistent `UpEngine` plugin hooks (113.6 ns/tick), or sandboxed untrusted code with strict `--max-steps` budgets.",
         docHref: "/docs/overview",
         docLabel: "Show more in Overview"
     },
     {
         id: "upx-cpu-fallback",
         title: "Does `upx` require an x86-64 CPU for JIT execution?",
-        body: "No. On Linux `x86_64`, `upx` compiles hot loops and functions to native machine code (selecting AVX 3-operand or SSE2 automatically via `cpuid`). On ARM64, Apple Silicon, RISC-V, Windows, macOS, or when `--no-jit` / `UPX_NO_JIT=1` is set, `upx` falls back automatically to its portable register Bytecode VM with identical output and sandbox checks.",
+        body: "No. On Linux `x86_64`, `upx` compiles hot loops and functions to machine code (selecting AVX or SSE2 automatically via `cpuid`). On ARM64, Apple Silicon, RISC-V, Windows, macOS, or when `--no-jit` / `UPX_NO_JIT=1` is set, `upx` falls back automatically to its portable Bytecode VM with identical output and sandbox checks.",
         docHref: "/docs/run-eval",
         docLabel: "Show more in Run & Eval"
     },
     {
         id: "upx-vs-uptrans",
         title: "Does `upx` transpile to JavaScript or bundle web apps?",
-        body: "No. `upx` is strictly the native JIT, Bytecode VM, and capability-sandboxed scripting engine. JavaScript ES2022 transpilation, `.upx` JSX compilation, and zero-dependency web bundling live in [uptrans](https://uptrans.uplang.dev).",
+        body: "No. `upx` is strictly the JIT, Bytecode VM, and sandboxed script runner. JavaScript ES2022 transpilation, `.upx` JSX compilation, and web bundling live in [uptrans](https://uptrans.uplang.dev).",
         docHref: "/docs/cli-reference",
         docLabel: "Show more in CLI Reference"
     },
     {
         id: "upx-parity",
-        title: "Do scripts written for `upx` compile cleanly with native `up`?",
-        body: "Yes. Both runtimes share the same `.up` grammar, strict static type system, `List<T>` operations, extension methods, and `test` blocks so scripts can graduate to native LLVM `-O3` binaries without rewrites.",
+        title: "Do scripts written for `upx` compile cleanly with `up`?",
+        body: "Yes. Both runtimes share the same `.up` grammar, strict static type system, `List<T>` operations, extension methods, and `test` blocks so scripts can compile with LLVM `-O3` without rewrites.",
         docHref: "/docs/language-parity",
         docLabel: "Show more in Language Parity"
     },
@@ -224,7 +224,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                     <div>
                         <h1 className="hero-title">Run .up scripts.<br />Sandbox every call.</h1>
                         <p className="hero-desc">
-                            Native x86-64 JIT, portable Bytecode VM, and capability sandbox for running and embedding <code>.up</code> with zero GC pauses.
+                            x86-64 JIT, portable Bytecode VM, and capability sandbox for running and embedding <code>.up</code> with zero GC pauses.
                         </p>
                         <div className="btn-row">
                             <a href="/install" className="btn-primary" onClick={(e) => go(e, "/install")}>
@@ -291,7 +291,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                                             : (heroResult.blockedCapability
                                                 ? "blocked (expected)"
                                                 : (heroResult.error && heroResult.error.indexOf("E_STEP_LIMIT") >= 0
-                                                    ? "halted (" + activeHero.maxSteps + "-step budget)"
+                                                    ? "halted (" + activeHero.maxSteps + " step budget)"
                                                     : "error"))) + (heroResult.elapsedMs !== null ? ", " + heroResult.elapsedMs + " ms" : "")
                                         : (activeHero.flagLabel || "--sandbox ON"))}
                             </span>
@@ -308,7 +308,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
         <section className="container">
             <div className="impact-head">
-                <span className="impact-caption">Measured Native JIT & VM characteristics</span>
+                <span className="impact-caption">Measured JIT and VM characteristics</span>
                 <div className="impact-head-actions">
                     <a
                         href="https://github.com/KennethanCeyer/upx/tree/main/benchmarks"
@@ -362,7 +362,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                             <i className="ri-arrow-right-up-line" aria-hidden="true" />
                         </a>
                     </div>
-                    <p className="impact-sub">Native {"List<int>"} JIT sieve workload</p>
+                    <p className="impact-sub">{"List<int>"} JIT sieve workload</p>
                     <div className="mini-bars">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">upx</span>
@@ -428,8 +428,8 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
         <section className="section">
             <div className="container">
-                <p className="section-eyebrow">Live Bytecode VM Session</p>
-                <h2 className="section-title">Run scripts. Trap every boundary.</h2>
+                <p className="section-eyebrow">Bytecode VM Session</p>
+                <h2 className="section-title">Interactive execution and sandboxing</h2>
                 <div className="cast-player-wrap">
                     <TermrecCastPlayer
                         cast={UPX_HOME_CAST}
@@ -444,16 +444,16 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
         <section className="section section-muted">
             <div className="container">
-                <h2 className="section-title">Built to embed safely.</h2>
+                <h2 className="section-title">Key capabilities</h2>
                 <Accordion items={ADVANTAGES} defaultOpenIndex={0} navigate={navigate} />
             </div>
         </section>
 
         <section className="section">
             <div className="container">
-                <h2 className="section-title">Instant startup, zero pauses.</h2>
+                <h2 className="section-title">Benchmarks</h2>
                 <p className="section-lead">
-                    Verified stdout across nine scripting runtimes.
+                    Verified stdout across 9 scripting runtimes.
                 </p>
                 <UpxBenchmarkChart />
             </div>
@@ -461,7 +461,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
         <section className="section section-muted">
             <div className="container">
-                <h2 className="section-title">Questions engineers ask.</h2>
+                <h2 className="section-title">Common questions</h2>
                 <Accordion items={FAQ_ITEMS} defaultOpenIndex={0} navigate={navigate} />
             </div>
         </section>

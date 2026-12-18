@@ -6,7 +6,7 @@
 <h1 align="center">upx</h1>
 
 <p align="center">
-  A native x86-64 JIT, portable register Bytecode VM, and capability-sandboxed scripting engine for <a href="https://uplang.dev">up</a>.
+  An x86-64 JIT, portable Bytecode VM, and sandboxed script runner for <a href="https://uplang.dev">up</a>.
 </p>
 
 <p align="center">
@@ -21,11 +21,11 @@
   <img src="./docs/assets/demo_light.svg#gh-light-mode-only" width="680" alt="upx execution and sandbox demo" />
 </p>
 
-`upx` runs `.up` scripts directly without ahead-of-time compilation. Hot loops compile to native machine code on Linux x86-64 and fall back automatically to a portable register Bytecode VM on ARM64, macOS, Windows, or when `--no-jit` is passed. For Web, Android, and iOS transpiling, see [`uptrans`](https://uptrans.uplang.dev).
+`upx` runs `.up` scripts directly without ahead-of-time compilation. Hot loops compile to x86-64 machine code on Linux and fall back automatically to a portable Bytecode VM on ARM64, macOS, Windows, or when `--no-jit` is passed. For Web, Android, and iOS transpiling, see [`uptrans`](https://uptrans.uplang.dev).
 
 ## Install
 
-Download a native installer (`.dmg` for macOS, `.msi` & `.zip` for Windows, `.deb` & `.tar.gz` for Linux) from [GitHub Releases](https://github.com/KennethanCeyer/upx/releases), or install the latest prebuilt release (SHA-256 verified, with automatic source fallback on platforms without a prebuilt binary):
+Download an installer (`.dmg` for macOS, `.msi` for Windows, `.deb` for Linux) or archive (`.tar.gz`, `.zip`) from [GitHub Releases](https://github.com/KennethanCeyer/upx/releases), or install the latest release directly (SHA-256 verified, with automatic source fallback if no archive matches your platform):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | sh
@@ -79,7 +79,7 @@ upx run --sandbox --max-steps 50000 mod_script.up
 <details>
 <summary>Example: running a script and embedding a sandboxed VM</summary>
 
-Any standard `.up` file runs directly in `upx` and can later compile to native code with `up build`:
+Any standard `.up` file runs directly in `upx` and can also be compiled ahead of time with `up build`:
 
 ```up
 func int.cube() -> int => it * it * it
@@ -116,8 +116,8 @@ func onTick(dt: int) -> int {
 Measured on an isolated GCP `n2-standard-8` VM (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04 LTS) with OS page caches dropped and verified stdout parity. Full sources and raw JSON live in [`benchmarks/`](./benchmarks/).
 
 <p align="center">
-  <img src="./docs/assets/bench_runtime_dark.svg#gh-dark-mode-only" width="820" alt="upx native x86-64 JIT compute benchmarks" />
-  <img src="./docs/assets/bench_runtime_light.svg#gh-light-mode-only" width="820" alt="upx native x86-64 JIT compute benchmarks" />
+  <img src="./docs/assets/bench_runtime_dark.svg#gh-dark-mode-only" width="820" alt="upx x86-64 JIT compute benchmarks" />
+  <img src="./docs/assets/bench_runtime_light.svg#gh-light-mode-only" width="820" alt="upx x86-64 JIT compute benchmarks" />
 </p>
 
 <p align="center">
