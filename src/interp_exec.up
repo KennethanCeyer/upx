@@ -985,6 +985,14 @@ func interpEvalBinary(vm: UsInterp, n: Node, envId: int) -> UsVal {
         return vm.evalArithOp(op, lv, rv, true)
     }
     if op == TokKind.FloorDiv {
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+            if rv.iv == 0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+            if lv.iv == -9223372036854775807 - 1 && rv.iv == -1 { return vInt(lv.iv) }
+            q = lv.iv / rv.iv
+            r = lv.iv % rv.iv
+            if r != 0 && ((r < 0) != (rv.iv < 0)) { q -= 1 }
+            return vInt(q)
+        }
         d = vNum(rv)
         if d == 0.0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
         return vInt(usFloorInt(vNum(lv) / d))
