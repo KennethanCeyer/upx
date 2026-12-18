@@ -6,12 +6,14 @@ import process
 import UpxResolvedVersion, UpxReleaseInfo, upxTcShellQuote, upxTcIsDigits, upxTcNormalizeVersion, upxTcIsValidSemver, upxTcParseSemverParts, upxTcCompareSemver, upxTcNormalizeOs, upxTcNormalizeArch, upxTcDetectOs, upxTcDetectArch, upxTcBinName, upxTcHomeDir, upxTcRootDir, upxTcInstallDir, upxTcVersionsDir, upxTcVersionDir, upxTcVersionBinPath, upxTcDefaultFile, upxTcRepoSlug, upxTcReleasesApiUrl, upxTcIsTruthy, upxTcReadTomlToolchainPin, upxTcWriteTomlToolchainPin, upxTcReadGlobalDefault, upxTcListInstalled, upxTcResolveVersion, upxTcIsCliTag, upxTcParseReleasesJson, upxTcParseSha256Sums, upxTcComputeFileSha256, upxTcFetchText, upxTcDownloadFile, upxTcRemoveTree, upxTcExtractArchive, upxTcLocateBin, upxTcAtomicPlaceBin, upxTcActivateVersion, upxTcRenderShimScript, upxTcDetectShellName, upxTcRenderEnvExports, upxTcMaybeAutoDispatch, upxTcCmdPin, upxTcCmdEnv, upxTcCmdUpgrade from toolchain
 import upxRunCli from cli
 
+## Performs tmp dir and returns str.
 func upxTcTmpDir(tag: str) -> str {
     d = path.join(file.tempDir().replace("\\", "/"), "upx-tc-test-" + tag + "-" + str(os.pid()) + "-" + str(time.nowMs()))
     _ = file.mkdirAll(d)
     return d.replace("\\", "/")
 }
 
+## Performs clear env.
 func upxTcClearEnv() -> nil {
     _ = os.setEnv("UPX_HOME", "")
     _ = os.setEnv("UPX_SHARE_DIR", "")

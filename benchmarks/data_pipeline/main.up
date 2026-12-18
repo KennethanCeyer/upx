@@ -1,4 +1,5 @@
 # data_pipeline benchmark (100% isomorphic .up — runs on up LLVM, upx interp, and upx web/V8)
+## Runs pipeline.
 func runPipeline() -> int {
     acc = 0
     for i in range(4000) {

@@ -13,10 +13,12 @@ import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 import BcChunk, BcHostContext, BcExecResult, bcCompileWithHost, bcCallHook from bytecode
 
+## Checks whether valid studio hook.
 func isValidStudioHook(hook: str) -> bool {
     return hook == "onOpen" || hook == "onSave" || hook == "onCommand" || hook == "onBuild"
 }
 
+## Performs studio host function names and returns List<str>.
 func studioHostFunctionNames() -> List<str> {
     names = List<str>()
     names.push("hostReadBuffer")
@@ -30,6 +32,7 @@ func studioHostFunctionNames() -> List<str> {
     return names
 }
 
+## Performs studio host function arities and returns List<int>.
 func studioHostFunctionArities() -> List<int> {
     arities = List<int>()
     arities.push(1)
@@ -43,6 +46,7 @@ func studioHostFunctionArities() -> List<int> {
     return arities
 }
 
+## Updates state to register studio host types.
 func registerStudioHostTypes(reg: TypeRegistry) -> nil {
     p1 = List<str>(); p1.push("a")
     t1 = List<str>(); t1.push("str")
@@ -61,6 +65,7 @@ func registerStudioHostTypes(reg: TypeRegistry) -> nil {
     _ = reg.registerFunc("__global__", "hostGetBuildInfo", p1, t1, "str", "upstudio.d.type")
 }
 
+## Represents studio limits state and operations.
 class StudioLimits {
     maxMemoryBytes: int
     maxTimeMs: int
@@ -74,6 +79,7 @@ class StudioLimits {
         this.maxCallDepth = maxCallDepth
     }
 
+    ## Performs to sandbox policy on StudioLimits and returns SandboxPolicy.
     func toSandboxPolicy() -> SandboxPolicy {
         pol = sandboxExtension(this.maxMemoryBytes, this.maxTimeMs, this.maxSteps)
         if this.maxCallDepth > 0 { pol.maxCallDepth = this.maxCallDepth }
@@ -81,10 +87,12 @@ class StudioLimits {
     }
 }
 
+## Performs studio default limits and returns StudioLimits.
 func studioDefaultLimits() -> StudioLimits {
     return StudioLimits(2097152, 50, 200000, 64)
 }
 
+## Represents studio extension state and operations.
 class StudioExtension {
     id: str
     name: str
@@ -110,6 +118,7 @@ class StudioExtension {
         this.chunk = BcChunk()
     }
 
+    ## Checks whether hook.
     func hasHook(hook: str) -> bool {
         for i in range(len(this.hooks)) {
             if this.hooks[i] == hook { return true }
@@ -118,6 +127,7 @@ class StudioExtension {
     }
 }
 
+## Represents studio hook result state and operations.
 class StudioHookResult {
     extensionId: str
     hook: str
@@ -152,6 +162,7 @@ class StudioHookResult {
     }
 }
 
+## Represents studio extension bridge state and operations.
 class StudioExtensionBridge {
     limits: StudioLimits
     extensions: Map<str, StudioExtension>
@@ -183,16 +194,19 @@ class StudioExtensionBridge {
         this.pendingEdits = Map<str, str>()
     }
 
+    ## Updates state to set buffer.
     func setBuffer(filePath: str, content: str) -> nil {
         if !this.buffers.has(filePath) { this.bufferKeys.push(filePath) }
         this.buffers[filePath] = content
     }
 
+    ## Updates state to set build meta.
     func setBuildMeta(key: str, val: str) -> nil {
         if !this.buildMeta.has(key) { this.buildMetaKeys.push(key) }
         this.buildMeta[key] = val
     }
 
+    ## Updates state to register extension.
     func registerExtension(id: str, name: str, version: str, source: str, hooks: List<str>, capabilities: List<str>) -> StudioExtension {
         fileName = id + ".up"
         ext = StudioExtension(id, name, version, fileName)
@@ -244,6 +258,7 @@ class StudioExtensionBridge {
         return ext
     }
 
+    ## Updates state to register from manifest json.
     func registerFromManifestJson(manifestJson: str, source: str) -> StudioExtension {
         obj = json.parse(manifestJson)
         if obj.kind() != "object" {
@@ -268,6 +283,7 @@ class StudioExtensionBridge {
         return this.registerExtension(id, name, ver, source, hooks, caps)
     }
 
+    ## Updates state to register from dir.
     func registerFromDir(extDir: str) -> StudioExtension {
         mfPath = path.join(extDir, "extension.json")
         if !file.exists(mfPath) {
@@ -294,6 +310,7 @@ class StudioExtensionBridge {
         return this.registerFromManifestJson(raw, src)
     }
 
+    ## Updates state to set enabled.
     func setEnabled(extId: str, enabled: bool) -> bool {
         if !this.extensions.has(extId) { return false }
         ext = this.extensions[extId]
@@ -301,6 +318,7 @@ class StudioExtensionBridge {
         return true
     }
 
+    ## Performs uninstall on StudioExtensionBridge and returns bool.
     func uninstall(extId: str) -> bool {
         if !this.extensions.has(extId) { return false }
         this.extensions.delete(extId)
@@ -313,14 +331,17 @@ class StudioExtensionBridge {
         return true
     }
 
+    ## Returns or computes count.
     func count() -> int {
         return len(this.order)
     }
 
+    ## Performs list ids on StudioExtensionBridge and returns List<str>.
     func listIds() -> List<str> {
         return this.order
     }
 
+    ## Performs build host context on StudioExtensionBridge and returns BcHostContext.
     func buildHostContext(ext: StudioExtension) -> BcHostContext {
         ctx = BcHostContext()
         ctx.extensionId = ext.id
@@ -346,6 +367,7 @@ class StudioExtensionBridge {
         return ctx
     }
 
+    ## Performs commit host context on StudioExtensionBridge.
     func commitHostContext(ctx: BcHostContext) -> nil {
         for ei in range(len(ctx.editKeys)) {
             ek = ctx.editKeys[ei]
@@ -370,6 +392,7 @@ class StudioExtensionBridge {
         }
     }
 
+    ## Performs dispatch to extension on StudioExtensionBridge and returns StudioHookResult.
     func dispatchToExtension(extId: str, hookName: str, arg0: str, arg1: str) -> StudioHookResult {
         if !isValidStudioHook(hookName) {
             return StudioHookResult(extId, hookName, false, false, "", "E_HOOK_UNKNOWN: unsupported hook '" + hookName + "'")
@@ -408,6 +431,7 @@ class StudioExtensionBridge {
         return hr
     }
 
+    ## Performs dispatch hook on StudioExtensionBridge and returns List<StudioHookResult>.
     func dispatchHook(hookName: str, arg0: str, arg1: str) -> List<StudioHookResult> {
         results = List<StudioHookResult>()
         if !isValidStudioHook(hookName) {
@@ -423,20 +447,24 @@ class StudioExtensionBridge {
         return results
     }
 
+    ## Performs dispatch on open on StudioExtensionBridge and returns List<StudioHookResult>.
     func dispatchOnOpen(filePath: str, content: str) -> List<StudioHookResult> {
         this.setBuffer(filePath, content)
         return this.dispatchHook("onOpen", filePath, content)
     }
 
+    ## Performs dispatch on save on StudioExtensionBridge and returns List<StudioHookResult>.
     func dispatchOnSave(filePath: str, content: str) -> List<StudioHookResult> {
         this.setBuffer(filePath, content)
         return this.dispatchHook("onSave", filePath, content)
     }
 
+    ## Performs dispatch on command on StudioExtensionBridge and returns List<StudioHookResult>.
     func dispatchOnCommand(command: str, arg: str) -> List<StudioHookResult> {
         return this.dispatchHook("onCommand", command, arg)
     }
 
+    ## Performs dispatch on build on StudioExtensionBridge and returns List<StudioHookResult>.
     func dispatchOnBuild(target: str, profile: str) -> List<StudioHookResult> {
         this.setBuildMeta("target", target)
         this.setBuildMeta("profile", profile)

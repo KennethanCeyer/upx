@@ -36,22 +36,23 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
                 <span>{title || lang || "up"}</span>
             </span>
             <div className="code-actions">
-                {runnable && <button type="button" className="code-action-btn" onClick={handleInlineRun} disabled={running}>
+                {runnable && <button type="button" className="code-action-btn" onClick={handleInlineRun} disabled={running} aria-label={running ? "Running code snippet" : "Run code snippet"}>
                     <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
                     <span>{running ? "Running..." : "Run"}</span>
                 </button>}
-                {runnable && openPg && <button type="button" className="code-action-btn" onClick={() => openPg(code)} title="Open in Playground">
+                {runnable && openPg && <button type="button" className="code-action-btn" onClick={() => openPg(code)} title="Open in Playground" aria-label="Open snippet in Playground">
                     <i className="ri-terminal-box-line" aria-hidden="true" />
                     <span>Playground</span>
                 </button>}
-                <button type="button" className="code-action-btn" onClick={handleCopy} aria-label="Copy code">
+                <button type="button" className={copied ? "code-action-btn is-copied" : "code-action-btn"} onClick={handleCopy} aria-label={copied ? "Copied to clipboard" : "Copy code"}>
                     <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
                     <span>{copied ? "Copied" : "Copy"}</span>
                 </button>
+                <span className="sr-only" role="status" aria-live="polite">{copied ? "Code copied to clipboard" : ""}</span>
             </div>
         </div>
         <pre className="code-pre"><code>{highlightCode(code, lang || "up")}</code></pre>
-        {runResult && <div className="code-run-output">
+        {runResult && <div className="code-run-output" role="region" aria-label="Snippet output" aria-live="polite">
             <div className="code-run-bar">
                 <span className="code-run-meta tnum">
                     <span className="vm-engine-badge">{runResult.engine || "upx VM"}</span>

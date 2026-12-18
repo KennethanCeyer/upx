@@ -3,6 +3,7 @@
 
 import io
 
+## Represents upx break spec state and operations.
 class UpxBreakSpec {
     file: str
     line: int
@@ -21,6 +22,7 @@ class UpxBreakSpec {
     }
 }
 
+## Represents upx dbg state state and operations.
 class UpxDbgState {
     enabled: bool
     active: bool
@@ -108,6 +110,7 @@ class UpxDbgState {
         this.logs = List<str>()
     }
 
+    ## Updates state to record trace.
     func recordTrace(kind: int, nowNs: int, fnName: str, ln: int, depth: int, nLists: int, nObjs: int) -> nil {
         if !this.traceEnabled { return }
         if this.traceT0 == 0 { this.traceT0 = nowNs }
@@ -122,6 +125,7 @@ class UpxDbgState {
         this.trObjs.push(nObjs)
     }
 
+    ## Updates state to reset trace.
     func resetTrace(nowNs: int) -> nil {
         this.traceT0 = nowNs
         this.trKind = List<int>()
@@ -133,6 +137,7 @@ class UpxDbgState {
         this.trObjs = List<int>()
     }
 
+    ## Performs export trace json on UpxDbgState and returns str.
     func exportTraceJson() -> str {
         sb = StrBuf()
         sb.append("{\n  \"displayTimeUnit\": \"ms\",\n  \"traceEvents\": [\n")
@@ -147,6 +152,7 @@ class UpxDbgState {
         return sb.str()
     }
 
+    ## Updates state to emit.
     func emit(msg: str) -> nil {
         this.logs.push(msg)
         if !this.captureOnly {
@@ -154,6 +160,7 @@ class UpxDbgState {
         }
     }
 
+    ## Returns or computes load batch.
     func loadBatch(script: str) -> nil {
         if script.trim() == "" { return }
         parts = script.split(";")
@@ -162,6 +169,7 @@ class UpxDbgState {
         }
     }
 
+    ## Updates state to add breakpoint.
     func addBreakpoint(spec: UpxBreakSpec) -> int {
         this.bpActive.push(1)
         this.bpLine.push(spec.line)
@@ -172,6 +180,7 @@ class UpxDbgState {
         return len(this.bpActive)
     }
 
+    ## Performs delete breakpoint on UpxDbgState and returns bool.
     func deleteBreakpoint(id: int) -> bool {
         idx = id - 1
         if idx < 0 || idx >= len(this.bpActive) || this.bpActive[idx] == 0 {
@@ -181,12 +190,14 @@ class UpxDbgState {
         return true
     }
 
+    ## Updates state to clear breakpoints.
     func clearBreakpoints() -> nil {
         for i in range(len(this.bpActive)) {
             this.bpActive[i] = 0
         }
     }
 
+    ## Updates state to add watchpoint.
     func addWatchpoint(varName: str, initVal: str) -> int {
         this.wpActive.push(1)
         this.wpVar.push(varName)
@@ -194,6 +205,7 @@ class UpxDbgState {
         return len(this.wpActive)
     }
 
+    ## Performs delete watchpoint on UpxDbgState and returns bool.
     func deleteWatchpoint(id: int) -> bool {
         idx = id - 1
         if idx < 0 || idx >= len(this.wpActive) || this.wpActive[idx] == 0 {
@@ -203,6 +215,7 @@ class UpxDbgState {
         return true
     }
 
+    ## Performs next command on UpxDbgState and returns str.
     func nextCommand() -> str {
         if len(this.scriptCmds) > 0 {
             if this.scriptIdx < len(this.scriptCmds) {
@@ -226,6 +239,7 @@ class UpxDbgState {
     }
 }
 
+## Performs decode line and returns str.
 func upxDbgDecodeLine(bytes: List<int>, eof: bool) -> str {
     if eof && len(bytes) == 0 { return "__EOF__" }
     sb = StrBuf()
@@ -235,6 +249,7 @@ func upxDbgDecodeLine(bytes: List<int>, eof: bool) -> str {
     return sb.str()
 }
 
+## Performs is digits and returns bool.
 func upxDbgIsDigits(s: str) -> bool {
     if len(s) == 0 { return false }
     for i in range(len(s)) {
@@ -244,6 +259,7 @@ func upxDbgIsDigits(s: str) -> bool {
     return true
 }
 
+## Performs base name and returns str.
 func upxDbgBaseName(p: str) -> str {
     n = len(p)
     i = n - 1
@@ -259,22 +275,26 @@ func upxDbgBaseName(p: str) -> str {
     return p
 }
 
+## Performs slice trim and returns str.
 func upxDbgSliceTrim(s: str, start: int, end: int) -> str {
     return s.slice(start, end).trim()
 }
 
+## Performs file match and returns bool.
 func upxDbgFileMatch(bpFile: str, curFile: str) -> bool {
     if bpFile == "" || bpFile == curFile { return true }
     if curFile.endsWith("/" + bpFile) { return true }
     return upxDbgBaseName(bpFile) == upxDbgBaseName(curFile)
 }
 
+## Performs delta and returns str.
 func upxDbgDelta(cur: int, prev: int) -> str {
     d = cur - prev
     if d >= 0 { return "+" + str(d) }
     return str(d)
 }
 
+## Performs pad left and returns str.
 func upxDbgPadLeft(s: str, width: int) -> str {
     if len(s) >= width { return s }
     sb = StrBuf()
@@ -283,6 +303,7 @@ func upxDbgPadLeft(s: str, width: int) -> str {
     return sb.str()
 }
 
+## Performs parse break and returns UpxBreakSpec.
 func upxDbgParseBreak(rawArg: str, defaultFile: str) -> UpxBreakSpec {
     s = rawArg.trim()
     if s == "" {
@@ -323,6 +344,7 @@ func upxDbgParseBreak(rawArg: str, defaultFile: str) -> UpxBreakSpec {
     return UpxBreakSpec("", 0, s, cond, true, "")
 }
 
+## Performs format source and returns List<str>.
 func upxDbgFormatSource(src: str, curLine: int, centerLine: int, radius: int, dbg: UpxDbgState, curFile: str) -> List<str> {
     out = List<str>()
     lines = src.split("\n")
@@ -349,6 +371,7 @@ func upxDbgFormatSource(src: str, curLine: int, centerLine: int, radius: int, db
     return out
 }
 
+## Performs help lines and returns List<str>.
 func upxDbgHelpLines() -> List<str> {
     return [
         "udb (upx VM debugger) commands:",

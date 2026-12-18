@@ -4,6 +4,7 @@ import os
 import file
 import json
 
+## Represents chart panel state and operations.
 class ChartPanel {
     title: str
     names: List<str>

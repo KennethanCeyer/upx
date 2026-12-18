@@ -11,6 +11,7 @@ import jitRun from jit
 import UsInterp, UpEngine from interp
 import StudioExtensionBridge, studioDefaultLimits from studio_bridge
 
+## Runs frontend round.
 func runFrontendRound(idx: int) -> int {
     src = "func calc(n: int) -> int {\n    acc = 0\n    for i in range(n) {\n        acc += i * 2 + " + str(idx) + "\n    }\n    return acc\n}\nfunc main() { print(calc(10)) }\n"
     p = usParseSource(src, "leak_frontend.up")
@@ -21,6 +22,7 @@ func runFrontendRound(idx: int) -> int {
     return len(p.nodes)
 }
 
+## Runs vm and jit round.
 func runVmAndJitRound(n: int) -> int {
     src = """
 func sumLoop(n: int) -> int {
@@ -62,6 +64,7 @@ func tick(v: int) -> int {
     return total
 }
 
+## Runs interp round.
 func runInterpRound() -> str {
     src = """
 class Acc {
@@ -85,6 +88,7 @@ func main() {
     return vm.outputs[0]
 }
 
+## Runs studio bridge round.
 func runStudioBridgeRound() -> bool {
     bridge = StudioExtensionBridge(studioDefaultLimits())
     bridge.setBuffer("main.up", "func main() { print(1) }\n")

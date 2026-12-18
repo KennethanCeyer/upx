@@ -7,14 +7,17 @@ import Diag from diag
 import lexIsAlpha, lexIsDigit, lexIsHex, lexIsAlnum, lexStripUnderscores, lexParseBased from lexer
 import UsTok, usKeywordKind from upx_tok
 
+## Performs is ident start and returns bool.
 func usIsIdentStart(b: int) -> bool {
     return lexIsAlpha(b) || b == 36
 }
 
+## Performs is ident part and returns bool.
 func usIsIdentPart(b: int) -> bool {
     return lexIsAlnum(b) || b == 36
 }
 
+## Represents us scanner state and operations.
 class UsScanner {
     src: str
     file: str
@@ -40,6 +43,7 @@ class UsScanner {
         }
     }
 
+    ## Performs save state on UsScanner and returns List<int>.
     func saveState() -> List<int> {
         st = List<int>()
         st.push(this.pos)
@@ -48,18 +52,21 @@ class UsScanner {
         return st
     }
 
+    ## Performs restore state on UsScanner.
     func restoreState(st: List<int>) -> nil {
         this.pos = st[0]
         this.line = st[1]
         this.col = st[2]
     }
 
+    ## Returns or computes peek byte.
     func peekByte(off: int) -> int {
         idx = this.pos + off
         if idx < 0 || idx >= this.n { return -1 }
         return this.src.byteAt(idx)
     }
 
+    ## Performs adv byte on UsScanner and returns int.
     func advByte() -> int {
         if this.pos >= this.n { return -1 }
         b = this.src.byteAt(this.pos)
@@ -73,11 +80,13 @@ class UsScanner {
         return b
     }
 
+    ## Performs slice raw on UsScanner and returns str.
     func sliceRaw(startB: int, endB: int) -> str {
         if endB <= startB { return "" }
         return this.src.slice(startB, endB)
     }
 
+    ## Performs skip ws and comments on UsScanner.
     func skipWsAndComments() -> nil {
         p = this.pos
         n = this.n
@@ -159,6 +168,7 @@ class UsScanner {
         this.col = col
     }
 
+    ## Decodes escape.
     func decodeEscape(sb: StrBuf) -> nil {
         if this.pos >= this.n { return }
         esc = this.advByte()
@@ -215,6 +225,7 @@ class UsScanner {
         sb.appendByte(byte(esc))
     }
 
+    ## Updates state to append utf8 code point.
     func appendUtf8CodePoint(sb: StrBuf, cp: int) -> nil {
         if cp < 128 {
             sb.appendByte(byte(cp))
@@ -233,6 +244,7 @@ class UsScanner {
         }
     }
 
+    ## Scans string.
     func scanString(quote: int) -> Tok {
         sl = this.line
         sc = this.col
@@ -320,6 +332,7 @@ class UsScanner {
 
     # Scan a template literal chunk starting at opening `` ` `` (isHead=true)
     # or resuming immediately after `}` of `{expr}` / `${expr}` (isHead=false).
+    ## Scans template chunk.
     func scanTemplateChunk(isHead: bool) -> Tok {
         sl = this.line
         sc = this.col
@@ -374,6 +387,7 @@ class UsScanner {
     }
 
     # Scan regex literal `/pattern/flags` starting at the `/` byte position.
+    ## Scans regex from.
     func scanRegexFrom(slashPos: int, sl: int, sc: int) -> Tok {
         this.pos = slashPos
         this.line = sl
@@ -420,6 +434,7 @@ class UsScanner {
     }
 
     # Scan raw JSX child text up to `<` or `{` or EOF (never lexes quotes/comments as code).
+    ## Scans jsx text.
     func scanJsxText() -> Tok {
         sl = this.line
         sc = this.col
@@ -432,6 +447,7 @@ class UsScanner {
         return Tok(UsTok.JsxText, this.sliceRaw(st, this.pos), sl, sc, st, this.pos, this.file)
     }
 
+    ## Scans number.
     func scanNumber() -> Tok {
         sl = this.line
         sc = this.col
@@ -564,6 +580,7 @@ class UsScanner {
         return Tok(TokKind.Int, rawNum, sl, sc, st, this.pos, this.file)
     }
 
+    ## Performs next tok on UsScanner and returns Tok.
     func nextTok() -> Tok {
         this.skipWsAndComments()
         if this.pos >= this.n {

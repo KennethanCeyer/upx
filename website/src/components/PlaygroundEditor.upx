@@ -18,11 +18,12 @@ func computeCaretCoords(code, cursorOffset, scrollTop, scrollLeft) {
     return { top: top, left: left, line: lineIdx + 1, col: colIdx + 1 }
 }
 
-export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
+export func PlaygroundEditor({ value, onChange, onRun, ariaLabel, errorLine }) {
     const [items, setItems] = useState([])
     const [activeIdx, setActiveIdx] = useState(0)
     const [replaceStart, setReplaceStart] = useState(0)
     const [caret, setCaret] = useState({ top: 44, left: 16, line: 1, col: 1 })
+    const [scrollPos, setScrollPos] = useState({ top: 0, left: 0 })
     const taRef = useRef(null)
     const hlRef = useRef(null)
 
@@ -30,6 +31,7 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
         if hlRef.current && taRef.current {
             hlRef.current.scrollTop = taRef.current.scrollTop
             hlRef.current.scrollLeft = taRef.current.scrollLeft
+            setScrollPos({ top: taRef.current.scrollTop, left: taRef.current.scrollLeft })
         }
     }
 
@@ -38,6 +40,24 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
             hlRef.current.scrollTop = e.target.scrollTop
             hlRef.current.scrollLeft = e.target.scrollLeft
         }
+        setScrollPos({ top: e.target.scrollTop, left: e.target.scrollLeft })
+    }
+
+    const jumpToLine = (targetLine) => {
+        if !targetLine || targetLine < 1 || !taRef.current { return }
+        const lines = value.split("\n")
+        const clamped = Math.min(targetLine, lines.length)
+        let offset = 0
+        for (let i = 0; i < clamped - 1; i = i + 1) {
+            offset = offset + lines[i].length + 1
+        }
+        const lineHeight = 21.45
+        const targetScroll = Math.max(0, (clamped - 3) * lineHeight)
+        taRef.current.focus()
+        taRef.current.setSelectionRange(offset, offset + lines[clamped - 1].length)
+        taRef.current.scrollTop = targetScroll
+        syncScrollNow()
+        setCaret(computeCaretCoords(value, offset, targetScroll, taRef.current.scrollLeft))
     }
 
     const closePopup = () => {
@@ -256,8 +276,17 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
         if items.length > 0 { closePopup() }
     }
 
+    const hasErrLine = typeof errorLine === "number" && errorLine > 0
+    const errTopPx = hasErrLine ? (16 + (errorLine - 1) * 21.45 - scrollPos.top) : -999
+
     return <div className="pg-editor-wrap">
         <div className="pg-editor-stack">
+            {hasErrLine && <div
+                className="pg-editor-err-line"
+                aria-hidden="true"
+                data-error-line={String(errorLine)}
+                style={{ top: errTopPx + "px" }}
+            />}
             <pre ref={hlRef} className="pg-editor pg-editor-hl" aria-hidden="true"><code>{highlightCode(value + "\n", "up")}</code></pre>
             <textarea
                 ref={taRef}
@@ -275,6 +304,7 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
                 aria-label={ariaLabel || "up source editor"}
                 aria-autocomplete="list"
                 aria-expanded={items.length > 0}
+                aria-invalid={hasErrLine}
             />
         </div>
 
@@ -306,8 +336,19 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
         </div>}
 
         <div className="pg-editor-foot">
-            <span className="tnum">Ln {caret.line}, Col {caret.col}</span>
-            <span className="pg-editor-hints">Ctrl+Space IntelliSense, Tab accept, Ctrl+Enter run</span>
+            <span className="pg-editor-pos tnum">
+                <span>Ln {caret.line}, Col {caret.col}</span>
+                {hasErrLine && <button
+                    type="button"
+                    className="pg-err-badge"
+                    onClick={() => jumpToLine(errorLine)}
+                    aria-label={"Jump to error on line " + String(errorLine)}
+                >
+                    <i className="ri-error-warning-line" aria-hidden="true" />
+                    <span>Error Ln {errorLine}</span>
+                </button>}
+            </span>
+            <span className="pg-editor-hints">Ctrl+Space IntelliSense, Tab accept, Cmd/Ctrl+Enter run</span>
         </div>
     </div>
 }

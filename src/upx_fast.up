@@ -102,6 +102,7 @@ const FTY_NIL = 5
 const FTY_LIST_I = 6
 const FTY_LIST_F = 7
 
+## Represents fast prog state and operations.
 class FastProg {
     ok: bool
     ops: List<int>
@@ -137,6 +138,7 @@ class FastProg {
         this.entryFrame = 8
     }
 
+    ## Updates state to emit.
     func emit(op: int, a: int, b: int, c: int) -> int {
         idx = len(this.ops)
         this.ops.push(op)
@@ -147,14 +149,17 @@ class FastProg {
     }
 }
 
+## Performs is alpha and returns bool.
 func fastIsAlpha(b: int) -> bool {
     return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
 
+## Performs is digit and returns bool.
 func fastIsDigit(b: int) -> bool {
     return b >= 48 && b <= 57
 }
 
+## Performs type tag and returns int.
 func fastTypeTag(name: str) -> int {
     if name == "int" { return FTY_INT }
     if name == "float" { return FTY_FLT }
@@ -164,6 +169,7 @@ func fastTypeTag(name: str) -> int {
     return -1
 }
 
+## Represents fast compiler state and operations.
 class FastCompiler {
     src: str
     slen: int
@@ -206,12 +212,14 @@ class FastCompiler {
         this.lastTy = FTY_UNK
     }
 
+    ## Performs fail on FastCompiler.
     func fail() -> nil {
         this.failed = true
         this.tok = FT_EOF
         this.tval = ""
     }
 
+    ## Performs next tok on FastCompiler.
     func nextTok() -> nil {
         if this.failed { this.tok = FT_EOF; this.tval = ""; return }
         s = this.src
@@ -366,12 +374,14 @@ class FastCompiler {
         this.fail()
     }
 
+    ## Performs expect on FastCompiler and returns bool.
     func expect(k: int) -> bool {
         if this.tok != k { this.fail(); return false }
         this.nextTok()
         return true
     }
 
+    ## Parses type.
     func parseType() -> int {
         if this.tok != FT_IDENT { this.fail(); return -1 }
         tn = this.tval
@@ -392,6 +402,7 @@ class FastCompiler {
         return tag
     }
 
+    ## Returns or computes find fn.
     func findFn(name: str) -> int {
         for i in range(len(this.prog.fnNames)) {
             if this.prog.fnNames[i] == name { return i }
@@ -399,6 +410,7 @@ class FastCompiler {
         return -1
     }
 
+    ## Returns or computes find local idx.
     func findLocalIdx(name: str) -> int {
         for i in range(len(this.locNames)) {
             if this.locNames[i] == name { return i }
@@ -406,18 +418,21 @@ class FastCompiler {
         return -1
     }
 
+    ## Returns or computes find local.
     func findLocal(name: str) -> int {
         idx = this.findLocalIdx(name)
         if idx < 0 { return -1 }
         return this.locRegs[idx]
     }
 
+    ## Performs local type on FastCompiler and returns int.
     func localType(name: str) -> int {
         idx = this.findLocalIdx(name)
         if idx < 0 { return FTY_UNK }
         return this.locTypes[idx]
     }
 
+    ## Performs alloc reg on FastCompiler and returns int.
     func allocReg() -> int {
         r = this.nextReg
         this.nextReg += 1
@@ -425,6 +440,7 @@ class FastCompiler {
         return r
     }
 
+    ## Performs ensure local on FastCompiler and returns int.
     func ensureLocal(name: str, ty: int) -> int {
         idx = this.findLocalIdx(name)
         if idx >= 0 {
@@ -442,6 +458,7 @@ class FastCompiler {
         return r
     }
 
+    ## Scans func headers.
     func scanFuncHeaders() -> bool {
         this.pos = 0
         this.nextTok()
@@ -491,6 +508,7 @@ class FastCompiler {
         return !this.failed && this.findFn("main") >= 0
     }
 
+    ## Compiles primary.
     func compilePrimary(dst: int) -> int {
         if this.failed { return -1 }
         tk = this.tok
@@ -570,6 +588,7 @@ class FastCompiler {
         return -1
     }
 
+    ## Compiles call.
     func compileCall(fname: str, dst: int) -> int {
         if fname == "print" {
             saved = this.nextReg
@@ -644,6 +663,7 @@ class FastCompiler {
         return this.prog.fnRetHint[fid]
     }
 
+    ## Compiles unary.
     func compileUnary(dst: int) -> int {
         if this.tok == FT_MINUS {
             this.nextTok()
@@ -662,6 +682,7 @@ class FastCompiler {
         return this.compilePrimary(dst)
     }
 
+    ## Performs bin prec on FastCompiler and returns int.
     func binPrec(tk: int) -> int {
         if tk == FT_OR { return 1 }
         if tk == FT_AND { return 2 }
@@ -678,6 +699,7 @@ class FastCompiler {
 
     # Evaluates a unary expression; when `allowLocal` is true and the expression is a plain
     # local variable, returns its register directly in `this.lastReg` without emitting Mov.
+    ## Compiles unary ref.
     func compileUnaryRef(tmpDst: int, allowLocal: bool) -> bool {
         if this.failed { return false }
         if allowLocal && this.tok == FT_IDENT && this.tval != "true" && this.tval != "false" && this.tval != "nil" {
@@ -702,6 +724,7 @@ class FastCompiler {
         return true
     }
 
+    ## Compiles bin rhs ref.
     func compileBinRhsRef(curReg: int, lhsTy: int, finalDst: int, minPrec: int, isTop: bool) -> bool {
         lhsReg = curReg
         curTy = lhsTy
@@ -826,6 +849,7 @@ class FastCompiler {
         return true
     }
 
+    ## Compiles expr.
     func compileExpr(dst: int) -> int {
         saved = this.nextReg
         rTmp = this.allocReg()
@@ -840,6 +864,7 @@ class FastCompiler {
         return this.lastTy
     }
 
+    ## Compiles block.
     func compileBlock() -> bool {
         if !this.expect(FT_LBRACE) { return false }
         while !this.failed && this.tok != FT_RBRACE && this.tok != FT_EOF {
@@ -851,6 +876,7 @@ class FastCompiler {
         return this.expect(FT_RBRACE)
     }
 
+    ## Compiles stmt.
     func compileStmt() -> bool {
         if this.failed { return false }
         if this.tok == FT_LBRACE { return this.compileBlock() }
@@ -1082,6 +1108,7 @@ class FastCompiler {
         return et >= 0
     }
 
+    ## Updates state to patch breaks.
     func patchBreaks(depth: int, targetPc: int) -> nil {
         i = len(this.breakPcs) - 1
         while i >= 0 && this.breakDepths[i] == depth {
@@ -1092,6 +1119,7 @@ class FastCompiler {
         }
     }
 
+    ## Compiles all.
     func compileAll() -> FastProg {
         if !this.scanFuncHeaders() { return this.prog }
         jMain = this.prog.emit(FOP_JMP, 0, 0, 0)
@@ -1148,11 +1176,13 @@ class FastCompiler {
     }
 }
 
+## Performs compile up and returns FastProg.
 func fastCompileUp(src: str) -> FastProg {
     fc = FastCompiler(src)
     return fc.compileAll()
 }
 
+## Performs wants jit and returns bool.
 func fastWantsJit(fp: FastProg) -> bool {
     n = len(fp.ops)
     if n >= 48 { return true }
@@ -1169,6 +1199,7 @@ func fastWantsJit(fp: FastProg) -> bool {
     return false
 }
 
+## Performs str cmp and returns int.
 func fastStrCmp(a: str, b: str) -> int {
     la = len(a)
     lb = len(b)
@@ -1185,6 +1216,7 @@ func fastStrCmp(a: str, b: str) -> int {
     return 0
 }
 
+## Performs val str and returns str.
 func fastValStr(k: int, iv: int, fv: float, sv: str) -> str {
     if k == 0 { return "nil" }
     if k == 1 { return str(iv) }
@@ -1198,6 +1230,7 @@ func fastValStr(k: int, iv: int, fv: float, sv: str) -> str {
 }
 
 # Lightweight register VM for straight-line / tiny scripts (zero heavy module paging).
+## Performs run vm and returns str.
 func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
     ops = ch.ops
     ra = ch.ra
@@ -1225,6 +1258,10 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
     maxDepth = pol.maxCallDepth
     if maxDepth <= 0 { maxDepth = 512 }
     maxSteps = pol.maxSteps
+    nOps = len(ops)
+    if nOps <= 0 || len(ra) != nOps || len(rb) != nOps || len(rc) != nOps {
+        return "E_INVALID_BYTECODE: malformed fast program"
+    }
     pc = ch.entryPc
     fp = 0
     curFrame = ch.entryFrame
@@ -1232,6 +1269,9 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
     steps = 0
 
     while true {
+        if pc < 0 || pc >= nOps {
+            return "E_INVALID_BYTECODE: pc out of bounds (" + str(pc) + ")"
+        }
         op = ops[pc]
         a = ra[pc]
         b = rb[pc]
@@ -1518,6 +1558,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             }
             continue
         }
+        return "E_INVALID_BYTECODE: unknown opcode " + str(op)
     }
     return ""
 }

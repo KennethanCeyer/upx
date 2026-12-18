@@ -33,7 +33,12 @@ export func PlaygroundPage({ initialCode }) {
     const [maxSteps, setMaxSteps] = useState(UPX_PRESETS[0].defaultMaxSteps)
     const [running, setRunning] = useState(false)
     const [result, setResult] = useState(null)
+    const [copiedCode, setCopiedCode] = useState(false)
+    const [copiedOut, setCopiedOut] = useState(false)
+    const [liveNotice, setLiveNotice] = useState("")
     const runSeq = useRef(0)
+    const latestRef = useRef({ code: startCode, maxSteps: UPX_PRESETS[0].defaultMaxSteps })
+    latestRef.current = { code: code, maxSteps: maxSteps }
 
     useEffect(() => {
         if initialCode {
@@ -49,10 +54,16 @@ export func PlaygroundPage({ initialCode }) {
         const seq = runSeq.current + 1
         runSeq.current = seq
         setRunning(true)
+        setLiveNotice("Running script on upx VM...")
         try {
             const res = await runUpRemote(src, { sandbox: true, maxSteps: limit })
             if runSeq.current === seq {
                 setResult(res)
+                if res.ok {
+                    setLiveNotice("Execution succeeded" + (res.elapsedMs !== null ? " in " + res.elapsedMs + " ms" : ""))
+                } else {
+                    setLiveNotice("Execution failed" + (res.errorLine ? " on line " + res.errorLine : "") + ": " + (res.error || "error"))
+                }
             }
         } finally {
             if runSeq.current === seq {
@@ -61,8 +72,43 @@ export func PlaygroundPage({ initialCode }) {
         }
     }
 
+    useEffect(() => {
+        if typeof window === "undefined" { return }
+        const onPageKey = (e) => {
+            if (e.metaKey || e.ctrlKey) && e.key === "Enter" {
+                const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : ""
+                if tag !== "textarea" {
+                    e.preventDefault()
+                    execute(latestRef.current.code, latestRef.current.maxSteps)
+                }
+            }
+        }
+        window.addEventListener("keydown", onPageKey)
+        return () => window.removeEventListener("keydown", onPageKey)
+    }, [])
+
     const handleRun = () => {
         execute(code, maxSteps)
+    }
+
+    const handleCopyCode = () => {
+        if typeof navigator !== "undefined" && navigator.clipboard {
+            navigator.clipboard.writeText(code).catch(() => {})
+        }
+        setCopiedCode(true)
+        setLiveNotice("Source code copied to clipboard")
+        setTimeout(() => setCopiedCode(false), 1600)
+    }
+
+    const handleCopyOutput = () => {
+        if !result { return }
+        const text = result.output + (!result.ok && result.error ? (result.output ? "\n" : "") + "Error: " + result.error : "")
+        if typeof navigator !== "undefined" && navigator.clipboard {
+            navigator.clipboard.writeText(text).catch(() => {})
+        }
+        setCopiedOut(true)
+        setLiveNotice("VM output copied to clipboard")
+        setTimeout(() => setCopiedOut(false), 1600)
     }
 
     const handleStepSlide = (e) => {
@@ -78,7 +124,10 @@ export func PlaygroundPage({ initialCode }) {
         setMaxSteps(preset.defaultMaxSteps)
         setRunning(false)
         setResult(null)
+        setLiveNotice("Loaded preset: " + preset.label)
     }
+
+    const errorLine = result && !result.ok && result.errorLine ? result.errorLine : 0
 
     const cliPreview = "upx run --sandbox --max-steps " + String(maxSteps) + " script.up"
     const statusText = running
@@ -94,14 +143,16 @@ export func PlaygroundPage({ initialCode }) {
             <p className="section-lead" style={{ marginBottom: "20px" }}>
                 Execute .up scripts on the real upx Bytecode VM via Vercel Serverless. Public runs always enforce --sandbox; adjust --max-steps below to control the VM step budget directly.
             </p>
+            <div className="sr-only" role="status" aria-live="polite">{liveNotice}</div>
 
             <div className="pg-presets-bar pg-tabs-bar">
-                <div className="tab-strip" role="tablist" aria-label="upx presets">
+                <div className="tab-strip" role="tablist" aria-label="upx example presets">
                     {UPX_PRESETS.map((p) => <button
                         key={p.id}
                         type="button"
                         role="tab"
                         aria-selected={presetId === p.id}
+                        aria-label={"Load " + p.label + " preset"}
                         className={presetId === p.id ? "tab-btn is-active" : "tab-btn"}
                         onClick={() => selectPreset(p)}
                     >
@@ -149,36 +200,70 @@ export func PlaygroundPage({ initialCode }) {
                             <i className="ri-file-code-line" aria-hidden="true" />
                             <span>script.up</span>
                         </span>
-                        <span className="pg-bar-hint">Ctrl+Space for IntelliSense</span>
+                        <div className="pg-bar-actions">
+                            <span className="pg-bar-hint">Ctrl+Space IntelliSense</span>
+                            <button
+                                type="button"
+                                className={copiedCode ? "code-action-btn is-copied" : "code-action-btn"}
+                                onClick={handleCopyCode}
+                                aria-label={copiedCode ? "Source code copied" : "Copy source code"}
+                            >
+                                <i className={copiedCode ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                                <span>{copiedCode ? "Copied" : "Copy"}</span>
+                            </button>
+                        </div>
                     </div>
                     <PlaygroundEditor
                         value={code}
-                        onChange={(next) => setCode(next)}
+                        onChange={(next) => {
+                            setCode(next)
+                            if result && !result.ok && result.errorLine {
+                                setResult({ ...result, errorLine: 0 })
+                            }
+                        }}
                         onRun={handleRun}
+                        errorLine={errorLine}
                         ariaLabel="upx source editor"
                     />
-                    <button type="button" className="pg-run-bar" onClick={handleRun} disabled={running}>
+                    <button
+                        type="button"
+                        className="pg-run-bar"
+                        onClick={handleRun}
+                        disabled={running}
+                        aria-label={running ? "Running script" : "Run script (Command or Control plus Enter)"}
+                    >
                         <span className="pg-run-bar-main">
                             <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
                             <span>{running ? "Running..." : "Run"}</span>
                         </span>
-                        <span className="pg-run-bar-kbd">Ctrl+Enter</span>
+                        <span className="pg-run-bar-kbd">Cmd/Ctrl+Enter</span>
                     </button>
                 </div>
 
-                <div className="pg-pane">
+                <div className="pg-pane" role="region" aria-label="VM Output" aria-live="polite">
                     <div className="pg-bar">
                         <span className="code-title">
                             <i className="ri-terminal-line" aria-hidden="true" />
                             <span>VM Output</span>
                         </span>
-                        <span className="code-run-meta tnum">
-                            <span className="vm-engine-badge">{result ? (result.engine || "upx VM") : "upx VM"}</span>
-                            <span>{statusText}</span>
-                        </span>
+                        <div className="pg-bar-actions">
+                            <span className="code-run-meta tnum">
+                                <span className="vm-engine-badge">{result ? (result.engine || "upx VM") : "upx VM"}</span>
+                                <span>{statusText}</span>
+                            </span>
+                            {result && <button
+                                type="button"
+                                className={copiedOut ? "code-action-btn is-copied" : "code-action-btn"}
+                                onClick={handleCopyOutput}
+                                aria-label={copiedOut ? "Output copied" : "Copy VM output"}
+                            >
+                                <i className={copiedOut ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                                <span>{copiedOut ? "Copied" : "Copy"}</span>
+                            </button>}
+                        </div>
                     </div>
 
-                    {result && result.blockedCapability !== "" && <div className="pg-sandbox-banner">
+                    {result && result.blockedCapability !== "" && <div className="pg-sandbox-banner" role="alert">
                         <i className="ri-shield-cross-line" aria-hidden="true" />
                         <span>
                             SandboxPolicy blocked <code>{result.blockedCapability}</code>. Public serverless runs always enforce <code>--sandbox</code>.
@@ -187,10 +272,10 @@ export func PlaygroundPage({ initialCode }) {
 
                     {!result ? <div className="pg-idle">
                         <i className={running ? "ri-loader-4-line" : "ri-terminal-line"} aria-hidden="true" />
-                        <span>{running ? "Running on upx VM..." : <>Click <strong>Run</strong> or press <code>Ctrl+Enter</code> to execute on the upx VM.</>}</span>
+                        <span>{running ? "Running on upx VM..." : <>Click <strong>Run</strong> or press <code>Cmd/Ctrl+Enter</code> to execute on the upx VM.</>}</span>
                     </div> : <pre className="pg-output">
                         {result.output}
-                        {!result.ok && <div className="pg-error">{result.output ? "\n" : ""}Error: {result.error}</div>}
+                        {!result.ok && <div className="pg-error" role="alert">{result.output ? "\n" : ""}Error{errorLine > 0 ? " (line " + String(errorLine) + ")" : ""}: {result.error}</div>}
                     </pre>}
                 </div>
             </div>

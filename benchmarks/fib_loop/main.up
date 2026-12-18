@@ -1,4 +1,5 @@
 # fib_loop benchmark (100% isomorphic .up — runs on up LLVM, upx interp, and upx web/V8)
+## Performs fib and returns int.
 func fib(n: int) -> int {
     if n <= 1 { return n }
     return fib(n - 1) + fib(n - 2)

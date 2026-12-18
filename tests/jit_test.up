@@ -11,6 +11,7 @@ import UsInterp, UpEngine, UsVal, vInt, vFloat from interp
 import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 
+## Runs jit vs vm.
 func runJitVsVm(src: str, forceJit: bool) -> str {
     p = usParseSource(src, "jit_test.up")
     assertEq(len(p.errs), 0)
@@ -236,6 +237,7 @@ test "jit tiering gate and allowJit toggle" {
     assertEq(vm1.outputs[0], "4950")
 }
 
+## Runs one parallel vm.
 func runOneParallelVm(seed: int) -> int {
     src = """func work(base: int) -> int {
     s = 0

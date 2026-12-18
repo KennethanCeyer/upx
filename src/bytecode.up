@@ -11,6 +11,7 @@ import UsNode, usFlagRecv, usFlagAsync, usFlagSide, usFlagGen from upx_ast
 import UsParser from upx_parser
 import SandboxPolicy from sandbox
 
+## Enumeration defining bc op variants.
 enum BcOp {
     Halt = 0
     LoadInt = 1      # r[a] = b (int64)
@@ -64,6 +65,7 @@ enum BcOp {
     StrTrim = 49     # r[a] = r[b].trim()
 }
 
+## Performs type hint and returns int.
 func bcTypeHint(t: str) -> int {
     s = t.trim()
     if s == "int" { return 1 }
@@ -76,12 +78,15 @@ func bcTypeHint(t: str) -> int {
     return 0
 }
 
+## Represents bc chunk state and operations.
 class BcChunk {
     ok: bool
     ops: List<int>
     ra: List<int>
     rb: List<int>
     rc: List<int>
+    opLines: List<int>
+    curLine: int
     fconsts: List<float>
     sconsts: List<str>
     fnEntry: List<int>
@@ -103,6 +108,8 @@ class BcChunk {
         this.ra = List<int>()
         this.rb = List<int>()
         this.rc = List<int>()
+        this.opLines = List<int>()
+        this.curLine = 0
         this.fconsts = List<float>()
         this.sconsts = List<str>()
         this.fnEntry = List<int>()
@@ -119,21 +126,25 @@ class BcChunk {
         this.entryFrame = 16
     }
 
+    ## Updates state to emit.
     func emit(op: int, a: int, b: int, c: int) -> int {
         idx = len(this.ops)
         this.ops.push(op)
         this.ra.push(a)
         this.rb.push(b)
         this.rc.push(c)
+        this.opLines.push(this.curLine)
         return idx
     }
 
+    ## Updates state to add float.
     func addFloat(v: float) -> int {
         idx = len(this.fconsts)
         this.fconsts.push(v)
         return idx
     }
 
+    ## Updates state to add str.
     func addStr(v: str) -> int {
         idx = len(this.sconsts)
         this.sconsts.push(v)
@@ -141,6 +152,7 @@ class BcChunk {
     }
 }
 
+## Represents bc compiler state and operations.
 class BcCompiler {
     p: UsParser
     chunk: BcChunk
@@ -162,6 +174,7 @@ class BcCompiler {
         this.contTargets = List<int>()
     }
 
+    ## Performs alloc reg on BcCompiler and returns int.
     func allocReg() -> int {
         r = this.nextReg
         this.nextReg += 1
@@ -169,6 +182,7 @@ class BcCompiler {
         return r
     }
 
+    ## Performs ensure local on BcCompiler and returns int.
     func ensureLocal(name: str) -> int {
         if this.locals.has(name) { return this.locals[name] }
         r = this.allocReg()
@@ -176,9 +190,43 @@ class BcCompiler {
         return r
     }
 
+    ## Trys fold binary.
+    func tryFoldBinary(opTok: int, aId: int, bId: int, dst: int) -> bool {
+        if aId < 0 || bId < 0 || aId >= len(this.p.nodes) || bId >= len(this.p.nodes) { return false }
+        an = this.p.nodes[aId]
+        bn = this.p.nodes[bId]
+        if an.kind == NodeKind.IntLit && bn.kind == NodeKind.IntLit {
+            lv = an.s1.toInt()
+            rv = bn.s1.toInt()
+            if opTok == TokKind.Plus { this.chunk.emit(BcOp.LoadInt, dst, lv + rv, 0); return true }
+            if opTok == TokKind.Minus { this.chunk.emit(BcOp.LoadInt, dst, lv - rv, 0); return true }
+            if opTok == TokKind.Star { this.chunk.emit(BcOp.LoadInt, dst, lv * rv, 0); return true }
+            if opTok == TokKind.FloorDiv && rv != 0 { this.chunk.emit(BcOp.LoadInt, dst, bcFloorDiv(lv, rv), 0); return true }
+            if opTok == TokKind.Percent && rv != 0 { this.chunk.emit(BcOp.LoadInt, dst, lv % rv, 0); return true }
+            if opTok == TokKind.Amp { this.chunk.emit(BcOp.LoadInt, dst, lv & rv, 0); return true }
+            if opTok == TokKind.Pipe { this.chunk.emit(BcOp.LoadInt, dst, lv | rv, 0); return true }
+            if opTok == TokKind.Caret { this.chunk.emit(BcOp.LoadInt, dst, lv ^ rv, 0); return true }
+            if opTok == TokKind.Shl && rv >= 0 && rv < 64 { this.chunk.emit(BcOp.LoadInt, dst, lv << rv, 0); return true }
+            if opTok == TokKind.Shr && rv >= 0 && rv < 64 { this.chunk.emit(BcOp.LoadInt, dst, lv >> rv, 0); return true }
+            return false
+        }
+        if an.kind == NodeKind.FloatLit && bn.kind == NodeKind.FloatLit {
+            lf = an.s1.toFloat()
+            rf = bn.s1.toFloat()
+            if opTok == TokKind.Plus { ci = this.chunk.addFloat(lf + rf); this.chunk.emit(BcOp.LoadFloat, dst, ci, 0); return true }
+            if opTok == TokKind.Minus { ci = this.chunk.addFloat(lf - rf); this.chunk.emit(BcOp.LoadFloat, dst, ci, 0); return true }
+            if opTok == TokKind.Star { ci = this.chunk.addFloat(lf * rf); this.chunk.emit(BcOp.LoadFloat, dst, ci, 0); return true }
+            if opTok == TokKind.Slash && rf != 0.0 { ci = this.chunk.addFloat(lf / rf); this.chunk.emit(BcOp.LoadFloat, dst, ci, 0); return true }
+            return false
+        }
+        return false
+    }
+
+    ## Compiles expr.
     func compileExpr(nid: int, dst: int) -> bool {
         if this.failed || nid < 0 || nid >= len(this.p.nodes) { this.failed = true; return false }
         n = this.p.nodes[nid]
+        if n.line > 0 { this.chunk.curLine = n.line }
         k = n.kind
         if k == NodeKind.IntLit {
             this.chunk.emit(BcOp.LoadInt, dst, n.s1.toInt(), 0)
@@ -233,6 +281,7 @@ class BcCompiler {
                 this.chunk.ra[jEnd] = len(this.chunk.ops)
                 return true
             }
+            if this.tryFoldBinary(n.i1, n.a, n.b, dst) { return true }
             # Immediate fast-path for `x + imm` / `x - imm`
             if (n.i1 == TokKind.Plus || n.i1 == TokKind.Minus) && n.a >= 0 && n.b >= 0 {
                 an = this.p.nodes[n.a]
@@ -469,9 +518,11 @@ class BcCompiler {
         return false
     }
 
+    ## Compiles stmt.
     func compileStmt(nid: int) -> bool {
         if this.failed || nid < 0 || nid >= len(this.p.nodes) { this.failed = true; return false }
         n = this.p.nodes[nid]
+        if n.line > 0 { this.chunk.curLine = n.line }
         k = n.kind
         if k == NodeKind.Block {
             for i in range(len(n.kids)) {
@@ -656,6 +707,7 @@ class BcCompiler {
         return false
     }
 
+    ## Compiles program.
     func compileProgram(fileName: str) -> BcChunk {
         # Reject if program contains classes, imports, exports, receivers, or tests (handled by full AST engine)
         if len(this.p.imports) > 0 || len(this.p.tests) > 0 { return this.chunk }
@@ -746,11 +798,13 @@ class BcCompiler {
     }
 }
 
+## Performs compile program and returns BcChunk.
 func bcCompileProgram(p: UsParser, fileName: str) -> BcChunk {
     comp = BcCompiler(p)
     return comp.compileProgram(fileName)
 }
 
+## Performs compile with host and returns BcChunk.
 func bcCompileWithHost(p: UsParser, fileName: str, hostNames: List<str>, hostArity: List<int>) -> BcChunk {
     comp = BcCompiler(p)
     for i in range(len(hostNames)) {
@@ -761,6 +815,7 @@ func bcCompileWithHost(p: UsParser, fileName: str, hostNames: List<str>, hostAri
     return comp.compileProgram(fileName)
 }
 
+## Performs val str and returns str.
 func bcValStr(k: int, iv: int, fv: float, sv: str) -> str {
     if k == 1 { return str(iv) }
     if k == 2 { return str(fv) }
@@ -772,6 +827,7 @@ func bcValStr(k: int, iv: int, fv: float, sv: str) -> str {
     return "nil"
 }
 
+## Performs floor div and returns int.
 func bcFloorDiv(a: int, b: int) -> int {
     q = a / b
     r = a % b
@@ -780,6 +836,7 @@ func bcFloorDiv(a: int, b: int) -> int {
 }
 
 # Capability-enforced host context invoked by BcOp.HostCall inside the Bytecode VM.
+## Represents bc host context state and operations.
 class BcHostContext {
     extensionId: str
     capabilities: Map<str, bool>
@@ -817,10 +874,12 @@ class BcHostContext {
         this.lastErr = ""
     }
 
+    ## Performs grant capability on BcHostContext.
     func grantCapability(cap: str) -> nil {
         this.capabilities[cap] = true
     }
 
+    ## Performs require cap on BcHostContext and returns bool.
     func requireCap(cap: str, fnName: str) -> bool {
         if this.capabilities.has(cap) && this.capabilities[cap] {
             return true
@@ -829,6 +888,7 @@ class BcHostContext {
         return false
     }
 
+    ## Performs charge state on BcHostContext and returns bool.
     func chargeState(delta: int) -> bool {
         this.stateBytesUsed += delta
         if this.maxStateBytes > 0 && this.stateBytesUsed > this.maxStateBytes {
@@ -838,6 +898,7 @@ class BcHostContext {
         return true
     }
 
+    ## Invokes the target operation.
     func invoke(fnName: str, args: List<str>) -> str {
         this.lastErr = ""
         if fnName == "hostReadBuffer" {
@@ -908,6 +969,7 @@ class BcHostContext {
     }
 }
 
+## Represents bc exec result state and operations.
 class BcExecResult {
     ok: bool
     retKind: int
@@ -918,6 +980,8 @@ class BcExecResult {
     stepsUsed: int
     memoryBytesUsed: int
     elapsedUs: int
+    errLine: int
+    errStack: List<str>
 
     func init(ok: bool, retKind: int, retInt: int, retFloat: float, retStr: str, error: str, stepsUsed: int, memoryBytesUsed: int, elapsedUs: int) {
         this.ok = ok
@@ -929,15 +993,137 @@ class BcExecResult {
         this.stepsUsed = stepsUsed
         this.memoryBytesUsed = memoryBytesUsed
         this.elapsedUs = elapsedUs
+        this.errLine = 0
+        this.errStack = List<str>()
     }
 }
 
+## Performs line at and returns int.
+func bcLineAt(ch: BcChunk, pc: int) -> int {
+    if pc >= 0 && pc < len(ch.opLines) { return ch.opLines[pc] }
+    return 0
+}
+
+## Performs fn name at pc and returns str.
+func bcFnNameAtPc(ch: BcChunk, pc: int) -> str {
+    best = "<top>"
+    bestStart = -1
+    for i in range(len(ch.fnEntry)) {
+        fe = ch.fnEntry[i]
+        if fe <= pc && fe > bestStart {
+            if i < len(ch.fnNames) {
+                best = ch.fnNames[i]
+                bestStart = fe
+            }
+        }
+    }
+    if ch.entryPc <= pc && ch.entryPc > bestStart {
+        return "<top>"
+    }
+    return best
+}
+
+## Performs capture trace and returns List<str>.
+func bcCaptureTrace(ch: BcChunk, errPc: int, retPc: List<int>, depth: int) -> List<str> {
+    out = List<str>()
+    ln = bcLineAt(ch, errPc)
+    fn = bcFnNameAtPc(ch, errPc)
+    out.push(fn + ":" + str(ln))
+    d = depth - 1
+    while d >= 0 {
+        if d < len(retPc) {
+            cpc = retPc[d] - 1
+            cln = bcLineAt(ch, cpc)
+            cfn = bcFnNameAtPc(ch, cpc)
+            out.push(cfn + ":" + str(cln))
+        }
+        d -= 1
+    }
+    return out
+}
+
+## Performs fail at and returns BcExecResult.
+func bcFailAt(ch: BcChunk, errPc: int, retPc: List<int>, depth: int, err: str, steps: int, memBytes: int, startUs: int) -> BcExecResult {
+    res = bcFailResult(err, steps, memBytes, startUs)
+    res.errLine = bcLineAt(ch, errPc)
+    res.errStack = bcCaptureTrace(ch, errPc, retPc, depth)
+    return res
+}
+
+## Performs validate chunk and returns str.
+func bcValidateChunk(ch: BcChunk, startPc: int) -> str {
+    n = len(ch.ops)
+    if n <= 0 { return "E_INVALID_BYTECODE: empty bytecode chunk" }
+    if len(ch.ra) != n || len(ch.rb) != n || len(ch.rc) != n {
+        return "E_INVALID_BYTECODE: operand table length mismatch"
+    }
+    if startPc < 0 || startPc >= n {
+        return "E_INVALID_BYTECODE: entry pc out of range (" + str(startPc) + ")"
+    }
+    nf = len(ch.fconsts)
+    ns = len(ch.sconsts)
+    nfn = len(ch.fnEntry)
+    nh = len(ch.hostNames)
+    for pc in range(n) {
+        op = ch.ops[pc]
+        if op < BcOp.Halt || op > BcOp.StrTrim {
+            return "E_INVALID_BYTECODE: unknown opcode " + str(op) + " at pc " + str(pc)
+        }
+        a = ch.ra[pc]
+        b = ch.rb[pc]
+        c = ch.rc[pc]
+        if op == BcOp.Jmp && (a < 0 || a >= n) {
+            return "E_INVALID_BYTECODE: jump target out of range (" + str(a) + ") at pc " + str(pc)
+        }
+        if op == BcOp.JmpFalse && (b < 0 || b >= n) {
+            return "E_INVALID_BYTECODE: conditional jump target out of range (" + str(b) + ") at pc " + str(pc)
+        }
+        if op == BcOp.ForStep && (c < 0 || c >= n) {
+            return "E_INVALID_BYTECODE: loop target out of range (" + str(c) + ") at pc " + str(pc)
+        }
+        if op == BcOp.LoadFloat && (b < 0 || b >= nf) {
+            return "E_INVALID_BYTECODE: float constant index out of range (" + str(b) + ") at pc " + str(pc)
+        }
+        if op == BcOp.LoadStr && (b < 0 || b >= ns) {
+            return "E_INVALID_BYTECODE: string constant index out of range (" + str(b) + ") at pc " + str(pc)
+        }
+        if op == BcOp.Call && (b < 0 || b >= nfn || b >= len(ch.fnFrame) || b >= len(ch.fnArity)) {
+            return "E_INVALID_BYTECODE: call target function id out of range (" + str(b) + ") at pc " + str(pc)
+        }
+        if op == BcOp.HostCall && (b < 0 || b >= nh || b >= len(ch.hostArity)) {
+            return "E_INVALID_BYTECODE: host call id out of range (" + str(b) + ") at pc " + str(pc)
+        }
+    }
+    return ""
+}
+
+## Performs cmp fallback and returns int.
+func bcCmpFallback(op: int, kb: int, ib: int, fb: float, sb: str, kc: int, ic: int, fc: float, sc: str) -> int {
+    if kb == 3 && kc == 3 {
+        cmp = bcStrCmp(sb, sc)
+        if op == BcOp.Lt { if cmp < 0 { return 1 }; return 0 }
+        if op == BcOp.Le { if cmp <= 0 { return 1 }; return 0 }
+        if op == BcOp.Gt { if cmp > 0 { return 1 }; return 0 }
+        if cmp >= 0 { return 1 }
+        return 0
+    }
+    lb = fb; if kb == 1 { lb = float(ib) }
+    rc = fc; if kc == 1 { rc = float(ic) }
+    if op == BcOp.Lt { if lb < rc { return 1 }; return 0 }
+    if op == BcOp.Le { if lb <= rc { return 1 }; return 0 }
+    if op == BcOp.Gt { if lb > rc { return 1 }; return 0 }
+    if lb >= rc { return 1 }
+    return 0
+}
+
+## Performs fail result and returns BcExecResult.
 func bcFailResult(err: str, steps: int, memBytes: int, startUs: int) -> BcExecResult {
     elapsed = time.nowUs() - startUs
     if elapsed < 0 { elapsed = 0 }
     return BcExecResult(false, 0, 0, 0.0, "", err, steps, memBytes, elapsed)
 }
 
+## Performs str cmp and returns int.
 func bcStrCmp(a: str, b: str) -> int {
     la = len(a)
     lb = len(b)
@@ -954,14 +1140,17 @@ func bcStrCmp(a: str, b: str) -> int {
     return 0
 }
 
+## Performs err mem and returns BcExecResult.
 func bcErrMem(maxMem: int, steps: int, memBytes: int, startUs: int) -> BcExecResult {
     return bcFailResult("E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)", steps, memBytes, startUs)
 }
 
+## Performs err step and returns BcExecResult.
 func bcErrStep(maxSteps: int, steps: int, memBytes: int, startUs: int) -> BcExecResult {
     return bcFailResult("E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")", steps, memBytes, startUs)
 }
 
+## Performs err time and returns BcExecResult.
 func bcErrTime(maxTimeMs: int, steps: int, memBytes: int, startUs: int) -> BcExecResult {
     return bcFailResult("E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)", steps, memBytes, startUs)
 }
@@ -969,10 +1158,16 @@ func bcErrTime(maxTimeMs: int, steps: int, memBytes: int, startUs: int) -> BcExe
 # Unified flat-register Bytecode VM execution loop with deterministic step, call-depth,
 # memory (maxMemoryBytes), and wall-clock time (maxTimeMs) sandbox enforcement.
 # Value kinds: 0=nil, 1=int, 2=float, 3=str, 4=bool, 5=List<int>, 6=List<float>, 7=List<infer>.
+## Performs exec core and returns BcExecResult.
 func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, hookArgs: List<str>, hostBox: List<BcHostContext>, outputs: List<str>) -> BcExecResult {
     hasHost = len(hostBox) > 0
     startUs = time.nowUs()
+    vErr = bcValidateChunk(ch, startPc)
+    if vErr != "" {
+        return bcFailResult(vErr, 0, 0, startUs)
+    }
     ops = ch.ops
+    nOps = len(ops)
     ra = ch.ra
     rb = ch.rb
     rc = ch.rc
@@ -1035,6 +1230,10 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
     timeTicks = 0
 
     while true {
+        if pc < 0 || pc >= nOps {
+            return bcFailAt(ch, pc, retPc, depth, "E_INVALID_BYTECODE: pc fell off end of bytecode chunk", steps, memBytes, startUs)
+        }
+        curPc = pc
         op = ops[pc]
         a = ra[pc]
         b = rb[pc]
@@ -1140,67 +1339,21 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
         if op == BcOp.Mod {
             ia = fp + a; ib = fp + b; ic = fp + c
             dv = regsI[ic]
-            if dv == 0 { return bcFailResult("E_DIV_ZERO: modulo by zero", steps, memBytes, startUs) }
+            if dv == 0 { return bcFailAt(ch, curPc, retPc, depth, "E_DIV_ZERO: modulo by zero", steps, memBytes, startUs) }
             regsK[ia] = 1; regsI[ia] = regsI[ib] % dv
             continue
         }
-        if op == BcOp.Le {
+        if op == BcOp.Le || op == BcOp.Lt || op == BcOp.Gt || op == BcOp.Ge {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
             regsK[ia] = 4
             if kb == 1 && kc == 1 {
-                if regsI[ib] <= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            } else if kb == 3 && kc == 3 {
-                if bcStrCmp(regsS[ib], regsS[ic]) <= 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
+                if op == BcOp.Le { if regsI[ib] <= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
+                else if op == BcOp.Lt { if regsI[ib] < regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
+                else if op == BcOp.Gt { if regsI[ib] > regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
+                else { if regsI[ib] >= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
             } else {
-                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
-                if fb <= fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            }
-            continue
-        }
-        if op == BcOp.Lt {
-            ia = fp + a; ib = fp + b; ic = fp + c
-            kb = regsK[ib]; kc = regsK[ic]
-            regsK[ia] = 4
-            if kb == 1 && kc == 1 {
-                if regsI[ib] < regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            } else if kb == 3 && kc == 3 {
-                if bcStrCmp(regsS[ib], regsS[ic]) < 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            } else {
-                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
-                if fb < fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            }
-            continue
-        }
-        if op == BcOp.Gt {
-            ia = fp + a; ib = fp + b; ic = fp + c
-            kb = regsK[ib]; kc = regsK[ic]
-            regsK[ia] = 4
-            if kb == 1 && kc == 1 {
-                if regsI[ib] > regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            } else if kb == 3 && kc == 3 {
-                if bcStrCmp(regsS[ib], regsS[ic]) > 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            } else {
-                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
-                if fb > fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            }
-            continue
-        }
-        if op == BcOp.Ge {
-            ia = fp + a; ib = fp + b; ic = fp + c
-            kb = regsK[ib]; kc = regsK[ic]
-            regsK[ia] = 4
-            if kb == 1 && kc == 1 {
-                if regsI[ib] >= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            } else if kb == 3 && kc == 3 {
-                if bcStrCmp(regsS[ib], regsS[ic]) >= 0 { regsI[ia] = 1 } else { regsI[ia] = 0 }
-            } else {
-                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
-                if fb >= fc { regsI[ia] = 1 } else { regsI[ia] = 0 }
+                regsI[ia] = bcCmpFallback(op, kb, regsI[ib], regsF[ib], regsS[ib], kc, regsI[ic], regsF[ic], regsS[ic])
             }
             continue
         }
@@ -1251,7 +1404,7 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             continue
         }
         if op == BcOp.Call {
-            if depth >= maxDepth { return bcFailResult("E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")", steps, memBytes, startUs) }
+            if depth >= maxDepth { return bcFailAt(ch, curPc, retPc, depth, "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")", steps, memBytes, startUs) }
             if maxSteps > 0 {
                 steps += 1
                 if steps > maxSteps { return bcErrStep(maxSteps, steps, memBytes, startUs) }
@@ -1357,14 +1510,14 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             ia = fp + a; ib = fp + b; ic = fp + c
             fb = regsF[ib]; if regsK[ib] == 1 { fb = float(regsI[ib]) }
             fc = regsF[ic]; if regsK[ic] == 1 { fc = float(regsI[ic]) }
-            if fc == 0.0 { return bcFailResult("E_DIV_ZERO: division by zero", steps, memBytes, startUs) }
+            if fc == 0.0 { return bcFailAt(ch, curPc, retPc, depth, "E_DIV_ZERO: division by zero", steps, memBytes, startUs) }
             regsK[ia] = 2; regsF[ia] = fb / fc
             continue
         }
         if op == BcOp.FloorDiv {
             ia = fp + a; ib = fp + b; ic = fp + c
             dv = regsI[ic]
-            if dv == 0 { return bcFailResult("E_DIV_ZERO: division by zero", steps, memBytes, startUs) }
+            if dv == 0 { return bcFailAt(ch, curPc, retPc, depth, "E_DIV_ZERO: division by zero", steps, memBytes, startUs) }
             regsK[ia] = 1; regsI[ia] = bcFloorDiv(regsI[ib], dv)
             continue
         }
@@ -1536,14 +1689,14 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             idx = regsI[ic]
             if kb == 5 {
                 lst = intLists[regsI[ib]]
-                if idx < 0 || idx >= len(lst) { return bcFailResult("E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
+                if idx < 0 || idx >= len(lst) { return bcFailAt(ch, curPc, retPc, depth, "E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
                 regsK[ia] = 1; regsI[ia] = lst[idx]
             } else if kb == 6 {
                 lst = fltLists[regsI[ib]]
-                if idx < 0 || idx >= len(lst) { return bcFailResult("E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
+                if idx < 0 || idx >= len(lst) { return bcFailAt(ch, curPc, retPc, depth, "E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
                 regsK[ia] = 2; regsF[ia] = lst[idx]
             } else {
-                return bcFailResult("E_BOUNDS: list index out of bounds", steps, memBytes, startUs)
+                return bcFailAt(ch, curPc, retPc, depth, "E_BOUNDS: list index out of bounds", steps, memBytes, startUs)
             }
             continue
         }
@@ -1552,15 +1705,15 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             ka = regsK[ia]; idx = regsI[ib]
             if ka == 5 {
                 lst = intLists[regsI[ia]]
-                if idx < 0 || idx >= len(lst) { return bcFailResult("E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
+                if idx < 0 || idx >= len(lst) { return bcFailAt(ch, curPc, retPc, depth, "E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
                 lst[idx] = regsI[ic]
             } else if ka == 6 {
                 lst = fltLists[regsI[ia]]
-                if idx < 0 || idx >= len(lst) { return bcFailResult("E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
+                if idx < 0 || idx >= len(lst) { return bcFailAt(ch, curPc, retPc, depth, "E_BOUNDS: list index out of bounds", steps, memBytes, startUs) }
                 if regsK[ic] == 2 { lst[idx] = regsF[ic] }
                 else { lst[idx] = float(regsI[ic]) }
             } else {
-                return bcFailResult("E_BOUNDS: list index out of bounds", steps, memBytes, startUs)
+                return bcFailAt(ch, curPc, retPc, depth, "E_BOUNDS: list index out of bounds", steps, memBytes, startUs)
             }
             continue
         }
@@ -1644,12 +1797,14 @@ func bcExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, 
             regsS[ia] = trimmed
             continue
         }
+        return bcFailAt(ch, curPc, retPc, depth, "E_INVALID_BYTECODE: unknown opcode " + str(op), steps, memBytes, startUs)
     }
     elapsed = time.nowUs() - startUs
     if elapsed < 0 { elapsed = 0 }
     return BcExecResult(true, 0, 0, 0.0, "", "", steps, memBytes, elapsed)
 }
 
+## Performs wants jit and returns bool.
 func bcWantsJit(ch: BcChunk) -> bool {
     n = len(ch.ops)
     if n >= 48 { return true }
@@ -1666,11 +1821,18 @@ func bcWantsJit(ch: BcChunk) -> bool {
     return false
 }
 
+## Performs run result and returns BcExecResult.
+func bcRunResult(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> BcExecResult {
+    return bcExecCore(ch, pol, ch.entryPc, ch.entryFrame, List<str>(), List<BcHostContext>(), outputs)
+}
+
+## Performs run and returns str.
 func bcRun(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> str {
-    res = bcExecCore(ch, pol, ch.entryPc, ch.entryFrame, List<str>(), List<BcHostContext>(), outputs)
+    res = bcRunResult(ch, pol, outputs)
     return res.error
 }
 
+## Performs call hook and returns BcExecResult.
 func bcCallHook(ch: BcChunk, fnName: str, args: List<str>, pol: SandboxPolicy, hostCtx: BcHostContext, outputs: List<str>) -> BcExecResult {
     if !ch.ok || !ch.fnIds.has(fnName) {
         return BcExecResult(false, 0, 0, 0.0, "", "E_HOOK_MISSING: hook function '" + fnName + "' is not defined", 0, 0, 0)

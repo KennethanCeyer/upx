@@ -4,19 +4,21 @@
 import os
 import io
 import file
+import time
 import process
-import Diag, diagRender from diag
+import Diag, diagRender, diagLineSlice, diagCaretLead, diagRepeatCh from diag
 import UsParser, usParseSource from upx_parser
 import TypeRegistry from upx_d_type
 import usCheckProgram from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
 import upxDbgParseBreak from debugger
-import bcCompileProgram, bcRun, bcWantsJit, BcChunk from bytecode
+import bcCompileProgram, bcRun, bcRunResult, bcWantsJit, BcChunk from bytecode
 import jitRun, jitIsX64Linux from jit
 import upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
 import FastProg, fastCompileUp, fastWantsJit, fastRunVm from upx_fast
 
+## Represents cli read res state and operations.
 class CliReadRes {
     ok: bool
     text: str
@@ -26,11 +28,13 @@ class CliReadRes {
     }
 }
 
+## Performs try read file and returns CliReadRes.
 func upxTryReadFile(path: str) -> CliReadRes {
     if path == "" || file.isDir(path) || !file.exists(path) { return CliReadRes(false, "") }
     return CliReadRes(true, file.readAll(path))
 }
 
+## Performs engine banner and returns str.
 func upxEngineBanner() -> str {
     if jitIsX64Linux() {
         return "upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)"
@@ -38,29 +42,235 @@ func upxEngineBanner() -> str {
     return "upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine)"
 }
 
+## Performs use color and returns bool.
+func upxUseColor(noColorFlag: bool) -> bool {
+    if noColorFlag { return false }
+    if os.env("NO_COLOR") != "" { return false }
+    if os.env("TERM") == "dumb" { return false }
+    return true
+}
+
+## Performs ansi and returns str.
+func upxAnsi(useColor: bool, code: str, text: str) -> str {
+    if !useColor { return text }
+    return "\x1b[" + code + "m" + text + "\x1b[0m"
+}
+
+## Performs edit distance and returns int.
+func upxEditDistance(a: str, b: str) -> int {
+    la = len(a)
+    lb = len(b)
+    if la == 0 { return lb }
+    if lb == 0 { return la }
+    prev = listFill(lb + 1, 0)
+    curr = listFill(lb + 1, 0)
+    for j in range(lb + 1) { prev[j] = j }
+    for i in range(1, la + 1) {
+        curr[0] = i
+        ba = a.byteAt(i - 1)
+        for j in range(1, lb + 1) {
+            cost = 1
+            if ba == b.byteAt(j - 1) { cost = 0 }
+            ins = curr[j - 1] + 1
+            del = prev[j] + 1
+            sub = prev[j - 1] + cost
+            best = ins
+            if del < best { best = del }
+            if sub < best { best = sub }
+            curr[j] = best
+        }
+        for j in range(lb + 1) { prev[j] = curr[j] }
+    }
+    return prev[lb]
+}
+
+## Performs suggest closest and returns str.
+func upxSuggestClosest(input: str, candidates: List<str>, maxDist: int) -> str {
+    best = ""
+    bestD = maxDist + 1
+    for i in range(len(candidates)) {
+        cand = candidates[i]
+        d = upxEditDistance(input, cand)
+        if d < bestD {
+            bestD = d
+            best = cand
+        }
+    }
+    if bestD <= maxDist { return best }
+    return ""
+}
+
+## Performs unknown flag error and returns str.
+func upxUnknownFlagError(cmd: str, flag: str, validFlags: List<str>, useColor: bool) -> str {
+    sb = StrBuf()
+    sb.append(upxAnsi(useColor, "1;31", "upx " + cmd + ": unknown option '" + flag + "'"))
+    sug = upxSuggestClosest(flag, validFlags, 3)
+    if sug != "" {
+        sb.append("\n")
+        sb.append(upxAnsi(useColor, "1;33", "  Did you mean '" + sug + "'?"))
+    }
+    return sb.str()
+}
+
+## Performs format stats and returns str.
+func upxFormatStats(engine: str, elapsedNs: int, rssBytes: int, steps: int, useColor: bool) -> str {
+    ms = float(elapsedNs) / 1000000.0
+    if ms < 0.0 { ms = 0.0 }
+    memStr = ""
+    if rssBytes >= 1048576 {
+        memStr = format_float(float(rssBytes) / 1048576.0, 2) + "MB"
+    } else if rssBytes > 0 {
+        memStr = format_float(float(rssBytes) / 1024.0, 1) + "KB"
+    } else {
+        memStr = "n/a"
+    }
+    msg = "[upx stats] engine=" + engine + " time=" + format_float(ms, 2) + "ms rss=" + memStr
+    if steps > 0 { msg = msg + " steps=" + str(steps) }
+    return upxAnsi(useColor, "2;36", msg)
+}
+
+## Performs format runtime error and returns str.
+func upxFormatRuntimeError(errMsg: str, file: str, src: str, line: int, col: int, stack: List<str>, useColor: bool) -> str {
+    sb = StrBuf()
+    sb.append(upxAnsi(useColor, "1;31", "runtime error: "))
+    sb.append(upxAnsi(useColor, "1", errMsg))
+    flabel = file
+    if flabel == "" { flabel = "<source>" }
+    if line > 0 {
+        c = col
+        if c < 1 { c = 1 }
+        sb.append("\n  ")
+        sb.append(upxAnsi(useColor, "1;36", "-->"))
+        sb.append(" ")
+        sb.append(flabel)
+        sb.append(":")
+        sb.append(str(line))
+        sb.append(":")
+        sb.append(str(c))
+        if src != "" {
+            srcLine = diagLineSlice(src, line)
+            gutter = str(line)
+            pad = diagRepeatCh(" ", len(gutter))
+            pipe = upxAnsi(useColor, "1;36", "|")
+            sb.append("\n ")
+            sb.append(pad)
+            sb.append(" ")
+            sb.append(pipe)
+            sb.append("\n ")
+            sb.append(upxAnsi(useColor, "1;36", gutter))
+            sb.append(" ")
+            sb.append(pipe)
+            sb.append(" ")
+            sb.append(srcLine)
+            # Compute caret column (align to first non-space char when col == 1)
+            caretCol = c - 1
+            if caretCol <= 0 {
+                ws = 0
+                n = len(srcLine)
+                while ws < n && (srcLine.byteAt(ws) == 32 || srcLine.byteAt(ws) == 9) { ws += 1 }
+                caretCol = ws
+            }
+            lead = diagCaretLead(srcLine, caretCol)
+            span = len(srcLine.trim())
+            if span < 1 { span = 1 }
+            if span > 32 { span = 32 }
+            caret = "^"
+            if span > 1 { caret = caret + diagRepeatCh("~", span - 1) }
+            sb.append("\n ")
+            sb.append(pad)
+            sb.append(" ")
+            sb.append(pipe)
+            sb.append(" ")
+            sb.append(lead)
+            sb.append(upxAnsi(useColor, "1;31", caret))
+        }
+    }
+    if len(stack) > 0 {
+        sb.append("\n")
+        sb.append(upxAnsi(useColor, "1;33", "stack trace:"))
+        for i in range(len(stack)) {
+            frame = stack[i]
+            sep = frame.lastIndexOf(":")
+            fnName = frame
+            fLine = ""
+            if sep >= 0 {
+                fnName = frame.readN(0, sep).toStr()
+                fLine = frame.readN(sep + 1, len(frame) - sep - 1).toStr()
+            }
+            sb.append("\n  at ")
+            sb.append(upxAnsi(useColor, "1", fnName))
+            sb.append(" (")
+            sb.append(flabel)
+            if fLine != "" && fLine != "0" {
+                sb.append(":")
+                sb.append(fLine)
+            }
+            sb.append(")")
+        }
+    }
+    return sb.str()
+}
+
+## Performs report fast error.
+func upxReportFastError(errMsg: str, filePath: str, src: str, pol: SandboxPolicy, useColor: bool) -> nil {
+    # Re-run through bytecode VM / AST interpreter ONLY on error path to get exact line + stack trace
+    p = usParseSource(src, filePath)
+    if len(p.errs) == 0 {
+        bc = bcCompileProgram(p, filePath)
+        if bc.ok {
+            dummyOut = List<str>()
+            res = bcRunResult(bc, pol, dummyOut)
+            if !res.ok && (res.errLine > 0 || len(res.errStack) > 0) {
+                io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, res.errLine, 1, res.errStack, useColor))
+                return
+            }
+        }
+        vm = UsInterp(src, filePath, pol)
+        vm.policy.allowJit = false
+        vm.runProgram()
+        if vm.hasError && (vm.errLine > 0 || len(vm.errStack) > 0) {
+            io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, vm.errLine, vm.errCol, vm.errStack, useColor))
+            return
+        }
+    }
+    io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, 0, 0, List<str>(), useColor))
+}
+
+## Performs usage and returns str.
 func upxUsage() -> str {
     return upxEngineBanner() + """
 
 Usage:
-  upx                                                                        Start interactive REPL
-  upx repl [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit]  Start interactive REPL
-  upx run [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] <file.up>  Type-check and run (JIT + Bytecode VM)
-  upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up> Interactive VM debugger (udb)
-  upx eval [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] "<code>"  Evaluate an inline .up snippet
-  upx check <file.up|dir>                                                    Strict static type-check
-  upx test [paths...]                                                        Run `test "..."` blocks in .up files
-  upx upgrade [ver] [--check|--pin|--list|--dry-run|--json]                  Upgrade or switch upx versions
-  upx pin [ver|--toml|--global|--unset]                                      Pin upx version per project or globally
-  upx env [--export|--shell S|--list|--which|--shim|--json]                  Inspect or export per-environment config
-  upx version                                                                Print version"""
+  upx                                                                                           Start interactive REPL
+  upx repl [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] [--no-color]   Start interactive REPL
+  upx run [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] [--stats] [--no-color] <file.up>  Type-check and run
+  upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] [--no-color] <file.up>      Interactive VM debugger (udb)
+  upx eval [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] [--stats] [--no-color] "<code>"  Evaluate inline snippet
+  upx check [--no-color] <file.up|dir>                                                          Strict static type-check
+  upx test [paths...]                                                                           Run `test "..."` blocks in .up files
+  upx upgrade [ver] [--check|--pin|--list|--dry-run|--json]                                     Upgrade or switch upx versions
+  upx pin [ver|--toml|--global|--unset]                                                         Pin upx version per project or globally
+  upx env [--export|--shell S|--list|--which|--shim|--json]                                     Inspect or export per-environment config
+  upx version                                                                                   Print version
+
+Global Flags & Environment:
+  --no-color / NO_COLOR=1                                                                       Disable ANSI color output"""
 }
 
-func upxPrintDiags(diags: List<Diag>, sources: Map<str, str>) -> nil {
+## Performs print diags.
+func upxPrintDiags(diags: List<Diag>, sources: Map<str, str>, useColor: bool) -> nil {
     for i in range(len(diags)) {
-        io.eprintln(diagRender(diags[i], sources))
+        rendered = diagRender(diags[i], sources)
+        if useColor {
+            rendered = rendered.replace("error[", "\x1b[1;31merror[")
+            rendered = rendered.replace("]: ", "]:\x1b[0m ")
+            rendered = rendered.replace("  --> ", "  \x1b[1;36m-->\x1b[0m ")
+        }
+        io.eprintln(rendered)
     }
 }
 
+## Performs fast to bc chunk and returns BcChunk.
 func upxFastToBcChunk(fp: FastProg) -> BcChunk {
     ch = BcChunk()
     ch.ok = fp.ok
@@ -84,9 +294,25 @@ func upxFastToBcChunk(fp: FastProg) -> BcChunk {
     return ch
 }
 
+## Performs run flags and returns List<str>.
+func upxRunFlags() -> List<str> {
+    f = List<str>()
+    f.push("--sandbox"); f.push("--no-jit"); f.push("--max-steps")
+    f.push("--max-mem"); f.push("--max-time"); f.push("--stats"); f.push("--no-color")
+    return f
+}
+
+## Runs a script file using default terminal color settings.
 func upxCmdRun(args: List<str>) -> int {
+    return upxCmdRunColor(args, false)
+}
+
+## Performs cmd run and returns int.
+func upxCmdRunColor(args: List<str>, globalNoColor: bool) -> int {
     useSandbox = false
     noJit = false
+    showStats = false
+    noColor = globalNoColor
     maxSteps = 0
     maxMem = 0
     maxTime = 0
@@ -96,17 +322,26 @@ func upxCmdRun(args: List<str>) -> int {
         a = args[i]
         if a == "--sandbox" { useSandbox = true }
         else if a == "--no-jit" { noJit = true }
+        else if a == "--stats" { showStats = true }
+        else if a == "--no-color" { noColor = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
         else if a == "--max-mem" && i + 1 < len(args) { i += 1; maxMem = args[i].toInt() }
         else if a == "--max-time" && i + 1 < len(args) { i += 1; maxTime = args[i].toInt() }
-        else if !a.startsWith("-") { filePath = a }
+        else if a.startsWith("-") {
+            io.eprintln(upxUnknownFlagError("run", a, upxRunFlags(), upxUseColor(noColor)))
+            return 1
+        }
+        else { filePath = a }
         i += 1
     }
+    useColor = upxUseColor(noColor)
     rr = upxTryReadFile(filePath)
     if !rr.ok {
-        io.eprintln("upx run: file not found: " + filePath)
+        io.eprintln(upxAnsi(useColor, "1;31", "upx run: file not found: " + filePath))
         return 1
     }
+    t0 = 0
+    if showStats { t0 = time.nowNs() }
     src = rr.text
     pol = sandboxTrusted()
     if useSandbox { pol = sandboxStrict() }
@@ -136,8 +371,13 @@ func upxCmdRun(args: List<str>) -> int {
             for oi in range(len(outs)) {
                 print(outs[oi])
             }
+            if showStats {
+                eng = "fast-vm"
+                if ranJit { eng = "jit" }
+                io.eprintln(upxFormatStats(eng, time.nowNs() - t0, os.rssBytes(), 0, useColor))
+            }
             if runErr != "" {
-                io.eprintln("runtime error: " + runErr)
+                upxReportFastError(runErr, filePath, src, pol, useColor)
                 return 1
             }
             return 0
@@ -148,14 +388,14 @@ func upxCmdRun(args: List<str>) -> int {
     p = usParseSource(src, filePath)
     if len(p.errs) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
-        upxPrintDiags(p.diags, srcs)
+        upxPrintDiags(p.diags, srcs, useColor)
         return 1
     }
     reg = TypeRegistry()
     td = usCheckProgram(p, reg)
     if len(td) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
-        upxPrintDiags(td, srcs)
+        upxPrintDiags(td, srcs, useColor)
         return 1
     }
     if filePath.endsWith(".up") {
@@ -163,6 +403,9 @@ func upxCmdRun(args: List<str>) -> int {
         if bc.ok {
             outs = List<str>()
             runErr = ""
+            errLine = 0
+            errStack = List<str>()
+            bcSteps = 0
             ranJit = false
             if pol.allowJit && bcWantsJit(bc) {
                 jr = jitRun(bc, pol, outs)
@@ -172,13 +415,26 @@ func upxCmdRun(args: List<str>) -> int {
                 }
             }
             if !ranJit {
-                runErr = bcRun(bc, pol, outs)
+                bcRes = bcRunResult(bc, pol, outs)
+                runErr = bcRes.error
+                errLine = bcRes.errLine
+                errStack = bcRes.errStack
+                bcSteps = bcRes.stepsUsed
             }
             for oi in range(len(outs)) {
                 print(outs[oi])
             }
+            if showStats {
+                eng = "bytecode-vm"
+                if ranJit { eng = "jit" }
+                io.eprintln(upxFormatStats(eng, time.nowNs() - t0, os.rssBytes(), bcSteps, useColor))
+            }
             if runErr != "" {
-                io.eprintln("runtime error: " + runErr)
+                if ranJit && errLine == 0 && len(errStack) == 0 {
+                    upxReportFastError(runErr, filePath, src, pol, useColor)
+                } else {
+                    io.eprintln(upxFormatRuntimeError(runErr, filePath, src, errLine, 1, errStack, useColor))
+                }
                 return 1
             }
             return 0
@@ -190,16 +446,22 @@ func upxCmdRun(args: List<str>) -> int {
     for oi in range(len(vm.outputs)) {
         print(vm.outputs[oi])
     }
+    if showStats {
+        io.eprintln(upxFormatStats("interp", time.nowNs() - t0, os.rssBytes(), vm.steps, useColor))
+    }
     if vm.hasError {
-        io.eprintln("runtime error: " + vm.errMsg)
+        io.eprintln(upxFormatRuntimeError(vm.errMsg, filePath, src, vm.errLine, vm.errCol, vm.errStack, useColor))
         return 1
     }
     return 0
 }
 
-func upxCmdEval(args: List<str>) -> int {
+## Performs cmd eval and returns int.
+func upxCmdEval(args: List<str>, globalNoColor: bool) -> int {
     useSandbox = false
     noJit = false
+    showStats = false
+    noColor = globalNoColor
     maxSteps = 0
     maxMem = 0
     maxTime = 0
@@ -209,16 +471,25 @@ func upxCmdEval(args: List<str>) -> int {
         a = args[i]
         if a == "--sandbox" { useSandbox = true }
         else if a == "--no-jit" { noJit = true }
+        else if a == "--stats" { showStats = true }
+        else if a == "--no-color" { noColor = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
         else if a == "--max-mem" && i + 1 < len(args) { i += 1; maxMem = args[i].toInt() }
         else if a == "--max-time" && i + 1 < len(args) { i += 1; maxTime = args[i].toInt() }
-        else if !a.startsWith("-") { code = a }
+        else if a.startsWith("--") {
+            io.eprintln(upxUnknownFlagError("eval", a, upxRunFlags(), upxUseColor(noColor)))
+            return 1
+        }
+        else { code = a }
         i += 1
     }
+    useColor = upxUseColor(noColor)
     if code == "" {
-        io.eprintln("upx eval: missing code argument")
+        io.eprintln(upxAnsi(useColor, "1;31", "upx eval: missing code argument"))
         return 1
     }
+    t0 = 0
+    if showStats { t0 = time.nowNs() }
     pol = sandboxTrusted()
     if useSandbox { pol = sandboxStrict() }
     if maxSteps > 0 { pol.maxSteps = maxSteps }
@@ -230,8 +501,11 @@ func upxCmdEval(args: List<str>) -> int {
     for oi in range(len(vm.outputs)) {
         print(vm.outputs[oi])
     }
+    if showStats {
+        io.eprintln(upxFormatStats("interp", time.nowNs() - t0, os.rssBytes(), vm.steps, useColor))
+    }
     if vm.hasError {
-        io.eprintln("runtime error: " + vm.errMsg)
+        io.eprintln(upxFormatRuntimeError(vm.errMsg, "<eval>", code, vm.errLine, vm.errCol, vm.errStack, useColor))
         return 1
     }
     if len(vm.outputs) == 0 && res.kind != 0 {
@@ -240,26 +514,28 @@ func upxCmdEval(args: List<str>) -> int {
     return 0
 }
 
-func upxCheckOneFile(fp: str, reg: TypeRegistry) -> int {
+## Performs check one file and returns int.
+func upxCheckOneFile(fp: str, reg: TypeRegistry, useColor: bool) -> int {
     if !file.exists(fp) {
-        io.eprintln("upx check: file not found: " + fp)
+        io.eprintln(upxAnsi(useColor, "1;31", "upx check: file not found: " + fp))
         return 1
     }
     src = file.readAll(fp)
     p = usParseSource(src, fp)
     srcs = Map<str, str>(); srcs[fp] = src
     if len(p.errs) > 0 {
-        upxPrintDiags(p.diags, srcs)
+        upxPrintDiags(p.diags, srcs, useColor)
         return 1
     }
     td = usCheckProgram(p, reg)
     if len(td) > 0 {
-        upxPrintDiags(td, srcs)
+        upxPrintDiags(td, srcs, useColor)
         return 1
     }
     return 0
 }
 
+## Performs walk files.
 func upxWalkFiles(dir: str, testsOnly: bool, out: List<str>) {
     entries = file.listDir(dir)
     for i in range(len(entries)) {
@@ -276,6 +552,7 @@ func upxWalkFiles(dir: str, testsOnly: bool, out: List<str>) {
     }
 }
 
+## Performs discover files and returns List<str>.
 func upxDiscoverFiles(target: str, testsOnly: bool) -> List<str> {
     out = List<str>()
     t = target.replace("\\", "/")
@@ -287,30 +564,46 @@ func upxDiscoverFiles(target: str, testsOnly: bool) -> List<str> {
     return out
 }
 
-func upxCmdCheck(args: List<str>) -> int {
-    if len(args) < 3 {
-        io.eprintln("upx check: specify a .up file or directory")
+## Performs cmd check and returns int.
+func upxCmdCheck(args: List<str>, globalNoColor: bool) -> int {
+    noColor = globalNoColor
+    target = ""
+    i = 2
+    while i < len(args) {
+        a = args[i]
+        if a == "--no-color" { noColor = true }
+        else if a.startsWith("-") {
+            cf = List<str>(); cf.push("--no-color")
+            io.eprintln(upxUnknownFlagError("check", a, cf, upxUseColor(noColor)))
+            return 1
+        }
+        else { target = a }
+        i += 1
+    }
+    useColor = upxUseColor(noColor)
+    if target == "" {
+        io.eprintln(upxAnsi(useColor, "1;31", "upx check: specify a .up file or directory"))
         return 1
     }
-    target = args[2]
     reg = TypeRegistry()
     if file.isDir(target) {
         files = upxDiscoverFiles(target, false)
         checked = 0
         errs = 0
         for i in range(len(files)) {
-            if upxCheckOneFile(files[i], reg) != 0 { errs += 1 }
+            if upxCheckOneFile(files[i], reg, useColor) != 0 { errs += 1 }
             checked += 1
         }
         if errs > 0 { return 1 }
         print("upx check: " + str(checked) + " file(s) OK")
         return 0
     }
-    if upxCheckOneFile(target, reg) != 0 { return 1 }
+    if upxCheckOneFile(target, reg, useColor) != 0 { return 1 }
     print("upx check: " + target + " OK")
     return 0
 }
 
+## Performs cmd test and returns int.
 func upxCmdTest(args: List<str>) -> int {
     target = "."
     if len(args) >= 3 { target = args[2] }
@@ -350,10 +643,12 @@ func upxCmdTest(args: List<str>) -> int {
     return 0
 }
 
+## Performs repl is decl and returns bool.
 func upxReplIsDecl(line: str) -> bool {
     return line.startsWith("func ") || line.startsWith("class ") || line.startsWith("enum ") || line.startsWith("import ")
 }
 
+## Performs repl is stmt and returns bool.
 func upxReplIsStmt(line: str) -> bool {
     if line.startsWith("if ") || line.startsWith("while ") || line.startsWith("for ") { return true }
     if line.startsWith("print(") || line.startsWith("assert") || line.startsWith("const ") { return true }
@@ -362,6 +657,7 @@ func upxReplIsStmt(line: str) -> bool {
     return false
 }
 
+## Performs repl build source and returns str.
 func upxReplBuildSource(decls: List<str>, stmts: List<str>, extra: str) -> str {
     sb = StrBuf()
     for i in range(len(decls)) {
@@ -379,6 +675,7 @@ func upxReplBuildSource(decls: List<str>, stmts: List<str>, extra: str) -> str {
     return sb.str()
 }
 
+## Performs repl brace delta and returns int.
 func upxReplBraceDelta(line: str) -> int {
     delta = 0
     inStr = false
@@ -407,6 +704,7 @@ func upxReplBraceDelta(line: str) -> int {
     return delta
 }
 
+## Performs repl sandbox summary and returns str.
 func upxReplSandboxSummary(pol: SandboxPolicy) -> str {
     mode = "trusted"
     if !pol.allowFs && !pol.allowNet && !pol.allowProcess { mode = "strict" }
@@ -415,6 +713,7 @@ func upxReplSandboxSummary(pol: SandboxPolicy) -> str {
     return "sandbox=" + mode + " jit=" + jitStr + " maxSteps=" + str(pol.maxSteps) + " maxMem=" + str(pol.maxMemoryBytes) + " maxTimeMs=" + str(pol.maxTimeMs) + " maxCallDepth=" + str(pol.maxCallDepth)
 }
 
+## Performs repl handle line and returns bool.
 func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: SandboxPolicy) -> bool {
     line = raw.trim()
     if line == "" { return true }
@@ -444,25 +743,26 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
         return true
     }
     if line.startsWith(":type ") {
+        useColor = upxUseColor(false)
         expr = line.slice(6, len(line)).trim()
         cand = upxReplBuildSource(decls, stmts, expr)
         p = usParseSource(cand, "<repl>")
         if len(p.errs) > 0 {
             srcs = Map<str, str>(); srcs["<repl>"] = cand
-            upxPrintDiags(p.diags, srcs)
+            upxPrintDiags(p.diags, srcs, useColor)
             return true
         }
         reg = TypeRegistry()
         td = usCheckProgram(p, reg)
         if len(td) > 0 {
             srcs = Map<str, str>(); srcs["<repl>"] = cand
-            upxPrintDiags(td, srcs)
+            upxPrintDiags(td, srcs, useColor)
             return true
         }
         vm = UsInterp(cand, "<repl>", pol)
         res = vm.runProgram()
         if vm.hasError {
-            io.eprintln("runtime error: " + vm.errMsg)
+            io.eprintln(upxFormatRuntimeError(vm.errMsg, "<repl>", cand, vm.errLine, vm.errCol, vm.errStack, useColor))
             return true
         }
         tk = "nil"
@@ -492,7 +792,7 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
         p = usParseSource(cand, "<repl>")
         if len(p.errs) > 0 {
             srcs = Map<str, str>(); srcs["<repl>"] = cand
-            upxPrintDiags(p.diags, srcs)
+            upxPrintDiags(p.diags, srcs, upxUseColor(false))
         } else {
             decls.push(line)
         }
@@ -503,7 +803,7 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
     vm = UsInterp(src, "<repl>", pol)
     res = vm.runProgram()
     if vm.hasError {
-        io.eprintln("runtime error: " + vm.errMsg)
+        io.eprintln(upxFormatRuntimeError(vm.errMsg, "<repl>", src, vm.errLine, vm.errCol, vm.errStack, upxUseColor(false)))
         return true
     }
     for oi in range(len(vm.outputs)) {
@@ -518,9 +818,11 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
     return true
 }
 
-func upxCmdRepl(args: List<str>) -> int {
+## Performs cmd repl and returns int.
+func upxCmdRepl(args: List<str>, globalNoColor: bool) -> int {
     useSandbox = false
     noJit = false
+    noColor = globalNoColor
     maxSteps = 0
     maxMem = 0
     maxTime = 0
@@ -529,9 +831,17 @@ func upxCmdRepl(args: List<str>) -> int {
         a = args[i]
         if a == "--sandbox" { useSandbox = true }
         else if a == "--no-jit" { noJit = true }
+        else if a == "--no-color" { noColor = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
         else if a == "--max-mem" && i + 1 < len(args) { i += 1; maxMem = args[i].toInt() }
         else if a == "--max-time" && i + 1 < len(args) { i += 1; maxTime = args[i].toInt() }
+        else if a.startsWith("-") {
+            rf = List<str>()
+            rf.push("--sandbox"); rf.push("--no-jit"); rf.push("--max-steps")
+            rf.push("--max-mem"); rf.push("--max-time"); rf.push("--no-color")
+            io.eprintln(upxUnknownFlagError("repl", a, rf, upxUseColor(noColor)))
+            return 1
+        }
         i += 1
     }
     pol = sandboxTrusted()
@@ -567,10 +877,12 @@ func upxCmdRepl(args: List<str>) -> int {
     return 0
 }
 
-func upxCmdDebug(args: List<str>) -> int {
+## Performs cmd debug and returns int.
+func upxCmdDebug(args: List<str>, globalNoColor: bool) -> int {
     useSandbox = false
     noStopEntry = false
     traceOn = false
+    noColor = globalNoColor
     maxSteps = 0
     batchCmds = ""
     filePath = ""
@@ -579,42 +891,48 @@ func upxCmdDebug(args: List<str>) -> int {
     while i < len(args) {
         a = args[i]
         if a == "-h" || a == "--help" {
-            print("Usage: upx debug [-b spec] [--batch cmds] [--trace] [--no-stop-entry] [--sandbox] <file.up>")
+            print("Usage: upx debug [-b spec] [--batch cmds] [--trace] [--no-stop-entry] [--sandbox] [--no-color] <file.up>")
             return 0
         } else if a == "--sandbox" { useSandbox = true }
         else if a == "--no-stop-entry" { noStopEntry = true }
         else if a == "--trace" { traceOn = true }
+        else if a == "--no-color" { noColor = true }
         else if a == "--max-steps" && i + 1 < len(args) { i += 1; maxSteps = args[i].toInt() }
         else if (a == "-b" || a == "--break") && i + 1 < len(args) { i += 1; initBreaks.push(args[i]) }
         else if a == "--batch" && i + 1 < len(args) { i += 1; batchCmds = args[i] }
         else if !a.startsWith("-") && filePath == "" { filePath = a }
         else {
-            io.eprintln("upx debug: unknown option: " + a)
+            df = List<str>()
+            df.push("--sandbox"); df.push("--no-stop-entry"); df.push("--trace")
+            df.push("--max-steps"); df.push("--break"); df.push("--batch")
+            df.push("--no-color"); df.push("--help")
+            io.eprintln(upxUnknownFlagError("debug", a, df, upxUseColor(noColor)))
             return 1
         }
         i += 1
     }
+    useColor = upxUseColor(noColor)
     if filePath == "" {
-        io.eprintln("Usage: upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] <file.up>")
+        io.eprintln("Usage: upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--sandbox] [--no-color] <file.up>")
         return 1
     }
     rr = upxTryReadFile(filePath)
     if !rr.ok {
-        io.eprintln("upx debug: file not found: " + filePath)
+        io.eprintln(upxAnsi(useColor, "1;31", "upx debug: file not found: " + filePath))
         return 1
     }
     src = rr.text
     p = usParseSource(src, filePath)
     if len(p.errs) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
-        upxPrintDiags(p.diags, srcs)
+        upxPrintDiags(p.diags, srcs, useColor)
         return 1
     }
     reg = TypeRegistry()
     td = usCheckProgram(p, reg)
     if len(td) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
-        upxPrintDiags(td, srcs)
+        upxPrintDiags(td, srcs, useColor)
         return 1
     }
     pol = sandboxTrusted()
@@ -638,12 +956,22 @@ func upxCmdDebug(args: List<str>) -> int {
         print(vm.outputs[oi])
     }
     if vm.hasError && !vm.dbg.quitRequested {
-        io.eprintln("runtime error: " + vm.errMsg)
+        io.eprintln(upxFormatRuntimeError(vm.errMsg, filePath, src, vm.errLine, vm.errCol, vm.errStack, useColor))
         return 1
     }
     return 0
 }
 
+## Performs subcommands and returns List<str>.
+func upxSubcommands() -> List<str> {
+    c = List<str>()
+    c.push("repl"); c.push("run"); c.push("debug"); c.push("udb")
+    c.push("eval"); c.push("check"); c.push("test"); c.push("upgrade")
+    c.push("pin"); c.push("env"); c.push("version"); c.push("help")
+    return c
+}
+
+## Performs has installed toolchain versions and returns bool.
 func upxHasInstalledToolchainVersions() -> bool {
     root = os.env("UPX_HOME").trim()
     if root == "" {
@@ -655,15 +983,26 @@ func upxHasInstalledToolchainVersions() -> bool {
     return file.isDir(root + "/versions")
 }
 
+## Performs run cli and returns int.
 func upxRunCli(args: List<str>) -> int {
     if upxHasInstalledToolchainVersions() {
         dispRc = upxTcMaybeAutoDispatch(args)
         if dispRc >= 0 { return dispRc }
     }
-    if len(args) < 2 {
-        return upxCmdRepl(args)
+    globalNoColor = false
+    normArgs = args
+    if len(args) >= 2 && args[1] == "--no-color" {
+        globalNoColor = true
+        normArgs = List<str>()
+        normArgs.push(args[0])
+        for ai in range(2, len(args)) {
+            normArgs.push(args[ai])
+        }
     }
-    cmd = args[1]
+    if len(normArgs) < 2 {
+        return upxCmdRepl(normArgs, globalNoColor)
+    }
+    cmd = normArgs[1]
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
         print(upxEngineBanner())
         return 0
@@ -672,15 +1011,20 @@ func upxRunCli(args: List<str>) -> int {
         print(upxUsage())
         return 0
     }
-    if cmd == "repl" { return upxCmdRepl(args) }
-    if cmd == "run" { return upxCmdRun(args) }
-    if cmd == "debug" || cmd == "udb" { return upxCmdDebug(args) }
-    if cmd == "eval" { return upxCmdEval(args) }
-    if cmd == "check" { return upxCmdCheck(args) }
-    if cmd == "test" { return upxCmdTest(args) }
-    if cmd == "upgrade" { return upxTcCmdUpgrade(args) }
-    if cmd == "pin" { return upxTcCmdPin(args) }
-    if cmd == "env" { return upxTcCmdEnv(args) }
-    io.eprintln("upx: unknown command '" + cmd + "'")
+    if cmd == "repl" { return upxCmdRepl(normArgs, globalNoColor) }
+    if cmd == "run" { return upxCmdRunColor(normArgs, globalNoColor) }
+    if cmd == "debug" || cmd == "udb" { return upxCmdDebug(normArgs, globalNoColor) }
+    if cmd == "eval" { return upxCmdEval(normArgs, globalNoColor) }
+    if cmd == "check" { return upxCmdCheck(normArgs, globalNoColor) }
+    if cmd == "test" { return upxCmdTest(normArgs) }
+    if cmd == "upgrade" { return upxTcCmdUpgrade(normArgs) }
+    if cmd == "pin" { return upxTcCmdPin(normArgs) }
+    if cmd == "env" { return upxTcCmdEnv(normArgs) }
+    useColor = upxUseColor(globalNoColor)
+    io.eprintln(upxAnsi(useColor, "1;31", "upx: unknown command '" + cmd + "'"))
+    sug = upxSuggestClosest(cmd, upxSubcommands(), 2)
+    if sug != "" {
+        io.eprintln(upxAnsi(useColor, "1;33", "  Did you mean '" + sug + "'?"))
+    }
     return 1
 }

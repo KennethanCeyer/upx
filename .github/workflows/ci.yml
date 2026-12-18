@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_TOOLCHAIN_VERSION: "0.4.1"
+  UP_TOOLCHAIN_VERSION: "0.4.2"
 
 jobs:
   build-and-test:
@@ -34,18 +34,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout up compiler core (main)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: KennethanCeyer/up
           ref: main
           path: up
 
       - name: Checkout upx into up/upx
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: up/upx
 
-      - name: Install standalone up v0.4.1 (Unix)
+      - name: Install standalone up v0.4.2 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -55,7 +55,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Install standalone up v0.4.1 (Windows)
+      - name: Install standalone up v0.4.2 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -72,13 +72,14 @@ jobs:
             throw "Expected up $($env:UP_TOOLCHAIN_VERSION), got: $ver"
           }
 
-      - name: Run up lint (0 issues) (Linux)
+      - name: Run up lint (0 issues) and doc coverage (>= 95%) (Linux)
         if: matrix.coverage_gate
         working-directory: up/upx
         shell: bash
         run: |
           set -euo pipefail
           up lint
+          up doc --check --min-coverage 95
 
       - name: Build upx binary (-O3) (Unix)
         if: runner.os != 'Windows'
@@ -186,7 +187,7 @@ jobs:
 
       - name: Upload musl up artifact
         if: matrix.coverage_gate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: up-musl-x86_64
           path: ${{ runner.temp }}/up-musl-art/up-musl
@@ -250,20 +251,20 @@ jobs:
           esac
 
       - name: Checkout up compiler core (main)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: KennethanCeyer/up
           ref: main
           path: up
 
       - name: Checkout upx into up/upx
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: up/upx
 
       - name: Download musl up compiler (Alpine)
         if: matrix.musl
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
@@ -280,7 +281,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/zig" version
 
-      - name: Install standalone up v0.4.1, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.4.2, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail

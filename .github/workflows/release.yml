@@ -24,13 +24,13 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout up compiler core
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: KennethanCeyer/up
           path: up
 
       - name: Checkout upx into up/upx
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: up/upx
 
@@ -136,13 +136,13 @@ jobs:
           ls -lh dist/release/
 
       - name: Upload Linux release files
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-linux
           path: up/upx/dist/release/*
 
       - name: Upload macOS staging
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: staging-macos
           path: |
@@ -150,7 +150,7 @@ jobs:
             up/upx/dist/staging/darwin-x86_64
 
       - name: Upload Windows staging
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: staging-windows
           path: up/upx/dist/staging/windows-x86_64
@@ -160,7 +160,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Download macOS staging
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: staging-macos
           path: staging
@@ -252,7 +252,7 @@ jobs:
           ls -lh out/
 
       - name: Upload macOS release packages (.tar.gz + .dmg)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-macos
           path: out/*
@@ -262,10 +262,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout packaging assets
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download Windows staging
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: staging-windows
           path: staging
@@ -369,7 +369,7 @@ jobs:
           & "C:\Program Files\upx\bin\upx.exe" version
 
       - name: Upload Windows release packages (.zip + .msi + .msix)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-windows
           path: |
@@ -382,7 +382,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Download Windows MSIX artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-windows
           path: store-artifacts
@@ -420,7 +420,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: release-*
           path: collected
@@ -446,6 +446,6 @@ jobs:
           fi
 
       - name: Attest build provenance for all release packages
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'final/upx-*'

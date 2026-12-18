@@ -12,6 +12,7 @@ import process
 const UPX_CURRENT_VERSION = "0.1.0"
 const UPX_DEFAULT_REPO = "KennethanCeyer/upx"
 
+## Represents upx resolved version state and operations.
 class UpxResolvedVersion {
     version: str
     source: str
@@ -28,6 +29,7 @@ class UpxResolvedVersion {
     }
 }
 
+## Represents upx release info state and operations.
 class UpxReleaseInfo {
     ok: bool
     tag: str
@@ -52,6 +54,7 @@ class UpxReleaseInfo {
     }
 }
 
+## Performs shell quote and returns str.
 func upxTcShellQuote(s: str) -> str {
     if os.platform() == "windows" {
         return "\"" + s.replace("\"", "\\\"") + "\""
@@ -59,6 +62,7 @@ func upxTcShellQuote(s: str) -> str {
     return "'" + s.replace("'", "'\\''") + "'"
 }
 
+## Performs is digits and returns bool.
 func upxTcIsDigits(s: str) -> bool {
     if len(s) == 0 { return false }
     for i in range(len(s)) {
@@ -68,6 +72,7 @@ func upxTcIsDigits(s: str) -> bool {
     return true
 }
 
+## Performs normalize version and returns str.
 func upxTcNormalizeVersion(raw: str) -> str {
     t = raw.trim()
     hashIdx = t.indexOf("#")
@@ -78,6 +83,7 @@ func upxTcNormalizeVersion(raw: str) -> str {
     return t
 }
 
+## Performs is valid semver and returns bool.
 func upxTcIsValidSemver(raw: str) -> bool {
     v = upxTcNormalizeVersion(raw)
     if v == "" { return false }
@@ -93,6 +99,7 @@ func upxTcIsValidSemver(raw: str) -> bool {
     return upxTcIsDigits(parts[0]) && upxTcIsDigits(parts[1]) && upxTcIsDigits(parts[2])
 }
 
+## Performs parse semver parts and returns List<int>.
 func upxTcParseSemverParts(raw: str) -> List<int> {
     out = [0, 0, 0, 0]
     if !upxTcIsValidSemver(raw) { return out }
@@ -112,6 +119,7 @@ func upxTcParseSemverParts(raw: str) -> List<int> {
     return out
 }
 
+## Performs compare semver and returns int.
 func upxTcCompareSemver(a: str, b: str) -> int {
     pa = upxTcParseSemverParts(a)
     pb = upxTcParseSemverParts(b)
@@ -126,6 +134,7 @@ func upxTcCompareSemver(a: str, b: str) -> int {
     return 0
 }
 
+## Performs normalize os and returns str.
 func upxTcNormalizeOs(raw: str) -> str {
     lo = raw.toLower().trim()
     if lo == "darwin" || lo == "macos" { return "darwin" }
@@ -133,6 +142,7 @@ func upxTcNormalizeOs(raw: str) -> str {
     return "linux"
 }
 
+## Performs normalize arch and returns str.
 func upxTcNormalizeArch(osName: str, raw: str) -> str {
     lo = raw.toLower().trim()
     if lo == "arm64" || lo == "aarch64" {
@@ -142,12 +152,14 @@ func upxTcNormalizeArch(osName: str, raw: str) -> str {
     return "x86_64"
 }
 
+## Performs detect os and returns str.
 func upxTcDetectOs() -> str {
     ov = os.env("UPX_TEST_OS")
     if ov != "" { return upxTcNormalizeOs(ov) }
     return upxTcNormalizeOs(os.platform())
 }
 
+## Performs detect arch and returns str.
 func upxTcDetectArch(osName: str) -> str {
     ov = os.env("UPX_TEST_ARCH")
     if ov != "" { return upxTcNormalizeArch(osName, ov) }
@@ -161,11 +173,13 @@ func upxTcDetectArch(osName: str) -> str {
     return upxTcNormalizeArch(osName, raw)
 }
 
+## Performs bin name and returns str.
 func upxTcBinName(osName: str) -> str {
     if osName == "windows" { return "upx.exe" }
     return "upx"
 }
 
+## Performs home dir and returns str.
 func upxTcHomeDir() -> str {
     h = os.env("HOME")
     if h != "" { return h }
@@ -174,6 +188,7 @@ func upxTcHomeDir() -> str {
     return os.cwd()
 }
 
+## Performs root dir and returns str.
 func upxTcRootDir() -> str {
     ov = os.env("UPX_HOME")
     if ov != "" { return ov }
@@ -182,45 +197,54 @@ func upxTcRootDir() -> str {
     return path.join(path.join(path.join(upxTcHomeDir(), ".local"), "share"), "upx")
 }
 
+## Performs install dir and returns str.
 func upxTcInstallDir() -> str {
     ov = os.env("UPX_INSTALL_DIR")
     if ov != "" { return ov }
     return path.join(path.join(upxTcHomeDir(), ".local"), "bin")
 }
 
+## Performs versions dir and returns str.
 func upxTcVersionsDir() -> str {
     return path.join(upxTcRootDir(), "versions")
 }
 
+## Performs version dir and returns str.
 func upxTcVersionDir(ver: str) -> str {
     return path.join(upxTcVersionsDir(), upxTcNormalizeVersion(ver))
 }
 
+## Performs version bin path and returns str.
 func upxTcVersionBinPath(ver: str, osName: str) -> str {
     return path.join(path.join(upxTcVersionDir(ver), "bin"), upxTcBinName(osName))
 }
 
+## Performs default file and returns str.
 func upxTcDefaultFile() -> str {
     return path.join(upxTcRootDir(), "default")
 }
 
+## Performs repo slug and returns str.
 func upxTcRepoSlug() -> str {
     ov = os.env("UPX_REPO")
     if ov != "" { return ov }
     return UPX_DEFAULT_REPO
 }
 
+## Performs releases api url and returns str.
 func upxTcReleasesApiUrl() -> str {
     ov = os.env("UPX_RELEASES_API_URL")
     if ov != "" { return ov }
     return "https://api.github.com/repos/" + upxTcRepoSlug() + "/releases?per_page=30"
 }
 
+## Performs is truthy and returns bool.
 func upxTcIsTruthy(val: str) -> bool {
     lo = val.trim().toLower()
     return lo == "1" || lo == "true" || lo == "yes" || lo == "on"
 }
 
+## Performs read toml toolchain pin and returns str.
 func upxTcReadTomlToolchainPin(tomlPath: str, toolKey: str) -> str {
     if !file.exists(tomlPath) || file.isDir(tomlPath) { return "" }
     lines = file.readAll(tomlPath).split("\n")
@@ -249,6 +273,7 @@ func upxTcReadTomlToolchainPin(tomlPath: str, toolKey: str) -> str {
     return ""
 }
 
+## Performs write toml toolchain pin and returns bool.
 func upxTcWriteTomlToolchainPin(tomlPath: str, toolKey: str, ver: str) -> bool {
     norm = upxTcNormalizeVersion(ver)
     if !upxTcIsValidSemver(norm) { return false }
@@ -295,6 +320,7 @@ func upxTcWriteTomlToolchainPin(tomlPath: str, toolKey: str, ver: str) -> bool {
     return file.writeAll(tomlPath, out.join("\n") + "\n") >= 0
 }
 
+## Performs read global default and returns str.
 func upxTcReadGlobalDefault() -> str {
     df = upxTcDefaultFile()
     if !file.exists(df) || file.isDir(df) { return "" }
@@ -303,6 +329,7 @@ func upxTcReadGlobalDefault() -> str {
     return ""
 }
 
+## Performs list installed and returns List<str>.
 func upxTcListInstalled() -> List<str> {
     out = List<str>()
     vd = upxTcVersionsDir()
@@ -319,6 +346,7 @@ func upxTcListInstalled() -> List<str> {
     return out
 }
 
+## Performs resolve version and returns UpxResolvedVersion.
 func upxTcResolveVersion(startDir: str) -> UpxResolvedVersion {
     res = UpxResolvedVersion()
     osName = upxTcDetectOs()
@@ -376,21 +404,25 @@ func upxTcResolveVersion(startDir: str) -> UpxResolvedVersion {
     return res
 }
 
+## Performs json str and returns str.
 func upxTcJsonStr(obj: Json, key: str) -> str {
     if obj.kind() == "object" && obj.has(key) { return obj.get(key).asStr() }
     return ""
 }
 
+## Performs json bool and returns bool.
 func upxTcJsonBool(obj: Json, key: str) -> bool {
     if obj.kind() == "object" && obj.has(key) { return obj.get(key).asBool() }
     return false
 }
 
+## Performs is cli tag and returns bool.
 func upxTcIsCliTag(tag: str) -> bool {
     if !tag.startsWith("v") { return false }
     return upxTcIsValidSemver(tag)
 }
 
+## Performs extract release and returns UpxReleaseInfo.
 func upxTcExtractRelease(obj: Json, osName: str, archName: str) -> UpxReleaseInfo {
     info = UpxReleaseInfo()
     tag = upxTcJsonStr(obj, "tag_name")
@@ -446,6 +478,7 @@ func upxTcExtractRelease(obj: Json, osName: str, archName: str) -> UpxReleaseInf
     return info
 }
 
+## Performs parse releases json and returns UpxReleaseInfo.
 func upxTcParseReleasesJson(rawJson: str, targetVer: str, osName: str, archName: str, includePre: bool) -> UpxReleaseInfo {
     res = UpxReleaseInfo()
     if rawJson.trim() == "" {
@@ -497,6 +530,7 @@ func upxTcParseReleasesJson(rawJson: str, targetVer: str, osName: str, archName:
     return best
 }
 
+## Performs parse sha256 line and returns str.
 func upxTcParseSha256Line(rawLine: str, filename: str) -> str {
     line = rawLine.trim()
     if line == "" { return "" }
@@ -509,6 +543,7 @@ func upxTcParseSha256Line(rawLine: str, filename: str) -> str {
     return ""
 }
 
+## Performs parse sha256 sums and returns str.
 func upxTcParseSha256Sums(text: str, filename: str) -> str {
     lines = text.split("\n")
     for i in range(len(lines)) {
@@ -518,6 +553,7 @@ func upxTcParseSha256Sums(text: str, filename: str) -> str {
     return ""
 }
 
+## Performs extract hex64 and returns str.
 func upxTcExtractHex64(raw: str) -> str {
     lines = raw.split("\n")
     for i in range(len(lines)) {
@@ -539,6 +575,7 @@ func upxTcExtractHex64(raw: str) -> str {
     return ""
 }
 
+## Performs compute file sha256 and returns str.
 func upxTcComputeFileSha256(filePath: str) -> str {
     if os.platform() == "windows" {
         wp = filePath.replace("/", "\\")
@@ -554,6 +591,7 @@ func upxTcComputeFileSha256(filePath: str) -> str {
     return upxTcExtractHex64(out)
 }
 
+## Performs fetch text and returns str.
 func upxTcFetchText(url: str) -> str {
     mock = os.env("UPX_UPDATE_MOCK_JSON")
     if mock != "" { return mock }
@@ -572,6 +610,7 @@ func upxTcFetchText(url: str) -> str {
     return process.capture("wget -qO- --timeout=5 --header='Accept: application/vnd.github+json' --header='User-Agent: upx' " + q + " 2>/dev/null")
 }
 
+## Performs copy file and returns bool.
 func upxTcCopyFile(srcPath: str, destPath: str) -> bool {
     if srcPath == "" || destPath == "" || !file.exists(srcPath) || file.isDir(srcPath) { return false }
     if os.platform() == "windows" {
@@ -580,6 +619,7 @@ func upxTcCopyFile(srcPath: str, destPath: str) -> bool {
     return process.exec("cp -f " + upxTcShellQuote(srcPath) + " " + upxTcShellQuote(destPath) + " >/dev/null 2>&1") == 0 && file.exists(destPath)
 }
 
+## Performs download file and returns bool.
 func upxTcDownloadFile(url: str, destPath: str) -> bool {
     if url == "" || destPath == "" { return false }
     if url.startsWith("file://") { return upxTcCopyFile(url.slice(7, len(url)), destPath) }
@@ -592,6 +632,7 @@ func upxTcDownloadFile(url: str, destPath: str) -> bool {
     return process.exec("wget -qO " + upxTcShellQuote(destPath) + " " + upxTcShellQuote(url) + " >/dev/null 2>&1") == 0 && file.exists(destPath)
 }
 
+## Performs remove tree.
 func upxTcRemoveTree(dirPath: str) -> nil {
     if dirPath == "" || !file.exists(dirPath) { return }
     if os.platform() == "windows" {
@@ -601,6 +642,7 @@ func upxTcRemoveTree(dirPath: str) -> nil {
     }
 }
 
+## Performs extract archive and returns bool.
 func upxTcExtractArchive(archivePath: str, destDir: str) -> bool {
     _ = file.mkdirAll(destDir)
     if archivePath.toLower().endsWith(".zip") {
@@ -618,6 +660,7 @@ func upxTcExtractArchive(archivePath: str, destDir: str) -> bool {
     return process.exec("tar -xzf " + upxTcShellQuote(archivePath) + " -C " + upxTcShellQuote(destDir) + " >/dev/null 2>&1") == 0
 }
 
+## Performs locate bin and returns str.
 func upxTcLocateBin(extractDir: str, osName: str) -> str {
     bn = upxTcBinName(osName)
     cands = [path.join(extractDir, bn), path.join(path.join(extractDir, "bin"), bn)]
@@ -637,6 +680,7 @@ func upxTcLocateBin(extractDir: str, osName: str) -> str {
     return ""
 }
 
+## Performs atomic place bin and returns bool.
 func upxTcAtomicPlaceBin(srcBin: str, destPath: str, osName: str) -> bool {
     parent = path.dir(destPath)
     if parent != "" && parent != "." { _ = file.mkdirAll(parent) }
@@ -661,6 +705,7 @@ func upxTcAtomicPlaceBin(srcBin: str, destPath: str, osName: str) -> bool {
     return true
 }
 
+## Performs activate version and returns str.
 func upxTcActivateVersion(ver: str, osName: str, updateDefault: bool) -> str {
     norm = upxTcNormalizeVersion(ver)
     vBin = upxTcVersionBinPath(norm, osName)
@@ -674,6 +719,7 @@ func upxTcActivateVersion(ver: str, osName: str, updateDefault: bool) -> str {
     return dest
 }
 
+## Performs render shim script and returns str.
 func upxTcRenderShimScript() -> str {
     defaultHome = upxTcRootDir()
     if defaultHome == "" { defaultHome = "$HOME/.local/share/upx" }
@@ -709,6 +755,7 @@ func upxTcRenderShimScript() -> str {
         "exit 1\n"
 }
 
+## Performs detect shell name and returns str.
 func upxTcDetectShellName(explicitShell: str) -> str {
     if explicitShell != "" { return explicitShell.toLower().trim() }
     if os.platform() == "windows" { return "pwsh" }
@@ -719,6 +766,7 @@ func upxTcDetectShellName(explicitShell: str) -> str {
     return "sh"
 }
 
+## Performs render env exports and returns str.
 func upxTcRenderEnvExports(shellName: str, ver: str, binDir: str, homeDir: str) -> str {
     sh = shellName.toLower().trim()
     if sh == "fish" {
@@ -733,6 +781,7 @@ func upxTcRenderEnvExports(shellName: str, ver: str, binDir: str, homeDir: str) 
     return "export UPX_HOME=\"" + homeDir + "\"\nexport UPX_VERSION=\"" + ver + "\"\nexport PATH=\"" + binDir + ":$PATH\""
 }
 
+## Performs maybe auto dispatch and returns int.
 func upxTcMaybeAutoDispatch(args: List<str>) -> int {
     if upxTcIsTruthy(os.env("UPX_NO_AUTO_DISPATCH")) { return -1 }
     if os.env("UPX_DISPATCHED_VERSION") != "" { return -1 }
@@ -756,6 +805,7 @@ func upxTcMaybeAutoDispatch(args: List<str>) -> int {
     return rc
 }
 
+## Performs cmd pin and returns int.
 func upxTcCmdPin(args: List<str>) -> int {
     isGlobal = false
     useToml = false
@@ -859,6 +909,7 @@ Usage:
     return 0
 }
 
+## Performs cmd env and returns int.
 func upxTcCmdEnv(args: List<str>) -> int {
     shellName = ""
     doExport = false
@@ -984,6 +1035,7 @@ Usage:
     return 0
 }
 
+## Performs cmd upgrade and returns int.
 func upxTcCmdUpgrade(args: List<str>) -> int {
     checkOnly = false
     forceReinstall = false

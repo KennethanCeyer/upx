@@ -13,26 +13,29 @@ import crypto
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
-import upCanonBuiltin from types
 import UsTok from upx_tok
 import UsNode, usFlagRecv, usFlagSide, usFlagStatic from upx_ast
 import UsParser, usParseSource from upx_parser
 import TypeRegistry from upx_d_type
-import usCheckProgram, usNormalizeType, usStripOpt, usIsIntType, usIsFloatType from upx_types
+import usCheckProgram, usNormalizeType, usStripOpt, usIsIntType, usIsFloatType, upxCanonBuiltin from upx_types
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import BcChunk, bcCompileProgram, bcRun from bytecode
+import BcChunk, bcCompileProgram, bcRun, bcRunResult from bytecode
 import JitModule, jitRun, jitCompileModule, JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit
 import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
 
+## Performs pow linux and returns float.
 @c.extern(lib = "libm.so.6", sym = "pow")
 func usPowLinux(base: float, exp: float) -> float
 
+## Performs pow mac and returns float.
 @c.extern(lib = "libSystem.B.dylib", sym = "pow")
 func usPowMac(base: float, exp: float) -> float
 
+## Performs pow win and returns float.
 @c.extern(lib = "ucrtbase.dll", sym = "pow")
 func usPowWin(base: float, exp: float) -> float
 
+## Performs pow and returns float.
 func usPow(base: float, exp: float) -> float {
     if exp == 0.0 { return 1.0 }
     if exp == 1.0 { return base }
@@ -93,6 +96,7 @@ func usPow(base: float, exp: float) -> float {
     return er * scale
 }
 
+## Enumeration defining val kind variants.
 enum ValKind {
     VNil = 0
     VBool
@@ -109,6 +113,7 @@ enum ValKind {
     VJson
 }
 
+## Represents us val state and operations.
 class UsVal {
     kind: int
     iv: int
@@ -129,29 +134,44 @@ class UsVal {
     }
 }
 
+## Performs nil and returns UsVal.
 func vNil() -> UsVal { return UsVal(ValKind.VNil, 0, 0.0, "", false, -1) }
+## Performs bool and returns UsVal.
 func vBool(b: bool) -> UsVal { return UsVal(ValKind.VBool, 0, 0.0, "", b, -1) }
+## Performs int and returns UsVal.
 func vInt(n: int) -> UsVal { return UsVal(ValKind.VInt, n, float(n), "", n != 0, -1) }
+## Performs float and returns UsVal.
 func vFloat(f: float) -> UsVal { return UsVal(ValKind.VFloat, int(f), f, "", f != 0.0, -1) }
+## Performs str and returns UsVal.
 func vStr(s: str) -> UsVal { return UsVal(ValKind.VStr, 0, 0.0, s, len(s) > 0, -1) }
+## Performs list ref and returns UsVal.
 func vListRef(id: int) -> UsVal { return UsVal(ValKind.VList, 0, 0.0, "", true, id) }
+## Performs obj ref and returns UsVal.
 func vObjRef(id: int, typeTag: str) -> UsVal { return UsVal(ValKind.VObj, 0, 0.0, typeTag, true, id) }
+## Performs func ref and returns UsVal.
 func vFuncRef(id: int, name: str) -> UsVal { return UsVal(ValKind.VFunc, 0, 0.0, name, true, id) }
+## Performs flow ref and returns UsVal.
 func vFlowRef(id: int) -> UsVal { return UsVal(ValKind.VFlow, 0, 0.0, "", true, id) }
+## Performs side ref and returns UsVal.
 func vSideRef(id: int) -> UsVal { return UsVal(ValKind.VSide, 0, 0.0, "", true, id) }
+## Performs pipe ref and returns UsVal.
 func vPipeRef(id: int) -> UsVal { return UsVal(ValKind.VPipe, 0, 0.0, "", true, id) }
+## Performs group ref and returns UsVal.
 func vGroupRef(id: int) -> UsVal { return UsVal(ValKind.VFlowGroup, 0, 0.0, "", true, id) }
 
+## Performs json ref and returns UsVal.
 func vJsonRef(id: int) -> UsVal {
     return UsVal(ValKind.VJson, 0, 0.0, "Json", false, id)
 }
 
+## Performs clone and returns UsVal.
 func vClone(v: UsVal) -> UsVal {
     c = UsVal(v.kind, v.iv, v.fv, v.sv, v.bv, v.refId)
     c.frozen = v.frozen
     return c
 }
 
+## Performs is truthy and returns bool.
 func vIsTruthy(v: UsVal) -> bool {
     if v.kind == ValKind.VNil { return false }
     if v.kind == ValKind.VBool { return v.bv }
@@ -161,6 +181,7 @@ func vIsTruthy(v: UsVal) -> bool {
     return true
 }
 
+## Performs str cmp and returns int.
 func usStrCmp(a: str, b: str) -> int {
     na = len(a)
     nb = len(b)
@@ -177,18 +198,21 @@ func usStrCmp(a: str, b: str) -> int {
     return 0
 }
 
+## Performs floor int and returns int.
 func usFloorInt(x: float) -> int {
     n = int(x)
     if float(n) > x { return n - 1 }
     return n
 }
 
+## Performs ceil int and returns int.
 func usCeilInt(x: float) -> int {
     n = int(x)
     if float(n) < x { return n + 1 }
     return n
 }
 
+## Performs num and returns float.
 func vNum(v: UsVal) -> float {
     if v.kind == ValKind.VInt { return float(v.iv) }
     if v.kind == ValKind.VFloat { return v.fv }
@@ -196,6 +220,7 @@ func vNum(v: UsVal) -> float {
     return 0.0
 }
 
+## Represents us list box state and operations.
 class UsListBox {
     items: List<UsVal>
     frozen: bool
@@ -206,6 +231,7 @@ class UsListBox {
     }
 }
 
+## Represents us obj box state and operations.
 class UsObjBox {
     clsName: str
     keys: List<str>
@@ -219,12 +245,14 @@ class UsObjBox {
         this.frozen = false
     }
 
+    ## Updates state to set key.
     func setKey(k: str, v: UsVal) -> nil {
         if !this.vals.has(k) { this.keys.push(k) }
         this.vals[k] = vClone(v)
     }
 }
 
+## Represents us func box state and operations.
 class UsFuncBox {
     nodeId: int
     envId: int
@@ -243,6 +271,7 @@ class UsFuncBox {
     }
 }
 
+## Represents us env state and operations.
 class UsEnv {
     parent: int
     keys: List<str>
@@ -257,6 +286,7 @@ class UsEnv {
     }
 }
 
+## Represents us flow box state and operations.
 class UsFlowBox {
     done: bool
     hasNative: bool
@@ -279,6 +309,7 @@ class UsFlowBox {
     }
 }
 
+## Represents us side box state and operations.
 class UsSideBox {
     yields: List<UsVal>
     cursor: int
@@ -289,6 +320,7 @@ class UsSideBox {
     }
 }
 
+## Represents us pipe box state and operations.
 class UsPipeBox {
     cap: int
     buf: List<UsVal>
@@ -301,6 +333,7 @@ class UsPipeBox {
     }
 }
 
+## Represents us group box state and operations.
 class UsGroupBox {
     flowIds: List<int>
     cancelled: bool
@@ -314,6 +347,7 @@ class UsGroupBox {
 # Isolated native worker entry point executed on `up`'s M:N work-stealing thread pool!
 # Takes Sendable `str` arguments (source, function name, encoded primitive args) so `up`'s
 # borrow checker verifies zero data races and 0-byte leaks across native threads.
+## Performs native flow worker and returns str.
 func usNativeFlowWorker(src: str, fnName: str, encodedArgs: str) -> str {
     vm = UsInterp(src, "<flow>", sandboxStrict())
     vm.policy.allowThreads = false
@@ -335,6 +369,7 @@ func usNativeFlowWorker(src: str, fnName: str, encodedArgs: str) -> str {
     return vm.serializeVal(res)
 }
 
+## Represents us interp state and operations.
 class UsInterp {
     src: str
     file: str
@@ -365,6 +400,13 @@ class UsInterp {
     sigVal: UsVal
     hasError: bool
     errMsg: str
+    curLine: int
+    curCol: int
+    errLine: int
+    errCol: int
+    callFnStack: List<str>
+    callLineStack: List<int>
+    errStack: List<str>
     # Active `side` coroutine yield collector (-1 if not inside side func)
     activeSideId: int
     callArgNames: List<str>
@@ -395,6 +437,13 @@ class UsInterp {
         this.sigVal = vNil()
         this.hasError = false
         this.errMsg = ""
+        this.curLine = 0
+        this.curCol = 0
+        this.errLine = 0
+        this.errCol = 0
+        this.callFnStack = List<str>()
+        this.callLineStack = List<int>()
+        this.errStack = List<str>()
         this.activeSideId = -1
         this.callArgNames = List<str>()
         this.dbg = UpxDbgState()
@@ -403,6 +452,7 @@ class UsInterp {
         this.initGlobals()
     }
 
+    ## Performs init globals on UsInterp.
     func initGlobals() -> nil {
         # Register built-in module objects (`Math`, `JSON`, `console`, `file`, `os`, `time`)
         mathId = this.newObj("Math")
@@ -421,6 +471,7 @@ class UsInterp {
         this.envDefine(0, "crypto", vObjRef(this.newObj("CryptoMod"), "CryptoMod"))
     }
 
+    ## Updates state to register host fn.
     func registerHostFn(name: str, hostId: int) -> nil {
         this.hostFns[name] = hostId
         fid = len(this.funcs)
@@ -431,12 +482,14 @@ class UsInterp {
         this.envDefine(0, name, vFuncRef(fid, name))
     }
 
+    ## Performs new env on UsInterp and returns int.
     func newEnv(parent: int) -> int {
         id = len(this.envs)
         this.envs.push(UsEnv(parent))
         return id
     }
 
+    ## Performs new list on UsInterp and returns int.
     func newList() -> int {
         if this.policy.maxObjects > 0 && len(this.lists) + len(this.objs) >= this.policy.maxObjects {
             this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
@@ -447,6 +500,7 @@ class UsInterp {
         return id
     }
 
+    ## Performs new obj on UsInterp and returns int.
     func newObj(clsName: str) -> int {
         if this.policy.maxObjects > 0 && len(this.lists) + len(this.objs) >= this.policy.maxObjects {
             this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
@@ -457,6 +511,7 @@ class UsInterp {
         return id
     }
 
+    ## Performs env define on UsInterp.
     func envDefine(envId: int, name: str, val: UsVal) -> nil {
         if !this.envs[envId].vars.has(name) {
             this.envs[envId].keys.push(name)
@@ -464,6 +519,7 @@ class UsInterp {
         this.envs[envId].vars[name] = vClone(val)
     }
 
+    ## Performs env get on UsInterp and returns UsVal.
     func envGet(envId: int, name: str) -> UsVal {
         cur = envId
         while cur >= 0 {
@@ -475,6 +531,7 @@ class UsInterp {
         return vNil()
     }
 
+    ## Performs env has on UsInterp and returns bool.
     func envHas(envId: int, name: str) -> bool {
         cur = envId
         while cur >= 0 {
@@ -484,6 +541,7 @@ class UsInterp {
         return false
     }
 
+    ## Performs env set on UsInterp.
     func envSet(envId: int, name: str, val: UsVal) -> nil {
         cur = envId
         while cur >= 0 {
@@ -500,6 +558,7 @@ class UsInterp {
         this.envs[envId].vars[name] = vClone(val)
     }
 
+    ## Performs env freeze on UsInterp.
     func envFreeze(envId: int, name: str) -> nil {
         cur = envId
         while cur >= 0 {
@@ -515,13 +574,31 @@ class UsInterp {
         }
     }
 
+    ## Performs raise error on UsInterp.
     func raiseError(msg: str) -> nil {
+        if !this.hasError {
+            this.errLine = this.curLine
+            this.errCol = this.curCol
+            this.errStack.clear()
+            i = len(this.callFnStack) - 1
+            if i >= 0 {
+                this.errStack.push(this.callFnStack[i] + ":" + str(this.curLine))
+                while i > 0 {
+                    this.errStack.push(this.callFnStack[i - 1] + ":" + str(this.callLineStack[i]))
+                    i -= 1
+                }
+                this.errStack.push("<top>:" + str(this.callLineStack[0]))
+            } else if this.curLine > 0 {
+                this.errStack.push("<top>:" + str(this.curLine))
+            }
+        }
         this.sigKind = 4
         this.sigVal = vStr(msg)
         this.hasError = true
         this.errMsg = msg
     }
 
+    ## Performs tick step on UsInterp and returns bool.
     func tickStep() -> bool {
         this.steps += 1
         if this.policy.maxSteps > 0 && this.steps > this.policy.maxSteps {
@@ -531,6 +608,7 @@ class UsInterp {
         return true
     }
 
+    ## Performs val to str on UsInterp and returns str.
     func valToStr(v: UsVal) -> str {
         if v.kind == ValKind.VNil { return "nil" }
         if v.kind == ValKind.VBool { if v.bv { return "true" }; return "false" }
@@ -568,6 +646,7 @@ class UsInterp {
         return "nil"
     }
 
+    ## Performs val type name on UsInterp and returns str.
     func valTypeName(v: UsVal) -> str {
         if v.kind == ValKind.VNil { return "nil" }
         if v.kind == ValKind.VBool { return "bool" }
@@ -587,6 +666,7 @@ class UsInterp {
         return "unknown"
     }
 
+    ## Performs serialize val on UsInterp and returns str.
     func serializeVal(v: UsVal) -> str {
         if v.kind == ValKind.VInt { return "INT:" + str(v.iv) }
         if v.kind == ValKind.VFloat { return "FLT:" + str(v.fv) }
@@ -595,6 +675,7 @@ class UsInterp {
         return "NIL:"
     }
 
+    ## Performs deserialize val on UsInterp and returns UsVal.
     func deserializeVal(s: str) -> UsVal {
         if s.startsWith("INT:") { return vInt(s.readN(4, len(s) - 4).toStr().toInt()) }
         if s.startsWith("FLT:") { return vFloat(s.readN(4, len(s) - 4).toStr().toFloat()) }
@@ -607,6 +688,7 @@ class UsInterp {
         return vNil()
     }
 
+    ## Performs val eq on UsInterp and returns bool.
     func valEq(a: UsVal, b: UsVal) -> bool {
         if a.kind == ValKind.VInt && b.kind == ValKind.VInt { return a.iv == b.iv }
         if (a.kind == ValKind.VInt || a.kind == ValKind.VFloat) && (b.kind == ValKind.VInt || b.kind == ValKind.VFloat) {
@@ -630,6 +712,7 @@ class UsInterp {
 
     # --- Program Execution & Embedded Entry Points ---
 
+    ## Runs program.
     func runProgram() -> UsVal {
         if len(this.p.errs) > 0 {
             this.raiseError(this.p.errs[0])
@@ -648,8 +731,15 @@ class UsInterp {
                     if jr.err != "" { this.raiseError(jr.err) }
                     return vNil()
                 }
-                bcErr = bcRun(bc, this.policy, this.outputs)
-                if bcErr != "" { this.raiseError(bcErr) }
+                bcRes = bcRunResult(bc, this.policy, this.outputs)
+                if !bcRes.ok {
+                    this.curLine = bcRes.errLine
+                    this.raiseError(bcRes.error)
+                    if len(bcRes.errStack) > 0 {
+                        this.errStack = bcRes.errStack
+                        if bcRes.errLine > 0 { this.errLine = bcRes.errLine }
+                    }
+                }
                 return vNil()
             }
         }
@@ -668,6 +758,7 @@ class UsInterp {
         return last
     }
 
+    ## Performs dbg val type on UsInterp and returns str.
     func dbgValType(v: UsVal) -> str {
         if v.kind == ValKind.VNil { return "nil" }
         if v.kind == ValKind.VBool { return "bool" }
@@ -684,6 +775,7 @@ class UsInterp {
         return "val"
     }
 
+    ## Performs dbg fmt val on UsInterp and returns str.
     func dbgFmtVal(v: UsVal) -> str {
         if v.kind == ValKind.VStr { return "\"" + v.sv + "\"" }
         if v.kind == ValKind.VList && v.refId >= 0 && v.refId < len(this.lists) {
@@ -704,6 +796,7 @@ class UsInterp {
         return this.valToStr(v)
     }
 
+    ## Performs dbg eval in env on UsInterp and returns UsVal.
     func dbgEvalInEnv(exprSrc: str, envId: int) -> UsVal {
         ep = usParseSource(exprSrc, "<udb>")
         if len(ep.errs) > 0 || len(ep.stmts) == 0 {
@@ -758,6 +851,7 @@ class UsInterp {
         return res
     }
 
+    ## Performs dbg eval cond on UsInterp and returns bool.
     func dbgEvalCond(cond: str, envId: int) -> bool {
         if cond.trim() == "" { return true }
         rv = this.dbgEvalInEnv(cond, envId)
@@ -765,6 +859,7 @@ class UsInterp {
         return vIsTruthy(rv)
     }
 
+    ## Performs dbg show mem on UsInterp.
     func dbgShowMem() -> nil {
         nl = len(this.lists)
         nObj = len(this.objs)
@@ -782,6 +877,7 @@ class UsInterp {
         this.dbg.emit("  process RSS  : " + str(rssKb) + " KiB")
     }
 
+    ## Performs dbg show scopes on UsInterp.
     func dbgShowScopes(envId: int) -> nil {
         chain = List<int>()
         cur = envId
@@ -803,6 +899,7 @@ class UsInterp {
         }
     }
 
+    ## Performs dbg show leaks on UsInterp.
     func dbgShowLeaks(envId: int) -> nil {
         dl = len(this.lists) - this.dbg.baseLists
         doCnt = len(this.objs) - this.dbg.baseObjs
@@ -815,6 +912,7 @@ class UsInterp {
         }
     }
 
+    ## Performs dbg on stmt on UsInterp.
     func dbgOnStmt(curLine: int, envId: int) -> nil {
         if this.dbg.active || this.dbg.quitRequested { return }
         this.dbg.active = true
@@ -1209,6 +1307,7 @@ class UsInterp {
         this.dbg.active = false
     }
 
+    ## Calls by name.
     func callByName(fnName: str, args: List<UsVal>) -> UsVal {
         this.sigKind = 0
         this.hasError = false
@@ -1221,6 +1320,7 @@ class UsInterp {
         return this.invokeFunc(fv.refId, args, vNil())
     }
 
+    ## Evals external expr.
     func evalExternalExpr(ep: UsParser, stmtId: int) -> UsVal {
         savedP = this.p
         this.p = ep
@@ -1229,6 +1329,7 @@ class UsInterp {
         return res
     }
 
+    ## Performs hoist decl on UsInterp.
     func hoistDecl(nid: int, envId: int) -> nil {
         if nid < 0 || nid >= len(this.p.nodes) { return }
         n = this.p.nodes[nid]
@@ -1275,10 +1376,15 @@ class UsInterp {
 
     # --- Statement Execution ---
 
+    ## Execs stmt.
     func execStmt(nid: int, envId: int) -> UsVal {
         if nid < 0 || nid >= len(this.p.nodes) { return vNil() }
         if !this.tickStep() { return vNil() }
         n = this.p.nodes[nid]
+        if n.line > 0 {
+            this.curLine = n.line
+            this.curCol = n.col
+        }
         k = n.kind
 
         if k == UsNode.ExportDecl {
@@ -1629,6 +1735,9 @@ class UsInterp {
                 this.sigKind = 0
                 this.hasError = false
                 this.errMsg = ""
+                this.errLine = 0
+                this.errCol = 0
+                this.errStack.clear()
                 cenv = this.newEnv(envId)
                 if n.s1 != "" { this.envDefine(cenv, n.s1, thrown) }
                 this.execStmt(n.b, cenv)
@@ -1668,6 +1777,7 @@ class UsInterp {
         return vNil()
     }
 
+    ## Performs assign pattern on UsInterp.
     func assignPattern(pid: int, val: UsVal, envId: int, defineNew: bool) -> nil {
         if pid < 0 || pid >= len(this.p.nodes) { return }
         pn = this.p.nodes[pid]
@@ -1728,6 +1838,7 @@ class UsInterp {
         }
     }
 
+    ## Evals match.
     func evalMatch(n: Node, envId: int) -> UsVal {
         subj = this.evalExpr(n.a, envId)
         for i in range(len(n.kids)) {
@@ -1772,6 +1883,7 @@ class UsInterp {
 
     # --- Expression Evaluation ---
 
+    ## Evals expr.
     func evalExpr(nid: int, envId: int) -> UsVal {
         if nid < 0 || nid >= len(this.p.nodes) { return vNil() }
         if !this.tickStep() { return vNil() }
@@ -2033,6 +2145,7 @@ class UsInterp {
         return vNil()
     }
 
+    ## Evals inc dec.
     func evalIncDec(targetId: int, isInc: bool, isPrefix: bool, envId: int) -> UsVal {
         tn = this.p.nodes[targetId]
         if tn.kind == NodeKind.Ident {
@@ -2048,6 +2161,64 @@ class UsInterp {
         return vNil()
     }
 
+    ## Evals arith op.
+    func evalArithOp(op: int, lv: UsVal, rv: UsVal, exactIntDiv: bool) -> UsVal {
+        if op == TokKind.Plus || op == TokKind.AddAssign {
+            if lv.kind == ValKind.VStr || rv.kind == ValKind.VStr {
+                return vStr(this.valToStr(lv) + this.valToStr(rv))
+            }
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv + rv.iv) }
+            return vFloat(vNum(lv) + vNum(rv))
+        }
+        if op == TokKind.Minus || op == TokKind.SubAssign {
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv - rv.iv) }
+            return vFloat(vNum(lv) - vNum(rv))
+        }
+        if op == TokKind.Star || op == TokKind.MulAssign {
+            if op == TokKind.Star && lv.kind == ValKind.VStr && rv.kind == ValKind.VInt {
+                return vStr(lv.sv.repeat(rv.iv))
+            }
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv * rv.iv) }
+            return vFloat(vNum(lv) * vNum(rv))
+        }
+        if op == TokKind.Slash || op == TokKind.DivAssign {
+            d = vNum(rv)
+            if d == 0.0 { this.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+            if exactIntDiv && lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && (lv.iv % rv.iv) == 0 {
+                return vInt(lv.iv / rv.iv)
+            }
+            return vFloat(vNum(lv) / d)
+        }
+        if op == TokKind.Percent || op == TokKind.ModAssign {
+            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+                if rv.iv == 0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
+                return vInt(lv.iv % rv.iv)
+            }
+            d = vNum(rv)
+            if d == 0.0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
+            return vFloat(vNum(lv) - float(usFloorInt(vNum(lv) / d)) * d)
+        }
+        return rv
+    }
+
+    ## Evals cmp op.
+    func evalCmpOp(op: int, lv: UsVal, rv: UsVal) -> bool {
+        if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr {
+            c = usStrCmp(lv.sv, rv.sv)
+            if op == TokKind.Lt { return c < 0 }
+            if op == TokKind.Le { return c <= 0 }
+            if op == TokKind.Gt { return c > 0 }
+            return c >= 0
+        }
+        a = vNum(lv)
+        b = vNum(rv)
+        if op == TokKind.Lt { return a < b }
+        if op == TokKind.Le { return a <= b }
+        if op == TokKind.Gt { return a > b }
+        return a >= b
+    }
+
+    ## Evals binary.
     func evalBinary(n: Node, envId: int) -> UsVal {
         op = n.i1
         if op == TokKind.And {
@@ -2069,66 +2240,21 @@ class UsInterp {
         rv = this.evalExpr(n.b, envId)
         if op == TokKind.Eq || op == UsTok.StrictEq { return vBool(this.valEq(lv, rv)) }
         if op == TokKind.Ne || op == UsTok.StrictNe { return vBool(!this.valEq(lv, rv)) }
-        if op == TokKind.Plus {
-            if lv.kind == ValKind.VStr || rv.kind == ValKind.VStr {
-                return vStr(this.valToStr(lv) + this.valToStr(rv))
-            }
-            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv + rv.iv) }
-            return vFloat(vNum(lv) + vNum(rv))
-        }
-        if op == TokKind.Minus {
-            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv - rv.iv) }
-            return vFloat(vNum(lv) - vNum(rv))
-        }
-        if op == TokKind.Star {
-            if lv.kind == ValKind.VStr && rv.kind == ValKind.VInt {
-                return vStr(lv.sv.repeat(rv.iv))
-            }
-            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv * rv.iv) }
-            return vFloat(vNum(lv) * vNum(rv))
-        }
-        if op == TokKind.Slash {
-            d = vNum(rv)
-            if d == 0.0 { this.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
-            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && (lv.iv % rv.iv) == 0 {
-                return vInt(lv.iv / rv.iv)
-            }
-            return vFloat(vNum(lv) / d)
+        if op == TokKind.Plus || op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent {
+            return this.evalArithOp(op, lv, rv, true)
         }
         if op == TokKind.FloorDiv {
             d = vNum(rv)
             if d == 0.0 { this.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
             return vInt(usFloorInt(vNum(lv) / d))
         }
-        if op == TokKind.Percent {
-            if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
-                if rv.iv == 0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
-                return vInt(lv.iv % rv.iv)
-            }
-            d = vNum(rv)
-            if d == 0.0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
-            return vFloat(vNum(lv) - float(usFloorInt(vNum(lv) / d)) * d)
-        }
         if op == TokKind.Pow {
             res = usPow(vNum(lv), vNum(rv))
             if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 { return vInt(int(res)) }
             return vFloat(res)
         }
-        if op == TokKind.Lt {
-            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) < 0) }
-            return vBool(vNum(lv) < vNum(rv))
-        }
-        if op == TokKind.Le {
-            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) <= 0) }
-            return vBool(vNum(lv) <= vNum(rv))
-        }
-        if op == TokKind.Gt {
-            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) > 0) }
-            return vBool(vNum(lv) > vNum(rv))
-        }
-        if op == TokKind.Ge {
-            if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr { return vBool(usStrCmp(lv.sv, rv.sv) >= 0) }
-            return vBool(vNum(lv) >= vNum(rv))
+        if op == TokKind.Lt || op == TokKind.Le || op == TokKind.Gt || op == TokKind.Ge {
+            return vBool(this.evalCmpOp(op, lv, rv))
         }
         if op == TokKind.Amp { return vInt(lv.iv & rv.iv) }
         if op == TokKind.Pipe { return vInt(lv.iv | rv.iv) }
@@ -2141,33 +2267,16 @@ class UsInterp {
         return vNil()
     }
 
+    ## Applys compound op.
     func applyCompoundOp(op: int, cur: UsVal, rhs: UsVal) -> UsVal {
-        if op == TokKind.AddAssign {
-            if cur.kind == ValKind.VStr || rhs.kind == ValKind.VStr { return vStr(this.valToStr(cur) + this.valToStr(rhs)) }
-            if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt { return vInt(cur.iv + rhs.iv) }
-            return vFloat(vNum(cur) + vNum(rhs))
-        }
-        if op == TokKind.SubAssign {
-            if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt { return vInt(cur.iv - rhs.iv) }
-            return vFloat(vNum(cur) - vNum(rhs))
-        }
-        if op == TokKind.MulAssign {
-            if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt { return vInt(cur.iv * rhs.iv) }
-            return vFloat(vNum(cur) * vNum(rhs))
-        }
-        if op == TokKind.DivAssign {
-            d = vNum(rhs)
-            if d == 0.0 { this.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
-            return vFloat(vNum(cur) / d)
-        }
-        if op == TokKind.ModAssign {
-            if rhs.iv == 0 { this.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
-            return vInt(cur.iv % rhs.iv)
+        if op == TokKind.AddAssign || op == TokKind.SubAssign || op == TokKind.MulAssign || op == TokKind.DivAssign || op == TokKind.ModAssign {
+            return this.evalArithOp(op, cur, rhs, false)
         }
         if op == UsTok.NullishAssign { if cur.kind != ValKind.VNil { return cur }; return rhs }
         return rhs
     }
 
+    ## Evals args.
     func evalArgs(kids: List<int>, envId: int) -> List<UsVal> {
         res = List<UsVal>()
         for i in range(len(kids)) {
@@ -2187,6 +2296,7 @@ class UsInterp {
 
     # --- Concurrency: Native M:N `up`/`down`, `side`, `Pipe`, `FlowGroup` ---
 
+    ## Evals up flow.
     func evalUpFlow(exprId: int, envId: int) -> UsVal {
         en = this.p.nodes[exprId]
         # Support Kotlin/up fluent chain `up work(10).then { it + 5 }.down()`
@@ -2227,6 +2337,7 @@ class UsInterp {
         return vFlowRef(fid)
     }
 
+    ## Performs join flow on UsInterp and returns UsVal.
     func joinFlow(flowId: int) -> UsVal {
         fb = this.flows[flowId]
         if fb.hasNative && !fb.done {
@@ -2240,6 +2351,7 @@ class UsInterp {
     }
 
     # Structured multi-core M:N parallel batch join for FlowGroup.waitAll()
+    ## Performs join flows parallel on UsInterp and returns List<UsVal>.
     func joinFlowsParallel(flowIds: List<int>) -> List<UsVal> {
         res = List<UsVal>()
         n = len(flowIds)
@@ -2281,6 +2393,7 @@ class UsInterp {
         return res
     }
 
+    ## Evals side call.
     func evalSideCall(exprId: int, envId: int) -> UsVal {
         sid = len(this.sides)
         this.sides.push(UsSideBox())
@@ -2291,6 +2404,7 @@ class UsInterp {
         return vSideRef(sid)
     }
 
+    ## Performs next side on UsInterp and returns UsVal.
     func nextSide(sideId: int) -> UsVal {
         sb = this.sides[sideId]
         if sb.cursor < len(sb.yields) {
@@ -2303,6 +2417,7 @@ class UsInterp {
 
     # --- Declarative `upquery` Execution ---
 
+    ## Evals up query.
     func evalUpQuery(n: Node, envId: int) -> UsVal {
         srcV = this.evalExpr(n.a, envId)
         outId = this.newList()
@@ -2364,6 +2479,7 @@ class UsInterp {
 
     # --- Functions, Classes, Receivers, Built-in Methods ---
 
+    ## Performs instantiate class on UsInterp and returns UsVal.
     func instantiateClass(clsName: str, args: List<UsVal>) -> UsVal {
         oid = this.newObj(clsName)
         inst = vObjRef(oid, clsName)
@@ -2379,6 +2495,7 @@ class UsInterp {
         return inst
     }
 
+    ## Performs init class hierarchy on UsInterp.
     func initClassHierarchy(clsName: str, oid: int) -> nil {
         if !this.clsDecls.has(clsName) { return }
         cn = this.p.nodes[this.clsDecls[clsName]]
@@ -2395,6 +2512,7 @@ class UsInterp {
         }
     }
 
+    ## Checks whether subclass runtime.
     func isSubclassRuntime(sub: str, sup: str) -> bool {
         if sub == sup { return true }
         cur = sub
@@ -2408,6 +2526,7 @@ class UsInterp {
         return false
     }
 
+    ## Evals is.
     func evalIs(v: UsVal, target: str) -> bool {
         db = usStripOpt(usNormalizeType(target))
         if db == "nil" {
@@ -2438,6 +2557,7 @@ class UsInterp {
         return false
     }
 
+    ## Evals cast.
     func evalCast(v: UsVal, target: str, isSafe: bool) -> UsVal {
         dt = usNormalizeType(target)
         db = usStripOpt(dt)
@@ -2546,6 +2666,7 @@ class UsInterp {
         return v
     }
 
+    ## Returns or computes find class method.
     func findClassMethod(clsName: str, methodName: str) -> int {
         cur = clsName
         steps = 0
@@ -2563,6 +2684,7 @@ class UsInterp {
         return -1
     }
 
+    ## Evals new.
     func evalNew(n: Node, envId: int) -> UsVal {
         args = this.evalArgs(n.kids, envId)
         cn = this.p.nodes[n.a]
@@ -2596,8 +2718,9 @@ class UsInterp {
         return vNil()
     }
 
+    ## Calls named.
     func callNamed(name: str, args: List<UsVal>, envId: int) -> UsVal {
-        canon = upCanonBuiltin(name)
+        canon = upxCanonBuiltin(name)
         if name == "print" || name == "println" || name == "eprint" || name == "write" {
             sb = StrBuf()
             for i in range(len(args)) {
@@ -2983,6 +3106,7 @@ class UsInterp {
         return vNil()
     }
 
+    ## Invokes func.
     func invokeFunc(funcId: int, args: List<UsVal>, thisVal: UsVal) -> UsVal {
         fb = this.funcs[funcId]
         if fb.isHost {
@@ -3001,6 +3125,8 @@ class UsInterp {
             return vNil()
         }
         this.callDepth += 1
+        this.callFnStack.push(fb.name)
+        this.callLineStack.push(this.curLine)
         fn = this.p.nodes[fb.nodeId]
         argNames = this.callArgNames
         this.callArgNames = List<str>()
@@ -3115,10 +3241,13 @@ class UsInterp {
             if len(this.dbg.stackLine) > 0 { this.dbg.stackLine.pop() }
             if len(this.dbg.stackEnv) > 0 { this.dbg.stackEnv.pop() }
         }
+        if len(this.callFnStack) > 0 { this.callFnStack.pop() }
+        if len(this.callLineStack) > 0 { this.callLineStack.pop() }
         this.callDepth -= 1
         return res
     }
 
+    ## Returns or computes get field.
     func getField(obj: UsVal, field: str) -> UsVal {
         if field == "length" {
             if obj.kind == ValKind.VStr { return vInt(len(obj.sv)) }
@@ -3131,8 +3260,9 @@ class UsInterp {
         return vNil()
     }
 
+    ## Calls method.
     func callMethod(recv: UsVal, mname: str, args: List<UsVal>) -> UsVal {
-        canon = upCanonBuiltin(mname)
+        canon = upxCanonBuiltin(mname)
         # 1. Check user-defined `up` receiver methods `Type.method`!
         rkey = this.valTypeName(recv) + "." + mname
         if this.recvFuncs.has(rkey) {
@@ -3636,10 +3766,7 @@ class UsInterp {
                 st = args[0].iv
                 ed = len(s)
                 if len(args) >= 2 { ed = args[1].iv }
-                if st < 0 { st = 0 }
-                if ed > len(s) { ed = len(s) }
-                if ed <= st { return vStr("") }
-                return vStr(s.readN(st, ed - st).toStr())
+                return vStr(s.slice(st, ed))
             }
             if canon == "read_n" && len(args) >= 2 {
                 off = args[0].iv
@@ -3912,6 +4039,7 @@ class UsInterp {
 # so per-frame hooks (`callInt`, `callFloat`, `call`) run directly in machine code with
 # zero re-parsing, zero per-tick mmap, O(1) string arena reset, and full SandboxPolicy traps.
 
+## Represents up engine state and operations.
 class UpEngine {
     vm: UsInterp
     reg: TypeRegistry
@@ -3933,12 +4061,14 @@ class UpEngine {
         }
     }
 
+    ## Updates state to register host fn.
     func registerHostFn(name: str, hostId: int) -> nil {
         this.vm.registerHostFn(name, hostId)
         this.reg.registerFunc("__global__", name, List<str>(), List<str>(), "unknown", "<host>")
         this.checkDiags = usCheckProgram(this.vm.p, this.reg)
     }
 
+    ## Runs the target operation.
     func run() -> UsVal {
         if len(this.checkDiags) > 0 {
             this.vm.raiseError(this.checkDiags[0].code + ": " + this.checkDiags[0].msg)
@@ -3948,6 +4078,7 @@ class UpEngine {
         return this.vm.runProgram()
     }
 
+    ## Calls int0.
     func callInt0(fnName: str) -> int {
         if this.jitMod.hasFn(fnName, 0) && this.jitMod.fnRetTy[fnName] == JT_INT {
             res = this.jitMod.callInt0(fnName)
@@ -3958,6 +4089,7 @@ class UpEngine {
         return v.iv
     }
 
+    ## Calls int.
     func callInt(fnName: str, arg0: int) -> int {
         if this.jitMod.canCallInt1(fnName) {
             res = this.jitMod.callInt1(fnName, arg0)
@@ -3969,6 +4101,7 @@ class UpEngine {
         return v.iv
     }
 
+    ## Calls int2.
     func callInt2(fnName: str, arg0: int, arg1: int) -> int {
         if this.jitMod.hasFn(fnName, 2) && this.jitMod.fnParam0Ty[fnName] == JT_INT && this.jitMod.fnParam1Ty[fnName] == JT_INT && this.jitMod.fnRetTy[fnName] == JT_INT {
             res = this.jitMod.callInt2(fnName, arg0, arg1)
@@ -3980,6 +4113,7 @@ class UpEngine {
         return v.iv
     }
 
+    ## Calls float.
     func callFloat(fnName: str, arg0: float) -> float {
         if this.jitMod.hasFn(fnName, 1) && this.jitMod.fnParam0Ty[fnName] == JT_FLT && this.jitMod.fnRetTy[fnName] == JT_FLT {
             res = this.jitMod.callFloat1(fnName, arg0)
@@ -3991,6 +4125,7 @@ class UpEngine {
         return v.fv
     }
 
+    ## Performs wrap jit ret on UpEngine and returns UsVal.
     func wrapJitRet(retTy: int, raw: int) -> UsVal {
         if retTy == JT_INT { return vInt(raw) }
         if retTy == JT_FLT { return vFloat(this.jitMod.bitsToFloat(raw)) }
@@ -3998,6 +4133,7 @@ class UpEngine {
         return vNil()
     }
 
+    ## Calls the target operation.
     func call(fnName: str, args: List<UsVal>) -> UsVal {
         this.vm.steps = 0
         argc = len(args)
@@ -4054,6 +4190,7 @@ class UpEngine {
         return this.vm.callByName(fnName, args)
     }
 
+    ## Performs close on UpEngine.
     func close() -> nil {
         this.jitMod.close()
     }

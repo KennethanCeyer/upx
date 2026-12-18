@@ -1128,10 +1128,12 @@ export func runUpInBrowser(source, options) {
             sandboxed: sandbox,
             engine: "browser fallback",
             blockedCapability: "",
-            error: ""
+            error: "",
+            errorLine: 0
         }
     } catch (err) {
         const end = measureTime ? (typeof performance !== "undefined" ? performance.now() : Date.now()) : 0
+        const errText = err && err.message ? err.message : String(err)
         return {
             ok: false,
             output: logs.join("\n"),
@@ -1142,9 +1144,44 @@ export func runUpInBrowser(source, options) {
             sandboxed: sandbox,
             engine: "browser fallback",
             blockedCapability: blockedCap,
-            error: err && err.message ? err.message : String(err)
+            error: errText,
+            errorLine: extractErrorLine(errText, err, source)
         }
     }
+}
+
+export func extractErrorLine(errMsg, errObj, source) {
+    const msg = String(errMsg || "")
+    const maxLines = source ? source.split("\n").length : 100000
+    const clampLine = (n) => {
+        if !Number.isFinite(n) || n < 1 { return 0 }
+        return n <= maxLines ? n : maxLines
+    }
+    const mArrow = new RegExp("-->\\s*[^\\s:]+:(\\d+):(\\d+)").exec(msg)
+    if mArrow { return clampLine(parseInt(mArrow[1], 10)) }
+    const mFile = new RegExp("(?:script\\.up|<eval>|<source>|main\\.up|[A-Za-z0-9_.-]+\\.upx?):(\\d+)(?::\\d+)?").exec(msg)
+    if mFile { return clampLine(parseInt(mFile[1], 10)) }
+    const mLine = new RegExp("\\bline\\s+(\\d+)\\b", "i").exec(msg)
+    if mLine { return clampLine(parseInt(mLine[1], 10)) }
+    if errObj && typeof errObj.lineNumber === "number" && errObj.lineNumber > 0 {
+        return clampLine(errObj.lineNumber)
+    }
+    if errObj && typeof errObj.stack === "string" {
+        const mAnon = new RegExp("<anonymous>:(\\d+):(\\d+)").exec(errObj.stack)
+        if mAnon {
+            const raw = parseInt(mAnon[1], 10)
+            return clampLine(Math.max(1, raw - 2))
+        }
+    }
+    if msg.indexOf("E_SANDBOX") >= 0 && source {
+        const lines = source.split("\n")
+        for (let i = 0; i < lines.length; i = i + 1) {
+            if new RegExp("^\\s*import\\s+(file|fs|net|os|process)\\b|\\b(file|fs|net|os|process)\\.").test(lines[i]) {
+                return i + 1
+            }
+        }
+    }
+    return 0
 }
 
 const UPX_STALE_VM_BUILTINS = new Set([
@@ -1194,15 +1231,21 @@ export async func runUpRemote(source, options) {
                                 sandbox: sandbox,
                                 maxSteps: maxSteps,
                                 blockedCapability: "",
-                                steps: compat.steps
+                                steps: compat.steps,
+                                errorLine: 0
                             }
                         }
                     }
                     const outText = typeof data.output === "string" ? data.output : ""
+                    const errStr = typeof data.error === "string" ? data.error : ""
+                    const errLn = !data.ok
+                        ? (typeof data.errorLine === "number" && data.errorLine > 0 ? data.errorLine : extractErrorLine(errStr, null, source))
+                        : 0
                     return {
                         ok: data.ok,
                         output: outText !== "" ? outText : (data.ok ? "(completed with no output)" : ""),
-                        error: typeof data.error === "string" ? data.error : "",
+                        error: errStr,
+                        errorLine: errLn,
                         elapsedMs: typeof data.elapsedMs === "number" ? data.elapsedMs : null,
                         engine: data.engine || "upx VM",
                         sandboxed: data.sandboxed !== false,

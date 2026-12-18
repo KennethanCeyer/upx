@@ -1,0 +1,418 @@
+# Strict quality, boundary condition, error recovery, stack trace, and CLI UX tests for upx.
+
+import os
+import file
+import usParseSource from upx_parser
+import upxCanonBuiltin from upx_types
+import sandboxStrict, sandboxTrusted from sandbox
+import UsInterp from interp
+import BcOp, BcChunk, bcCompileProgram, bcRunResult, bcValidateChunk from bytecode
+import jitRun, jitRunDirect, jitInspect from jit
+import FastProg, fastCompileUp, fastRunVm from upx_fast
+import upxRunCli, upxUseColor, upxAnsi, upxEditDistance, upxSuggestClosest, upxUnknownFlagError, upxFormatStats, upxFormatRuntimeError from cli
+
+test "malformed bytecode validation across bytecode VM, JIT, and fast VM" {
+    pol = sandboxStrict()
+    outs = List<str>()
+
+    # 1. Empty chunk
+    empty = BcChunk()
+    assertTrue(bcValidateChunk(empty, 0).contains("E_INVALID_BYTECODE"))
+    rEmpty = bcRunResult(empty, pol, outs)
+    assertFalse(rEmpty.ok)
+    assertTrue(rEmpty.error.contains("E_INVALID_BYTECODE"))
+    jEmpty = jitRunDirect(empty, pol, outs)
+    assertTrue(jEmpty.err.contains("E_INVALID_BYTECODE"))
+    assertFalse(jitInspect(empty, pol).supported)
+
+    # 2. Operand length mismatch
+    badLen = BcChunk()
+    badLen.ops.push(BcOp.Halt)
+    assertTrue(bcValidateChunk(badLen, 0).contains("operand table length mismatch"))
+
+    # 3. Unknown opcode
+    badOp = BcChunk()
+    badOp.emit(999, 0, 0, 0)
+    assertTrue(bcValidateChunk(badOp, 0).contains("unknown opcode"))
+    rBadOp = bcRunResult(badOp, pol, outs)
+    assertFalse(rBadOp.ok)
+    assertTrue(rBadOp.error.contains("unknown opcode"))
+
+    # 4. Out-of-range jump targets (Jmp, JmpFalse, ForStep)
+    badJmp = BcChunk()
+    badJmp.emit(BcOp.Jmp, 99, 0, 0)
+    assertTrue(bcValidateChunk(badJmp, 0).contains("jump target out of range"))
+
+    badJf = BcChunk()
+    badJf.emit(BcOp.JmpFalse, 0, -5, 0)
+    assertTrue(bcValidateChunk(badJf, 0).contains("conditional jump target out of range"))
+
+    badFor = BcChunk()
+    badFor.emit(BcOp.ForStep, 0, 1, 42)
+    assertTrue(bcValidateChunk(badFor, 0).contains("loop target out of range"))
+
+    # 5. Out-of-range constants and call targets
+    badFlt = BcChunk()
+    badFlt.emit(BcOp.LoadFloat, 0, 3, 0)
+    assertTrue(bcValidateChunk(badFlt, 0).contains("float constant index out of range"))
+
+    badStr = BcChunk()
+    badStr.emit(BcOp.LoadStr, 0, 2, 0)
+    assertTrue(bcValidateChunk(badStr, 0).contains("string constant index out of range"))
+
+    badCall = BcChunk()
+    badCall.emit(BcOp.Call, 0, 7, 0)
+    assertTrue(bcValidateChunk(badCall, 0).contains("call target function id out of range"))
+
+    badHost = BcChunk()
+    badHost.emit(BcOp.HostCall, 0, 1, 0)
+    assertTrue(bcValidateChunk(badHost, 0).contains("host call id out of range"))
+
+    # 6. Missing Halt (pc falls off end)
+    noHalt = BcChunk()
+    noHalt.emit(BcOp.LoadInt, 0, 42, 0)
+    rFall = bcRunResult(noHalt, pol, outs)
+    assertFalse(rFall.ok)
+    assertTrue(rFall.error.contains("E_INVALID_BYTECODE"))
+
+    # 7. Fast VM malformed program & unknown opcode
+    fpBad = FastProg()
+    assertTrue(fastRunVm(fpBad, pol, outs).contains("E_INVALID_BYTECODE"))
+    fpBad.ops.push(999)
+    fpBad.ra.push(0)
+    fpBad.rb.push(0)
+    fpBad.rc.push(0)
+    assertTrue(fastRunVm(fpBad, pol, outs).contains("unknown opcode"))
+    fpBad.entryPc = 5
+    assertTrue(fastRunVm(fpBad, pol, outs).contains("pc out of bounds"))
+}
+
+test "deep recursion traps across interpreter, bytecode VM, JIT, fast VM, and parser nesting" {
+    recSrc = """func dive(n: int) -> int {
+    return dive(n + 1)
+}
+func main() {
+    print(dive(0))
+}
+"""
+    pol = sandboxStrict()
+    pol.maxCallDepth = 24
+    pol.maxSteps = 100000
+
+    # Interpreter
+    polInterp = sandboxStrict()
+    polInterp.maxCallDepth = 24
+    polInterp.allowJit = false
+    vm = UsInterp(recSrc + "main()\n", "rec.us", polInterp)
+    vm.runProgram()
+    assertTrue(vm.hasError)
+    assertTrue(vm.errMsg.contains("depth"))
+    assertTrue(len(vm.errStack) >= 2)
+
+    # Bytecode VM
+    p = usParseSource(recSrc, "rec.up")
+    bc = bcCompileProgram(p, "rec.up")
+    assertTrue(bc.ok)
+    outs = List<str>()
+    rBc = bcRunResult(bc, pol, outs)
+    assertFalse(rBc.ok)
+    assertTrue(rBc.error.contains("depth"))
+    assertTrue(rBc.errLine > 0)
+    assertTrue(len(rBc.errStack) >= 2)
+
+    # Fast VM
+    fp = fastCompileUp(recSrc)
+    assertTrue(fp.ok)
+    fErr = fastRunVm(fp, pol, outs)
+    assertTrue(fErr.contains("depth"))
+
+    # JIT
+    jr = jitRun(bc, pol, outs)
+    if jr.supported {
+        assertTrue(jr.err.contains("depth"))
+    }
+
+    # Parser nesting recovery on deeply nested parentheses (> 256 limit)
+    sb = StrBuf()
+    for _ in range(300) { sb.append("(") }
+    sb.append("1")
+    for _ in range(300) { sb.append(")") }
+    pDeep = usParseSource(sb.str(), "deep.up")
+    assertTrue(len(pDeep.errs) > 0)
+}
+
+test "NaN, Infinity, constant folding, and arithmetic/comparison parity" {
+    src = """
+nanVal = sqrt(-1.0)
+posInf = pow(10.0, 400.0)
+negInf = -posInf
+print(isNaN(nanVal))
+print(isFinite(nanVal))
+print(nanVal == nanVal)
+print(nanVal != nanVal)
+print(nanVal < 1.0)
+print(nanVal > 1.0)
+print(isInf(posInf))
+print(isFinite(posInf))
+print(negInf < posInf)
+x = 10
+x += 5
+x -= 3
+x *= 4
+x /= 2
+print(x)
+m = 17
+m %= 5
+print(m)
+opt = nil
+opt ??= 99
+print(opt)
+"""
+    vm = UsInterp(src, "nan_inf.us", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "true")
+    assertEq(vm.outputs[1], "false")
+    assertEq(vm.outputs[2], "false")
+    assertEq(vm.outputs[3], "true")
+    assertEq(vm.outputs[4], "false")
+    assertEq(vm.outputs[5], "false")
+    assertEq(vm.outputs[6], "true")
+    assertEq(vm.outputs[7], "false")
+    assertEq(vm.outputs[8], "true")
+    assertEq(vm.outputs[9], "24")
+    assertEq(vm.outputs[10], "2")
+    assertEq(vm.outputs[11], "99")
+
+    # Constant folding in bytecode compiler (and preserving runtime div-by-zero)
+    foldSrc = """func main() {
+    a = 10 + 32
+    b = 100 - 58
+    c = 6 * 7
+    d = 85 // 2
+    e = 47 % 5
+    f = (1 << 4) | (3 & 1) ^ 2
+    g = 1.5 + 2.5
+    h = 9.0 / 3.0
+    print(a, b, c, d, e, f, g, h)
+}
+"""
+    pf = usParseSource(foldSrc, "fold.up")
+    bcf = bcCompileProgram(pf, "fold.up")
+    assertTrue(bcf.ok)
+    outs = List<str>()
+    rf = bcRunResult(bcf, sandboxStrict(), outs)
+    assertTrue(rf.ok)
+    assertEq(outs[0], "42 42 42 42 2 19 4 3")
+
+    # Div by zero must NOT be folded away
+    div0Src = """func main() {
+    x = 10 / 0
+    print(x)
+}
+"""
+    pd = usParseSource(div0Src, "div0.up")
+    bcd = bcCompileProgram(pd, "div0.up")
+    assertTrue(bcd.ok)
+    rd = bcRunResult(bcd, sandboxStrict(), List<str>())
+    assertFalse(rd.ok)
+    assertTrue(rd.error.contains("E_DIV_ZERO"))
+    assertEq(rd.errLine, 2)
+}
+
+test "empty collections and UTF-8 multibyte string slicing boundary cases" {
+    emptySrc = """
+xs = List<int>()
+print(len(xs))
+print(xs.isEmpty())
+print(xs[0] == nil)
+print(len(xs.slice(0, 5)))
+print(xs.includes(1))
+
+mp = Map<str, int>()
+print(mp.isEmpty())
+print(mp.has("k"))
+print(mp.getOr("k", 77))
+
+st = Set<int>()
+print(st.isEmpty())
+print(st.has(1))
+print(len(st.toList()))
+"""
+    vm = UsInterp(emptySrc, "empty.us", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "0")
+    assertEq(vm.outputs[1], "true")
+    assertEq(vm.outputs[2], "true")
+    assertEq(vm.outputs[3], "0")
+    assertEq(vm.outputs[4], "false")
+    assertEq(vm.outputs[5], "true")
+    assertEq(vm.outputs[6], "false")
+    assertEq(vm.outputs[7], "77")
+    assertEq(vm.outputs[8], "true")
+    assertEq(vm.outputs[9], "false")
+    assertEq(vm.outputs[10], "0")
+
+    # first() / last() on empty list raise E_BOUNDS
+    vmFirst = UsInterp("xs = List<int>()\nxs.first()\n", "first.us", sandboxStrict())
+    vmFirst.runProgram()
+    assertTrue(vmFirst.hasError)
+    assertTrue(vmFirst.errMsg.contains("E_BOUNDS"))
+
+    vmLast = UsInterp("xs = List<int>()\nxs.last()\n", "last.us", sandboxStrict())
+    vmLast.runProgram()
+    assertTrue(vmLast.hasError)
+    assertTrue(vmLast.errMsg.contains("E_BOUNDS"))
+
+    # UTF-8 multibyte Korean + Emoji slicing and operations
+    utfSrc = """
+s = "안녕🚀세계"
+cs = s.chars()
+print(len(cs))
+print(cs[0])
+print(cs[2])
+print(cs[4])
+print(s.slice(0, 6))
+print(s.slice(-10, 999) == s)
+print(s.slice(10, 2) == "")
+print(s.contains("🚀"))
+print(s.startsWith("안녕"))
+print(s.endsWith("세계"))
+"""
+    vmUtf = UsInterp(utfSrc, "utf8.us", sandboxStrict())
+    vmUtf.runProgram()
+    assertFalse(vmUtf.hasError)
+    assertEq(vmUtf.outputs[0], "5")
+    assertEq(vmUtf.outputs[1], "안")
+    assertEq(vmUtf.outputs[2], "🚀")
+    assertEq(vmUtf.outputs[3], "계")
+    assertEq(vmUtf.outputs[4], "안녕")
+    assertEq(vmUtf.outputs[5], "true")
+    assertEq(vmUtf.outputs[6], "true")
+    assertEq(vmUtf.outputs[7], "true")
+    assertEq(vmUtf.outputs[8], "true")
+    assertEq(vmUtf.outputs[9], "true")
+}
+
+test "multi-frame stack trace accuracy, try/catch reset, and parser recovery" {
+    traceSrc = """func inner(x: int) -> int {
+    return 100 / x
+}
+func outer(v: int) -> int {
+    return inner(v)
+}
+func entry() -> int {
+    return outer(0)
+}
+entry()
+"""
+    pol = sandboxStrict()
+    pol.allowJit = false
+    vm = UsInterp(traceSrc, "trace.us", pol)
+    vm.runProgram()
+    assertTrue(vm.hasError)
+    assertEq(vm.errLine, 2)
+    assertTrue(len(vm.errStack) >= 4)
+    assertTrue(vm.errStack[0].startsWith("inner:2"))
+    assertTrue(vm.errStack[1].startsWith("outer:"))
+    assertTrue(vm.errStack[2].startsWith("entry:"))
+    assertTrue(vm.errStack[3].startsWith("<top>:"))
+
+    # Rendered runtime error snippet includes caret and stack frames (with & without color)
+    plain = upxFormatRuntimeError(vm.errMsg, "trace.us", traceSrc, vm.errLine, vm.errCol, vm.errStack, false)
+    assertTrue(plain.contains("runtime error: E_DIV_ZERO"))
+    assertTrue(plain.contains("--> trace.us:2:"))
+    assertTrue(plain.contains("return 100 / x"))
+    assertTrue(plain.contains("^"))
+    assertTrue(plain.contains("stack trace:"))
+    assertTrue(plain.contains("at inner (trace.us:2)"))
+    assertTrue(plain.contains("at outer (trace.us:"))
+    assertFalse(plain.contains("\x1b["))
+
+    colored = upxFormatRuntimeError(vm.errMsg, "trace.us", traceSrc, vm.errLine, vm.errCol, vm.errStack, true)
+    assertTrue(colored.contains("\x1b[1;31m"))
+    assertTrue(colored.contains("^"))
+
+    # try/catch clears error state cleanly
+    catchSrc = """
+recovered = ""
+try {
+    expect(nil, "boom")
+} catch (e) {
+    recovered = str(e)
+}
+print(recovered)
+"""
+    vmC = UsInterp(catchSrc, "catch.us", sandboxStrict())
+    vmC.runProgram()
+    assertFalse(vmC.hasError)
+    assertEq(vmC.errLine, 0)
+    assertEq(len(vmC.errStack), 0)
+    assertEq(vmC.outputs[0], "boom")
+
+    # Parser error recovery on multiple malformed constructs
+    badParse = usParseSource("func a( { x = \"unterminated\nclass B { fn( }\n<div attr=>\n", "broken.upx")
+    assertTrue(len(badParse.errs) > 0)
+}
+
+test "CLI UX: NO_COLOR, --no-color, Did you mean suggestions, --stats, and upxCanonBuiltin" {
+    # NO_COLOR and --no-color
+    assertFalse(upxUseColor(true))
+    assertEq(upxAnsi(false, "1;31", "hello"), "hello")
+    assertTrue(upxAnsi(true, "1;31", "hello").contains("\x1b[1;31m"))
+    os.setEnv("NO_COLOR", "1")
+    assertFalse(upxUseColor(false))
+    os.setEnv("NO_COLOR", "")
+
+    # Edit distance & typo suggestions
+    assertEq(upxEditDistance("run", "rnu"), 2)
+    assertEq(upxEditDistance("--sandbox", "--sandbx"), 1)
+    cands = List<str>()
+    cands.push("run"); cands.push("eval"); cands.push("check"); cands.push("repl")
+    assertEq(upxSuggestClosest("rnu", cands, 2), "run")
+    assertEq(upxSuggestClosest("evla", cands, 2), "eval")
+    assertEq(upxSuggestClosest("zzzzzz", cands, 2), "")
+
+    flags = List<str>()
+    flags.push("--sandbox"); flags.push("--stats"); flags.push("--no-color")
+    flagErr = upxUnknownFlagError("run", "--sandbx", flags, false)
+    assertTrue(flagErr.contains("unknown option '--sandbx'"))
+    assertTrue(flagErr.contains("Did you mean '--sandbox'?"))
+
+    # Stats formatting
+    stMb = upxFormatStats("jit", 1500000, 2097152, 42, false)
+    assertTrue(stMb.contains("[upx stats] engine=jit"))
+    assertTrue(stMb.contains("rss=2.00MB"))
+    assertTrue(stMb.contains("steps=42"))
+    stKb = upxFormatStats("interp", 500000, 512000, 0, false)
+    assertTrue(stKb.contains("KB"))
+
+    # CLI integration with --no-color, --stats, and unknown flag/command
+    aUnknownCmd = List<str>(); aUnknownCmd.push("upx"); aUnknownCmd.push("--no-color"); aUnknownCmd.push("rnu")
+    assertEq(upxRunCli(aUnknownCmd), 1)
+
+    aBadFlag = List<str>(); aBadFlag.push("upx"); aBadFlag.push("run"); aBadFlag.push("--no-color"); aBadFlag.push("--sandbx")
+    assertEq(upxRunCli(aBadFlag), 1)
+
+    aEvalStats = List<str>(); aEvalStats.push("upx"); aEvalStats.push("eval"); aEvalStats.push("--no-color"); aEvalStats.push("--stats"); aEvalStats.push("2 + 40")
+    assertEq(upxRunCli(aEvalStats), 0)
+
+    tmpDir = file.tempDir().replace("\\", "/")
+    tmpFile = tmpDir + "/upx_ux_stats_test.up"
+    file.writeAll(tmpFile, "func main() {\n    print(123)\n}\n")
+    aRunStats = List<str>(); aRunStats.push("upx"); aRunStats.push("run"); aRunStats.push("--no-color"); aRunStats.push("--stats"); aRunStats.push(tmpFile)
+    assertEq(upxRunCli(aRunStats), 0)
+    if file.exists(tmpFile) { file.remove(tmpFile) }
+
+    # upxCanonBuiltin parity
+    assertEq(upxCanonBuiltin("isNaN"), "is_nan")
+    assertEq(upxCanonBuiltin("base64Encode"), "b64_enc")
+    assertEq(upxCanonBuiltin("base64Decode"), "b64_dec")
+    assertEq(upxCanonBuiltin("hexEncode"), "hex_enc")
+    assertEq(upxCanonBuiltin("hexDecode"), "hex_dec")
+    assertEq(upxCanonBuiltin("constTimeEq"), "const_eq")
+    assertEq(upxCanonBuiltin("hmacSha256"), "hmac_sha256")
+    assertEq(upxCanonBuiltin("startsWith"), "starts_with")
+    assertEq(upxCanonBuiltin("plain"), "plain")
+}

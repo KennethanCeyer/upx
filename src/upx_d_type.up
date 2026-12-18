@@ -9,6 +9,7 @@ import Diag from diag
 import UsTok, usIsIdentLike from upx_tok
 import UsParser from upx_parser
 
+## Represents type symbol state and operations.
 class TypeSymbol {
     name: str
     kind: str       # "func" | "var" | "class" | "interface" | "type" | "enum" | "namespace"
@@ -27,6 +28,7 @@ class TypeSymbol {
     }
 }
 
+## Represents type registry state and operations.
 class TypeRegistry {
     # moduleSpec -> (symbolName -> index into symbols)
     # Global ambient declarations use moduleSpec = "__global__"
@@ -51,10 +53,12 @@ class TypeRegistry {
         this.webAmbientLoaded = false
     }
 
+    ## Performs reg key on TypeRegistry and returns str.
     func regKey(modSpec: str, symName: str) -> str {
         return modSpec + "::" + symName
     }
 
+    ## Updates state to register symbol.
     func registerSymbol(modSpec: str, sym: TypeSymbol) -> int {
         idx = len(this.symbols)
         this.symbols.push(sym)
@@ -62,6 +66,7 @@ class TypeRegistry {
         return idx
     }
 
+    ## Updates state to register func.
     func registerFunc(modSpec: str, name: str, paramNames: List<str>, paramTypes: List<str>, retType: str, srcFile: str) -> int {
         sym = TypeSymbol(name, "func", retType, srcFile)
         for i in range(len(paramNames)) { sym.params.push(paramNames[i]) }
@@ -69,18 +74,22 @@ class TypeRegistry {
         return this.registerSymbol(modSpec, sym)
     }
 
+    ## Updates state to register var.
     func registerVar(modSpec: str, name: str, typeStr: str, srcFile: str) -> int {
         return this.registerSymbol(modSpec, TypeSymbol(name, "var", typeStr, srcFile))
     }
 
+    ## Updates state to register type.
     func registerType(modSpec: str, name: str, kind: str, targetType: str, srcFile: str) -> int {
         return this.registerSymbol(modSpec, TypeSymbol(name, kind, targetType, srcFile))
     }
 
+    ## Updates state to register member.
     func registerMember(ownerType: str, memberName: str, memberType: str) -> nil {
         this.members[ownerType + "." + memberName] = memberType
     }
 
+    ## Checks whether symbol.
     func hasSymbol(modSpec: str, symName: str) -> bool {
         k = this.regKey(modSpec, symName)
         if this.modIndex.has(k) { return true }
@@ -97,6 +106,7 @@ class TypeRegistry {
         return false
     }
 
+    ## Returns or computes get symbol.
     func getSymbol(modSpec: str, symName: str) -> TypeSymbol {
         k = this.regKey(modSpec, symName)
         if !this.modIndex.has(k) && modSpec == "__global__" {
@@ -109,6 +119,7 @@ class TypeRegistry {
         return this.symbols[idx]
     }
 
+    ## Returns or computes lookup global.
     func lookupGlobal(symName: str) -> int {
         k = this.regKey("__global__", symName)
         if this.modIndex.has(k) { return this.modIndex[k] }
@@ -123,12 +134,14 @@ class TypeRegistry {
         return -1
     }
 
+    ## Returns or computes lookup module symbol.
     func lookupModuleSymbol(modSpec: str, symName: str) -> int {
         k = this.regKey(modSpec, symName)
         if this.modIndex.has(k) { return this.modIndex[k] }
         return -1
     }
 
+    ## Returns or computes lookup member.
     func lookupMember(ownerType: str, memberName: str) -> str {
         k = ownerType + "." + memberName
         if this.members.has(k) { return this.members[k] }
@@ -139,6 +152,7 @@ class TypeRegistry {
         return ""
     }
 
+    ## Updates state to register core builtins.
     func registerCoreBuiltins() -> nil {
         if this.coreBuiltinsLoaded { return }
         this.coreBuiltinsLoaded = true
@@ -169,6 +183,7 @@ class TypeRegistry {
         this.registerFunc("__global__", "assertFalse", p1, t1, "nil", "<builtin>")
     }
 
+    ## Performs ensure web ambient on TypeRegistry.
     func ensureWebAmbient() -> nil {
         if this.webAmbientLoaded { return }
         this.webAmbientLoaded = true
@@ -272,6 +287,7 @@ class TypeRegistry {
 #       interface Vec2 { x: float; y: float }
 #       type Scalar = float | int
 #   }
+## Performs load dtype source and returns int.
 func usLoadDTypeSource(reg: TypeRegistry, src: str, filePath: str, defaultMod: str) -> int {
     p = UsParser(src, filePath)
     count = 0
@@ -302,6 +318,7 @@ func usLoadDTypeSource(reg: TypeRegistry, src: str, filePath: str, defaultMod: s
     return count
 }
 
+## Performs parse dtype decl and returns int.
 func usParseDTypeDecl(reg: TypeRegistry, p: UsParser, modSpec: str, filePath: str) -> int {
     if p.cur().kind == UsTok.KwExport { p.adv() }
     if p.cur().kind == UsTok.KwDeclare { p.adv() }
@@ -426,6 +443,7 @@ func usParseDTypeDecl(reg: TypeRegistry, p: UsParser, modSpec: str, filePath: st
     return 0
 }
 
+## Performs load dtype file and returns int.
 func usLoadDTypeFile(reg: TypeRegistry, filePath: str, defaultMod: str) -> int {
     if !file.exists(filePath) { return 0 }
     return usLoadDTypeSource(reg, file.readAll(filePath), filePath, defaultMod)

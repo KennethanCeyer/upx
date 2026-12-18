@@ -7,21 +7,26 @@
 import c
 import io
 import os
-import BcOp, BcChunk from bytecode
+import BcOp, BcChunk, bcValidateChunk from bytecode
 import SandboxPolicy from sandbox
 
+## Performs sys mmap and returns Ptr.
 @c.extern(lib = "libc.so.6", sym = "mmap")
 func jitSysMmap(addr: Ptr, length: uint64, prot: int32, flags: int32, fd: int32, offset: int64) -> Ptr
 
+## Performs sys mprotect and returns int32.
 @c.extern(lib = "libc.so.6", sym = "mprotect")
 func jitSysMprotect(addr: Ptr, length: uint64, prot: int32) -> int32
 
+## Performs sys munmap and returns int32.
 @c.extern(lib = "libc.so.6", sym = "munmap")
 func jitSysMunmap(addr: Ptr, length: uint64) -> int32
 
+## Performs sys uname and returns int32.
 @c.extern(lib = "libc.so.6", sym = "uname")
 func jitSysUname(buf: Ptr) -> int32
 
+## Performs is x64 linux and returns bool.
 func jitIsX64Linux() -> bool {
     if !c.hasSym("libc.so.6", "mmap") || !c.hasSym("libc.so.6", "uname") {
         return false
@@ -34,6 +39,7 @@ func jitIsX64Linux() -> bool {
     return ubuf.readU8(260) == 120 && ubuf.readU8(261) == 56 && ubuf.readU8(262) == 54 && ubuf.readU8(263) == 95 && ubuf.readU8(264) == 54 && ubuf.readU8(265) == 52 && ubuf.readU8(266) == 0
 }
 
+## Performs detect avx and returns bool.
 func jitDetectAvx() -> bool {
     mem = jitSysMmap(c.null(), 4096, 3, 34, -1, 0)
     if mem.isNull() || mem.addr() == -1 {
@@ -72,6 +78,7 @@ func jitDetectAvx() -> bool {
     return res == 1
 }
 
+## Performs chunk uses float and returns bool.
 func jitChunkUsesFloat(ch: BcChunk) -> bool {
     if len(ch.fconsts) > 0 { return true }
     for pc in range(len(ch.ops)) {
@@ -111,6 +118,21 @@ const JT_LIST_F = 7
 const JT_LIST_UNK = 8
 const JT_CONFLICT = 99
 
+## Performs is cmp op and returns bool.
+func jitIsCmpOp(op: int) -> bool {
+    return op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne
+}
+
+## Performs branch target and returns int.
+func jitBranchTarget(ch: BcChunk, pc: int) -> int {
+    op = ch.ops[pc]
+    if op == BcOp.Jmp { return ch.ra[pc] }
+    if op == BcOp.JmpFalse { return ch.rb[pc] }
+    if op == BcOp.ForStep { return ch.rc[pc] }
+    return -1
+}
+
+## Performs merge ty and returns int.
 func jitMergeTy(a: int, b: int) -> int {
     if a == JT_UNK { return b }
     if b == JT_UNK { return a }
@@ -149,6 +171,7 @@ const SET_GE = 0x9D
 const SET_LE = 0x9E
 const SET_G = 0x9F
 
+## Represents jit result state and operations.
 class JitResult {
     supported: bool
     err: str
@@ -159,6 +182,7 @@ class JitResult {
     }
 }
 
+## Represents jit magic state and operations.
 class JitMagic {
     m: int
     shift: int
@@ -172,6 +196,7 @@ class JitMagic {
 }
 
 # Hacker's Delight (Ch. 10-3) exact signed 64-bit magic multiplier for constant divisor d >= 2.
+## Performs magic signed64 and returns JitMagic.
 func jitMagicSigned64(d: int) -> JitMagic {
     half = 4611686018427387904  # 2^62
     minI64 = (-half) - half     # -2^63
@@ -227,6 +252,7 @@ func jitMagicSigned64(d: int) -> JitMagic {
 }
 
 # Host runtime state bridged into JIT via @c.callback pointers for Print, strings, and list buffers.
+## Represents jit host state and operations.
 class JitHost {
     strs: List<str>
     outputs: List<str>
@@ -241,12 +267,14 @@ class JitHost {
         this.listHdrs = List<int>()
     }
 
+    ## Updates state to reset strings.
     func resetStrings(baseCount: int) -> nil {
         while len(this.strs) > baseCount {
             _ = this.strs.pop()
         }
     }
 
+    ## Performs alloc list on JitHost and returns int.
     func allocList(initCap: int) -> int {
         cap = initCap
         if cap < 8 { cap = 8 }
@@ -264,6 +292,7 @@ class JitHost {
         return hdr.addr()
     }
 
+    ## Performs grow list on JitHost and returns int.
     func growList(hdrAddr: int) -> int {
         if hdrAddr == 0 { return 0 }
         hdr = c.ptr(hdrAddr)
@@ -278,6 +307,7 @@ class JitHost {
         return 0
     }
 
+    ## Performs alloc list len on JitHost and returns int.
     func allocListLen(n: int) -> int {
         cnt = n
         if cnt < 0 { cnt = 0 }
@@ -289,6 +319,7 @@ class JitHost {
         return hdrAddr
     }
 
+    ## Performs fill list i on JitHost and returns int.
     func fillListI(n: int, val: int) -> int {
         cnt = n
         if cnt < 0 { cnt = 0 }
@@ -319,6 +350,7 @@ class JitHost {
         return hdrAddr
     }
 
+    ## Performs fill list f on JitHost and returns int.
     func fillListF(n: int, val: float) -> int {
         cnt = n
         if cnt < 0 { cnt = 0 }
@@ -335,6 +367,7 @@ class JitHost {
         return hdrAddr
     }
 
+    ## Updates state to free lists.
     func freeLists() -> nil {
         if len(this.listHdrs) == 0 { return }
         for i in range(len(this.listHdrs)) {
@@ -349,12 +382,14 @@ class JitHost {
         this.listHdrs = List<int>()
     }
 
+    ## Updates state to add str.
     func addStr(s: str) -> int {
         idx = len(this.strs)
         this.strs.push(s)
         return idx
     }
 
+    ## Formats val.
     func formatVal(ctx: Ptr, kind: int, raw: int) -> str {
         if kind == JT_INT { return str(raw) }
         if kind == JT_FLT { return str(ctx.readF64(120)) }
@@ -370,6 +405,7 @@ class JitHost {
     }
 }
 
+## Performs cb print begin and returns int64.
 @c.callback
 func jitCbPrintBegin(ctx: Ptr) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -377,6 +413,7 @@ func jitCbPrintBegin(ctx: Ptr) -> int64 {
     return 0
 }
 
+## Performs cb print arg and returns int64.
 @c.callback
 func jitCbPrintArg(ctx: Ptr, kind: int64, raw: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -384,6 +421,7 @@ func jitCbPrintArg(ctx: Ptr, kind: int64, raw: int64) -> int64 {
     return 0
 }
 
+## Performs cb print end and returns int64.
 @c.callback
 func jitCbPrintEnd(ctx: Ptr) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -396,6 +434,7 @@ func jitCbPrintEnd(ctx: Ptr) -> int64 {
     return 0
 }
 
+## Performs cb to str and returns int64.
 @c.callback
 func jitCbToStr(ctx: Ptr, kind: int64, raw: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -403,6 +442,7 @@ func jitCbToStr(ctx: Ptr, kind: int64, raw: int64) -> int64 {
     return h.addStr(s)
 }
 
+## Performs cb str concat and returns int64.
 @c.callback
 func jitCbStrConcat(ctx: Ptr, idA: int64, idB: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -412,6 +452,7 @@ func jitCbStrConcat(ctx: Ptr, idA: int64, idB: int64) -> int64 {
     return h.addStr(a + b)
 }
 
+## Performs cb str len and returns int64.
 @c.callback
 func jitCbStrLen(ctx: Ptr, id: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -419,6 +460,7 @@ func jitCbStrLen(ctx: Ptr, id: int64) -> int64 {
     return 0
 }
 
+## Performs cb str eq and returns int64.
 @c.callback
 func jitCbStrEq(ctx: Ptr, idA: int64, idB: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -429,6 +471,7 @@ func jitCbStrEq(ctx: Ptr, idA: int64, idB: int64) -> int64 {
     return 0
 }
 
+## Performs cb str to int and returns int64.
 @c.callback
 func jitCbStrToInt(ctx: Ptr, id: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -436,6 +479,7 @@ func jitCbStrToInt(ctx: Ptr, id: int64) -> int64 {
     return 0
 }
 
+## Performs cb str truthy and returns int64.
 @c.callback
 func jitCbStrTruthy(ctx: Ptr, id: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -443,6 +487,7 @@ func jitCbStrTruthy(ctx: Ptr, id: int64) -> int64 {
     return 0
 }
 
+## Performs cb str to float and returns int64.
 @c.callback
 func jitCbStrToFloat(ctx: Ptr, id: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -452,18 +497,21 @@ func jitCbStrToFloat(ctx: Ptr, id: int64) -> int64 {
     return 0
 }
 
+## Performs cb list new and returns int64.
 @c.callback
 func jitCbListNew(ctx: Ptr, initCap: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
     return h.allocList(int(initCap))
 }
 
+## Performs cb list grow and returns int64.
 @c.callback
 func jitCbListGrow(ctx: Ptr, hdrAddr: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
     return h.growList(int(hdrAddr))
 }
 
+## Performs cb list alloc len and returns int64.
 @c.callback
 @c.callback
 func jitCbListAllocLen(ctx: Ptr, n: int64) -> int64 {
@@ -471,12 +519,14 @@ func jitCbListAllocLen(ctx: Ptr, n: int64) -> int64 {
     return h.allocListLen(int(n))
 }
 
+## Performs cb list fill i and returns int64.
 @c.callback
 func jitCbListFillI(ctx: Ptr, n: int64, val: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
     return h.fillListI(int(n), int(val))
 }
 
+## Performs cb list fill f and returns int64.
 @c.callback
 func jitCbListFillF(ctx: Ptr, n: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
@@ -484,6 +534,7 @@ func jitCbListFillF(ctx: Ptr, n: int64) -> int64 {
 }
 
 # Direct x86-64 machine code emitter writing straight into an mmap RW page.
+## Represents jit asm state and operations.
 class JitAsm {
     buf: Ptr
     cap: int
@@ -499,6 +550,7 @@ class JitAsm {
         this.fscratch = c.alloc(16)
     }
 
+    ## Performs ensure on JitAsm and returns bool.
     func ensure(n: int) -> bool {
         if this.pos + n > this.cap {
             this.overflow = true
@@ -507,66 +559,79 @@ class JitAsm {
         return true
     }
 
+    ## Performs b1 on JitAsm.
     func b1(v: int) -> nil {
         if !this.ensure(1) { return }
         this.buf.writeU8(this.pos, v & 0xFF)
         this.pos += 1
     }
 
+    ## Performs i32 on JitAsm.
     func i32(v: int) -> nil {
         if !this.ensure(4) { return }
         this.buf.writeI32(this.pos, v)
         this.pos += 4
     }
 
+    ## Performs i64 on JitAsm.
     func i64(v: int) -> nil {
         if !this.ensure(8) { return }
         this.buf.writeI64(this.pos, v)
         this.pos += 8
     }
 
+    ## Updates state to patch rel32.
     func patchRel32(dispOff: int, targetOff: int) -> nil {
         rel = targetOff - (dispOff + 4)
         this.buf.writeI32(dispOff, rel)
     }
 
+    ## Performs float bits on JitAsm and returns int.
     func floatBits(fv: float) -> int {
         this.fscratch.writeF64(0, fv)
         return int(this.fscratch.readI64(0))
     }
 
+    ## Performs rex on JitAsm.
     func rex(w: int, r: int, x: int, b: int) -> nil {
         byte = 0x40 | (w << 3) | (((r >> 3) & 1) << 2) | (((x >> 3) & 1) << 1) | ((b >> 3) & 1)
         this.b1(byte)
     }
 
+    ## Performs opt rex on JitAsm.
     func optRex(r: int, b: int) -> nil {
         if r >= 8 || b >= 8 { this.rex(0, r, 0, b) }
     }
 
+    ## Performs modrm on JitAsm.
     func modrm(mod: int, reg: int, rm: int) -> nil {
         this.b1((mod << 6) | ((reg & 7) << 3) | (rm & 7))
     }
 
+    ## Updates state to push.
     func push(r: int) -> nil {
         if r >= 8 { this.b1(0x41) }
         this.b1(0x50 + (r & 7))
     }
 
+    ## Updates state to pop.
     func pop(r: int) -> nil {
         if r >= 8 { this.b1(0x41) }
         this.b1(0x58 + (r & 7))
     }
 
+    ## Performs ret on JitAsm.
     func ret() -> nil { this.b1(0xC3) }
 
     # rep stosq: fills RCX qwords at [RDI] with RAX (hardware ERMS memory bandwidth)
+    ## Performs rep stosq on JitAsm.
     func repStosq() -> nil {
         this.b1(0xF3)
         this.b1(0x48)
         this.b1(0xAB)
     }
 
+    ## Performs mov rr on JitAsm.
     func movRR(dst: int, src: int) -> nil {
         if dst == src { return }
         this.rex(1, src, 0, dst)
@@ -574,6 +639,7 @@ class JitAsm {
         this.modrm(3, src, dst)
     }
 
+    ## Performs mov ri on JitAsm.
     func movRI(dst: int, imm: int) -> nil {
         if imm == 0 {
             if dst >= 8 { this.rex(0, dst, 0, dst) }
@@ -599,12 +665,14 @@ class JitAsm {
         this.i64(imm)
     }
 
+    ## Performs mov abs on JitAsm.
     func movAbs(dst: int, imm: int) -> nil {
         this.rex(1, 0, 0, dst)
         this.b1(0xB8 + (dst & 7))
         this.i64(imm)
     }
 
+    ## Performs mov rm on JitAsm.
     func movRM(dst: int, base: int, disp: int) -> nil {
         this.rex(1, dst, 0, base)
         this.b1(0x8B)
@@ -619,6 +687,7 @@ class JitAsm {
         }
     }
 
+    ## Performs mov mr on JitAsm.
     func movMR(base: int, disp: int, src: int) -> nil {
         this.rex(1, src, 0, base)
         this.b1(0x89)
@@ -633,6 +702,7 @@ class JitAsm {
         }
     }
 
+    ## Performs lea rm on JitAsm.
     func leaRM(dst: int, base: int, disp: int) -> nil {
         this.rex(1, dst, 0, base)
         this.b1(0x8D)
@@ -648,6 +718,7 @@ class JitAsm {
     }
 
     # lea dst, [base + idx * (1 << scaleBits)]  (idx != RSP)
+    ## Performs lea scale on JitAsm.
     func leaScale(dst: int, base: int, idx: int, scaleBits: int) -> nil {
         this.rex(1, dst, idx, base)
         this.b1(0x8D)
@@ -661,12 +732,14 @@ class JitAsm {
         }
     }
 
+    ## Performs alu rr on JitAsm.
     func aluRR(op: int, dst: int, src: int) -> nil {
         this.rex(1, src, 0, dst)
         this.b1(op)
         this.modrm(3, src, dst)
     }
 
+    ## Performs alu ri on JitAsm.
     func aluRI(ext: int, dst: int, imm: int) -> nil {
         if imm >= -128 && imm <= 127 {
             this.rex(1, 0, 0, dst)
@@ -692,13 +765,20 @@ class JitAsm {
         this.aluRR(op, dst, RCX)
     }
 
+    ## Updates state to add rr.
     func addRR(dst: int, src: int) -> nil { this.aluRR(0x01, dst, src) }
+    ## Performs sub rr on JitAsm.
     func subRR(dst: int, src: int) -> nil { this.aluRR(0x29, dst, src) }
+    ## Performs and rr on JitAsm.
     func andRR(dst: int, src: int) -> nil { this.aluRR(0x21, dst, src) }
+    ## Performs or rr on JitAsm.
     func orRR(dst: int, src: int) -> nil { this.aluRR(0x09, dst, src) }
+    ## Performs xor rr on JitAsm.
     func xorRR(dst: int, src: int) -> nil { this.aluRR(0x31, dst, src) }
+    ## Performs cmp rr on JitAsm.
     func cmpRR(lhs: int, rhs: int) -> nil { this.aluRR(0x39, lhs, rhs) }
 
+    ## Updates state to add ri.
     func addRI(dst: int, imm: int) -> nil {
         if imm == 0 { return }
         if imm == 1 { this.incR(dst); return }
@@ -706,12 +786,14 @@ class JitAsm {
         this.aluRI(0, dst, imm)
     }
 
+    ## Performs sub ri on JitAsm.
     func subRI(dst: int, imm: int) -> nil {
         if imm == 0 { return }
         if imm == 1 { this.decR(dst); return }
         this.aluRI(5, dst, imm)
     }
 
+    ## Performs cmp ri on JitAsm.
     func cmpRI(dst: int, imm: int) -> nil {
         if imm == 0 {
             this.testRR(dst, dst)
@@ -720,6 +802,7 @@ class JitAsm {
         this.aluRI(7, dst, imm)
     }
 
+    ## Performs cmp rm on JitAsm.
     func cmpRM(lhs: int, base: int, disp: int) -> nil {
         this.rex(1, lhs, 0, base)
         this.b1(0x3B)
@@ -735,6 +818,7 @@ class JitAsm {
     }
 
     # mov dst, [base + idx*8]  (idx != RSP)
+    ## Performs mov rmidx8 on JitAsm.
     func movRMIdx8(dst: int, base: int, idx: int) -> nil {
         this.rex(1, dst, idx, base)
         this.b1(0x8B)
@@ -749,6 +833,7 @@ class JitAsm {
     }
 
     # mov [base + idx*8], src  (idx != RSP)
+    ## Performs mov mridx8 on JitAsm.
     func movMRIdx8(base: int, idx: int, src: int) -> nil {
         this.rex(1, src, idx, base)
         this.b1(0x89)
@@ -763,6 +848,7 @@ class JitAsm {
     }
 
     # mov qword ptr [base + idx*8], imm32 (sign-extended to 64-bit, idx != RSP)
+    ## Performs mov miidx8 on JitAsm.
     func movMIIdx8(base: int, idx: int, imm: int) -> nil {
         this.rex(1, 0, idx, base)
         this.b1(0xC7)
@@ -778,6 +864,7 @@ class JitAsm {
     }
 
     # add dst, qword ptr [base + idx*8]  (idx != RSP)
+    ## Updates state to add rmidx8.
     func addRMIdx8(dst: int, base: int, idx: int) -> nil {
         this.rex(1, dst, idx, base)
         this.b1(0x03)
@@ -792,6 +879,7 @@ class JitAsm {
     }
 
     # movsd dstX, [base + idx*8]  (idx != RSP)
+    ## Performs movsd xmidx8 on JitAsm.
     func movsdXMIdx8(dstX: int, base: int, idx: int) -> nil {
         this.b1(0xF2)
         if dstX >= 8 || idx >= 8 || base >= 8 { this.rex(0, dstX, idx, base) }
@@ -808,6 +896,7 @@ class JitAsm {
     }
 
     # movsd [base + idx*8], srcX  (idx != RSP)
+    ## Performs movsd mxidx8 on JitAsm.
     func movsdMXIdx8(base: int, idx: int, srcX: int) -> nil {
         this.b1(0xF2)
         if srcX >= 8 || idx >= 8 || base >= 8 { this.rex(0, srcX, idx, base) }
@@ -823,24 +912,28 @@ class JitAsm {
         }
     }
 
+    ## Performs test rr on JitAsm.
     func testRR(a: int, b: int) -> nil {
         this.rex(1, b, 0, a)
         this.b1(0x85)
         this.modrm(3, b, a)
     }
 
+    ## Performs inc r on JitAsm.
     func incR(r: int) -> nil {
         this.rex(1, 0, 0, r)
         this.b1(0xFF)
         this.modrm(3, 0, r)
     }
 
+    ## Performs dec r on JitAsm.
     func decR(r: int) -> nil {
         this.rex(1, 0, 0, r)
         this.b1(0xFF)
         this.modrm(3, 1, r)
     }
 
+    ## Performs inc m on JitAsm.
     func incM(base: int, disp: int) -> nil {
         this.rex(1, 0, 0, base)
         this.b1(0xFF)
@@ -855,6 +948,7 @@ class JitAsm {
         }
     }
 
+    ## Performs dec m on JitAsm.
     func decM(base: int, disp: int) -> nil {
         this.rex(1, 0, 0, base)
         this.b1(0xFF)
@@ -869,12 +963,14 @@ class JitAsm {
         }
     }
 
+    ## Performs neg r on JitAsm.
     func negR(r: int) -> nil {
         this.rex(1, 0, 0, r)
         this.b1(0xF7)
         this.modrm(3, 3, r)
     }
 
+    ## Performs imul rr on JitAsm.
     func imulRR(dst: int, src: int) -> nil {
         this.rex(1, dst, 0, src)
         this.b1(0x0F)
@@ -882,6 +978,7 @@ class JitAsm {
         this.modrm(3, dst, src)
     }
 
+    ## Performs imul rri on JitAsm.
     func imulRRI(dst: int, src: int, imm: int) -> nil {
         if imm >= -128 && imm <= 127 {
             this.rex(1, dst, 0, src)
@@ -903,23 +1000,27 @@ class JitAsm {
     }
 
     # Signed widen multiply: rdx:rax = rax * src
+    ## Performs imul1 r on JitAsm.
     func imul1R(src: int) -> nil {
         this.rex(1, 0, 0, src)
         this.b1(0xF7)
         this.modrm(3, 5, src)
     }
 
+    ## Performs cqo on JitAsm.
     func cqo() -> nil {
         this.b1(0x48)
         this.b1(0x99)
     }
 
+    ## Performs idiv r on JitAsm.
     func idivR(src: int) -> nil {
         this.rex(1, 0, 0, src)
         this.b1(0xF7)
         this.modrm(3, 7, src)
     }
 
+    ## Performs shl ri on JitAsm.
     func shlRI(dst: int, cnt: int) -> nil {
         if cnt == 0 { return }
         this.rex(1, 0, 0, dst)
@@ -928,6 +1029,7 @@ class JitAsm {
         this.b1(cnt & 63)
     }
 
+    ## Performs sar ri on JitAsm.
     func sarRI(dst: int, cnt: int) -> nil {
         if cnt == 0 { return }
         this.rex(1, 0, 0, dst)
@@ -936,18 +1038,21 @@ class JitAsm {
         this.b1(cnt & 63)
     }
 
+    ## Performs shl cl on JitAsm.
     func shlCl(dst: int) -> nil {
         this.rex(1, 0, 0, dst)
         this.b1(0xD3)
         this.modrm(3, 4, dst)
     }
 
+    ## Performs sar cl on JitAsm.
     func sarCl(dst: int) -> nil {
         this.rex(1, 0, 0, dst)
         this.b1(0xD3)
         this.modrm(3, 7, dst)
     }
 
+    ## Updates state to setcc r.
     func setccR(setOp: int, dst: int) -> nil {
         this.b1(0x0F)
         this.b1(setOp)
@@ -958,6 +1063,7 @@ class JitAsm {
         this.modrm(3, dst, RAX)
     }
 
+    ## Performs jmp rel32 on JitAsm and returns int.
     func jmpRel32() -> int {
         this.b1(0xE9)
         off = this.pos
@@ -965,6 +1071,7 @@ class JitAsm {
         return off
     }
 
+    ## Performs jcc rel32 on JitAsm and returns int.
     func jccRel32(jccOp: int) -> int {
         this.b1(0x0F)
         this.b1(jccOp)
@@ -973,6 +1080,7 @@ class JitAsm {
         return off
     }
 
+    ## Calls rel32.
     func callRel32() -> int {
         this.b1(0xE8)
         off = this.pos
@@ -980,6 +1088,7 @@ class JitAsm {
         return off
     }
 
+    ## Calls m.
     func callM(base: int, disp: int) -> nil {
         if base >= 8 { this.b1(0x41) }
         this.b1(0xFF)
@@ -996,6 +1105,7 @@ class JitAsm {
 
     # --- SSE2 double-precision scalar instructions ---
 
+    ## Performs movsd xx on JitAsm.
     func movsdXX(dst: int, src: int) -> nil {
         if dst == src { return }
         this.b1(0xF2)
@@ -1005,6 +1115,7 @@ class JitAsm {
         this.modrm(3, dst, src)
     }
 
+    ## Performs movsd xm on JitAsm.
     func movsdXM(dst: int, base: int, disp: int) -> nil {
         this.b1(0xF2)
         this.optRex(dst, base)
@@ -1021,6 +1132,7 @@ class JitAsm {
         }
     }
 
+    ## Performs movsd mx on JitAsm.
     func movsdMX(base: int, disp: int, src: int) -> nil {
         this.b1(0xF2)
         this.optRex(src, base)
@@ -1037,6 +1149,7 @@ class JitAsm {
         }
     }
 
+    ## Performs movq xr on JitAsm.
     func movqXR(dstX: int, srcR: int) -> nil {
         this.b1(0x66)
         this.rex(1, dstX, 0, srcR)
@@ -1045,6 +1158,7 @@ class JitAsm {
         this.modrm(3, dstX, srcR)
     }
 
+    ## Performs movq rx on JitAsm.
     func movqRX(dstR: int, srcX: int) -> nil {
         this.b1(0x66)
         this.rex(1, srcX, 0, dstR)
@@ -1053,6 +1167,7 @@ class JitAsm {
         this.modrm(3, srcX, dstR)
     }
 
+    ## Performs movsd imm on JitAsm.
     func movsdImm(dstX: int, fv: float) -> nil {
         bits = this.floatBits(fv)
         if bits == 0 {
@@ -1063,6 +1178,7 @@ class JitAsm {
         this.movqXR(dstX, RAX)
     }
 
+    ## Performs sse bin on JitAsm.
     func sseBin(op: int, dstX: int, srcX: int) -> nil {
         this.b1(0xF2)
         this.optRex(dstX, srcX)
@@ -1071,12 +1187,17 @@ class JitAsm {
         this.modrm(3, dstX, srcX)
     }
 
+    ## Updates state to addsd xx.
     func addsdXX(dst: int, src: int) -> nil { this.sseBin(0x58, dst, src) }
+    ## Performs subsd xx on JitAsm.
     func subsdXX(dst: int, src: int) -> nil { this.sseBin(0x5C, dst, src) }
+    ## Performs mulsd xx on JitAsm.
     func mulsdXX(dst: int, src: int) -> nil { this.sseBin(0x59, dst, src) }
+    ## Performs divsd xx on JitAsm.
     func divsdXX(dst: int, src: int) -> nil { this.sseBin(0x5E, dst, src) }
 
     # 3-operand AVX scalar float64 (L=0, zero YMM upper state dirtying): dst = src1 op src2
+    ## Performs vex sd bin on JitAsm.
     func vexSdBin(op: int, dstX: int, src1X: int, src2X: int) -> nil {
         rBit = ((dstX >> 3) & 1) ^ 1
         bBit = ((src2X >> 3) & 1) ^ 1
@@ -1087,17 +1208,23 @@ class JitAsm {
         this.modrm(3, dstX, src2X)
     }
 
+    ## Performs vaddsd xxx on JitAsm.
     func vaddsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x58, dst, s1, s2) }
+    ## Performs vsubsd xxx on JitAsm.
     func vsubsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x5C, dst, s1, s2) }
+    ## Performs vmulsd xxx on JitAsm.
     func vmulsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x59, dst, s1, s2) }
+    ## Performs vdivsd xxx on JitAsm.
     func vdivsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x5E, dst, s1, s2) }
 
+    ## Performs align16 on JitAsm.
     func align16() -> nil {
         while (this.pos & 15) != 0 {
             this.b1(0x90)
         }
     }
 
+    ## Performs xorpd xx on JitAsm.
     func xorpdXX(dst: int, src: int) -> nil {
         this.b1(0x66)
         this.optRex(dst, src)
@@ -1106,6 +1233,7 @@ class JitAsm {
         this.modrm(3, dst, src)
     }
 
+    ## Performs andpd xx on JitAsm.
     func andpdXX(dst: int, src: int) -> nil {
         this.b1(0x66)
         this.optRex(dst, src)
@@ -1114,6 +1242,7 @@ class JitAsm {
         this.modrm(3, dst, src)
     }
 
+    ## Performs cvtsi2sd xr on JitAsm.
     func cvtsi2sdXR(dstX: int, srcR: int) -> nil {
         this.b1(0xF2)
         this.rex(1, dstX, 0, srcR)
@@ -1122,6 +1251,7 @@ class JitAsm {
         this.modrm(3, dstX, srcR)
     }
 
+    ## Performs cvttsd2si rx on JitAsm.
     func cvttsd2siRX(dstR: int, srcX: int) -> nil {
         this.b1(0xF2)
         this.rex(1, dstR, 0, srcX)
@@ -1130,6 +1260,7 @@ class JitAsm {
         this.modrm(3, dstR, srcX)
     }
 
+    ## Performs ucomisd xx on JitAsm.
     func ucomisdXX(aX: int, bX: int) -> nil {
         this.b1(0x66)
         this.optRex(aX, bX)
@@ -1139,6 +1270,7 @@ class JitAsm {
     }
 }
 
+## Represents jit func info state and operations.
 class JitFuncInfo {
     startPc: int
     endPc: int
@@ -1213,6 +1345,7 @@ class JitFuncInfo {
     }
 }
 
+## Represents jit compiler state and operations.
 class JitCompiler {
     ch: BcChunk
     pol: SandboxPolicy
@@ -1267,16 +1400,19 @@ class JitCompiler {
         this.callPatchesFid = List<int>()
     }
 
+    ## Performs mark reg class on JitCompiler.
     func markRegClass(fn: JitFuncInfo, r: int, ty: int) -> nil {
         if r < 0 || r >= fn.frame { return }
         if ty == JT_FLT { fn.vHasFlt[r] = 1 }
         else if ty != JT_UNK && ty != JT_CONFLICT { fn.vHasGpr[r] = 1 }
     }
 
+    ## Checks whether bad read.
     func isBadRead(ty: int) -> bool {
         return ty == JT_UNK || ty == JT_CONFLICT
     }
 
+    ## Performs mark flt at call on JitCompiler.
     func markFltAtCall(fn: JitFuncInfo, curTy: List<int>) -> nil {
         if fn.frame > 62 { return }
         for r in range(fn.frame) {
@@ -1286,6 +1422,7 @@ class JitCompiler {
         }
     }
 
+    ## Analyzes func flow.
     func analyzeFuncFlow(fi: int, isFinal: bool) -> bool {
         fn = this.funcs[fi]
         fLen = fn.endPc - fn.startPc
@@ -1296,11 +1433,7 @@ class JitCompiler {
         tgtSlot = listFill(fLen + 1, -1)
         nTgts = 0
         for pc in range(fn.startPc, fn.endPc) {
-            op = this.ch.ops[pc]
-            t = -1
-            if op == BcOp.Jmp { t = this.ch.ra[pc] }
-            else if op == BcOp.JmpFalse { t = this.ch.rb[pc] }
-            else if op == BcOp.ForStep { t = this.ch.rc[pc] }
+            t = jitBranchTarget(this.ch, pc)
             if t >= fn.startPc && t <= fn.endPc {
                 rel = t - fn.startPc
                 if tgtSlot[rel] < 0 {
@@ -1792,6 +1925,7 @@ class JitCompiler {
         return true
     }
 
+    ## Returns or computes compute liveness.
     func computeLiveness(fi: int) -> nil {
         fn = this.funcs[fi]
         fLen = fn.endPc - fn.startPc
@@ -1917,6 +2051,7 @@ class JitCompiler {
         fn.liveAcrossCall = across
     }
 
+    ## Analyzes the target operation.
     func analyze() -> bool {
         nf = len(this.ch.fnEntry)
         nOps = len(this.ch.ops)
@@ -1971,6 +2106,7 @@ class JitCompiler {
         return true
     }
 
+    ## Performs allocate regs on JitCompiler.
     func allocateRegs(fi: int) -> nil {
         fn = this.funcs[fi]
 
@@ -2191,11 +2327,13 @@ class JitCompiler {
         }
     }
 
+    ## Performs spill disp on JitCompiler and returns int.
     func spillDisp(fn: JitFuncInfo, loc: int) -> int {
         slot = -loc - 1
         return -8 * (len(fn.savedGprs) + slot + 1)
     }
 
+    ## Returns or computes load gpr.
     func loadGpr(fn: JitFuncInfo, v: int, tmp: int) -> int {
         loc = fn.vlocGpr[v]
         if loc >= 0 { return loc }
@@ -2203,6 +2341,7 @@ class JitCompiler {
         return tmp
     }
 
+    ## Performs store gpr on JitCompiler.
     func storeGpr(fn: JitFuncInfo, v: int, srcReg: int) -> nil {
         loc = fn.vlocGpr[v]
         if loc >= 0 {
@@ -2212,18 +2351,21 @@ class JitCompiler {
         }
     }
 
+    ## Performs dst gpr on JitCompiler and returns int.
     func dstGpr(fn: JitFuncInfo, v: int, fallback: int) -> int {
         loc = fn.vlocGpr[v]
         if loc >= 0 { return loc }
         return fallback
     }
 
+    ## Performs finish gpr on JitCompiler.
     func finishGpr(fn: JitFuncInfo, v: int, reg: int) -> nil {
         if fn.vlocGpr[v] < 0 {
             this.asm.movMR(RBP, this.spillDisp(fn, fn.vlocGpr[v]), reg)
         }
     }
 
+    ## Returns or computes load flt.
     func loadFlt(fn: JitFuncInfo, v: int, vTy: int, tmpX: int, fcReg: List<int>) -> int {
         if vTy == JT_FLT {
             if fcReg[v] >= 0 { return fcReg[v] }
@@ -2237,6 +2379,7 @@ class JitCompiler {
         return tmpX
     }
 
+    ## Performs store flt on JitCompiler.
     func storeFlt(fn: JitFuncInfo, v: int, srcX: int) -> nil {
         loc = fn.vlocFlt[v]
         if loc >= 0 {
@@ -2246,6 +2389,7 @@ class JitCompiler {
         }
     }
 
+    ## Updates state to emit reload fconsts.
     func emitReloadFconsts(fn: JitFuncInfo) -> nil {
         if !fn.hasHoistedFconsts { return }
         for ci in range(len(fn.fconstRegs)) {
@@ -2256,6 +2400,7 @@ class JitCompiler {
         }
     }
 
+    ## Performs need fconst reload after on JitCompiler and returns bool.
     func needFconstReloadAfter(fn: JitFuncInfo, afterPc: int) -> bool {
         if !fn.hasHoistedFconsts { return false }
         for pc in range(afterPc + 1, fn.endPc) {
@@ -2268,6 +2413,7 @@ class JitCompiler {
         return false
     }
 
+    ## Updates state to emit prologue.
     func emitPrologue(fn: JitFuncInfo) -> nil {
         if fn.trackDepth {
             this.asm.decR(R15)
@@ -2337,6 +2483,7 @@ class JitCompiler {
         }
     }
 
+    ## Updates state to emit epilogue.
     func emitEpilogue(fn: JitFuncInfo) -> nil {
         if fn.frameSub > 0 {
             this.asm.addRI(RSP, fn.frameSub)
@@ -2355,6 +2502,7 @@ class JitCompiler {
         this.asm.ret()
     }
 
+    ## Updates state to emit const mul.
     func emitConstMul(dst: int, src: int, k: int) -> nil {
         if k == 0 {
             this.asm.movRI(dst, 0)
@@ -2398,6 +2546,7 @@ class JitCompiler {
 
     # Emit fast signed 64-bit constant division/modulo/floorDiv using magic multiplier (ZERO idiv!).
     # mode: 0 = Mod (%), 1 = FloorDiv (//)
+    ## Updates state to emit const div mod.
     func emitConstDivMod(fn: JitFuncInfo, dst: int, rx: int, d: int, mode: int) -> nil {
         xReg = rx
         if xReg == RAX || xReg == RDX {
@@ -2460,6 +2609,7 @@ class JitCompiler {
         }
     }
 
+    ## Performs inv jcc for cmp on JitCompiler and returns int.
     func invJccForCmp(op: int) -> int {
         if op == BcOp.Lt { return JCC_GE }
         if op == BcOp.Le { return JCC_G }
@@ -2469,6 +2619,7 @@ class JitCompiler {
         return JCC_E
     }
 
+    ## Updates state to emit int cmp jmp false.
     func emitIntCmpJmpFalse(op: int, fn: JitFuncInfo, rL: int, rR: int, cValid: List<int>, cVal: List<int>) -> int {
         gL = this.loadGpr(fn, rL, RAX)
         if cValid[rR] == 1 && cVal[rR] >= -2147483648 && cVal[rR] <= 2147483647 {
@@ -2480,6 +2631,7 @@ class JitCompiler {
         return this.asm.jccRel32(this.invJccForCmp(op))
     }
 
+    ## Checks whether elide load int.
     func canElideLoadInt(fn: JitFuncInfo, pc: int, a: int, imm: int, isTarget: List<int>) -> bool {
         if !fn.hasLiveness { return false }
         if pc + 1 >= fn.endPc { return false }
@@ -2505,7 +2657,7 @@ class JitCompiler {
             if nc == a && nb != a && imm >= 2 { return true }
             return false
         }
-        if nop == BcOp.Lt || nop == BcOp.Le || nop == BcOp.Gt || nop == BcOp.Ge || nop == BcOp.Eq || nop == BcOp.Ne {
+        if jitIsCmpOp(nop) {
             tb = this.pcBTy[pc + 1]
             tc = this.pcCTy[pc + 1]
             if tb != JT_FLT && tc != JT_FLT && tb != JT_STR && tc != JT_STR {
@@ -2526,6 +2678,7 @@ class JitCompiler {
         return false
     }
 
+    ## Checks whether elide load float.
     func canElideLoadFloat(fn: JitFuncInfo, pc: int, a: int, isTarget: List<int>) -> bool {
         if !fn.hasLiveness { return false }
         if pc + 1 >= fn.endPc { return false }
@@ -2533,12 +2686,13 @@ class JitCompiler {
         if isTarget[relNext] != 0 { return false }
         if ((fn.liveOut[relNext] >> a) & 1) != 0 { return false }
         nop = this.ch.ops[pc + 1]
-        if nop == BcOp.Add || nop == BcOp.Sub || nop == BcOp.Mul || nop == BcOp.Div || nop == BcOp.Lt || nop == BcOp.Le || nop == BcOp.Gt || nop == BcOp.Ge || nop == BcOp.Eq || nop == BcOp.Ne {
+        if nop == BcOp.Add || nop == BcOp.Sub || nop == BcOp.Mul || nop == BcOp.Div || jitIsCmpOp(nop) {
             if this.ch.rb[pc + 1] == a || this.ch.rc[pc + 1] == a { return true }
         }
         return false
     }
 
+    ## Updates state to emit func.
     func emitFunc(fi: int) -> nil {
         fn = this.funcs[fi]
         fn.codeOff = this.asm.pos
@@ -2547,11 +2701,7 @@ class JitCompiler {
         isTarget = listFill(fLen + 1, 0)
         isLoopHead = listFill(fLen + 1, 0)
         for pc in range(fn.startPc, fn.endPc) {
-            op = this.ch.ops[pc]
-            t = -1
-            if op == BcOp.Jmp { t = this.ch.ra[pc] }
-            else if op == BcOp.JmpFalse { t = this.ch.rb[pc] }
-            else if op == BcOp.ForStep { t = this.ch.rc[pc] }
+            t = jitBranchTarget(this.ch, pc)
             if t >= fn.startPc && t <= fn.endPc {
                 isTarget[t - fn.startPc] = 1
                 if t <= pc { isLoopHead[t - fn.startPc] = 1 }
@@ -3937,6 +4087,7 @@ class JitCompiler {
         }
     }
 
+    ## Compiles the target operation.
     func compile() -> bool {
         if !this.analyze() { return false }
 
@@ -3990,6 +4141,7 @@ class JitCompiler {
         return !this.asm.overflow
     }
 
+    ## Compiles module.
     func compileModule() -> bool {
         this.compileAll = true
         if !this.analyze() { return false }
@@ -4100,6 +4252,7 @@ class JitCompiler {
         return !this.asm.overflow
     }
 
+    ## Updates state to emit trap stub.
     func emitTrapStub(patches: List<int>, code: int, exitLabel: int) -> nil {
         if len(patches) == 0 { return }
         off = this.asm.pos
@@ -4114,6 +4267,7 @@ class JitCompiler {
     }
 }
 
+## Performs init ctx and returns int.
 func jitInitCtx(ctx: CMem, host: JitHost, pol: SandboxPolicy) -> int {
     maxDepth = pol.maxCallDepth
     if maxDepth <= 0 { maxDepth = 512 }
@@ -4141,6 +4295,7 @@ func jitInitCtx(ctx: CMem, host: JitHost, pol: SandboxPolicy) -> int {
     return maxDepth
 }
 
+## Performs err message and returns str.
 func jitErrMessage(rc: int, maxSteps: int, maxDepth: int) -> str {
     if rc == 1 { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
     if rc == 2 { return "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")" }
@@ -4152,6 +4307,7 @@ func jitErrMessage(rc: int, maxSteps: int, maxDepth: int) -> str {
 }
 
 # Persistent compiled JIT module for zero-overhead repeated host calls (e.g. UpEngine ticks).
+## Represents jit module state and operations.
 class JitModule {
     supported: bool
     closed: bool
@@ -4202,22 +4358,26 @@ class JitModule {
         this.lastErr = ""
     }
 
+    ## Checks whether fn.
     func hasFn(name: str, arity: int) -> bool {
         if !this.supported || this.closed { return false }
         if !this.fnOff.has(name) { return false }
         return this.fnArity[name] == arity
     }
 
+    ## Performs float to bits on JitModule and returns int.
     func floatToBits(v: float) -> int {
         this.fscratch.writeF64(0, v)
         return int(this.fscratch.readI64(0))
     }
 
+    ## Performs bits to float on JitModule and returns float.
     func bitsToFloat(bits: int) -> float {
         this.fscratch.writeI64(0, bits)
         return this.fscratch.readF64(0)
     }
 
+    ## Returns or computes resolve off.
     func resolveOff(name: str, arity: int) -> int {
         if !this.supported || this.closed { return -1 }
         if name == this.lastFnName && arity == this.lastFnArity { return this.lastFnOff }
@@ -4232,6 +4392,7 @@ class JitModule {
         return off
     }
 
+    ## Checks whether call int1.
     func canCallInt1(name: str) -> bool {
         if !this.supported || this.closed { return false }
         if name == this.lastFnName && this.lastFnArity == 1 {
@@ -4241,6 +4402,7 @@ class JitModule {
         return this.lastFnP0 == JT_INT && this.lastFnRet == JT_INT
     }
 
+    ## Calls int0.
     func callInt0(name: str) -> int {
         this.lastErr = ""
         off = this.resolveOff(name, 0)
@@ -4259,6 +4421,7 @@ class JitModule {
         return res
     }
 
+    ## Calls int1.
     func callInt1(name: str, arg0: int) -> int {
         this.lastErr = ""
         off = this.resolveOff(name, 1)
@@ -4277,6 +4440,7 @@ class JitModule {
         return res
     }
 
+    ## Calls int2.
     func callInt2(name: str, arg0: int, arg1: int) -> int {
         this.lastErr = ""
         off = this.resolveOff(name, 2)
@@ -4295,12 +4459,14 @@ class JitModule {
         return res
     }
 
+    ## Calls float1.
     func callFloat1(name: str, arg0: float) -> float {
         bits = this.callInt1(name, this.floatToBits(arg0))
         if this.lastErr != "" { return 0.0 }
         return this.bitsToFloat(bits)
     }
 
+    ## Performs close on JitModule.
     func close() -> nil {
         if !this.closed && !this.mem.isNull() {
             this.host.freeLists()
@@ -4312,6 +4478,7 @@ class JitModule {
     }
 }
 
+## Performs compile module and returns JitModule.
 func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitModule {
     mod = JitModule(pol, outputs)
     if !pol.allowJit || os.env("UPX_NO_JIT") == "1" || !jitIsX64Linux() { return mod }
@@ -4365,6 +4532,7 @@ func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> Ji
 }
 
 # Tiering gate: skip mmap/JIT overhead on tiny straight-line scripts with no loops or calls beyond main().
+## Performs should compile and returns bool.
 func jitShouldCompile(ch: BcChunk) -> bool {
     n = len(ch.ops)
     if n >= 48 { return true }
@@ -4381,6 +4549,7 @@ func jitShouldCompile(ch: BcChunk) -> bool {
     return false
 }
 
+## Represents jit report state and operations.
 class JitReport {
     supported: bool
     fnCount: int
@@ -4403,9 +4572,11 @@ class JitReport {
     }
 }
 
+## Performs inspect and returns JitReport.
 func jitInspect(ch: BcChunk, pol: SandboxPolicy) -> JitReport {
     rep = JitReport()
     if !pol.allowJit { return rep }
+    if bcValidateChunk(ch, ch.entryPc) != "" { return rep }
     buf = c.alloc(65536)
     asm = JitAsm(buf.ptr(), 65536)
     jc = JitCompiler(ch, pol, asm, false)
@@ -4425,8 +4596,11 @@ func jitInspect(ch: BcChunk, pol: SandboxPolicy) -> JitReport {
     return rep
 }
 
+## Performs run direct and returns JitResult.
 func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitResult {
     if !pol.allowJit { return JitResult(false, "") }
+    vErr = bcValidateChunk(ch, ch.entryPc)
+    if vErr != "" { return JitResult(true, vErr) }
     if os.env("UPX_NO_JIT") == "1" { return JitResult(false, "") }
     if !jitIsX64Linux() { return JitResult(false, "") }
 
@@ -4482,6 +4656,7 @@ func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitRes
     return JitResult(true, jitErrMessage(rc, pol.maxSteps, maxDepth))
 }
 
+## Performs run and returns JitResult.
 func jitRun(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitResult {
     if !jitShouldCompile(ch) { return JitResult(false, "") }
     return jitRunDirect(ch, pol, outputs)

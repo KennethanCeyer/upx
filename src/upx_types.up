@@ -6,12 +6,45 @@
 import TokKind from token
 import NodeKind, Node from ast
 import Diag, diagSuggest, diagDedup from diag
-import upCanonBuiltin from types
 import UsTok from upx_tok
 import UsNode, usFlagRecv, usFlagAsync, usFlagSide from upx_ast
 import UsParser from upx_parser
 import TypeRegistry, TypeSymbol from upx_d_type
 
+## Performs canon builtin and returns str.
+func upxCanonBuiltin(s: str) -> str {
+    if s == "isNaN" { return "is_nan" }
+    if s == "base64Encode" || s == "base64_encode" { return "b64_enc" }
+    if s == "base64Decode" || s == "base64_decode" { return "b64_dec" }
+    if s == "hexEncode" || s == "hex_encode" { return "hex_enc" }
+    if s == "hexDecode" || s == "hex_decode" { return "hex_dec" }
+    if s == "constTimeEq" || s == "const_time_eq" { return "const_eq" }
+    n = len(s)
+    hasUpper = false
+    for i in range(n) {
+        b = s.byteAt(i)
+        if b >= 65 && b <= 90 { hasUpper = true; break }
+    }
+    if !hasUpper { return s }
+    sb = StrBuf()
+    for i in range(n) {
+        b = s.byteAt(i)
+        if b >= 65 && b <= 90 {
+            if i > 0 {
+                pb = s.byteAt(i - 1)
+                if (pb >= 97 && pb <= 122) || (pb >= 48 && pb <= 57) {
+                    sb.appendByte(95)
+                }
+            }
+            sb.appendByte(b + 32)
+        } else {
+            sb.appendByte(b)
+        }
+    }
+    return sb.str()
+}
+
+## Performs normalize type and returns str.
 func usNormalizeType(t: str) -> str {
     if t == "" || t == "int" || t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" { return t }
     s = t.trim()
@@ -25,6 +58,7 @@ func usNormalizeType(t: str) -> str {
     }
 }
 
+## Performs is int type and returns bool.
 func usIsIntType(t: str) -> bool {
     if t == "int" { return true }
     if t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
@@ -35,6 +69,7 @@ func usIsIntType(t: str) -> bool {
     }
 }
 
+## Performs is float type and returns bool.
 func usIsFloatType(t: str) -> bool {
     if t == "float" { return true }
     if t == "int" || t == "str" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
@@ -42,11 +77,13 @@ func usIsFloatType(t: str) -> bool {
     return nt == "float" || nt == "float32" || nt == "float64"
 }
 
+## Performs is numeric type and returns bool.
 func usIsNumericType(t: str) -> bool {
     if t == "int" || t == "float" { return true }
     return usIsIntType(t) || usIsFloatType(t)
 }
 
+## Performs strip opt and returns str.
 func usStripOpt(t: str) -> str {
     if t == "int" || t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return t }
     s = t.trim()
@@ -60,6 +97,7 @@ func usStripOpt(t: str) -> str {
     return s
 }
 
+## Performs list elem type and returns str.
 func usListElemType(t: str) -> str {
     st = usStripOpt(t)
     if st.startsWith("List<") && st.endsWith(">") {
@@ -75,6 +113,7 @@ func usListElemType(t: str) -> str {
     return "unknown"
 }
 
+## Performs split top level and returns List<str>.
 func usSplitTopLevel(s: str) -> List<str> {
     out = List<str>()
     depth = 0
@@ -94,6 +133,7 @@ func usSplitTopLevel(s: str) -> List<str> {
     return out
 }
 
+## Performs type contains any and returns bool.
 func usTypeContainsAny(t: str) -> bool {
     if t == "any" { return true }
     if t.startsWith("any ") || t.endsWith(" any") || t.contains("<any>") || t.contains(", any") || t.contains("any,") || t.contains("| any") || t.contains("any |") || t.contains("List<any>") {
@@ -102,6 +142,7 @@ func usTypeContainsAny(t: str) -> bool {
     return false
 }
 
+## Represents us type checker state and operations.
 class UsTypeChecker {
     p: UsParser
     reg: TypeRegistry
@@ -159,10 +200,12 @@ class UsTypeChecker {
         this.pushScope()
     }
 
+    ## Updates state to push scope.
     func pushScope() -> nil {
         this.scopeMarks.push(len(this.varNames))
     }
 
+    ## Performs track flow on UsTypeChecker.
     func trackFlow(name: str, ty: str, nid: int) -> nil {
         if !ty.startsWith("UpFlow<") { return }
         depth = len(this.scopeMarks) - 1
@@ -179,6 +222,7 @@ class UsTypeChecker {
         this.flowNids.push(nid)
     }
 
+    ## Updates state to settle flow.
     func settleFlow(name: str) -> nil {
         i = len(this.flowNames) - 1
         while i >= 0 {
@@ -190,6 +234,7 @@ class UsTypeChecker {
         }
     }
 
+    ## Updates state to settle expr.
     func settleExpr(nid: int) -> nil {
         if len(this.flowNames) == 0 || nid < 0 || nid >= len(this.p.nodes) { return }
         en = this.p.nodes[nid]
@@ -197,6 +242,7 @@ class UsTypeChecker {
         else if en.kind == NodeKind.Index && en.a >= 0 { this.settleExpr(en.a) }
     }
 
+    ## Updates state to pop scope.
     func popScope() -> nil {
         if len(this.scopeMarks) > 1 {
             depth = len(this.scopeMarks) - 1
@@ -216,6 +262,7 @@ class UsTypeChecker {
         }
     }
 
+    ## Updates state to bind var.
     func bindVar(name: str, ty: str) -> nil {
         nt = usNormalizeType(ty)
         mark = this.scopeMarks[len(this.scopeMarks) - 1]
@@ -231,6 +278,7 @@ class UsTypeChecker {
         this.varTypes.push(nt)
     }
 
+    ## Returns or computes lookup var.
     func lookupVar(name: str) -> str {
         i = len(this.varNames) - 1
         while i >= 0 {
@@ -240,10 +288,12 @@ class UsTypeChecker {
         return ""
     }
 
+    ## Updates state to add err.
     func addErr(code: str, msg: str, help: str, n: Node) -> nil {
         this.diags.push(Diag(code, msg, help, n.file, n.line, n.col, n.startByte, n.endByte))
     }
 
+    ## Performs reject any type on UsTypeChecker.
     func rejectAnyType(ty: str, n: Node) -> nil {
         if ty == "" || ty == "int" || ty == "str" || ty == "float" || ty == "bool" || ty == "nil" || ty == "unknown" {
             return
@@ -333,12 +383,14 @@ class UsTypeChecker {
         }
     }
 
+    ## Returns or computes resolve alias.
     func resolveAlias(t: str) -> str {
         nt = usNormalizeType(t)
         if this.typeAliases.has(nt) { return this.typeAliases[nt] }
         return nt
     }
 
+    ## Checks whether type param.
     func isTypeParam(t: str) -> bool {
         if len(t) == 1 {
             b = t.byteAt(0)
@@ -349,6 +401,7 @@ class UsTypeChecker {
         return false
     }
 
+    ## Checks whether assignable.
     func isAssignable(expected: str, actual: str) -> bool {
         e = usNormalizeType(expected)
         a = usNormalizeType(actual)
@@ -460,6 +513,7 @@ class UsTypeChecker {
         return false
     }
 
+    ## Checks whether subclass.
     func isSubclass(sub: str, sup: str) -> bool {
         if sub == sup { return true }
         if !this.clsParents.has(sub) { return false }
@@ -474,6 +528,7 @@ class UsTypeChecker {
         return false
     }
 
+    ## Performs classify cast on UsTypeChecker and returns str.
     func classifyCast(src: str, dst: str) -> str {
         s = usNormalizeType(src)
         d = usNormalizeType(dst)
@@ -504,6 +559,7 @@ class UsTypeChecker {
         return "invalid"
     }
 
+    ## Checks program.
     func checkProgram() -> nil {
         # Pass 1: Collect all top-level declarations (hoisted)
         for i in range(len(this.p.stmts)) {
@@ -518,6 +574,7 @@ class UsTypeChecker {
         }
     }
 
+    ## Performs collect decl on UsTypeChecker.
     func collectDecl(nid: int) -> nil {
         if nid < 0 || nid >= len(this.p.nodes) { return }
         n = this.p.nodes[nid]
@@ -679,6 +736,7 @@ class UsTypeChecker {
         }
     }
 
+    ## Checks stmt.
     func checkStmt(nid: int) -> nil {
         if nid < 0 || nid >= len(this.p.nodes) { return }
         n = this.p.nodes[nid]
@@ -919,6 +977,7 @@ class UsTypeChecker {
         }
     }
 
+    ## Checks func body.
     func checkFuncBody(fn: Node, ownerCls: str) -> nil {
         if fn.a < 0 { return }
         prevRet = this.curFnRet
@@ -949,6 +1008,7 @@ class UsTypeChecker {
         this.curFnRet = prevRet
     }
 
+    ## Updates state to bind pattern.
     func bindPattern(pid: int, ty: str) -> nil {
         if pid < 0 || pid >= len(this.p.nodes) { return }
         pn = this.p.nodes[pid]
@@ -969,6 +1029,7 @@ class UsTypeChecker {
         }
     }
 
+    ## Checks whether known builtin or global.
     func isKnownBuiltinOrGlobal(name: str) -> bool {
         if name == "" { return true }
         match name {
@@ -1013,6 +1074,7 @@ class UsTypeChecker {
         }
     }
 
+    ## Checks expr.
     func checkExpr(nid: int) -> str {
         if nid < 0 || nid >= len(this.p.nodes) { return "unknown" }
         n = this.p.nodes[nid]
@@ -1324,7 +1386,7 @@ class UsTypeChecker {
             if fname == "String" { return "str" }
             gIdx = this.reg.lookupGlobal(fname)
             if gIdx >= 0 { return usNormalizeType(this.reg.symbols[gIdx].typeStr) }
-            canon = upCanonBuiltin(fname)
+            canon = upxCanonBuiltin(fname)
             if canon == "len" || canon == "cap" || canon == "clock_ms" || canon == "hash" || canon == "ord" || canon == "byte" { return "int" }
             if canon == "str" || canon == "typeof" || canon == "chr" || canon == "format_float" || canon == "format" { return "str" }
             if canon == "is_frozen" || canon == "is_nan" || canon == "is_inf" || canon == "is_finite" || canon == "is_nil" || canon == "is_some" || canon == "is_alive" || canon == "bool" { return "bool" }
@@ -1383,7 +1445,7 @@ class UsTypeChecker {
             }
             if this.clsMethods.has(rkey) { return this.clsMethods[rkey] }
             # Builtin / up shared canonical method types
-            canon = upCanonBuiltin(mname)
+            canon = upxCanonBuiltin(mname)
             if recvT == "module:json" || (n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.p.nodes[n.a].s1 == "json") {
                 if mname == "parse" || mname == "object" || mname == "array" { return "Json" }
             }
@@ -1504,6 +1566,7 @@ class UsTypeChecker {
     }
 }
 
+## Performs check program and returns List<Diag>.
 func usCheckProgram(p: UsParser, reg: TypeRegistry) -> List<Diag> {
     tc = UsTypeChecker(p, reg)
     tc.checkProgram()

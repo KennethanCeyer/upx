@@ -12,6 +12,7 @@ import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFla
 import UsScanner from upx_lexer
 
 # Single-pass JSX HTML entity decoder (matches React/TSX spec without double-decoding).
+## Performs decode jsx entities and returns str.
 func usDecodeJsxEntities(raw: str) -> str {
     if !raw.contains("&") { return raw }
     n = len(raw)
@@ -73,6 +74,7 @@ func usDecodeJsxEntities(raw: str) -> str {
     return sb.str()
 }
 
+## Represents us parser state state and operations.
 class UsParserState {
     scanPos: int
     scanLine: int
@@ -95,6 +97,7 @@ class UsParserState {
     }
 }
 
+## Represents us parser state and operations.
 class UsParser {
     sc: UsScanner
     curTok: Tok
@@ -164,6 +167,7 @@ class UsParser {
         this.depthExceeded = false
     }
 
+    ## Reports nesting limit.
     func reportNestingLimit() -> nil {
         if !this.depthExceeded {
             this.depthExceeded = true
@@ -175,14 +179,17 @@ class UsParser {
         this.curTok = Tok(TokKind.EOF, "", this.curTok.line, this.curTok.col, this.sc.n, this.sc.n, this.curTok.file)
     }
 
+    ## Performs fail nesting expr on UsParser and returns int.
     func failNestingExpr() -> int {
         this.reportNestingLimit()
         this.depth -= 1
         return this.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, this.curTok)
     }
 
+    ## Performs cur on UsParser and returns Tok.
     func cur() -> Tok { return this.curTok }
 
+    ## Performs advance on UsParser.
     func advance() -> nil {
         this.prevTok = this.curTok
         if this.hasPeek {
@@ -196,6 +203,7 @@ class UsParser {
         }
     }
 
+    ## Performs adv on UsParser and returns Tok.
     func adv() -> Tok {
         t = this.curTok
         this.prevTok = t
@@ -211,14 +219,17 @@ class UsParser {
         return t
     }
 
+    ## Performs clone tok on UsParser and returns Tok.
     func cloneTok(t: Tok) -> Tok {
         return Tok(t.kind, t.val, t.line, t.col, t.startByte, t.endByte, t.file)
     }
 
+    ## Performs save on UsParser and returns UsParserState.
     func save() -> UsParserState {
         return UsParserState(this.sc.pos, this.sc.line, this.sc.col, this.curTok, this.prevTok, len(this.diags), len(this.errs), len(this.nodes))
     }
 
+    ## Performs restore on UsParser.
     func restore(st: UsParserState) -> nil {
         this.sc.pos = st.scanPos
         this.sc.line = st.scanLine
@@ -231,6 +242,7 @@ class UsParser {
         while len(this.nodes) > st.nodeLen { this.nodes.pop() }
     }
 
+    ## Returns or computes peek tok.
     func peekTok() -> Tok {
         if !this.hasPeek {
             p0 = this.sc.pos
@@ -248,10 +260,12 @@ class UsParser {
         return this.peekTokCache
     }
 
+    ## Returns or computes peek kind.
     func peekKind() -> int {
         return this.peekTok().kind
     }
 
+    ## Updates state to add node.
     func addNode(k: int, s1: str, s2: str, i1: int, a: int, b: int, c: int, t: Tok) -> int {
         id = len(this.nodes)
         nd = Node(k, s1, s2, i1, a, b, c, t.line, t.file, this.emptyKids, this.emptyS, this.emptyT)
@@ -262,35 +276,41 @@ class UsParser {
         return id
     }
 
+    ## Updates state to push kid.
     func pushKid(nid: int, v: int) -> nil {
         nd = this.nodes[nid]
         if len(nd.kids) == 0 { nd.kids = List<int>() }
         nd.kids.push(v)
     }
 
+    ## Updates state to push s.
     func pushS(nid: int, v: str) -> nil {
         nd = this.nodes[nid]
         if len(nd.slist) == 0 { nd.slist = List<str>() }
         nd.slist.push(v)
     }
 
+    ## Updates state to push t.
     func pushT(nid: int, v: str) -> nil {
         nd = this.nodes[nid]
         if len(nd.tlist) == 0 { nd.tlist = List<str>() }
         nd.tlist.push(v)
     }
 
+    ## Updates state to add err.
     func addErr(code: str, msg: str, help: str, t: Tok) -> nil {
         this.errs.push("parse error at " + t.file + ":" + str(t.line) + ":" + str(t.col) + ": " + msg)
         this.diags.push(Diag(code, msg, help, t.file, t.line, t.col, t.startByte, t.endByte))
     }
 
+    ## Performs skip semi on UsParser.
     func skipSemi() -> nil {
         while this.curTok.kind == TokKind.Semicolon {
             this.advance()
         }
     }
 
+    ## Performs expect on UsParser and returns Tok.
     func expect(k: int) -> Tok {
         if this.curTok.kind == k { return this.adv() }
         t = this.curTok
@@ -300,6 +320,7 @@ class UsParser {
         return t
     }
 
+    ## Performs expect skip on UsParser.
     func expectSkip(k: int) -> nil {
         if this.curTok.kind == k {
             this.advance()
@@ -311,6 +332,7 @@ class UsParser {
         this.addErr("E_PARSE", "unexpected '" + desc + "'", "", t)
     }
 
+    ## Performs expect ident name on UsParser and returns Tok.
     func expectIdentName() -> Tok {
         t = this.cur()
         if usIsIdentLike(t.kind) { return this.adv() }
@@ -318,6 +340,7 @@ class UsParser {
         return t
     }
 
+    ## Splits gt.
     func splitGt() -> bool {
         t = this.cur()
         if t.kind == TokKind.Gt {
@@ -345,11 +368,13 @@ class UsParser {
         return false
     }
 
+    ## Performs expect gt on UsParser.
     func expectGt() -> nil {
         if this.splitGt() { return }
         this.addErr("E_PARSE", "expected '>', got '" + this.curTok.val + "'", "", this.curTok)
     }
 
+    ## Sanitizes recv type.
     func sanitizeRecvType(t: str) -> str {
         sb = StrBuf()
         for i in range(len(t)) {
@@ -365,6 +390,7 @@ class UsParser {
 
     # --- Full Type Expression Parser (up + TypeScript compatible) ---
 
+    ## Parses type expr.
     func parseTypeExpr() -> str {
         # Fast-path bare primitive/named type (e.g. `int`, `str`, `float`, `bool`) not followed by type combinators
         if this.curTok.kind == TokKind.Ident {
@@ -376,6 +402,7 @@ class UsParser {
         return this.parseConditionalType()
     }
 
+    ## Parses conditional type.
     func parseConditionalType() -> str {
         t = this.parseUnionType()
         if this.curTok.kind == TokKind.KwExtends {
@@ -399,6 +426,7 @@ class UsParser {
         return t
     }
 
+    ## Parses union type.
     func parseUnionType() -> str {
         if this.curTok.kind == TokKind.Pipe { this.adv() }
         left = this.parseInterType()
@@ -410,6 +438,7 @@ class UsParser {
         return left
     }
 
+    ## Parses inter type.
     func parseInterType() -> str {
         if this.curTok.kind == TokKind.Amp { this.adv() }
         left = this.parsePostfixType()
@@ -421,6 +450,7 @@ class UsParser {
         return left
     }
 
+    ## Parses postfix type.
     func parsePostfixType() -> str {
         base = this.parsePrimaryType()
         while true {
@@ -446,6 +476,7 @@ class UsParser {
         return base
     }
 
+    ## Parses type arg list.
     func parseTypeArgList() -> str {
         this.expect(TokKind.Lt)
         sb = StrBuf()
@@ -464,6 +495,7 @@ class UsParser {
         return sb.str()
     }
 
+    ## Parses type param decls.
     func parseTypeParamDecls() -> List<str> {
         res = List<str>()
         if this.curTok.kind != TokKind.Lt { return res }
@@ -485,6 +517,7 @@ class UsParser {
         return res
     }
 
+    ## Parses object type body.
     func parseObjectTypeBody() -> str {
         this.expect(TokKind.LBrace)
         sb = StrBuf()
@@ -560,6 +593,7 @@ class UsParser {
         return sb.str()
     }
 
+    ## Parses fn sig type.
     func parseFnSigType(retSep: int) -> str {
         this.expect(TokKind.LParen)
         sb = StrBuf()
@@ -607,6 +641,7 @@ class UsParser {
         return sb.str()
     }
 
+    ## Parses primary type.
     func parsePrimaryType() -> str {
         this.depth += 1
         if this.depth > 256 {
@@ -619,6 +654,7 @@ class UsParser {
         return res
     }
 
+    ## Parses primary type inner.
     func parsePrimaryTypeInner() -> str {
         t = this.cur()
         if t.kind == UsTok.KwReadonly {
@@ -774,6 +810,7 @@ class UsParser {
 
     # --- Program & Top-Level Declarations ---
 
+    ## Parses program.
     func parseProgram() -> nil {
         testIdx = 0
         stmtCnt = 0
@@ -825,6 +862,7 @@ class UsParser {
         }
     }
 
+    ## Parses annotation val.
     func parseAnnotationVal() -> str {
         t = this.cur()
         if t.kind == TokKind.Str { this.adv(); return "s:" + t.val }
@@ -847,6 +885,7 @@ class UsParser {
         return "s:" + v
     }
 
+    ## Parses annotations.
     func parseAnnotations() -> List<int> {
         if this.curTok.kind != TokKind.At { return this.emptyKids }
         res = List<int>()
@@ -882,6 +921,7 @@ class UsParser {
         return res
     }
 
+    ## Performs attach annotations on UsParser.
     func attachAnnotations(anns: List<int>, kind: str, owner: str, target: str, meta: str) -> nil {
         info = kind + "|" + owner + "|" + target + "|" + meta
         for i in range(len(anns)) {
@@ -890,6 +930,7 @@ class UsParser {
         }
     }
 
+    ## Parses top level.
     func parseTopLevel(testIdx: int) -> int {
         anns = this.parseAnnotations()
         t = this.cur()
@@ -975,6 +1016,7 @@ class UsParser {
 
     # --- Import & Export ---
 
+    ## Parses import.
     func parseImport() -> int {
         t0 = this.expect(TokKind.KwImport)
         isTypeOnly = false
@@ -1078,6 +1120,7 @@ class UsParser {
         return this.addNode(NodeKind.ImportDecl, mp, alias, 0, -1, -1, -1, t0)
     }
 
+    ## Parses import named list.
     func parseImportNamedList(nid: int) -> nil {
         this.expect(TokKind.LBrace)
         while this.curTok.kind != TokKind.RBrace && this.curTok.kind != TokKind.EOF {
@@ -1103,6 +1146,7 @@ class UsParser {
         this.expect(TokKind.RBrace)
     }
 
+    ## Parses module spec.
     func parseModuleSpec() -> str {
         if this.curTok.kind == TokKind.Str {
             return this.adv().val
@@ -1115,6 +1159,7 @@ class UsParser {
         return p
     }
 
+    ## Parses export.
     func parseExport(anns: List<int>) -> int {
         t0 = this.expect(UsTok.KwExport)
         # `export default ...`
@@ -1195,6 +1240,7 @@ class UsParser {
         return this.addNode(UsNode.ExportDecl, "decl", "", 0, st, -1, -1, t0)
     }
 
+    ## Parses export named list.
     func parseExportNamedList(t0: Tok, isType: bool) -> int {
         kind = "named"
         if isType { kind = "type" }
@@ -1230,6 +1276,7 @@ class UsParser {
 
     # --- Type Alias, Interface, Enum, Class, Function Declarations ---
 
+    ## Parses type alias.
     func parseTypeAlias(isExp: bool) -> int {
         t0 = this.expect(TokKind.KwType)
         name = this.expectIdentName().val
@@ -1243,6 +1290,7 @@ class UsParser {
         return tid
     }
 
+    ## Parses interface.
     func parseInterface(isExp: bool) -> int {
         t0 = this.expect(TokKind.KwInterface)
         name = this.expectIdentName().val
@@ -1303,6 +1351,7 @@ class UsParser {
         return iid
     }
 
+    ## Parses enum.
     func parseEnum() -> int {
         t0 = this.expect(TokKind.KwEnum)
         ename = this.expectIdentName().val
@@ -1349,6 +1398,7 @@ class UsParser {
         return eid
     }
 
+    ## Parses class.
     func parseClass(isExp: bool) -> int {
         t0 = this.cur()
         flags = 0
@@ -1469,6 +1519,7 @@ class UsParser {
         return cid
     }
 
+    ## Parses param list.
     func parseParamList(fnNode: int) -> nil {
         this.expect(TokKind.LParen)
         while this.curTok.kind != TokKind.RParen && this.curTok.kind != TokKind.EOF {
@@ -1525,6 +1576,7 @@ class UsParser {
         this.expect(TokKind.RParen)
     }
 
+    ## Parses func decl.
     func parseFuncDecl(clsName: str, isExp: bool) -> int {
         t0 = this.cur()
         flags = 0
@@ -1618,6 +1670,7 @@ class UsParser {
 
     # --- Destructuring Patterns & Variable Declarations ---
 
+    ## Parses destruct pat.
     func parseDestructPat() -> int {
         t0 = this.cur()
         if t0.kind == TokKind.LBrace {
@@ -1689,6 +1742,7 @@ class UsParser {
         return this.addNode(UsNode.DestructPat, "ident", nm, 0, -1, -1, -1, t0)
     }
 
+    ## Parses var decl.
     func parseVarDecl(isExp: bool) -> int {
         t0 = this.adv()
         kind = t0.val
@@ -1732,6 +1786,7 @@ class UsParser {
 
     # --- Statements ---
 
+    ## Parses block.
     func parseBlock(explicitScope: int) -> int {
         t0 = this.expect(TokKind.LBrace)
         bid = this.addNode(NodeKind.Block, "", "", explicitScope, -1, -1, -1, t0)
@@ -1775,6 +1830,7 @@ class UsParser {
         return bid
     }
 
+    ## Parses sub stmt.
     func parseSubStmt() -> int {
         if this.curTok.kind == TokKind.LBrace {
             return this.parseBlock(0)
@@ -1782,6 +1838,7 @@ class UsParser {
         return this.parseStmt()
     }
 
+    ## Parses stmt.
     func parseStmt() -> int {
         this.skipSemi()
         t = this.cur()
@@ -2054,6 +2111,7 @@ class UsParser {
         return this.addNode(NodeKind.ExprStmt, "", "", 0, ev, -1, -1, t)
     }
 
+    ## Parses try catch.
     func parseTryCatch() -> int {
         t = this.expect(TokKind.KwTry)
         tb = this.parseBlock(0)
@@ -2082,6 +2140,7 @@ class UsParser {
         return this.addNode(NodeKind.TryCatch, evar, "", 0, tb, cb, fb, t)
     }
 
+    ## Parses match stmt.
     func parseMatchStmt() -> int {
         t = this.expect(TokKind.KwMatch)
         prevCondM = this.inCondHeader
@@ -2128,6 +2187,7 @@ class UsParser {
         return mid
     }
 
+    ## Parses switch stmt.
     func parseSwitchStmt() -> int {
         t = this.expect(UsTok.KwSwitch)
         disc = -1
@@ -2165,6 +2225,7 @@ class UsParser {
         return sid
     }
 
+    ## Parses if stmt.
     func parseIfStmt() -> int {
         t = this.expect(TokKind.KwIf)
         cond = -1
@@ -2235,6 +2296,7 @@ class UsParser {
         return this.addNode(NodeKind.IfStmt, "", "", 0, cond, thenB, elseB, t)
     }
 
+    ## Parses for stmt.
     func parseForStmt() -> int {
         t = this.expect(TokKind.KwFor)
         isAwait = 0
@@ -2346,6 +2408,7 @@ class UsParser {
 
     # --- Expressions (Pratt / Precedence Climbing) ---
 
+    ## Parses expr.
     func parseExpr() -> int {
         first = this.parseAssignExpr()
         if this.curTok.kind == TokKind.Comma {
@@ -2360,6 +2423,7 @@ class UsParser {
         return first
     }
 
+    ## Parses assign expr.
     func parseAssignExpr() -> int {
         this.depth += 1
         if this.depth > 256 {
@@ -2401,6 +2465,7 @@ class UsParser {
         return left
     }
 
+    ## Trys parse arrow func.
     func tryParseArrowFunc() -> int {
         st = this.save()
         t0 = this.cur()
@@ -2484,6 +2549,7 @@ class UsParser {
         return -1
     }
 
+    ## Parses cond expr.
     func parseCondExpr() -> int {
         left = this.parseBinPrec(1)
         if this.curTok.kind == TokKind.Question {
@@ -2499,6 +2565,7 @@ class UsParser {
         return left
     }
 
+    ## Performs bin op prec on UsParser and returns int.
     func binOpPrec(k: int) -> int {
         match k {
             TokKind.Star, TokKind.Slash, TokKind.Percent, TokKind.Pow, TokKind.FloorDiv => return 12
@@ -2530,11 +2597,13 @@ class UsParser {
     }
 
     # Flat Pratt precedence-climbing loop replacing 12 nested recursive-descent levels.
+    ## Parses bin prec.
     func parseBinPrec(minPrec: int) -> int {
         left = this.parseUnary()
         return this.parseBinPrecFrom(left, minPrec)
     }
 
+    ## Parses bin prec from.
     func parseBinPrecFrom(initLeft: int, minPrec: int) -> int {
         left = initLeft
         while true {
@@ -2590,8 +2659,10 @@ class UsParser {
         return left
     }
 
+    ## Parses pipe expr.
     func parsePipeExpr() -> int { return this.parseBinPrec(1) }
 
+    ## Parses unary.
     func parseUnary() -> int {
         tk = this.curTok.kind
         # Fast-path the 5 most common non-unary expression starts (Ident, Int, LParen, Str, Float)
@@ -2646,6 +2717,7 @@ class UsParser {
         return this.parsePostfix()
     }
 
+    ## Parses new target.
     func parseNewTarget() -> int {
         expr = this.parsePrimary()
         while true {
@@ -2667,6 +2739,7 @@ class UsParser {
         return expr
     }
 
+    ## Parses call args.
     func parseCallArgs(callNode: int) -> nil {
         this.expectSkip(TokKind.LParen)
         prevCondA = this.inCondHeader
@@ -2693,6 +2766,7 @@ class UsParser {
     }
 
     # Parse Kotlin/up trailing lambda `{ it * 2 }`, `{ acc, x => acc + x }`, or multi-statement `{ it.text("A"); it.text("B") }`
+    ## Parses trailing lambda.
     func parseTrailingLambda() -> int {
         t0 = this.expect(TokKind.LBrace)
         prevCondL = this.inCondHeader
@@ -2744,6 +2818,7 @@ class UsParser {
         return aid
     }
 
+    ## Parses if expr.
     func parseIfExpr(t: Tok) -> int {
         prevCondIe = this.inCondHeader
         this.inCondHeader = true
@@ -2765,11 +2840,13 @@ class UsParser {
         return this.addNode(UsNode.Ternary, "", "", 0, cond, thenE, elseE, t)
     }
 
+    ## Parses postfix.
     func parsePostfix() -> int {
         expr = this.parsePrimary()
         return this.parsePostfixLoop(expr)
     }
 
+    ## Parses postfix loop.
     func parsePostfixLoop(startExpr: int) -> int {
         expr = startExpr
         while true {
@@ -2965,6 +3042,7 @@ class UsParser {
         return expr
     }
 
+    ## Parses template lit.
     func parseTemplateLit(tagExpr: int) -> int {
         t0 = this.cur()
         tid = this.addNode(UsNode.TmplLit, "", "", 0, tagExpr, -1, -1, t0)
@@ -3004,6 +3082,7 @@ class UsParser {
 
     # --- JSX Element & Fragment Parser ---
 
+    ## Parses jsx element.
     func parseJsxElement() -> int {
         t0 = this.expect(TokKind.Lt)
         # Fragment `<>...</>`
@@ -3074,6 +3153,7 @@ class UsParser {
         return eid
     }
 
+    ## Parses jsx children.
     func parseJsxChildren(eid: int, openTag: str) -> nil {
         # Consume `>` WITHOUT pre-scanning the next code token (so JSX text like `Don't` isn't lexed as JS!)
         gtTok = this.cur()
@@ -3154,6 +3234,7 @@ class UsParser {
 
     # --- Primary Expressions ---
 
+    ## Parses primary.
     func parsePrimary() -> int {
         t = this.curTok
         tk = t.kind
@@ -3369,6 +3450,7 @@ class UsParser {
         return this.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, t)
     }
 
+    ## Parses object lit.
     func parseObjectLit() -> int {
         t0 = this.expect(TokKind.LBrace)
         oid = this.addNode(UsNode.ObjLit, "", "", 0, -1, -1, -1, t0)
@@ -3503,6 +3585,7 @@ class UsParser {
 
 # Shared entry point: parses `.up` files via up's shared Parser directly,
 # and `.us` files via UsParser (producing the exact same shared Node arena!).
+## Performs parse pure up and returns Parser.
 func usParsePureUp(src: str, file: str) -> Parser {
     lr = lexFileWithDiags(src, file, 1, 1, 0)
     p = Parser(lr.toks)
@@ -3514,6 +3597,7 @@ func usParsePureUp(src: str, file: str) -> Parser {
     return p
 }
 
+## Performs parse source with opts and returns UsParser.
 func usParseSourceWithOpts(src: str, file: str, enableJsx: bool) -> UsParser {
     p = UsParser(src, file)
     p.allowJsx = enableJsx
@@ -3521,6 +3605,7 @@ func usParseSourceWithOpts(src: str, file: str, enableJsx: bool) -> UsParser {
     return p
 }
 
+## Performs parse source and returns UsParser.
 func usParseSource(src: str, file: str) -> UsParser {
     return usParseSourceWithOpts(src, file, false)
 }

@@ -4,6 +4,7 @@ import NodeKind, Node, astIsExpr, astIsStmt, astIsDecl from ast
 
 # Extension node kinds start at 500 to stay strictly disjoint from up's NodeKind (100..499)
 # so future up compiler AST additions never collide with UpScript nodes.
+## Enumeration defining us node variants.
 enum UsNode {
     # UpScript / JS / TS / JSX Expressions (500..599)
     Ternary = 500
@@ -57,30 +58,44 @@ enum UsNode {
     UsParam
 }
 
+## Performs is expr node and returns bool.
 func usIsExprNode(k: int) -> bool {
     if astIsExpr(k) { return true }
     return k >= UsNode.Ternary && k < UsNode.VarDecl
 }
 
+## Performs is stmt node and returns bool.
 func usIsStmtNode(k: int) -> bool {
     if astIsStmt(k) { return true }
     return k >= UsNode.VarDecl && k <= UsNode.LabeledStmt
 }
 
+## Performs is decl node and returns bool.
 func usIsDeclNode(k: int) -> bool {
     if k >= NodeKind.FuncDecl && k < 500 { return true }
     return k >= UsNode.ClassMethod
 }
 
 # Bit flags for ClassMethod / UsFuncDecl / ClassField
+## Performs flag static and returns int.
 func usFlagStatic() -> int { return 1 }
+## Performs flag async and returns int.
 func usFlagAsync() -> int { return 2 }
+## Performs flag gen and returns int.
 func usFlagGen() -> int { return 4 }
+## Performs flag get and returns int.
 func usFlagGet() -> int { return 8 }
+## Performs flag set and returns int.
 func usFlagSet() -> int { return 16 }
+## Performs flag private and returns int.
 func usFlagPrivate() -> int { return 32 }
+## Performs flag readonly and returns int.
 func usFlagReadonly() -> int { return 64 }
+## Performs flag optional and returns int.
 func usFlagOptional() -> int { return 128 }
+## Performs flag export and returns int.
 func usFlagExport() -> int { return 256 }
+## Performs flag side and returns int.
 func usFlagSide() -> int { return 512 }
+## Performs flag recv and returns int.
 func usFlagRecv() -> int { return 1024 }
