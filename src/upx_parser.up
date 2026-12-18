@@ -658,6 +658,10 @@ class UsParser {
         if t.kind == TokKind.KwFalse { this.adv(); return "false" }
         if t.kind == TokKind.KwNil || t.kind == UsTok.KwNull { this.adv(); return "nil" }
         if t.kind == UsTok.KwUndefined || t.kind == UsTok.KwVoid { this.adv(); return "nil" }
+        if t.kind == TokKind.KwFunc && this.peekKind() == TokKind.LParen {
+            this.adv()
+            return this.parseFnSigType(TokKind.Arrow)
+        }
         if t.kind == TokKind.LBrace {
             return this.parseObjectTypeBody()
         }

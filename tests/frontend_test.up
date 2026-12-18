@@ -129,3 +129,15 @@ func add(a: int, b: int) -> int {
     assertEq(len(p.errs), 0)
     assertEq(len(p.funcs), 1)
 }
+
+test "upx parser handles up func(T) -> R parameter type annotations" {
+    src = """
+func apply(x: int, f: func(int) -> int, cb: func(int, str) -> nil) -> int {
+    cb(x, "ok")
+    return f(x)
+}
+"""
+    p = usParseSource(src, "fn_type.up")
+    assertEq(len(p.errs), 0)
+    assertEq(len(p.funcs), 1)
+}
