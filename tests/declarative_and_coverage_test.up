@@ -9,7 +9,8 @@ import usParseSource from upx_parser
 import UsTypeChecker from upx_types
 import TypeRegistry, usLoadDTypeSource, usLoadDTypeFile from upx_d_type
 import bcCompileProgram, bcRun from bytecode
-import jitRun, JitAsm, JitCompiler from jit
+import jitRun, JitCompiler from jit
+import JitAsm from jit_asm_x64
 
 test "upx supports declarative UI DSL: default params, named args, trailing blocks, if/match exprs, StrBuf" {
     src = """

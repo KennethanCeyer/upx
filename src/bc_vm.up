@@ -1,0 +1,643 @@
+# upx bytecode submodule: Flat-register Bytecode VM execution engine.
+# Decomposes opcode execution into arithmetic, call/return, and collection/string handlers
+# with strict gas/memory/timeout sandbox enforcement and OSR hot-loop tracking.
+
+import time
+import SandboxPolicy from sandbox
+import BcOp, BcChunk, BcHostContext, BcExecResult, bcValStr, bcFloorDiv, bcCmpFallback, bcValidateChunk, bcFailResult, bcFailAt, bcErrMem, bcErrStep, bcErrTime from bytecode
+import upxStrContains, upxStrStartsWith, upxStrEndsWith, upxStrTrim from builtins_str
+
+## Mutable runtime state for an active Bytecode VM execution.
+class BcVmState {
+    regsK: List<int>
+    regsI: List<int>
+    regsF: List<float>
+    regsS: List<str>
+    regCap: int
+    intLists: List<List<int>>
+    fltLists: List<List<float>>
+    retPc: List<int>
+    retFp: List<int>
+    retDst: List<int>
+    retFrame: List<int>
+    pc: int
+    fp: int
+    curFrame: int
+    depth: int
+    steps: int
+    memBytes: int
+    timeTicks: int
+    startUs: int
+    deadlineUs: int
+    maxDepth: int
+    maxSteps: int
+    maxMem: int
+    maxTimeMs: int
+    osrThreshold: int
+    loopHits: Map<int, int>
+    osrPromotions: int
+    hasHost: bool
+    hostBox: List<BcHostContext>
+    done: bool
+    failed: bool
+    err: str
+    errPc: int
+    retKind: int
+    retInt: int
+    retFloat: float
+    retStr: str
+
+    func init(startPc: int, startFrame: int, pol: SandboxPolicy, hostBox: List<BcHostContext>, startUs: int) {
+        this.maxMem = pol.maxMemoryBytes
+        this.maxTimeMs = pol.maxTimeMs
+        this.maxDepth = pol.maxCallDepth
+        if this.maxDepth <= 0 { this.maxDepth = 512 }
+        this.maxSteps = pol.maxSteps
+        this.osrThreshold = pol.osrThreshold
+        if this.osrThreshold <= 0 { this.osrThreshold = 1000 }
+        this.startUs = startUs
+        this.deadlineUs = 0
+        if this.maxTimeMs > 0 { this.deadlineUs = startUs + this.maxTimeMs * 1000 }
+        cap = 16
+        if this.maxMem > 0 {
+            cap = startFrame * 2
+            if cap < 16 { cap = 16 }
+        } else if startFrame > cap {
+            cap = startFrame
+        }
+        this.regCap = cap
+        this.memBytes = cap * 32
+        this.regsK = listFill(cap, 0)
+        this.regsI = listFill(cap, 0)
+        this.regsF = listFill(cap, 0.0)
+        this.regsS = listFill(cap, "")
+        this.intLists = List<List<int>>()
+        this.fltLists = List<List<float>>()
+        this.retPc = List<int>()
+        this.retFp = List<int>()
+        this.retDst = List<int>()
+        this.retFrame = List<int>()
+        this.pc = startPc
+        this.fp = 0
+        this.curFrame = startFrame
+        this.depth = 0
+        this.steps = 0
+        this.timeTicks = 0
+        this.loopHits = Map<int, int>()
+        this.osrPromotions = 0
+        this.hasHost = len(hostBox) > 0
+        this.hostBox = hostBox
+        this.done = false
+        this.failed = false
+        this.err = ""
+        this.errPc = startPc
+        this.retKind = 0
+        this.retInt = 0
+        this.retFloat = 0.0
+        this.retStr = ""
+    }
+
+    ## Records a fatal VM error with its originating PC for stack trace generation.
+    func fail(pc: int, msg: str) -> nil {
+        this.failed = true
+        this.done = true
+        this.err = msg
+        this.errPc = pc
+    }
+
+    ## Charges heap memory bytes and fails with E_SANDBOX_MEM if maxMemoryBytes is exceeded.
+    func chargeMem(delta: int, pc: int) -> bool {
+        if this.maxMem <= 0 { return true }
+        this.memBytes += delta
+        if this.memBytes > this.maxMem {
+            this.fail(pc, "E_SANDBOX_MEM: memory budget exceeded (" + str(this.maxMem) + " bytes)")
+            return false
+        }
+        return true
+    }
+
+    ## Ensures the register file can index regIdx safely under the memory budget.
+    func ensureReg(regIdx: int, pc: int) -> bool {
+        if regIdx < 0 {
+            this.fail(pc, "E_INVALID_BYTECODE: negative register index (" + str(regIdx) + ")")
+            return false
+        }
+        while regIdx >= this.regCap {
+            addN = this.regCap
+            if addN < 16 { addN = 16 }
+            if !this.chargeMem(addN * 32, pc) { return false }
+            for gi in range(addN) {
+                this.regsK.push(0)
+                this.regsI.push(0)
+                this.regsF.push(0.0)
+                this.regsS.push("")
+            }
+            this.regCap += addN
+        }
+        return true
+    }
+
+    ## Checks step budget, wall-clock timeout, and records hot-loop OSR promotion thresholds.
+    func chargeBackedge(targetPc: int, curPc: int, pol: SandboxPolicy) -> bool {
+        if this.maxSteps > 0 {
+            this.steps += 1
+            if this.steps > this.maxSteps {
+                this.fail(curPc, "E_SANDBOX: step budget exceeded (" + str(this.maxSteps) + ")")
+                return false
+            }
+        }
+        if this.maxTimeMs > 0 {
+            this.timeTicks += 1
+            if this.maxTimeMs <= 5 || (this.timeTicks & 63) == 0 {
+                if time.nowUs() >= this.deadlineUs {
+                    this.fail(curPc, "E_SANDBOX_TIME: execution time budget exceeded (" + str(this.maxTimeMs) + " ms)")
+                    return false
+                }
+            }
+        }
+        if pol.allowJit && this.osrThreshold > 0 {
+            hits = 1
+            if this.loopHits.has(targetPc) { hits = this.loopHits[targetPc] + 1 }
+            this.loopHits[targetPc] = hits
+            if hits == this.osrThreshold {
+                this.osrPromotions += 1
+            }
+        }
+        return true
+    }
+}
+
+## Evaluates register truthiness consistently across nil, int, float, str, bool, and list kinds.
+func bcVmTruthy(st: BcVmState, idx: int) -> bool {
+    regsK = st.regsK
+    regsI = st.regsI
+    regsF = st.regsF
+    regsS = st.regsS
+    k = regsK[idx]
+    if k == 1 || k == 4 { return regsI[idx] != 0 }
+    if k == 2 { return regsF[idx] != 0.0 }
+    if k == 3 { return regsS[idx] != "" }
+    if k >= 5 { return true }
+    return false
+}
+
+## Executes arithmetic, bitwise, comparison, equality, unary, and nullish opcodes.
+func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -> bool {
+    fp = st.fp
+    regsK = st.regsK
+    regsI = st.regsI
+    regsF = st.regsF
+    regsS = st.regsS
+    ia = fp + a
+    ib = fp + b
+    ic = fp + c
+    if op == BcOp.Add {
+        kb = regsK[ib]; kc = regsK[ic]
+        if kb == 1 && kc == 1 { regsK[ia] = 1; regsI[ia] = regsI[ib] + regsI[ic]; return true }
+        if kb == 3 || kc == 3 {
+            sb1 = bcValStr(kb, regsI[ib], regsF[ib], regsS[ib])
+            sb2 = bcValStr(kc, regsI[ic], regsF[ic], regsS[ic])
+            if !st.chargeMem(len(sb1) + len(sb2) + 16, curPc) { return false }
+            regsK[ia] = 3; regsS[ia] = sb1 + sb2
+            return true
+        }
+        fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+        regsK[ia] = 2; regsF[ia] = fb + fc
+        return true
+    } else if op == BcOp.Sub || op == BcOp.Mul {
+        kb = regsK[ib]; kc = regsK[ic]
+        if kb == 1 && kc == 1 {
+            regsK[ia] = 1
+            if op == BcOp.Sub { regsI[ia] = regsI[ib] - regsI[ic] }
+            else { regsI[ia] = regsI[ib] * regsI[ic] }
+            return true
+        }
+        fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+        regsK[ia] = 2
+        if op == BcOp.Sub { regsF[ia] = fb - fc } else { regsF[ia] = fb * fc }
+        return true
+    } else if op == BcOp.Div {
+        fb = regsF[ib]; if regsK[ib] == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if regsK[ic] == 1 { fc = float(regsI[ic]) }
+        if fc == 0.0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
+        regsK[ia] = 2; regsF[ia] = fb / fc
+        return true
+    } else if op == BcOp.FloorDiv {
+        dv = regsI[ic]
+        if dv == 0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
+        lv = regsI[ib]
+        regsK[ia] = 1
+        if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = lv }
+        else { regsI[ia] = bcFloorDiv(lv, dv) }
+        return true
+    } else if op == BcOp.Mod {
+        dv = regsI[ic]
+        if dv == 0 { st.fail(curPc, "E_DIV_ZERO: modulo by zero"); return false }
+        lv = regsI[ib]
+        regsK[ia] = 1
+        if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = 0 }
+        else { regsI[ia] = lv % dv }
+        return true
+    } else if op == BcOp.Le || op == BcOp.Lt || op == BcOp.Gt || op == BcOp.Ge {
+        kb = regsK[ib]; kc = regsK[ic]
+        regsK[ia] = 4
+        if kb == 1 && kc == 1 {
+            if op == BcOp.Le { if regsI[ib] <= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
+            else if op == BcOp.Lt { if regsI[ib] < regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
+            else if op == BcOp.Gt { if regsI[ib] > regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
+            else { if regsI[ib] >= regsI[ic] { regsI[ia] = 1 } else { regsI[ia] = 0 } }
+        } else {
+            regsI[ia] = bcCmpFallback(op, kb, regsI[ib], regsF[ib], regsS[ib], kc, regsI[ic], regsF[ic], regsS[ic])
+        }
+        return true
+    } else if op == BcOp.Eq || op == BcOp.Ne {
+        kb = regsK[ib]; kc = regsK[ic]
+        eq = false
+        if kb == 1 && kc == 1 { eq = regsI[ib] == regsI[ic] }
+        else if kb == 3 && kc == 3 { eq = regsS[ib] == regsS[ic] }
+        else if kb == 4 && kc == 4 { eq = regsI[ib] == regsI[ic] }
+        else if kb == 0 && kc == 0 { eq = true }
+        else if (kb == 1 || kb == 2) && (kc == 1 || kc == 2) {
+            fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+            fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+            eq = fb == fc
+        }
+        if op == BcOp.Ne { eq = !eq }
+        regsK[ia] = 4
+        if eq { regsI[ia] = 1 } else { regsI[ia] = 0 }
+        return true
+    } else if op == BcOp.Neg {
+        if regsK[ib] == 1 { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
+        else { regsK[ia] = 2; regsF[ia] = -regsF[ib] }
+        return true
+    } else if op == BcOp.Not {
+        tr = bcVmTruthy(st, ib)
+        regsK[ia] = 4
+        if tr { regsI[ia] = 0 } else { regsI[ia] = 1 }
+        return true
+    } else if op == BcOp.BitAnd { regsK[ia] = 1; regsI[ia] = regsI[ib] & regsI[ic]; return true }
+    else if op == BcOp.BitOr { regsK[ia] = 1; regsI[ia] = regsI[ib] | regsI[ic]; return true }
+    else if op == BcOp.BitXor { regsK[ia] = 1; regsI[ia] = regsI[ib] ^ regsI[ic]; return true }
+    else if op == BcOp.Shl { regsK[ia] = 1; regsI[ia] = regsI[ib] << regsI[ic]; return true }
+    else if op == BcOp.Shr { regsK[ia] = 1; regsI[ia] = regsI[ib] >> regsI[ic]; return true }
+    else if op == BcOp.Nullish {
+        src = ic
+        if regsK[ib] != 0 { src = ib }
+        regsK[ia] = regsK[src]; regsI[ia] = regsI[src]; regsF[ia] = regsF[src]; regsS[ia] = regsS[src]
+        return true
+    }
+    return false
+}
+
+## Executes function Call, Ret, and HostCall opcodes with call-depth and sandbox guards.
+func bcVmExecCall(st: BcVmState, ch: BcChunk, pol: SandboxPolicy, op: int, a: int, b: int, c: int, curPc: int) -> bool {
+    if op == BcOp.Call {
+        if st.depth >= st.maxDepth {
+            st.fail(curPc, "E_SANDBOX: max call depth exceeded (" + str(st.maxDepth) + ")")
+            return false
+        }
+        if !st.chargeBackedge(-1, curPc, pol) { return false }
+        newFp = st.fp + st.curFrame
+        calleeFrame = ch.fnFrame[b]
+        if calleeFrame < 1 { calleeFrame = 1 }
+        if !st.ensureReg(newFp + calleeFrame, curPc) { return false }
+        argc = ch.fnArity[b]
+        argSrcBase = st.fp + c
+        if argc > 0 && !st.ensureReg(argSrcBase + argc - 1, curPc) { return false }
+        for ai in range(argc) {
+            srcI = argSrcBase + ai
+            dstI = newFp + ai
+            sk = st.regsK[srcI]
+            st.regsK[dstI] = sk
+            st.regsI[dstI] = st.regsI[srcI]
+            if sk == 2 { st.regsF[dstI] = st.regsF[srcI] }
+            else if sk == 3 { st.regsS[dstI] = st.regsS[srcI] }
+        }
+        if st.depth >= len(st.retPc) {
+            st.retPc.push(st.pc); st.retFp.push(st.fp); st.retDst.push(st.fp + a); st.retFrame.push(st.curFrame)
+        } else {
+            st.retPc[st.depth] = st.pc; st.retFp[st.depth] = st.fp; st.retDst[st.depth] = st.fp + a; st.retFrame[st.depth] = st.curFrame
+        }
+        st.depth += 1
+        st.fp = newFp
+        st.curFrame = calleeFrame
+        st.pc = ch.fnEntry[b]
+        return true
+    }
+    if op == BcOp.Ret {
+        ia = st.fp + a
+        if st.depth <= 0 {
+            rk = st.regsK[ia]
+            st.retKind = rk
+            st.retInt = st.regsI[ia]
+            st.retFloat = st.regsF[ia]
+            st.retStr = bcValStr(rk, st.regsI[ia], st.regsF[ia], st.regsS[ia])
+            st.done = true
+            return true
+        }
+        st.depth -= 1
+        dstI = st.retDst[st.depth]
+        rk = st.regsK[ia]
+        st.regsK[dstI] = rk
+        st.regsI[dstI] = st.regsI[ia]
+        if rk == 2 { st.regsF[dstI] = st.regsF[ia] }
+        else if rk == 3 { st.regsS[dstI] = st.regsS[ia] }
+        st.pc = st.retPc[st.depth]
+        st.fp = st.retFp[st.depth]
+        st.curFrame = st.retFrame[st.depth]
+        return true
+    }
+    if op == BcOp.HostCall {
+        if !st.hasHost { st.fail(curPc, "E_SANDBOX: host bridge is disabled"); return false }
+        if !st.chargeBackedge(-1, curPc, pol) { return false }
+        hName = ch.hostNames[b]
+        hArgc = ch.hostArity[b]
+        hArgs = List<str>()
+        for hai in range(hArgc) {
+            idx = st.fp + c + hai
+            if !st.ensureReg(idx, curPc) { return false }
+            hArgs.push(bcValStr(st.regsK[idx], st.regsI[idx], st.regsF[idx], st.regsS[idx]))
+        }
+        resStr = st.hostBox[0].invoke(hName, hArgs)
+        if st.hostBox[0].lastErr != "" {
+            st.memBytes += st.hostBox[0].stateBytesUsed
+            st.fail(curPc, st.hostBox[0].lastErr)
+            return false
+        }
+        if st.maxMem > 0 {
+            st.memBytes += len(resStr) + 16
+            if st.memBytes + st.hostBox[0].stateBytesUsed > st.maxMem {
+                st.memBytes += st.hostBox[0].stateBytesUsed
+                st.fail(curPc, "E_SANDBOX_MEM: memory budget exceeded (" + str(st.maxMem) + " bytes)")
+                return false
+            }
+        }
+        ia = st.fp + a
+        st.regsK[ia] = 3
+        st.regsS[ia] = resStr
+        return true
+    }
+    return false
+}
+
+## Executes print, conversion, list collection, and string method opcodes.
+func bcVmExecCollectionAndStr(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int, outputs: List<str>) -> bool {
+    fp = st.fp
+    regsK = st.regsK
+    regsI = st.regsI
+    regsF = st.regsF
+    regsS = st.regsS
+    ia = fp + a
+    ib = fp + b
+    ic = fp + c
+    if op == BcOp.Print {
+        sb = StrBuf()
+        for pi in range(b) {
+            if pi > 0 { sb.append(" ") }
+            idx = fp + a + pi
+            if !st.ensureReg(idx, curPc) { return false }
+            sb.append(bcValStr(st.regsK[idx], st.regsI[idx], st.regsF[idx], st.regsS[idx]))
+        }
+        line = sb.str()
+        if !st.chargeMem(len(line) + 16, curPc) { return false }
+        outputs.push(line)
+        return true
+    } else if op == BcOp.ToStr {
+        sv = bcValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib])
+        if !st.chargeMem(len(sv) + 16, curPc) { return false }
+        regsS[ia] = sv; regsK[ia] = 3
+        return true
+    } else if op == BcOp.ToInt {
+        kb = regsK[ib]
+        regsK[ia] = 1
+        if kb == 1 || kb == 4 { regsI[ia] = regsI[ib] }
+        else if kb == 2 { regsI[ia] = int(regsF[ib]) }
+        else if kb == 3 { regsI[ia] = regsS[ib].toInt() }
+        else { regsI[ia] = 0 }
+        return true
+    } else if op == BcOp.ToFloat {
+        kb = regsK[ib]
+        regsK[ia] = 2
+        if kb == 2 { regsF[ia] = regsF[ib] }
+        else if kb == 1 || kb == 4 { regsF[ia] = float(regsI[ib]) }
+        else if kb == 3 { regsF[ia] = regsS[ib].toFloat() }
+        else { regsF[ia] = 0.0 }
+        return true
+    } else if op == BcOp.Abs {
+        if regsK[ib] == 1 {
+            v = regsI[ib]; if v < 0 { v = -v }
+            regsK[ia] = 1; regsI[ia] = v
+        } else {
+            v = regsF[ib]; if v < 0.0 { v = -v }
+            regsK[ia] = 2; regsF[ia] = v
+        }
+        return true
+    } else if op == BcOp.StrLen {
+        kb = regsK[ib]
+        regsK[ia] = 1
+        if kb == 5 { regsI[ia] = len(st.intLists[regsI[ib]]) }
+        else if kb == 6 { regsI[ia] = len(st.fltLists[regsI[ib]]) }
+        else if kb == 7 { regsI[ia] = 0 }
+        else { regsI[ia] = len(regsS[ib]) }
+        return true
+    } else if op == BcOp.ListNew {
+        if !st.chargeMem(64, curPc) { return false }
+        if b == 0 {
+            lid = len(st.intLists); st.intLists.push(List<int>()); regsK[ia] = 5; regsI[ia] = lid
+        } else if b == 1 {
+            lid = len(st.fltLists); st.fltLists.push(List<float>()); regsK[ia] = 6; regsI[ia] = lid
+        } else {
+            regsK[ia] = 7; regsI[ia] = -1
+        }
+        return true
+    } else if op == BcOp.ListPush {
+        if !st.chargeMem(8, curPc) { return false }
+        ka = regsK[ia]; kb = regsK[ib]
+        if ka == 7 {
+            if kb == 2 {
+                lid = len(st.fltLists); nl = List<float>(); nl.push(regsF[ib]); st.fltLists.push(nl)
+                regsK[ia] = 6; regsI[ia] = lid
+            } else {
+                lid = len(st.intLists); nl = List<int>(); nl.push(regsI[ib]); st.intLists.push(nl)
+                regsK[ia] = 5; regsI[ia] = lid
+            }
+        } else if ka == 5 {
+            st.intLists[regsI[ia]].push(regsI[ib])
+        } else if ka == 6 {
+            if kb == 2 { st.fltLists[regsI[ia]].push(regsF[ib]) }
+            else { st.fltLists[regsI[ia]].push(float(regsI[ib])) }
+        }
+        return true
+    } else if op == BcOp.ListGet {
+        kb = regsK[ib]; idx = regsI[ic]
+        if kb == 5 {
+            lst = st.intLists[regsI[ib]]
+            if idx < 0 || idx >= len(lst) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
+            regsK[ia] = 1; regsI[ia] = lst[idx]; return true
+        }
+        if kb == 6 {
+            lst = st.fltLists[regsI[ib]]
+            if idx < 0 || idx >= len(lst) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
+            regsK[ia] = 2; regsF[ia] = lst[idx]; return true
+        }
+        st.fail(curPc, "E_BOUNDS: list index out of bounds")
+        return false
+    } else if op == BcOp.ListSet {
+        ka = regsK[ia]; idx = regsI[ib]
+        if ka == 5 {
+            lst = st.intLists[regsI[ia]]
+            if idx < 0 || idx >= len(lst) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
+            lst[idx] = regsI[ic]; return true
+        }
+        if ka == 6 {
+            lst = st.fltLists[regsI[ia]]
+            if idx < 0 || idx >= len(lst) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
+            if regsK[ic] == 2 { lst[idx] = regsF[ic] } else { lst[idx] = float(regsI[ic]) }
+            return true
+        }
+        st.fail(curPc, "E_BOUNDS: list index out of bounds")
+        return false
+    } else if op == BcOp.ListFill {
+        cnt = regsI[ib]
+        if cnt < 0 { cnt = 0 }
+        if st.maxMem > 0 {
+            estBytes = cnt * 8 + 64
+            if cnt > st.maxMem / 8 || st.memBytes + estBytes > st.maxMem {
+                st.memBytes += estBytes
+                st.fail(curPc, "E_SANDBOX_MEM: memory budget exceeded (" + str(st.maxMem) + " bytes)")
+                return false
+            }
+            st.memBytes += estBytes
+        }
+        if regsK[ic] == 2 {
+            lid = len(st.fltLists); st.fltLists.push(listFill(cnt, regsF[ic])); regsK[ia] = 6; regsI[ia] = lid
+        } else {
+            lid = len(st.intLists); st.intLists.push(listFill(cnt, regsI[ic])); regsK[ia] = 5; regsI[ia] = lid
+        }
+        return true
+    } else if op == BcOp.StrContains || op == BcOp.StrStartsWith || op == BcOp.StrEndsWith {
+        sBase = bcValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib])
+        sSub = bcValStr(regsK[ic], regsI[ic], regsF[ic], regsS[ic])
+        matched = false
+        if op == BcOp.StrContains { matched = upxStrContains(sBase, sSub) }
+        else if op == BcOp.StrStartsWith { matched = upxStrStartsWith(sBase, sSub) }
+        else { matched = upxStrEndsWith(sBase, sSub) }
+        regsK[ia] = 4
+        if matched { regsI[ia] = 1 } else { regsI[ia] = 0 }
+        return true
+    } else if op == BcOp.StrTrim {
+        trimmed = upxStrTrim(bcValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib]))
+        if !st.chargeMem(len(trimmed) + 16, curPc) { return false }
+        regsK[ia] = 3; regsS[ia] = trimmed
+        return true
+    }
+    return false
+}
+
+## Ensures operand register indices referenced by an instruction are safely within regCap.
+func bcVmCheckOpRegs(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -> bool {
+    if op == BcOp.Halt || op == BcOp.Jmp { return true }
+    if op == BcOp.LoadInt || op == BcOp.LoadFloat || op == BcOp.LoadStr || op == BcOp.LoadBool || op == BcOp.LoadNil || op == BcOp.ListNew || op == BcOp.JmpFalse || op == BcOp.Ret || op == BcOp.Call || op == BcOp.HostCall || op == BcOp.Print {
+        return st.ensureReg(st.fp + a, curPc)
+    }
+    if op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.ForStep || op == BcOp.Neg || op == BcOp.Not || op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.Abs || op == BcOp.StrLen || op == BcOp.ListPush || op == BcOp.StrTrim {
+        return st.ensureReg(st.fp + a, curPc) && st.ensureReg(st.fp + b, curPc)
+    }
+    return st.ensureReg(st.fp + a, curPc) && st.ensureReg(st.fp + b, curPc) && st.ensureReg(st.fp + c, curPc)
+}
+
+## Unified flat-register Bytecode VM execution loop with deterministic sandbox enforcement and OSR tracking.
+func bcVmExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int, hookArgs: List<str>, hostBox: List<BcHostContext>, outputs: List<str>) -> BcExecResult {
+    startUs = time.nowUs()
+    vErr = bcValidateChunk(ch, startPc)
+    if vErr != "" { return bcFailResult(vErr, 0, 0, startUs) }
+    sf = startFrame
+    if sf < 1 { sf = 1 }
+    st = BcVmState(startPc, sf, pol, hostBox, startUs)
+    if st.maxMem > 0 && st.memBytes > st.maxMem {
+        return bcErrMem(st.maxMem, 0, st.memBytes, startUs)
+    }
+    for hai in range(len(hookArgs)) {
+        if !st.ensureReg(hai, startPc) {
+            return bcFailAt(ch, st.errPc, st.retPc, st.depth, st.err, st.steps, st.memBytes, startUs)
+        }
+        st.regsK[hai] = 3
+        st.regsS[hai] = hookArgs[hai]
+        if !st.chargeMem(len(hookArgs[hai]), startPc) {
+            return bcErrMem(st.maxMem, 0, st.memBytes, startUs)
+        }
+    }
+    ops = ch.ops
+    nOps = len(ops)
+    ra = ch.ra
+    rb = ch.rb
+    rc = ch.rc
+    while !st.done {
+        if st.pc < 0 || st.pc >= nOps {
+            return bcFailAt(ch, st.pc, st.retPc, st.depth, "E_INVALID_BYTECODE: pc fell off end of bytecode chunk", st.steps, st.memBytes, startUs)
+        }
+        curPc = st.pc
+        op = ops[curPc]
+        a = ra[curPc]; b = rb[curPc]; c = rc[curPc]
+        st.pc += 1
+        if op == BcOp.Halt { st.done = true; break }
+        if !bcVmCheckOpRegs(st, op, a, b, c, curPc) { break }
+        if op == BcOp.LoadInt { ia = st.fp + a; st.regsK[ia] = 1; st.regsI[ia] = b; continue }
+        if op == BcOp.AddImm { ia = st.fp + a; st.regsK[ia] = 1; st.regsI[ia] = st.regsI[st.fp + b] + c; continue }
+        if op == BcOp.SubImm { ia = st.fp + a; st.regsK[ia] = 1; st.regsI[ia] = st.regsI[st.fp + b] - c; continue }
+        if op == BcOp.ForStep {
+            ia = st.fp + a
+            nv = st.regsI[ia] + 1
+            st.regsI[ia] = nv
+            if nv < st.regsI[st.fp + b] {
+                if !st.chargeBackedge(c, curPc, pol) { break }
+                st.pc = c
+            }
+            continue
+        }
+        if op == BcOp.JmpFalse {
+            if !bcVmTruthy(st, st.fp + a) { st.pc = b }
+            continue
+        }
+        if op == BcOp.Jmp {
+            if a < st.pc {
+                if !st.chargeBackedge(a, curPc, pol) { break }
+            }
+            st.pc = a
+            continue
+        }
+        if op == BcOp.Mov {
+            ia = st.fp + a; ib = st.fp + b; kb = st.regsK[ib]
+            st.regsK[ia] = kb; st.regsI[ia] = st.regsI[ib]
+            if kb == 2 { st.regsF[ia] = st.regsF[ib] } else if kb == 3 { st.regsS[ia] = st.regsS[ib] }
+            continue
+        }
+        if op == BcOp.LoadFloat { ia = st.fp + a; st.regsK[ia] = 2; st.regsF[ia] = ch.fconsts[b]; continue }
+        if op == BcOp.LoadStr { ia = st.fp + a; st.regsK[ia] = 3; st.regsS[ia] = ch.sconsts[b]; continue }
+        if op == BcOp.LoadBool { ia = st.fp + a; st.regsK[ia] = 4; st.regsI[ia] = b; continue }
+        if op == BcOp.LoadNil { st.regsK[st.fp + a] = 0; continue }
+        if op == BcOp.Call || op == BcOp.Ret || op == BcOp.HostCall {
+            bcVmExecCall(st, ch, pol, op, a, b, c, curPc)
+            continue
+        }
+        if op == BcOp.Print || (op >= BcOp.ToStr && op <= BcOp.StrLen) || op == BcOp.ToFloat || (op >= BcOp.ListNew && op <= BcOp.ListFill) || (op >= BcOp.StrContains && op <= BcOp.StrTrim) {
+            bcVmExecCollectionAndStr(st, op, a, b, c, curPc, outputs)
+            continue
+        }
+        if !bcVmExecArith(st, op, a, b, c, curPc) && !st.failed {
+            st.fail(curPc, "E_INVALID_BYTECODE: unknown opcode " + str(op))
+        }
+    }
+    if st.failed {
+        resF = bcFailAt(ch, st.errPc, st.retPc, st.depth, st.err, st.steps, st.memBytes, startUs)
+        resF.osrPromotions = st.osrPromotions
+        return resF
+    }
+    elapsed = time.nowUs() - startUs
+    if elapsed < 0 { elapsed = 0 }
+    res = BcExecResult(true, st.retKind, st.retInt, st.retFloat, st.retStr, "", st.steps, st.memBytes, elapsed)
+    res.osrPromotions = st.osrPromotions
+    return res
+}

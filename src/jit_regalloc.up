@@ -1,0 +1,212 @@
+# upx JIT register allocator submodule: two-pass callee-saved / scratch GPR allocation,
+# XMM float register allocation, float constant hoisting, and magic divisor/list hoisting.
+
+import BcOp from bytecode
+import RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 from jit_asm_x64
+import JitFuncInfo from jit_cfg
+import JitCompiler from jit
+
+## Mutable pool cursors used during register allocation for a single function.
+class JitRaPools {
+    calleePool: List<int>
+    scratchPool: List<int>
+    leafPool: List<int>
+    usedSaved: List<int>
+    nextLeaf: int
+    nextCallee: int
+    nextScratch: int
+    nextXmm: int
+    spills: int
+
+    func init(fn: JitFuncInfo) {
+        this.calleePool = [RBX, R12, R13]
+        this.scratchPool = List<int>()
+        this.scratchPool.push(R10); this.scratchPool.push(R11)
+        if fn.maxCallArity <= 4 { this.scratchPool.push(R8); this.scratchPool.push(R9) }
+        if fn.maxCallArity == 0 { this.scratchPool.push(RSI); this.scratchPool.push(RDI) }
+        this.leafPool = [R8, R9, R10, R11, RSI, RDI, RBX, R12, R13]
+        this.usedSaved = List<int>()
+        this.nextLeaf = 0
+        this.nextCallee = 0
+        this.nextScratch = 0
+        this.nextXmm = 0
+        this.spills = 0
+    }
+
+    ## Allocates one spare persistent GPR for hoisting constants or list pointers.
+    func takeHoistGpr(isLeaf: bool) -> int {
+        if isLeaf && this.nextLeaf < len(this.leafPool) {
+            phys = this.leafPool[this.nextLeaf]
+            this.nextLeaf += 1
+            if phys == RBX || phys == R12 || phys == R13 { this.usedSaved.push(phys) }
+            return phys
+        }
+        if !isLeaf && this.nextCallee < len(this.calleePool) {
+            phys = this.calleePool[this.nextCallee]
+            this.nextCallee += 1
+            this.usedSaved.push(phys)
+            return phys
+        }
+        return -1
+    }
+}
+
+## Allocates GPRs and XMM registers for virtual registers using two-pass liveness awareness.
+func jitRaAssignVirtualRegs(fn: JitFuncInfo, pools: JitRaPools) -> nil {
+    if fn.isLeaf {
+        for r in range(fn.frame) {
+            if fn.vHasGpr[r] == 1 {
+                if pools.nextLeaf < len(pools.leafPool) {
+                    phys = pools.leafPool[pools.nextLeaf]
+                    pools.nextLeaf += 1
+                    fn.vlocGpr[r] = phys
+                    if phys == RBX || phys == R12 || phys == R13 { pools.usedSaved.push(phys) }
+                } else {
+                    fn.vlocGpr[r] = -pools.spills - 1
+                    pools.spills += 1
+                }
+            }
+        }
+    } else {
+        for r in range(fn.frame) {
+            if fn.vHasGpr[r] == 1 {
+                needCallee = !fn.hasLiveness || (((fn.liveAcrossCall >> r) & 1) != 0)
+                if needCallee {
+                    if pools.nextCallee < len(pools.calleePool) {
+                        phys = pools.calleePool[pools.nextCallee]
+                        pools.nextCallee += 1
+                        fn.vlocGpr[r] = phys
+                        pools.usedSaved.push(phys)
+                    } else {
+                        fn.vlocGpr[r] = -pools.spills - 1
+                        pools.spills += 1
+                    }
+                }
+            }
+        }
+        for r in range(fn.frame) {
+            if fn.vHasGpr[r] == 1 && fn.vlocGpr[r] == -999999 {
+                if pools.nextScratch < len(pools.scratchPool) {
+                    fn.vlocGpr[r] = pools.scratchPool[pools.nextScratch]
+                    pools.nextScratch += 1
+                } else if pools.nextCallee < len(pools.calleePool) {
+                    phys = pools.calleePool[pools.nextCallee]
+                    pools.nextCallee += 1
+                    fn.vlocGpr[r] = phys
+                    pools.usedSaved.push(phys)
+                } else {
+                    fn.vlocGpr[r] = -pools.spills - 1
+                    pools.spills += 1
+                }
+            }
+        }
+    }
+    fltAcross = fn.liveAcrossCall & fn.fltAtCallMask
+    for r in range(fn.frame) {
+        if fn.vHasFlt[r] == 1 {
+            needCalleeFlt = !fn.isLeaf && (!fn.hasLiveness || (((fltAcross >> r) & 1) != 0))
+            if !needCalleeFlt && pools.nextXmm < 14 {
+                fn.vlocFlt[r] = pools.nextXmm
+                pools.nextXmm += 1
+            } else {
+                fn.vlocFlt[r] = -pools.spills - 1
+                pools.spills += 1
+            }
+        }
+    }
+}
+
+## Hoists float constants, constant-divisor magic multipliers, and non-growing List pointers into spare registers.
+func jitRaHoistInvariants(jc: JitCompiler, fn: JitFuncInfo, pools: JitRaPools) -> nil {
+    fn.fconstRegs = listFill(len(jc.ch.fconsts), -1)
+    fn.hasHoistedFconsts = false
+    if pools.nextXmm < 14 {
+        for pc in range(fn.startPc, fn.endPc) {
+            if jc.ch.ops[pc] == BcOp.LoadFloat {
+                ci = jc.ch.rb[pc]
+                if ci >= 0 && ci < len(fn.fconstRegs) && fn.fconstRegs[ci] < 0 && pools.nextXmm < 14 {
+                    fn.fconstRegs[ci] = pools.nextXmm
+                    fn.hasHoistedFconsts = true
+                    pools.nextXmm += 1
+                }
+            }
+        }
+    }
+    fn.magicDivs = List<int>()
+    fn.magicRegs = List<int>()
+    fn.hasHoistedMagics = false
+    for pc in range(fn.startPc + 1, fn.endPc) {
+        op = jc.ch.ops[pc]
+        if (op == BcOp.Mod || op == BcOp.FloorDiv) && jc.ch.ops[pc - 1] == BcOp.LoadInt && jc.ch.ra[pc - 1] == jc.ch.rc[pc] {
+            dv = jc.ch.rb[pc - 1]
+            if dv >= 2 && (dv & (dv - 1)) != 0 {
+                seen = false
+                for mi in range(len(fn.magicDivs)) {
+                    if fn.magicDivs[mi] == dv { seen = true; break }
+                }
+                if !seen {
+                    mReg = pools.takeHoistGpr(fn.isLeaf)
+                    if mReg >= 0 {
+                        fn.magicDivs.push(dv)
+                        fn.magicRegs.push(mReg)
+                        fn.hasHoistedMagics = true
+                    }
+                }
+            }
+        }
+    }
+    listUses = listFill(fn.frame, 0)
+    listBad = listFill(fn.frame, 0)
+    for pc in range(fn.startPc, fn.endPc) {
+        op = jc.ch.ops[pc]; pa = jc.ch.ra[pc]; pb = jc.ch.rb[pc]
+        if op == BcOp.ListGet {
+            if pb >= 0 && pb < fn.frame { listUses[pb] += 1 }
+            if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+        } else if op == BcOp.ListSet {
+            if pa >= 0 && pa < fn.frame { listUses[pa] += 1 }
+        } else if op == BcOp.ListPush {
+            if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+        } else if op == BcOp.Call {
+            if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+            cAr = jc.funcs[pb].arity; cBase = jc.ch.rc[pc]
+            for ai in range(cAr) {
+                av = cBase + ai
+                if av >= 0 && av < fn.frame { listBad[av] = 1 }
+            }
+        } else if op != BcOp.ListFill && op != BcOp.ListNew && op != BcOp.Jmp && op != BcOp.JmpFalse && op != BcOp.ForStep && op != BcOp.Ret && op != BcOp.Print && op != BcOp.Halt {
+            if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
+        }
+    }
+    bestLst = -1; bestLstUses = 0
+    for r in range(fn.frame) {
+        if listUses[r] > bestLstUses && listBad[r] == 0 { bestLst = r; bestLstUses = listUses[r] }
+    }
+    if bestLst >= 0 {
+        ptrReg = pools.takeHoistGpr(fn.isLeaf)
+        if ptrReg >= 0 {
+            fn.hoistListVreg = bestLst
+            fn.hoistListPtrReg = ptrReg
+            fn.hoistListLenReg = pools.takeHoistGpr(fn.isLeaf)
+        }
+    }
+}
+
+## Performs full register allocation, hoisting, and stack frame layout for function fi.
+func jitRaAllocateRegs(jc: JitCompiler, fi: int) -> nil {
+    fn = jc.funcs[fi]
+    pools = JitRaPools(fn)
+    jitRaAssignVirtualRegs(fn, pools)
+    jitRaHoistInvariants(jc, fn, pools)
+    fn.trackDepth = !jc.hasSteps && !fn.isLeaf && fi != jc.entryFi
+    fn.savedGprs = pools.usedSaved
+    fn.spillCount = pools.spills
+    fn.useRbp = pools.spills > 0
+    k = len(pools.usedSaved)
+    if fn.useRbp {
+        rawBytes = pools.spills * 8
+        if ((k * 8 + rawBytes) % 16) != 0 { rawBytes += 8 }
+        fn.frameSub = rawBytes
+    } else if !fn.isLeaf {
+        if (k % 2) == 0 { fn.frameSub = 8 }
+    }
+}

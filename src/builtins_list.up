@@ -1,0 +1,189 @@
+# upx builtins submodule: List and Array methods (mutators + functional chains).
+
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vClone, vIsTruthy, vNum, usStrCmp, UsListBox, UsInterp from interp
+
+## Dispatches functional/query methods on List values (map, filter, reduce, forEach, any, all, includes, slice, join).
+func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: List<UsVal>) -> UsVal {
+    if mname == "join" {
+        sep = ","
+        if len(args) >= 1 { sep = vm.valToStr(args[0]) }
+        sb = StrBuf()
+        for i in range(len(lb.items)) {
+            if i > 0 { sb.append(sep) }
+            sb.append(vm.valToStr(lb.items[i]))
+        }
+        return vStr(sb.str())
+    }
+    if mname == "map" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        outId = vm.newList()
+        for i in range(len(lb.items)) {
+            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+            vm.lists[outId].items.push(vm.invokeFunc(args[0].refId, ca, vNil()))
+        }
+        return vListRef(outId)
+    }
+    if mname == "filter" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        outId = vm.newList()
+        for i in range(len(lb.items)) {
+            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+            if vIsTruthy(vm.invokeFunc(args[0].refId, ca, vNil())) {
+                vm.lists[outId].items.push(vClone(lb.items[i]))
+            }
+        }
+        return vListRef(outId)
+    }
+    if (mname == "reduce" || mname == "fold") && len(args) >= 1 {
+        fnRef = -1; acc = vNil(); startIdx = 0
+        if args[0].kind == ValKind.VFunc {
+            fnRef = args[0].refId
+            if len(args) >= 2 { acc = args[1] }
+            else if len(lb.items) > 0 { acc = lb.items[0]; startIdx = 1 }
+        } else if len(args) >= 2 && args[1].kind == ValKind.VFunc {
+            acc = args[0]; fnRef = args[1].refId
+        }
+        if fnRef >= 0 {
+            i = startIdx
+            while i < len(lb.items) {
+                ca = List<UsVal>(); ca.push(acc); ca.push(lb.items[i])
+                acc = vm.invokeFunc(fnRef, ca, vNil())
+                i += 1
+            }
+        }
+        return acc
+    }
+    if (mname == "forEach" || mname == "for_each") && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        for i in range(len(lb.items)) {
+            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+            vm.invokeFunc(args[0].refId, ca, vNil())
+        }
+        return vNil()
+    }
+    if mname == "any" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        for i in range(len(lb.items)) {
+            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+            if vIsTruthy(vm.invokeFunc(args[0].refId, ca, vNil())) { return vBool(true) }
+        }
+        return vBool(false)
+    }
+    if mname == "all" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        for i in range(len(lb.items)) {
+            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+            if !vIsTruthy(vm.invokeFunc(args[0].refId, ca, vNil())) { return vBool(false) }
+        }
+        return vBool(true)
+    }
+    if (mname == "includes" || mname == "contains") && len(args) >= 1 {
+        for i in range(len(lb.items)) {
+            if vm.valEq(lb.items[i], args[0]) { return vBool(true) }
+        }
+        return vBool(false)
+    }
+    if mname == "slice" {
+        st = 0; ed = len(lb.items)
+        if len(args) >= 1 { st = args[0].iv }
+        if len(args) >= 2 { ed = args[1].iv }
+        outId = vm.newList()
+        i = st
+        while i < ed && i < len(lb.items) {
+            if i >= 0 { vm.lists[outId].items.push(vClone(lb.items[i])) }
+            i += 1
+        }
+        return vListRef(outId)
+    }
+    return vNil()
+}
+
+## Dispatches mutator, access, aggregate, and functional built-in methods on List values.
+func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if recv.kind != ValKind.VList || recv.refId < 0 { return vNil() }
+    lb = vm.lists[recv.refId]
+    if mname == "len" || mname == "cap" { return vInt(len(lb.items)) }
+    if canon == "is_empty" { return vBool(len(lb.items) == 0) }
+    if mname == "reserve" { return vNil() }
+    if mname == "first" {
+        if len(lb.items) == 0 { vm.raiseError("E_BOUNDS: first() called on empty list"); return vNil() }
+        return vClone(lb.items[0])
+    }
+    if mname == "last" {
+        if len(lb.items) == 0 { vm.raiseError("E_BOUNDS: last() called on empty list"); return vNil() }
+        return vClone(lb.items[len(lb.items) - 1])
+    }
+    if mname == "clear" {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen list"); return vNil() }
+        lb.items = List<UsVal>()
+        return vNil()
+    }
+    if mname == "reverse" {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot reverse frozen list"); return vNil() }
+        lo = 0; hi = len(lb.items) - 1
+        while lo < hi {
+            tmp = vClone(lb.items[lo]); lb.items[lo] = vClone(lb.items[hi]); lb.items[hi] = tmp
+            lo += 1; hi -= 1
+        }
+        return vNil()
+    }
+    if mname == "sort" {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot sort frozen list"); return vNil() }
+        nItems = len(lb.items); si = 1
+        while si < nItems {
+            keyV = vClone(lb.items[si]); sj = si - 1
+            while sj >= 0 {
+                curV = vClone(lb.items[sj])
+                greater = false
+                if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr { greater = usStrCmp(curV.sv, keyV.sv) > 0 }
+                else { greater = vNum(curV) > vNum(keyV) }
+                if !greater { break }
+                lb.items[sj + 1] = curV; sj -= 1
+            }
+            lb.items[sj + 1] = keyV; si += 1
+        }
+        return vNil()
+    }
+    if mname == "clone" {
+        outId = vm.newList()
+        for i in range(len(lb.items)) { vm.lists[outId].items.push(vClone(lb.items[i])) }
+        return vListRef(outId)
+    }
+    if canon == "index_of" && len(args) >= 1 {
+        for i in range(len(lb.items)) { if vm.valEq(lb.items[i], args[0]) { return vInt(i) } }
+        return vInt(-1)
+    }
+    if mname == "extend" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot extend frozen list"); return vNil() }
+        src = vm.lists[args[0].refId].items
+        if !vm.chargeMemBytes(len(src) * 32) { return vNil() }
+        for i in range(len(src)) { lb.items.push(vClone(src[i])) }
+        return vNil()
+    }
+    if mname == "sum" {
+        hasFlt = false; accF = 0.0; accI = 0
+        for i in range(len(lb.items)) {
+            if lb.items[i].kind == ValKind.VFloat { hasFlt = true }
+            accF += vNum(lb.items[i]); accI += lb.items[i].iv
+        }
+        if hasFlt { return vFloat(accF) }
+        return vInt(accI)
+    }
+    if canon == "min_val" && len(lb.items) > 0 {
+        best = lb.items[0]
+        for i in range(1, len(lb.items)) { if vNum(lb.items[i]) < vNum(best) { best = lb.items[i] } }
+        return vClone(best)
+    }
+    if canon == "max_val" && len(lb.items) > 0 {
+        best = lb.items[0]
+        for i in range(1, len(lb.items)) { if vNum(lb.items[i]) > vNum(best) { best = lb.items[i] } }
+        return vClone(best)
+    }
+    if mname == "push" {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot push to frozen list"); return vNil() }
+        if !vm.chargeMemBytes(len(args) * 32) { return vNil() }
+        for i in range(len(args)) { lb.items.push(vClone(args[i])) }
+        return vInt(len(lb.items))
+    }
+    if mname == "pop" {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot pop from frozen list"); return vNil() }
+        if len(lb.items) == 0 { return vNil() }
+        return lb.items.pop()
+    }
+    return builtinCallListFunctional(vm, lb, mname, args)
+}

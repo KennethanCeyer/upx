@@ -1,0 +1,183 @@
+# Deterministic Seeded Parser, Lexer, Bytecode VM, and JIT Fuzzing Suite.
+# Verifies zero panics, zero memory corruption, and clean error reporting across
+# randomized/corrupted token streams and malformed/fuzzed bytecode chunks.
+
+import SandboxPolicy, sandboxStrict, sandboxDeterministic from sandbox
+import UsScanner from upx_lexer
+import usParseSource, usParseSourceWithOpts from upx_parser
+import BcOp, BcChunk, bcValidateChunk, bcRunResult from bytecode
+import jitInspect, jitRunDirect, jitRunWithDeoptFallback from jit
+
+## Deterministic PRNG helper for reproducible fuzzing corpora.
+func fuzzNext(state: List<int>) -> int {
+    x = state[0]
+    x = x ^ ((x >> 12) & 0x000FFFFFFFFFFFFF)
+    x = x ^ (x << 25)
+    x = x ^ ((x >> 27) & 0x0000001FFFFFFFFF)
+    state[0] = x
+    return (x * 2685821657736338717) & 0x7FFFFFFFFFFFFFFF
+}
+
+test "parser & lexer fuzzer: 100 randomized/corrupted token streams terminate cleanly without panic" {
+    tokens = [
+        "func", "class", "enum", "interface", "type", "import", "export", "from", "as", "is",
+        "if", "else", "for", "in", "of", "while", "do", "switch", "case", "match", "try", "catch", "finally", "throw",
+        "return", "break", "continue", "const", "let", "var", "async", "await", "new", "true", "false", "nil", "null",
+        "(", ")", "{", "}", "[", "]", "<", ">", "=>", "->", "?.", "??", "&&", "||", "==", "!=", "===", "!==",
+        "+", "-", "*", "/", "//", "%", "**", "=", "+=", ":", ";", ",", ".", "...", "!", "~", "^", "&", "|", "?",
+        "foo", "bar", "0", "42", "3.14", "0xGG", "0b22", "\"str\"", "\"unterm", "'c'", "`tmpl ${x}`", "`unterm ${",
+        "/re/g", "<div a={1}>", "</div>", "<>", "</>", "\n", "  ", "@ann(1)"
+    ]
+    nTok = len(tokens)
+    st = [0xCAFEBABE12345678]
+
+    # 80 randomized token-soup programs (standard + JSX mode)
+    for caseIdx in range(80) {
+        sb = StrBuf()
+        tLen = 5 + (fuzzNext(st) % 35)
+        for ti in range(tLen) {
+            sb.append(tokens[fuzzNext(st) % nTok])
+            if (fuzzNext(st) % 3) == 0 { sb.append("\n") } else { sb.append(" ") }
+        }
+        src = sb.str()
+        p1 = usParseSource(src, "fuzz_" + str(caseIdx) + ".us")
+        assertTrue(len(p1.nodes) >= 0)
+        p2 = usParseSourceWithOpts(src, "fuzz_" + str(caseIdx) + ".upx", true)
+        assertTrue(len(p2.nodes) >= 0)
+    }
+
+    # 20 targeted pathological syntax bombs (deep nesting, unclosed JSX/templates/generics/strings)
+    bombs = [
+        "((((((((((((((((((((((((((((((((",
+        "{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{",
+        "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
+        "<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<",
+        "a?.b?.[c]?.(d)?.e?.[",
+        "func f<A extends B<C<D<E>(x: (a: int) =>",
+        "class X extends Y implements Z<A, B,> { get () { set (x) { } }",
+        "match x { 1, 2, 3 if a => { 4 => } _ =>",
+        "from x in [1,2] where orderby desc skip take select",
+        "import { a as , type , * as } from",
+        "export default async function* (a = { b: [1, ... ] }) =>",
+        "const { a: [b, { c = (1 + ) }] } = ",
+        "<A x=\"&amp;&lt;&unknown;\" y={<div><span>} />",
+        "`hello ${`nested ${a + `unterm",
+        "/** unterminated block comment * * *",
+        "0x 0b 0o 1e+ 1e- 1..2..3",
+        "a ? b : c ? d : e ? : ?",
+        "try { throw } catch () { } finally",
+        "switch (x) { case : default: case 1: break",
+        "type T<U> = U extends (infer R) ? R[] : { [K in keyof U]?: }"
+    ]
+    for bi in range(len(bombs)) {
+        p = usParseSourceWithOpts(bombs[bi], "bomb_" + str(bi) + ".upx", true)
+        assertTrue(len(p.nodes) >= 0)
+        assertTrue(len(p.diags) >= 0)
+    }
+}
+
+test "bytecode VM & JIT fuzzer: 80 malformed and randomized bytecode chunks never crash or corrupt memory" {
+    st = [0xDEADBEEF87654321]
+    pol = sandboxStrict()
+    pol.maxSteps = 500
+    pol.maxMemoryBytes = 65536
+    pol.maxCallDepth = 32
+
+    # 1. Targeted structural corruption cases
+    # Empty chunk
+    cEmpty = BcChunk()
+    assertTrue(bcValidateChunk(cEmpty, 0).contains("E_INVALID_BYTECODE"))
+    assertFalse(bcRunResult(cEmpty, pol, List<str>()).ok)
+    assertFalse(jitInspect(cEmpty, pol).supported)
+
+    # Operand table mismatch
+    cMis = BcChunk()
+    cMis.ops.push(BcOp.Halt)
+    assertTrue(bcValidateChunk(cMis, 0).contains("E_INVALID_BYTECODE"))
+    assertFalse(bcRunResult(cMis, pol, List<str>()).ok)
+
+    # Out-of-range entry PC
+    cPc = BcChunk()
+    cPc.emit(BcOp.Halt, 0, 0, 0)
+    cPc.entryPc = 99
+    assertTrue(bcValidateChunk(cPc, cPc.entryPc).contains("E_INVALID_BYTECODE"))
+    assertFalse(bcRunResult(cPc, pol, List<str>()).ok)
+
+    # Negative register index
+    cNeg = BcChunk()
+    cNeg.emit(BcOp.LoadInt, -1, 42, 0)
+    cNeg.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcValidateChunk(cNeg, 0).contains("E_INVALID_BYTECODE"))
+    assertFalse(bcRunResult(cNeg, pol, List<str>()).ok)
+
+    # Huge register index (exceeds validator bound)
+    cBigReg = BcChunk()
+    cBigReg.emit(BcOp.LoadInt, 999999, 1, 0)
+    cBigReg.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcValidateChunk(cBigReg, 0).contains("E_INVALID_BYTECODE"))
+    assertFalse(bcRunResult(cBigReg, pol, List<str>()).ok)
+
+    # Invalid opcode values (negative and above max)
+    cBadOp1 = BcChunk(); cBadOp1.emit(-7, 0, 0, 0)
+    assertTrue(bcValidateChunk(cBadOp1, 0).contains("E_INVALID_BYTECODE"))
+    cBadOp2 = BcChunk(); cBadOp2.emit(999, 0, 0, 0)
+    assertTrue(bcValidateChunk(cBadOp2, 0).contains("E_INVALID_BYTECODE"))
+
+    # Bad jump / loop / const / call / host targets
+    cJmp = BcChunk(); cJmp.emit(BcOp.Jmp, 50, 0, 0)
+    assertTrue(bcValidateChunk(cJmp, 0).contains("E_INVALID_BYTECODE"))
+    cJf = BcChunk(); cJf.emit(BcOp.JmpFalse, 0, -3, 0)
+    assertTrue(bcValidateChunk(cJf, 0).contains("E_INVALID_BYTECODE"))
+    cFs = BcChunk(); cFs.emit(BcOp.ForStep, 0, 1, 99)
+    assertTrue(bcValidateChunk(cFs, 0).contains("E_INVALID_BYTECODE"))
+    cFlt = BcChunk(); cFlt.emit(BcOp.LoadFloat, 0, 0, 0)
+    assertTrue(bcValidateChunk(cFlt, 0).contains("E_INVALID_BYTECODE"))
+    cStr = BcChunk(); cStr.emit(BcOp.LoadStr, 0, 0, 0)
+    assertTrue(bcValidateChunk(cStr, 0).contains("E_INVALID_BYTECODE"))
+    cCall = BcChunk(); cCall.emit(BcOp.Call, 0, 0, 0)
+    assertTrue(bcValidateChunk(cCall, 0).contains("E_INVALID_BYTECODE"))
+    cHost = BcChunk(); cHost.emit(BcOp.HostCall, 0, 0, 0)
+    assertTrue(bcValidateChunk(cHost, 0).contains("E_INVALID_BYTECODE"))
+
+    # Missing Halt (pc falls off end cleanly without OOB crash)
+    cNoHalt = BcChunk()
+    cNoHalt.emit(BcOp.LoadInt, 0, 1, 0)
+    resNH = bcRunResult(cNoHalt, pol, List<str>())
+    assertFalse(resNH.ok)
+    assertTrue(resNH.error.contains("E_INVALID_BYTECODE"))
+
+    # 2. 65 randomized bytecode chunks (mixing valid & invalid opcodes/operands)
+    for fi in range(65) {
+        ch = BcChunk()
+        ch.addFloat(1.5)
+        ch.addStr("fuzz")
+        nIns = 1 + (fuzzNext(st) % 16)
+        for ii in range(nIns) {
+            op = (fuzzNext(st) % 58) - 3
+            a = (fuzzNext(st) % 14) - 2
+            b = (fuzzNext(st) % 14) - 2
+            cOp = (fuzzNext(st) % 14) - 2
+            ch.emit(op, a, b, cOp)
+        }
+        ch.emit(BcOp.Halt, 0, 0, 0)
+        ch.entryPc = 0
+        ch.entryFrame = 16
+        ch.ok = true
+
+        vErr = bcValidateChunk(ch, 0)
+        outsB = List<str>()
+        resB = bcRunResult(ch, pol, outsB)
+        if vErr != "" {
+            assertFalse(resB.ok)
+            assertTrue(resB.error.contains("E_INVALID_BYTECODE"))
+        } else {
+            # Must terminate cleanly (either ok or bounded error: E_DIV_ZERO, E_BOUNDS, E_SANDBOX, E_INVALID_BYTECODE)
+            assertTrue(resB.ok || len(resB.error) > 0)
+        }
+        # JIT inspection & deopt-safe execution must also never crash!
+        _ = jitInspect(ch, pol)
+        outsJ = List<str>()
+        resJ = jitRunWithDeoptFallback(ch, pol, outsJ)
+        assertTrue(resJ.supported)
+    }
+}

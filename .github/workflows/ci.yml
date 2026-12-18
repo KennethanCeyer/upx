@@ -122,7 +122,9 @@ jobs:
               tests/bytecode_vm_test.up \
               tests/studio_bridge_test.up \
               tests/interp_test.up \
-              tests/jit_test.up
+              tests/jit_test.up \
+              tests/sandbox_security_test.up \
+              tests/fuzz_parser_vm_test.up
 
       - name: Run full upx test suite (macOS)
         if: runner.os == 'macOS'
@@ -311,7 +313,10 @@ jobs:
             tests/frontend_test.up \
             tests/types_test.up \
             tests/interp_test.up \
-            tests/cli_test.up
+            tests/cli_test.up \
+            tests/differential_3way_test.up \
+            tests/sandbox_security_test.up \
+            tests/fuzz_parser_vm_test.up
 
           out_up=$(up run benchmarks/data_pipeline/main.up)
           out_upx=$(upx run benchmarks/data_pipeline/main.up)

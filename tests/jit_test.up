@@ -5,7 +5,9 @@
 import c
 import usParseSource from upx_parser
 import bcCompileProgram, bcRun from bytecode
-import jitMagicSigned64, jitIsX64Linux, jitShouldCompile, jitRun, jitRunDirect, JitAsm, JitCompiler from jit
+import jitRun, jitRunDirect, JitCompiler from jit
+import jitIsX64Linux, jitShouldCompile from jit_runtime
+import jitMagicSigned64, JitAsm from jit_asm_x64
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UpEngine, UsVal, vInt, vFloat from interp
 import TypeRegistry from upx_d_type

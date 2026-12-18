@@ -1,0 +1,277 @@
+# upx JIT ARM64 (AArch64) machine code encoder and lowering submodule.
+# Encodes valid 32-bit fixed-width AArch64 instructions (Apple Silicon & Linux aarch64 AAPCS64).
+
+import c
+import BcOp, BcChunk from bytecode
+
+# AArch64 architectural register constants (X0-X30, SP/XZR=31)
+const A64_X0 = 0
+const A64_X1 = 1
+const A64_X2 = 2
+const A64_X3 = 3
+const A64_X9 = 9
+const A64_X10 = 10
+const A64_X11 = 11
+const A64_X19 = 19
+const A64_X20 = 20
+const A64_X28 = 28
+const A64_FP = 29
+const A64_LR = 30
+const A64_SP = 31
+
+# AArch64 condition codes (for B.cond / CSET)
+const A64_EQ = 0
+const A64_NE = 1
+const A64_GE = 10
+const A64_LT = 11
+const A64_GT = 12
+const A64_LE = 13
+
+## Direct AArch64 (ARM64) 32-bit fixed-width instruction encoder writing little-endian words.
+class JitAsmArm64 {
+    buf: Ptr
+    cap: int
+    pos: int
+    overflow: bool
+
+    func init(buf: Ptr, cap: int) {
+        this.buf = buf
+        this.cap = cap
+        this.pos = 0
+        this.overflow = false
+    }
+
+    ## Emits one 32-bit little-endian AArch64 instruction word.
+    func emit32(word: int) -> int {
+        if this.pos + 4 > this.cap {
+            this.overflow = true
+            return this.pos
+        }
+        off = this.pos
+        this.buf.writeU8(off, word & 0xFF)
+        this.buf.writeU8(off + 1, (word >> 8) & 0xFF)
+        this.buf.writeU8(off + 2, (word >> 16) & 0xFF)
+        this.buf.writeU8(off + 3, (word >> 24) & 0xFF)
+        this.pos += 4
+        return off
+    }
+
+    ## Reads back the 32-bit instruction word stored at byte offset off.
+    func read32(off: int) -> int {
+        b0 = this.buf.readU8(off)
+        b1 = this.buf.readU8(off + 1)
+        b2 = this.buf.readU8(off + 2)
+        b3 = this.buf.readU8(off + 3)
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+
+    ## Emits `NOP` (0xD503201F).
+    func nop() -> int { return this.emit32(0xD503201F) }
+
+    ## Emits `RET` (return via X30/LR, 0xD65F03C0).
+    func ret() -> int { return this.emit32(0xD65F03C0) }
+
+    ## Emits `MOV Xd, Xm` (encoded as `ORR Xd, XZR, Xm`).
+    func movRR(rd: int, rm: int) -> int {
+        return this.emit32(0xAA0003E0 | ((rm & 31) << 16) | (rd & 31))
+    }
+
+    ## Emits `MOVZ Xd, #imm16, LSL #(hw*16)`.
+    func movz(rd: int, imm16: int, hw: int) -> int {
+        return this.emit32(0xD2800000 | ((hw & 3) << 21) | ((imm16 & 0xFFFF) << 5) | (rd & 31))
+    }
+
+    ## Emits `MOVK Xd, #imm16, LSL #(hw*16)`.
+    func movk(rd: int, imm16: int, hw: int) -> int {
+        return this.emit32(0xF2800000 | ((hw & 3) << 21) | ((imm16 & 0xFFFF) << 5) | (rd & 31))
+    }
+
+    ## Emits `MOVN Xd, #imm16, LSL #(hw*16)` for negative immediate materialization.
+    func movn(rd: int, imm16: int, hw: int) -> int {
+        return this.emit32(0x92800000 | ((hw & 3) << 21) | ((imm16 & 0xFFFF) << 5) | (rd & 31))
+    }
+
+    ## Materializes an arbitrary signed 64-bit integer into register rd.
+    func movImm64(rd: int, val: int) -> nil {
+        if val >= 0 && val <= 65535 {
+            this.movz(rd, val, 0)
+            return
+        }
+        if val < 0 && val >= -65536 {
+            this.movn(rd, (~val) & 0xFFFF, 0)
+            return
+        }
+        this.movz(rd, val & 0xFFFF, 0)
+        h1 = (val >> 16) & 0xFFFF
+        h2 = (val >> 32) & 0xFFFF
+        h3 = (val >> 48) & 0xFFFF
+        if h1 != 0 { this.movk(rd, h1, 1) }
+        if h2 != 0 { this.movk(rd, h2, 2) }
+        if h3 != 0 { this.movk(rd, h3, 3) }
+    }
+
+    ## Emits 64-bit register arithmetic `ADD Xd, Xn, Xm`.
+    func addRR(rd: int, rn: int, rm: int) -> int {
+        return this.emit32(0x8B000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit register subtraction `SUB Xd, Xn, Xm`.
+    func subRR(rd: int, rn: int, rm: int) -> int {
+        return this.emit32(0xCB000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit immediate addition `ADD Xd, Xn, #imm12`.
+    func addRI(rd: int, rn: int, imm12: int) -> int {
+        return this.emit32(0x91000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit immediate subtraction `SUB Xd, Xn, #imm12`.
+    func subRI(rd: int, rn: int, imm12: int) -> int {
+        return this.emit32(0xD1000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit multiplication `MUL Xd, Xn, Xm` (`MADD Xd, Xn, Xm, XZR`).
+    func mulRR(rd: int, rn: int, rm: int) -> int {
+        return this.emit32(0x9B007C00 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit signed division `SDIV Xd, Xn, Xm`.
+    func sdivRR(rd: int, rn: int, rm: int) -> int {
+        return this.emit32(0x9AC00C00 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit multiply-subtract `MSUB Xd, Xn, Xm, Xa` (`Xd = Xa - Xn * Xm`).
+    func msubRRRR(rd: int, rn: int, rm: int, ra: int) -> int {
+        return this.emit32(0x9B008000 | ((rm & 31) << 16) | ((ra & 31) << 10) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit bitwise `AND`, `ORR`, or `EOR` (opBase: 0x8A000000 / 0xAA000000 / 0xCA000000).
+    func bitRR(opBase: int, rd: int, rn: int, rm: int) -> int {
+        return this.emit32(opBase | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit `CMP Xn, Xm` (`SUBS XZR, Xn, Xm`).
+    func cmpRR(rn: int, rm: int) -> int {
+        return this.emit32(0xEB00001F | ((rm & 31) << 16) | ((rn & 31) << 5))
+    }
+
+    ## Emits `CSET Xd, cond` (`CSINC Xd, XZR, XZR, invert(cond)`).
+    func cset(rd: int, cond: int) -> int {
+        inv = cond ^ 1
+        return this.emit32(0x9A9F07E0 | ((inv & 15) << 12) | (rd & 31))
+    }
+
+    ## Emits unconditional PC-relative branch `B #imm26` (instruction offset delta).
+    func bRel(instrDelta: int) -> int {
+        return this.emit32(0x14000000 | (instrDelta & 0x03FFFFFF))
+    }
+
+    ## Emits conditional PC-relative branch `B.cond #imm19` (instruction offset delta).
+    func bCond(cond: int, instrDelta: int) -> int {
+        return this.emit32(0x54000000 | ((instrDelta & 0x7FFFF) << 5) | (cond & 15))
+    }
+
+    ## Emits `CBZ Xn, #imm19` (branch if zero).
+    func cbz(rt: int, instrDelta: int) -> int {
+        return this.emit32(0xB4000000 | ((instrDelta & 0x7FFFF) << 5) | (rt & 31))
+    }
+
+    ## Emits `STP Xt1, Xt2, [SP, #-16]!` (pre-index push pair for AAPCS64 prologue).
+    func stpPre(rt1: int, rt2: int) -> int {
+        return this.emit32(0xA9BF0000 | ((rt2 & 31) << 10) | (A64_SP << 5) | (rt1 & 31))
+    }
+
+    ## Emits `LDP Xt1, Xt2, [SP], #16` (post-index pop pair for AAPCS64 epilogue).
+    func ldpPost(rt1: int, rt2: int) -> int {
+        return this.emit32(0xA8C10000 | ((rt2 & 31) << 10) | (A64_SP << 5) | (rt1 & 31))
+    }
+
+    ## Emits double-precision FP `FADD/FSUB/FMUL/FDIV Dd, Dn, Dm`.
+    func fpBin(opBits: int, dd: int, dn: int, dm: int) -> int {
+        return this.emit32(opBits | ((dm & 31) << 16) | ((dn & 31) << 5) | (dd & 31))
+    }
+
+    ## Patches an existing `B` or `B.cond` / `CBZ` instruction at byte offset brOff to jump to targetOff.
+    func patchBranch(brOff: int, targetOff: int) -> nil {
+        delta = (targetOff - brOff) / 4
+        w = this.read32(brOff)
+        top = (w >> 24) & 0xFF
+        nw = w
+        if top == 0x14 || top == 0x15 || top == 0x16 || top == 0x17 {
+            nw = 0x14000000 | (delta & 0x03FFFFFF)
+        } else {
+            nw = (w & 0xFF00001F) | ((delta & 0x7FFFF) << 5)
+        }
+        this.buf.writeU8(brOff, nw & 0xFF)
+        this.buf.writeU8(brOff + 1, (nw >> 8) & 0xFF)
+        this.buf.writeU8(brOff + 2, (nw >> 16) & 0xFF)
+        this.buf.writeU8(brOff + 3, (nw >> 24) & 0xFF)
+    }
+}
+
+## Emits an AAPCS64 integer kernel from a pure-integer leaf BcChunk slice into JitAsmArm64.
+func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm64) -> bool {
+    if startPc < 0 || endPc > len(ch.ops) || startPc >= endPc { return false }
+    asm.stpPre(A64_FP, A64_LR)
+    asm.movRR(A64_FP, A64_SP)
+    fLen = endPc - startPc
+    pcOff = listFill(fLen + 1, 0)
+    brOffs = List<int>()
+    brTgts = List<int>()
+    for pc in range(startPc, endPc) {
+        pcOff[pc - startPc] = asm.pos
+        op = ch.ops[pc]; a = ch.ra[pc]; b = ch.rb[pc]; cOp = ch.rc[pc]
+        if a > 15 || b > 15 || cOp > 15 {
+            if op != BcOp.LoadInt && op != BcOp.AddImm && op != BcOp.SubImm && op != BcOp.Jmp && op != BcOp.JmpFalse && op != BcOp.ForStep {
+                return false
+            }
+        }
+        if op == BcOp.LoadInt { asm.movImm64(a, b) }
+        else if op == BcOp.LoadNil || op == BcOp.LoadBool { asm.movImm64(a, b) }
+        else if op == BcOp.Mov { asm.movRR(a, b) }
+        else if op == BcOp.Add { asm.addRR(a, b, cOp) }
+        else if op == BcOp.Sub { asm.subRR(a, b, cOp) }
+        else if op == BcOp.Mul { asm.mulRR(a, b, cOp) }
+        else if op == BcOp.AddImm && cOp >= 0 && cOp <= 4095 { asm.addRI(a, b, cOp) }
+        else if op == BcOp.SubImm && cOp >= 0 && cOp <= 4095 { asm.subRI(a, b, cOp) }
+        else if op == BcOp.BitAnd { asm.bitRR(0x8A000000, a, b, cOp) }
+        else if op == BcOp.BitOr { asm.bitRR(0xAA000000, a, b, cOp) }
+        else if op == BcOp.BitXor { asm.bitRR(0xCA000000, a, b, cOp) }
+        else if op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne {
+            asm.cmpRR(b, cOp)
+            cc = A64_EQ
+            if op == BcOp.Lt { cc = A64_LT }
+            else if op == BcOp.Le { cc = A64_LE }
+            else if op == BcOp.Gt { cc = A64_GT }
+            else if op == BcOp.Ge { cc = A64_GE }
+            else if op == BcOp.Ne { cc = A64_NE }
+            asm.cset(a, cc)
+        } else if op == BcOp.Jmp {
+            brOffs.push(asm.bRel(0)); brTgts.push(a)
+        } else if op == BcOp.JmpFalse {
+            brOffs.push(asm.cbz(a, 0)); brTgts.push(b)
+        } else if op == BcOp.ForStep {
+            asm.addRI(a, a, 1)
+            asm.cmpRR(a, b)
+            brOffs.push(asm.bCond(A64_LT, 0)); brTgts.push(cOp)
+        } else if op == BcOp.Ret {
+            if a != A64_X0 { asm.movRR(A64_X0, a) }
+            asm.ldpPost(A64_FP, A64_LR)
+            asm.ret()
+        } else if op == BcOp.Halt {
+            asm.movz(A64_X0, 0, 0)
+            asm.ldpPost(A64_FP, A64_LR)
+            asm.ret()
+        } else {
+            return false
+        }
+        if asm.overflow { return false }
+    }
+    pcOff[fLen] = asm.pos
+    for bi in range(len(brOffs)) {
+        rel = brTgts[bi] - startPc
+        if rel < 0 || rel > fLen { return false }
+        asm.patchBranch(brOffs[bi], pcOff[rel])
+    }
+    return !asm.overflow
+}

@@ -14,7 +14,8 @@ import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
 import upxDbgParseBreak from debugger
 import bcCompileProgram, bcRun, bcRunResult, bcWantsJit, BcChunk from bytecode
-import jitRun, jitIsX64Linux from jit
+import jitRun from jit
+import jitIsX64Linux from jit_runtime
 import upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
 import FastProg, fastCompileUp, fastWantsJit, fastRunVm from upx_fast
 
@@ -713,6 +714,83 @@ func upxReplSandboxSummary(pol: SandboxPolicy) -> str {
     return "sandbox=" + mode + " jit=" + jitStr + " maxSteps=" + str(pol.maxSteps) + " maxMem=" + str(pol.maxMemoryBytes) + " maxTimeMs=" + str(pol.maxTimeMs) + " maxCallDepth=" + str(pol.maxCallDepth)
 }
 
+## Extracts the declared function/class/variable name from a REPL declaration or statement line.
+func upxReplExtractDeclName(d: str) -> str {
+    if d.startsWith("func ") {
+        rest = d.readN(5, len(d) - 5).toStr().trim()
+        ep = rest.indexOf("(")
+        if ep > 0 { return rest.readN(0, ep).toStr().trim() }
+    } else if d.startsWith("class ") {
+        rest = d.readN(6, len(d) - 6).toStr().trim()
+        ep = rest.indexOf(" ")
+        if ep < 0 { ep = rest.indexOf("{") }
+        if ep > 0 { return rest.readN(0, ep).toStr().trim() }
+    } else {
+        eq = d.indexOf("=")
+        if eq > 0 {
+            lhs = d.readN(0, eq).toStr().trim()
+            if !lhs.contains(" ") && !lhs.contains(".") { return lhs }
+        }
+    }
+    return ""
+}
+
+## Returns auto-completion candidates matching prefix across REPL commands, keywords, builtins, and session declarations.
+func upxReplComplete(prefix: str, decls: List<str>, stmts: List<str>) -> List<str> {
+    cands = [
+        ":help", ":vars", ":decls", ":type", ":sandbox", ":load", ":reset",
+        ":complete", ":profile", ":history", ":quit",
+        "func", "class", "enum", "interface", "for", "while", "if", "else", "match", "return", "try", "catch", "finally", "import",
+        "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "clamp", "range", "listFill", "Math", "JSON", "time", "file", "net"
+    ]
+    for i in range(len(decls)) {
+        nm = upxReplExtractDeclName(decls[i].trim())
+        if nm != "" { cands.push(nm) }
+    }
+    for i in range(len(stmts)) {
+        nm = upxReplExtractDeclName(stmts[i].trim())
+        if nm != "" { cands.push(nm) }
+    }
+    out = List<str>()
+    seen = Map<str, bool>()
+    for i in range(len(cands)) {
+        c = cands[i]
+        if (prefix == "" || c.startsWith(prefix)) && !seen.has(c) {
+            seen[c] = true
+            out.push(c)
+        }
+    }
+    return out
+}
+
+## Loads persisted REPL history lines from path if it exists.
+func upxReplLoadHistory(histPath: str) -> List<str> {
+    out = List<str>()
+    if histPath == "" || !file.exists(histPath) { return out }
+    raw = file.readAll(histPath)
+    if raw == "" { return out }
+    lines = raw.split("\n")
+    for i in range(len(lines)) {
+        s = lines[i].trim()
+        if s != "" { out.push(s) }
+    }
+    return out
+}
+
+## Persists up to maxEntries recent REPL history lines to histPath.
+func upxReplSaveHistory(histPath: str, hist: List<str>, maxEntries: int) -> bool {
+    if histPath == "" { return false }
+    start = 0
+    if maxEntries > 0 && len(hist) > maxEntries { start = len(hist) - maxEntries }
+    sb = StrBuf()
+    for i in range(start, len(hist)) {
+        sb.append(hist[i])
+        sb.append("\n")
+    }
+    file.writeAll(histPath, sb.str())
+    return true
+}
+
 ## Performs repl handle line and returns bool.
 func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: SandboxPolicy) -> bool {
     line = raw.trim()
@@ -721,7 +799,29 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
         return false
     }
     if line == ":help" {
-        print("Commands: :vars, :decls, :type <expr>, :sandbox, :load <file>, :reset, exit()")
+        print("Commands: :vars, :decls, :type <expr>, :complete <prefix>, :profile <expr>, :sandbox, :load <file>, :reset, exit()")
+        return true
+    }
+    if line.startsWith(":complete") {
+        pref = ""
+        if len(line) > 9 { pref = line.slice(9, len(line)).trim() }
+        matches = upxReplComplete(pref, decls, stmts)
+        if len(matches) == 0 { print("(no completions)") }
+        else { print(matches.join("  ")) }
+        return true
+    }
+    if line.startsWith(":profile ") {
+        expr = line.slice(9, len(line)).trim()
+        srcP = upxReplBuildSource(decls, stmts, expr)
+        vmP = UsInterp(srcP, "<repl>", pol)
+        vmP.profEnabled = true
+        vmP.profInterval = 1
+        _ = vmP.runProgram()
+        if vmP.hasError {
+            io.eprintln(upxFormatRuntimeError(vmP.errMsg, "<repl>", srcP, vmP.errLine, vmP.errCol, vmP.errStack, upxUseColor(false)))
+            return true
+        }
+        print(vmP.profileReport())
         return true
     }
     if line == ":sandbox" {
@@ -854,6 +954,12 @@ func upxCmdRepl(args: List<str>, globalNoColor: bool) -> int {
     print("upx interactive REPL (JIT + Bytecode VM). Type :help or exit() to quit.")
     decls = List<str>()
     stmts = List<str>()
+    histPath = os.env("UPX_REPL_HISTORY")
+    if histPath == "" {
+        home = os.env("HOME")
+        if home != "" { histPath = home + "/.upx_history" }
+    }
+    history = upxReplLoadHistory(histPath)
     pending = ""
     openDepth = 0
 
@@ -872,7 +978,16 @@ func upxCmdRepl(args: List<str>, globalNoColor: bool) -> int {
         openDepth = 0
         lineToRun = pending
         pending = ""
+        trimmedLine = lineToRun.trim()
+        if trimmedLine == ":history" {
+            for hi in range(len(history)) { print(" ", str(hi + 1), history[hi]) }
+            continue
+        }
+        if trimmedLine != "" { history.push(trimmedLine) }
         if !upxReplHandleLine(lineToRun, decls, stmts, pol) { break }
+    }
+    if histPath != "" && len(history) > 0 {
+        _ = upxReplSaveHistory(histPath, history, 500)
     }
     return 0
 }

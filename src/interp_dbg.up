@@ -1,0 +1,634 @@
+# upx interpreter debugger & sampling CPU profiler submodule.
+
+import file
+import os
+import time
+import NodeKind, Node from ast
+import UsParser, usParseSource from upx_parser
+import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
+import ValKind, UsVal, vNil, vStr, vClone, vIsTruthy, UsInterp from interp
+
+## Performs dbg val type on UsInterp and returns str.
+func interpDbgValType(vm: UsInterp, v: UsVal) -> str {
+    if v.kind == ValKind.VNil { return "nil" }
+    if v.kind == ValKind.VBool { return "bool" }
+    if v.kind == ValKind.VInt { return "int" }
+    if v.kind == ValKind.VFloat { return "float" }
+    if v.kind == ValKind.VStr { return "str" }
+    if v.kind == ValKind.VList { return "List" }
+    if v.kind == ValKind.VObj {
+        if v.sv != "" { return v.sv }
+        return "object"
+    }
+    if v.kind == ValKind.VFunc { return "func" }
+    if v.kind == ValKind.VJson { return "Json" }
+    return "val"
+}
+
+## Performs dbg fmt val on UsInterp and returns str.
+func interpDbgFmtVal(vm: UsInterp, v: UsVal) -> str {
+    if v.kind == ValKind.VStr { return "\"" + v.sv + "\"" }
+    if v.kind == ValKind.VList && v.refId >= 0 && v.refId < len(vm.lists) {
+        return "[len=" + str(len(vm.lists[v.refId].items)) + "] " + vm.valToStr(v)
+    }
+    if v.kind == ValKind.VObj && v.refId >= 0 && v.refId < len(vm.objs) {
+        ob = vm.objs[v.refId]
+        sb = StrBuf()
+        sb.append(ob.clsName + "{")
+        for ki in range(len(ob.keys)) {
+            if ki > 0 { sb.append(", ") }
+            kn = ob.keys[ki]
+            sb.append(kn + ": " + vm.valToStr(ob.vals[kn]))
+        }
+        sb.append("}")
+        return sb.str()
+    }
+    return vm.valToStr(v)
+}
+
+## Performs dbg eval in env on UsInterp and returns UsVal.
+func interpDbgEvalInEnv(vm: UsInterp, exprSrc: str, envId: int) -> UsVal {
+    ep = usParseSource(exprSrc, "<udb>")
+    if len(ep.errs) > 0 || len(ep.stmts) == 0 {
+        return vStr("<parse error>")
+    }
+    base = len(vm.p.nodes)
+    for ni in range(len(ep.nodes)) {
+        nd = ep.nodes[ni]
+        na = nd.a
+        nb = nd.b
+        nc = nd.c
+        if na >= 0 { na += base }
+        if nb >= 0 { nb += base }
+        if nc >= 0 { nc += base }
+        nk = List<int>()
+        for ki in range(len(nd.kids)) {
+            kv = nd.kids[ki]
+            if kv >= 0 { kv += base }
+            nk.push(kv)
+        }
+        ns = List<str>()
+        for si in range(len(nd.slist)) { ns.push(nd.slist[si]) }
+        nt = List<str>()
+        for ti in range(len(nd.tlist)) { nt.push(nd.tlist[ti]) }
+        vm.p.nodes.push(Node(nd.kind, nd.s1, nd.s2, nd.i1, na, nb, nc, nd.line, nd.file, nk, ns, nt))
+    }
+    savedErr = vm.hasError
+    savedMsg = vm.errMsg
+    savedSig = vm.sigKind
+    savedSigV = vClone(vm.sigVal)
+    savedAct = vm.dbg.active
+    vm.dbg.active = true
+    vm.hasError = false
+    vm.errMsg = ""
+    vm.sigKind = 0
+    rootId = ep.stmts[0] + base
+    sn = vm.p.nodes[rootId]
+    res = vNil()
+    if sn.kind == NodeKind.ExprStmt && sn.a >= 0 {
+        res = vm.evalExpr(sn.a, envId)
+    } else {
+        res = vm.execStmt(rootId, envId)
+    }
+    hadErr = vm.hasError
+    errStr = vm.errMsg
+    vm.hasError = savedErr
+    vm.errMsg = savedMsg
+    vm.sigKind = savedSig
+    vm.sigVal = savedSigV
+    vm.dbg.active = savedAct
+    if hadErr { return vStr("<error: " + errStr + ">") }
+    return res
+}
+
+## Performs dbg eval cond on UsInterp and returns bool.
+func interpDbgEvalCond(vm: UsInterp, cond: str, envId: int) -> bool {
+    if cond.trim() == "" { return true }
+    rv = vm.dbgEvalInEnv(cond, envId)
+    if rv.kind == ValKind.VStr && rv.sv.startsWith("<") { return false }
+    return vIsTruthy(rv)
+}
+
+## Performs dbg show mem on UsInterp.
+func interpDbgShowMem(vm: UsInterp) -> nil {
+    nl = len(vm.lists)
+    nObj = len(vm.objs)
+    ne = len(vm.envs)
+    tot = nl + nObj + ne
+    baseTot = vm.dbg.baseLists + vm.dbg.baseObjs + vm.dbg.baseEnvs
+    prevTot = vm.dbg.prevLists + vm.dbg.prevObjs + vm.dbg.prevEnvs
+    rssKb = os.rssBytes() / 1024
+    vm.dbg.emit("Memory stats (upx VM arena):")
+    vm.dbg.emit("  lists        : " + str(nl) + " (step " + upxDbgDelta(nl, vm.dbg.prevLists) + ", baseline " + upxDbgDelta(nl, vm.dbg.baseLists) + ")")
+    vm.dbg.emit("  objects      : " + str(nObj) + " (step " + upxDbgDelta(nObj, vm.dbg.prevObjs) + ", baseline " + upxDbgDelta(nObj, vm.dbg.baseObjs) + ")")
+    vm.dbg.emit("  scopes/envs  : " + str(ne) + " (step " + upxDbgDelta(ne, vm.dbg.prevEnvs) + ", baseline " + upxDbgDelta(ne, vm.dbg.baseEnvs) + ")")
+    vm.dbg.emit("  arena total  : " + str(tot) + " (step " + upxDbgDelta(tot, prevTot) + ", baseline " + upxDbgDelta(tot, baseTot) + ")")
+    vm.dbg.emit("  vm steps     : " + str(vm.steps))
+    vm.dbg.emit("  process RSS  : " + str(rssKb) + " KiB")
+}
+
+## Performs dbg show scopes on UsInterp.
+func interpDbgShowScopes(vm: UsInterp, envId: int) -> nil {
+    chain = List<int>()
+    cur = envId
+    while cur >= 0 {
+        chain.push(cur)
+        cur = vm.envs[cur].parent
+    }
+    vm.dbg.emit("VM lexical scope chain (depth=" + str(len(chain)) + "):")
+    idx = len(chain) - 1
+    lvl = 0
+    while idx >= 0 {
+        eid = chain[idx]
+        tag = "env[" + str(eid) + "]"
+        if eid == 0 { tag = tag + " (global)" }
+        else if idx == 0 { tag = tag + " (current)" }
+        vm.dbg.emit("  level " + str(lvl) + " " + tag + ": bindings=" + str(len(vm.envs[eid].keys)))
+        idx -= 1
+        lvl += 1
+    }
+}
+
+## Performs dbg show leaks on UsInterp.
+func interpDbgShowLeaks(vm: UsInterp, envId: int) -> nil {
+    dl = len(vm.lists) - vm.dbg.baseLists
+    doCnt = len(vm.objs) - vm.dbg.baseObjs
+    de = len(vm.envs) - vm.dbg.baseEnvs
+    if dl <= 0 && doCnt <= 0 && de <= 0 {
+        vm.dbg.emit("Leak report: CLEAN (0 new lists, 0 new objects, 0 new envs above baseline)")
+    } else {
+        vm.dbg.emit("Leak report: ACTIVE ALLOCATIONS (" + upxDbgDelta(len(vm.lists), vm.dbg.baseLists) + " lists, " + upxDbgDelta(len(vm.objs), vm.dbg.baseObjs) + " objects, " + upxDbgDelta(len(vm.envs), vm.dbg.baseEnvs) + " envs above baseline)")
+        vm.dbgShowScopes(envId)
+    }
+}
+
+## Handles breakpoint, watchpoint, source listing, backtrace, locals, eval, and memory commands.
+func interpDbgHandleBpInspect(vm: UsInterp, head: str, rest: str, curLine: int, envId: int, depth: int) -> bool {
+    if head == "b" || head == "break" {
+        spec = upxDbgParseBreak(rest, vm.file)
+        if !spec.valid {
+            vm.dbg.emit(spec.err)
+        } else {
+            bid = vm.dbg.addBreakpoint(spec)
+            loc = spec.fn + "()"
+            if spec.line > 0 { loc = upxDbgBaseName(spec.file) + ":" + str(spec.line) }
+            ex = ""
+            if spec.cond != "" { ex = " if " + spec.cond }
+            vm.dbg.emit("Breakpoint " + str(bid) + " set at " + loc + ex)
+        }
+    } else if head == "bl" || (head == "info" && (rest == "b" || rest == "breakpoints")) {
+        shown = 0
+        for bi in range(len(vm.dbg.bpActive)) {
+            if vm.dbg.bpActive[bi] == 0 { continue }
+            shown += 1
+            bl = vm.dbg.bpLine[bi]
+            loc = vm.dbg.bpFn[bi] + "()"
+            if bl > 0 { loc = upxDbgBaseName(vm.dbg.bpFile[bi]) + ":" + str(bl) }
+            cs = ""
+            if vm.dbg.bpCond[bi] != "" { cs = " if " + vm.dbg.bpCond[bi] }
+            vm.dbg.emit("  #" + str(bi + 1) + " " + loc + cs + " (hits=" + str(vm.dbg.bpHits[bi]) + ")")
+        }
+        if shown == 0 { vm.dbg.emit("No active breakpoints.") }
+    } else if head == "bd" || head == "delete" || head == "d" {
+        if !upxDbgIsDigits(rest) {
+            vm.dbg.emit("usage: bd <id>")
+        } else if vm.dbg.deleteBreakpoint(rest.toInt()) {
+            vm.dbg.emit("Deleted breakpoint #" + rest)
+        } else {
+            vm.dbg.emit("No active breakpoint #" + rest)
+        }
+    } else if head == "clear" {
+        vm.dbg.clearBreakpoints()
+        vm.dbg.emit("Cleared all breakpoints.")
+    } else if head == "l" || head == "list" {
+        ctr = curLine
+        if upxDbgIsDigits(rest) { ctr = rest.toInt() }
+        wlines = upxDbgFormatSource(vm.src, curLine, ctr, 3, vm.dbg, vm.file)
+        for wi in range(len(wlines)) {
+            vm.dbg.emit(wlines[wi])
+        }
+    } else if head == "bt" || head == "backtrace" || head == "where" {
+        if depth == 0 {
+            vm.dbg.emit("  #0 <top>() at " + upxDbgBaseName(vm.file) + ":" + str(curLine))
+        } else {
+            fi = depth - 1
+            num = 0
+            while fi >= 0 {
+                vm.dbg.emit("  #" + str(num) + " " + vm.dbg.stackFn[fi] + "() at " + upxDbgBaseName(vm.file) + ":" + str(vm.dbg.stackLine[fi]))
+                fi -= 1
+                num += 1
+            }
+        }
+    } else if head == "lv" || head == "locals" || (head == "info" && rest == "locals") {
+        seen = Map<str, int>()
+        curE = envId
+        lcnt = 0
+        while curE > 0 {
+            ek = vm.envs[curE].keys
+            for ki in range(len(ek)) {
+                vn = ek[ki]
+                if seen.has(vn) { continue }
+                seen[vn] = 1
+                vv = vm.envs[curE].vars[vn]
+                vm.dbg.emit("  " + vn + ": " + vm.dbgValType(vv) + " = " + vm.dbgFmtVal(vv))
+                lcnt += 1
+            }
+            curE = vm.envs[curE].parent
+        }
+        if lcnt == 0 { vm.dbg.emit("  (no local variables)") }
+    } else if head == "p" || head == "print" {
+        if rest == "" {
+            vm.dbg.emit("usage: p <expr>")
+        } else {
+            ev = vm.dbgEvalInEnv(rest, envId)
+            vm.dbg.emit("  " + rest + " = " + vm.dbgFmtVal(ev))
+        }
+    } else if head == "w" || head == "watch" {
+        if rest == "" {
+            vm.dbg.emit("usage: watch <var>")
+        } else {
+            ivS = ""
+            if vm.envHas(envId, rest) { ivS = vm.dbgFmtVal(vm.envGet(envId, rest)) }
+            wid = vm.dbg.addWatchpoint(rest, ivS)
+            vm.dbg.emit("Watchpoint " + str(wid) + " set on " + rest)
+        }
+    } else if head == "wl" || (head == "info" && rest == "watch") {
+        wshown = 0
+        for wi in range(len(vm.dbg.wpActive)) {
+            if vm.dbg.wpActive[wi] == 0 { continue }
+            wshown += 1
+            vm.dbg.emit("  #" + str(wi + 1) + " watch " + vm.dbg.wpVar[wi] + " (last=" + vm.dbg.wpLast[wi] + ")")
+        }
+        if wshown == 0 { vm.dbg.emit("No active watchpoints.") }
+    } else if head == "wd" {
+        if !upxDbgIsDigits(rest) {
+            vm.dbg.emit("usage: wd <id>")
+        } else if vm.dbg.deleteWatchpoint(rest.toInt()) {
+            vm.dbg.emit("Deleted watchpoint #" + rest)
+        } else {
+            vm.dbg.emit("No active watchpoint #" + rest)
+        }
+    } else if head == "mem" {
+        if rest == "" || rest == "stats" { vm.dbgShowMem() }
+        else if rest == "scopes" { vm.dbgShowScopes(envId) }
+        else if rest == "leaks" { vm.dbgShowLeaks(envId) }
+        else if rest == "mark" || rest == "baseline" {
+            vm.dbg.baseLists = len(vm.lists)
+            vm.dbg.baseObjs = len(vm.objs)
+            vm.dbg.baseEnvs = len(vm.envs)
+            vm.dbg.emit("Memory baseline updated: lists=" + str(vm.dbg.baseLists) + ", objects=" + str(vm.dbg.baseObjs) + ", envs=" + str(vm.dbg.baseEnvs))
+        } else {
+            vm.dbg.emit("usage: mem [stats | scopes | leaks | mark]")
+        }
+    } else if head == "ms" {
+        vm.dbgShowScopes(envId)
+    } else if head == "ml" {
+        vm.dbgShowLeaks(envId)
+    } else {
+        return false
+    }
+    return true
+}
+
+## Handles trace, jcmd/diag, sampling CPU profile, and help debugger commands.
+func interpDbgHandleTraceAndDiag(vm: UsInterp, head: str, rest: str, curLine: int, envId: int, depth: int) -> bool {
+    if head == "trace" {
+        if rest == "on" {
+            vm.dbg.traceEnabled = true
+            if vm.dbg.traceT0 == 0 { vm.dbg.traceT0 = time.nowNs() }
+            vm.dbg.emit("Exact VM function tracing enabled.")
+        } else if rest == "off" {
+            vm.dbg.traceEnabled = false
+            vm.dbg.emit("Exact VM function tracing paused.")
+        } else if rest == "reset" {
+            vm.dbg.resetTrace(time.nowNs())
+            vm.dbg.emit("VM trace buffer cleared.")
+        } else if rest == "" || rest == "status" {
+            stOn = "0"
+            if vm.dbg.traceEnabled { stOn = "1" }
+            vm.dbg.emit("VM trace enabled=" + stOn + ", events=" + str(len(vm.dbg.trKind)))
+        } else if rest == "tree" || rest == "top" {
+            cnt = len(vm.dbg.trKind)
+            vm.dbg.emit("Live VM Call-Tree Trace (events=" + str(cnt) + "):")
+            if cnt == 0 {
+                vm.dbg.emit("  (no trace events recorded; run 'trace on' first)")
+            } else {
+                fnNames = List<str>()
+                fnCalls = List<int>()
+                fnIncl = List<int>()
+                fnSelf = List<int>()
+                fnIdx = Map<str, int>()
+                sIdx = List<int>()
+                sTs = List<int>()
+                sCh = List<int>()
+                for ti in range(cnt) {
+                    tk = vm.dbg.trKind[ti]
+                    tts = vm.dbg.trTs[ti]
+                    tfn = vm.dbg.trFn[ti]
+                    if tk == 1 {
+                        if !fnIdx.has(tfn) {
+                            fnIdx[tfn] = len(fnNames)
+                            fnNames.push(tfn); fnCalls.push(0); fnIncl.push(0); fnSelf.push(0)
+                        }
+                        fi = fnIdx[tfn]
+                        fnCalls[fi] = fnCalls[fi] + 1
+                        sIdx.push(fi); sTs.push(tts); sCh.push(0)
+                    } else if tk == 2 && len(sIdx) > 0 {
+                        tp = len(sIdx) - 1
+                        fi = sIdx[tp]
+                        dur = tts - sTs[tp]
+                        if dur < 0 { dur = 0 }
+                        sf = dur - sCh[tp]
+                        if sf < 0 { sf = 0 }
+                        fnIncl[fi] = fnIncl[fi] + dur
+                        fnSelf[fi] = fnSelf[fi] + sf
+                        sIdx.pop(); sTs.pop(); sCh.pop()
+                        if len(sCh) > 0 { sCh[len(sCh) - 1] = sCh[len(sCh) - 1] + dur }
+                    }
+                }
+                lastTs = vm.dbg.trTs[cnt - 1]
+                while len(sIdx) > 0 {
+                    tp = len(sIdx) - 1
+                    fi = sIdx[tp]
+                    dur = lastTs - sTs[tp]
+                    if dur < 0 { dur = 0 }
+                    sf = dur - sCh[tp]
+                    if sf < 0 { sf = 0 }
+                    fnIncl[fi] = fnIncl[fi] + dur
+                    fnSelf[fi] = fnSelf[fi] + sf
+                    sIdx.pop(); sTs.pop(); sCh.pop()
+                    if len(sCh) > 0 { sCh[len(sCh) - 1] = sCh[len(sCh) - 1] + dur }
+                }
+                for fi in range(len(fnNames)) {
+                    ims = format("{:.3f}", float(fnIncl[fi]) / 1000000.0)
+                    sms = format("{:.3f}", float(fnSelf[fi]) / 1000000.0)
+                    vm.dbg.emit("  " + fnNames[fi] + "()  calls=" + str(fnCalls[fi]) + "  incl=" + ims + "ms  self=" + sms + "ms")
+                }
+            }
+        } else if rest == "events" || rest.startsWith("events ") {
+            cnt = len(vm.dbg.trKind)
+            lim = 25
+            if rest.startsWith("events ") {
+                argN = upxDbgSliceTrim(rest, 7, len(rest))
+                if upxDbgIsDigits(argN) { lim = argN.toInt() }
+            }
+            vm.dbg.emit("Exact VM Trace Events (" + str(cnt) + " recorded):")
+            st = 0
+            if lim > 0 && cnt > lim { st = cnt - lim }
+            ti = st
+            while ti < cnt {
+                kn = "fn.enter"
+                if vm.dbg.trKind[ti] == 2 { kn = "fn.exit" }
+                tms = format("{:.3f}", float(vm.dbg.trTs[ti]) / 1000000.0)
+                vm.dbg.emit("  #" + str(ti + 1) + " " + tms + "ms " + kn + " d=" + str(vm.dbg.trDepth[ti]) + " " + vm.dbg.trFn[ti] + "() :" + str(vm.dbg.trLine[ti]))
+                ti += 1
+            }
+        } else if rest.startsWith("export ") {
+            ep = upxDbgSliceTrim(rest, 7, len(rest))
+            if ep == "" { vm.dbg.emit("usage: trace export <path.json>") }
+            else {
+                file.writeAll(ep, vm.dbg.exportTraceJson())
+                vm.dbg.emit("Exported " + str(len(vm.dbg.trKind)) + " Perfetto VM trace events to " + ep)
+            }
+        } else {
+            vm.dbg.emit("usage: trace [on|off|reset|status|tree|events|export <path.json>]")
+        }
+    } else if head == "jcmd" || head == "diag" {
+        if rest == "" || rest == "vm" {
+            vm.dbg.emit("jcmd VM.info (upx VM, PID=" + str(os.pid()) + "):")
+            vm.dbg.emit("  steps        : " + str(vm.steps))
+            vm.dbg.emit("  process RSS  : " + str(os.rssBytes() / 1024) + " KiB")
+            vm.dbg.emit("  call depth   : " + str(depth) + ", arena envs: " + str(len(vm.envs)))
+            vm.dbg.emit("  trace events : " + str(len(vm.dbg.trKind)))
+        }
+        if rest == "" || rest == "mem" {
+            vm.dbgShowMem()
+            vm.dbgShowScopes(envId)
+        }
+        if rest == "" || rest == "stack" {
+            vm.dbg.emit("jcmd Thread.print (upx VM):")
+            fi = depth - 1
+            num = 0
+            while fi >= 0 {
+                vm.dbg.emit("  #" + str(num) + " " + vm.dbg.stackFn[fi] + "() at " + upxDbgBaseName(vm.file) + ":" + str(vm.dbg.stackLine[fi]))
+                fi -= 1
+                num += 1
+            }
+        }
+    } else if head == "h" || head == "help" {
+        hlines = upxDbgHelpLines()
+        for hi in range(len(hlines)) { vm.dbg.emit(hlines[hi]) }
+    } else if head == "prof" || head == "profile" {
+        vm.dbg.emit(interpProfReport(vm))
+    } else {
+        return false
+    }
+    return true
+}
+
+## Performs dbg on stmt on UsInterp.
+func interpDbgOnStmt(vm: UsInterp, curLine: int, envId: int) -> nil {
+    if vm.dbg.active || vm.dbg.quitRequested { return }
+    vm.dbg.active = true
+    depth = len(vm.dbg.stackFn)
+    if depth > 0 {
+        vm.dbg.stackLine[depth - 1] = curLine
+        vm.dbg.stackEnv[depth - 1] = envId
+    }
+    curFn = "<top>"
+    if depth > 0 { curFn = vm.dbg.stackFn[depth - 1] }
+    justEnt = vm.dbg.justEntered
+    vm.dbg.justEntered = false
+
+    shouldStop = false
+    reason = ""
+    if !vm.dbg.inited {
+        vm.dbg.inited = true
+        vm.dbg.baseLists = len(vm.lists)
+        vm.dbg.baseObjs = len(vm.objs)
+        vm.dbg.baseEnvs = len(vm.envs)
+        vm.dbg.prevLists = len(vm.lists)
+        vm.dbg.prevObjs = len(vm.objs)
+        vm.dbg.prevEnvs = len(vm.envs)
+        if vm.dbg.stopOnEntry {
+            vm.dbg.emit("udb (upx VM debugger) attached to " + upxDbgBaseName(vm.file))
+            shouldStop = true
+            reason = "Entry"
+        } else {
+            vm.dbg.mode = 0
+        }
+    }
+
+    if !shouldStop {
+        if vm.dbg.mode == 1 { shouldStop = true; reason = "Step" }
+        else if vm.dbg.mode == 2 && depth <= vm.dbg.targetDepth { shouldStop = true; reason = "Next" }
+        else if vm.dbg.mode == 3 && depth < vm.dbg.targetDepth { shouldStop = true; reason = "Finish" }
+        else if vm.dbg.mode == 4 && (depth < vm.dbg.targetDepth || (curLine == vm.dbg.untilLine && depth <= vm.dbg.targetDepth)) { shouldStop = true; reason = "Until" }
+    }
+
+    for bi in range(len(vm.dbg.bpActive)) {
+        if vm.dbg.bpActive[bi] == 0 { continue }
+        bl = vm.dbg.bpLine[bi]
+        matched = false
+        if bl > 0 {
+            if bl == curLine && upxDbgFileMatch(vm.dbg.bpFile[bi], vm.file) { matched = true }
+        } else if justEnt {
+            if vm.dbg.bpFn[bi] == curFn { matched = true }
+        }
+        if matched && vm.dbgEvalCond(vm.dbg.bpCond[bi], envId) {
+            vm.dbg.bpHits[bi] = vm.dbg.bpHits[bi] + 1
+            shouldStop = true
+            reason = "Breakpoint " + str(bi + 1) + " (hits=" + str(vm.dbg.bpHits[bi]) + ")"
+        }
+    }
+
+    for wi in range(len(vm.dbg.wpActive)) {
+        if vm.dbg.wpActive[wi] == 0 { continue }
+        wv = vm.dbg.wpVar[wi]
+        if vm.envHas(envId, wv) {
+            curS = vm.dbgFmtVal(vm.envGet(envId, wv))
+            oldS = vm.dbg.wpLast[wi]
+            if oldS == "" {
+                vm.dbg.wpLast[wi] = curS
+            } else if oldS != curS {
+                vm.dbg.wpLast[wi] = curS
+                vm.dbg.emit("Watchpoint " + str(wi + 1) + " triggered: " + wv + " changed " + oldS + " -> " + curS)
+                shouldStop = true
+                if reason == "" { reason = "Watchpoint " + str(wi + 1) }
+            }
+        }
+    }
+
+    if !shouldStop {
+        vm.dbg.active = false
+        return
+    }
+
+    nl = len(vm.lists)
+    nObj = len(vm.objs)
+    ne = len(vm.envs)
+    dL = upxDbgDelta(nl, vm.dbg.prevLists)
+    dO = upxDbgDelta(nObj, vm.dbg.prevObjs)
+    vm.dbg.emit("[" + reason + "] " + curFn + "() at " + upxDbgBaseName(vm.file) + ":" + str(curLine) + "  [vm: " + str(nl) + " lists (" + dL + "), " + str(nObj) + " objs (" + dO + "), " + str(ne) + " envs]")
+    slines = vm.src.split("\n")
+    if curLine >= 1 && curLine <= len(slines) {
+        vm.dbg.emit(" -> " + upxDbgPadLeft(str(curLine), 4) + " | " + slines[curLine - 1])
+    }
+
+    while true {
+        rawCmd = vm.dbg.nextCommand()
+        if rawCmd == "__EOF__" {
+            vm.dbg.quitRequested = true
+            vm.sigKind = 1
+            break
+        }
+        cmdLine = rawCmd.trim()
+        if cmdLine == "" {
+            cmdLine = vm.dbg.lastCmd
+            if cmdLine == "" { continue }
+        } else {
+            vm.dbg.lastCmd = cmdLine
+        }
+        sp = cmdLine.indexOf(" ")
+        head = cmdLine
+        rest = ""
+        if sp >= 0 {
+            head = upxDbgSliceTrim(cmdLine, 0, sp)
+            rest = upxDbgSliceTrim(cmdLine, sp + 1, len(cmdLine))
+        }
+        if head == "q" || head == "quit" || head == "exit" {
+            vm.dbg.emit("udb(vm) session ended.")
+            vm.dbg.quitRequested = true
+            vm.sigKind = 1
+            break
+        } else if head == "c" || head == "continue" || head == "r" || head == "run" {
+            vm.dbg.mode = 0
+            break
+        } else if head == "s" || head == "step" {
+            vm.dbg.mode = 1
+            break
+        } else if head == "n" || head == "next" {
+            vm.dbg.mode = 2
+            vm.dbg.targetDepth = depth
+            break
+        } else if head == "fin" || head == "finish" {
+            vm.dbg.mode = 3
+            vm.dbg.targetDepth = depth
+            break
+        } else if head == "u" || head == "until" {
+            if !upxDbgIsDigits(rest) {
+                vm.dbg.emit("usage: until <line>")
+                continue
+            }
+            vm.dbg.mode = 4
+            vm.dbg.targetDepth = depth
+            vm.dbg.untilLine = rest.toInt()
+            break
+        } else {
+            if !interpDbgHandleBpInspect(vm, head, rest, curLine, envId, depth) && !interpDbgHandleTraceAndDiag(vm, head, rest, curLine, envId, depth) {
+                vm.dbg.emit("unknown udb command: " + head + " (type 'help' for commands)")
+            }
+        }
+    }
+
+    vm.dbg.prevLists = len(vm.lists)
+    vm.dbg.prevObjs = len(vm.objs)
+    vm.dbg.prevEnvs = len(vm.envs)
+    vm.dbg.active = false
+}
+
+
+## Records a sampling CPU profiler tick for the active function and source line.
+func interpProfRecordSample(vm: UsInterp) -> nil {
+    fn = "<top>"
+    if len(vm.callFnStack) > 0 { fn = vm.callFnStack[len(vm.callFnStack) - 1] }
+    vm.profTotalSamples += 1
+    if vm.profFnSamples.has(fn) {
+        vm.profFnSamples[fn] = vm.profFnSamples[fn] + 1
+    } else {
+        vm.profFnNames.push(fn)
+        vm.profFnSamples[fn] = 1
+    }
+    lk = fn + ":" + str(vm.curLine)
+    if vm.profLineSamples.has(lk) {
+        vm.profLineSamples[lk] = vm.profLineSamples[lk] + 1
+    } else {
+        vm.profLineKeys.push(lk)
+        vm.profLineSamples[lk] = 1
+    }
+}
+
+## Formats a sorted sampling CPU profiler report showing hot functions and hot source lines.
+func interpProfReport(vm: UsInterp) -> str {
+    tot = vm.profTotalSamples
+    if tot <= 0 { return "CPU profile: 0 samples (enable vm.profEnabled = true)" }
+    sb = StrBuf()
+    sb.append("CPU profile (" + str(tot) + " samples, interval=" + str(vm.profInterval) + " steps):\n")
+    names = List<str>()
+    for i in range(len(vm.profFnNames)) { names.push(vm.profFnNames[i]) }
+    for i in range(1, len(names)) {
+        key = names[i]; kv = vm.profFnSamples[key]; j = i - 1
+        while j >= 0 && vm.profFnSamples[names[j]] < kv { names[j + 1] = names[j]; j -= 1 }
+        names[j + 1] = key
+    }
+    for i in range(len(names)) {
+        fn = names[i]; cnt = vm.profFnSamples[fn]; pct = float(cnt * 100) / float(tot)
+        sb.append("  " + upxDbgPadLeft(format("{:.1f}", pct) + "%", 6) + "  " + upxDbgPadLeft(str(cnt), 6) + "  " + fn + "\n")
+    }
+    if len(vm.profLineKeys) > 0 {
+        sb.append("Hot lines:\n")
+        lks = List<str>()
+        for i in range(len(vm.profLineKeys)) { lks.push(vm.profLineKeys[i]) }
+        for i in range(1, len(lks)) {
+            key = lks[i]; kv = vm.profLineSamples[key]; j = i - 1
+            while j >= 0 && vm.profLineSamples[lks[j]] < kv { lks[j + 1] = lks[j]; j -= 1 }
+            lks[j + 1] = key
+        }
+        lim = len(lks); if lim > 8 { lim = 8 }
+        for i in range(lim) {
+            lk = lks[i]
+            sb.append("  " + upxDbgPadLeft(str(vm.profLineSamples[lk]), 6) + "  " + lk + "\n")
+        }
+    }
+    return sb.str()
+}

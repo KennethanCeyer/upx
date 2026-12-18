@@ -10,7 +10,9 @@ import usParseSource, usParseSourceWithOpts from upx_parser
 import TypeRegistry, usLoadDTypeSource from upx_d_type
 import UsTypeChecker, usCheckProgram from upx_types
 import BcChunk, BcOp, bcCompileProgram, bcRun from bytecode
-import JitAsm, JitCompiler, jitIsX64Linux, jitRun, jitRunDirect, jitCompileModule from jit
+import JitCompiler, jitRun, jitRunDirect, jitCompileModule from jit
+import jitIsX64Linux from jit_runtime
+import JitAsm from jit_asm_x64
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UpEngine, UsVal, vInt, vFloat, vBool from interp
 import upxRunCli from cli

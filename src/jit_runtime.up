@@ -1,0 +1,482 @@
+# upx JIT runtime submodule: mmap/mprotect executable memory, platform detection,
+# JitHost arena/list/string C callbacks, runtime context initialization, and diagnostics.
+
+import c
+import SandboxPolicy from sandbox
+import BcOp, BcChunk, bcValStr from bytecode
+import JT_INT, JT_FLT, JT_STR, JT_BOOL from jit_cfg
+
+## Performs sys mmap and returns Ptr.
+@c.extern(lib = "libc.so.6", sym = "mmap")
+func jitSysMmap(addr: Ptr, length: uint64, prot: int32, flags: int32, fd: int32, offset: int64) -> Ptr
+
+## Performs sys mprotect and returns int32.
+@c.extern(lib = "libc.so.6", sym = "mprotect")
+func jitSysMprotect(addr: Ptr, length: uint64, prot: int32) -> int32
+
+## Performs sys munmap and returns int32.
+@c.extern(lib = "libc.so.6", sym = "munmap")
+func jitSysMunmap(addr: Ptr, length: uint64) -> int32
+
+## Performs sys uname and returns int32.
+@c.extern(lib = "libc.so.6", sym = "uname")
+func jitSysUname(buf: Ptr) -> int32
+
+## Performs is x64 linux and returns bool.
+func jitIsX64Linux() -> bool {
+    if !c.hasSym("libc.so.6", "mmap") || !c.hasSym("libc.so.6", "uname") {
+        return false
+    }
+    ubuf = c.alloc(512)
+    if jitSysUname(ubuf.ptr()) != 0 {
+        return false
+    }
+    # Linux struct utsname: machine[65] starts at offset 260; match "x86_64\0"
+    return ubuf.readU8(260) == 120 && ubuf.readU8(261) == 56 && ubuf.readU8(262) == 54 && ubuf.readU8(263) == 95 && ubuf.readU8(264) == 54 && ubuf.readU8(265) == 52 && ubuf.readU8(266) == 0
+}
+
+## Detects whether the current host platform is ARM64 (aarch64 / arm64).
+func jitIsArm64() -> bool {
+    buf = c.alloc(512)
+    rc = jitSysUname(buf.ptr())
+    ok = false
+    if rc == 0 {
+        m0 = buf.readU8(260)
+        m1 = buf.readU8(261)
+        m2 = buf.readU8(262)
+        m3 = buf.readU8(263)
+        if (m0 == 97 && m1 == 97 && m2 == 114 && m3 == 99) || (m0 == 97 && m1 == 114 && m2 == 109 && m3 == 54) {
+            ok = true
+        }
+    }
+    return ok
+}
+
+## Performs detect avx and returns bool.
+func jitDetectAvx() -> bool {
+    mem = jitSysMmap(c.null(), 4096, 3, 34, -1, 0)
+    if mem.isNull() || mem.addr() == -1 {
+        return false
+    }
+    # Emit canonical Intel CPUID(1) OSXSAVE+AVX + XGETBV(0) probe
+    code = [
+        0x53,                               # push rbx
+        0xB8, 0x01, 0x00, 0x00, 0x00,       # mov eax, 1
+        0x0F, 0xA2,                         # cpuid
+        0x89, 0xC8,                         # mov eax, ecx
+        0x25, 0x00, 0x00, 0x00, 0x18,       # and eax, 0x18000000 (OSXSAVE | AVX)
+        0x3D, 0x00, 0x00, 0x00, 0x18,       # cmp eax, 0x18000000
+        0x75, 0x14,                         # jne .no (+20 bytes)
+        0x31, 0xC9,                         # xor ecx, ecx
+        0x0F, 0x01, 0xD0,                   # xgetbv
+        0x83, 0xE0, 0x06,                   # and eax, 6 (XMM | YMM state)
+        0x83, 0xF8, 0x06,                   # cmp eax, 6
+        0x75, 0x07,                         # jne .no (+7 bytes)
+        0xB8, 0x01, 0x00, 0x00, 0x00,       # mov eax, 1
+        0x5B, 0xC3,                         # pop rbx; ret
+        0x31, 0xC0,                         # .no: xor eax, eax
+        0x5B, 0xC3                          # pop rbx; ret
+    ]
+    for i in range(len(code)) {
+        mem.writeU8(i, code[i])
+    }
+    res = 0
+    if jitSysMprotect(mem, 4096, 5) == 0 {
+        slot = List<int>()
+        slot.push(mem.addr())
+        probeFn = c.fromHandle<() -> int>(c.handleOf(slot))
+        res = probeFn()
+    }
+    _ = jitSysMunmap(mem, 4096)
+    return res == 1
+}
+
+## Performs chunk uses float and returns bool.
+func jitChunkUsesFloat(ch: BcChunk) -> bool {
+    if len(ch.fconsts) > 0 { return true }
+    for pc in range(len(ch.ops)) {
+        op = ch.ops[pc]
+        if op == BcOp.Div || op == BcOp.ToFloat { return true }
+    }
+    return false
+}
+
+
+## Represents jit result state and operations.
+class JitResult {
+    supported: bool
+    err: str
+    deopted: bool
+
+    func init(supported: bool, err: str) {
+        this.supported = supported
+        this.err = err
+        this.deopted = false
+    }
+}
+
+
+## Represents jit host state and operations.
+class JitHost {
+    strs: List<str>
+    outputs: List<str>
+    curParts: List<str>
+    listHdrs: List<int>
+
+    func init(sconsts: List<str>, outputs: List<str>) {
+        this.strs = List<str>()
+        for i in range(len(sconsts)) { this.strs.push(sconsts[i]) }
+        this.outputs = outputs
+        this.curParts = List<str>()
+        this.listHdrs = List<int>()
+    }
+
+    ## Updates state to reset strings.
+    func resetStrings(baseCount: int) -> nil {
+        while len(this.strs) > baseCount {
+            _ = this.strs.pop()
+        }
+    }
+
+    ## Performs alloc list on JitHost and returns int.
+    func allocList(initCap: int) -> int {
+        cap = initCap
+        if cap < 8 { cap = 8 }
+        hdr = c.malloc(24)
+        if hdr.isNull() { return 0 }
+        data = c.malloc(cap * 8)
+        if data.isNull() {
+            c.free(hdr)
+            return 0
+        }
+        hdr.writeI64(0, data.addr())
+        hdr.writeI64(8, 0)
+        hdr.writeI64(16, cap)
+        this.listHdrs.push(hdr.addr())
+        return hdr.addr()
+    }
+
+    ## Performs grow list on JitHost and returns int.
+    func growList(hdrAddr: int) -> int {
+        if hdrAddr == 0 { return 0 }
+        hdr = c.ptr(hdrAddr)
+        oldData = c.ptr(hdr.readI64(0))
+        oldCap = int(hdr.readI64(16))
+        newCap = oldCap * 2
+        if newCap < 16 { newCap = 16 }
+        newData = c.realloc(oldData, newCap * 8)
+        if newData.isNull() { return 0 }
+        hdr.writeI64(0, newData.addr())
+        hdr.writeI64(16, newCap)
+        return 0
+    }
+
+    ## Performs alloc list len on JitHost and returns int.
+    func allocListLen(n: int) -> int {
+        cnt = n
+        if cnt < 0 { cnt = 0 }
+        cap = cnt
+        if cap < 8 { cap = 8 }
+        hdrAddr = this.allocList(cap)
+        if hdrAddr == 0 { return 0 }
+        c.ptr(hdrAddr).writeI64(8, cnt)
+        return hdrAddr
+    }
+
+    ## Performs fill list i on JitHost and returns int.
+    func fillListI(n: int, val: int) -> int {
+        cnt = n
+        if cnt < 0 { cnt = 0 }
+        cap = cnt
+        if cap < 8 { cap = 8 }
+        if val == 0 {
+            hdr = c.malloc(24)
+            if hdr.isNull() { return 0 }
+            data = c.calloc(cap, 8)
+            if data.isNull() {
+                c.free(hdr)
+                return 0
+            }
+            hdr.writeI64(0, data.addr())
+            hdr.writeI64(8, cnt)
+            hdr.writeI64(16, cap)
+            this.listHdrs.push(hdr.addr())
+            return hdr.addr()
+        }
+        hdrAddr = this.allocList(cap)
+        if hdrAddr == 0 { return 0 }
+        hdr = c.ptr(hdrAddr)
+        data = c.ptr(hdr.readI64(0))
+        for i in range(cnt) {
+            data.writeI64(i * 8, val)
+        }
+        hdr.writeI64(8, cnt)
+        return hdrAddr
+    }
+
+    ## Performs fill list f on JitHost and returns int.
+    func fillListF(n: int, val: float) -> int {
+        cnt = n
+        if cnt < 0 { cnt = 0 }
+        cap = cnt
+        if cap < 8 { cap = 8 }
+        hdrAddr = this.allocList(cap)
+        if hdrAddr == 0 { return 0 }
+        hdr = c.ptr(hdrAddr)
+        data = c.ptr(hdr.readI64(0))
+        for i in range(cnt) {
+            data.writeF64(i * 8, val)
+        }
+        hdr.writeI64(8, cnt)
+        return hdrAddr
+    }
+
+    ## Updates state to free lists.
+    func freeLists() -> nil {
+        if len(this.listHdrs) == 0 { return }
+        for i in range(len(this.listHdrs)) {
+            addr = this.listHdrs[i]
+            if addr != 0 {
+                hdr = c.ptr(addr)
+                dAddr = hdr.readI64(0)
+                if dAddr != 0 { c.free(c.ptr(dAddr)) }
+                c.free(hdr)
+            }
+        }
+        this.listHdrs = List<int>()
+    }
+
+    ## Updates state to add str.
+    func addStr(s: str) -> int {
+        idx = len(this.strs)
+        this.strs.push(s)
+        return idx
+    }
+
+    ## Formats val.
+    func formatVal(ctx: Ptr, kind: int, raw: int) -> str {
+        if kind == JT_INT { return str(raw) }
+        if kind == JT_FLT { return str(ctx.readF64(120)) }
+        if kind == JT_STR {
+            if raw >= 0 && raw < len(this.strs) { return this.strs[raw] }
+            return ""
+        }
+        if kind == JT_BOOL {
+            if raw != 0 { return "true" }
+            return "false"
+        }
+        return "nil"
+    }
+}
+
+## Performs cb print begin and returns int64.
+@c.callback
+func jitCbPrintBegin(ctx: Ptr) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    h.curParts = List<str>()
+    return 0
+}
+
+## Performs cb print arg and returns int64.
+@c.callback
+func jitCbPrintArg(ctx: Ptr, kind: int64, raw: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    h.curParts.push(h.formatVal(ctx, int(kind), int(raw)))
+    return 0
+}
+
+## Performs cb print end and returns int64.
+@c.callback
+func jitCbPrintEnd(ctx: Ptr) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    sb = StrBuf()
+    for i in range(len(h.curParts)) {
+        if i > 0 { sb.append(" ") }
+        sb.append(h.curParts[i])
+    }
+    h.outputs.push(sb.str())
+    return 0
+}
+
+## Performs cb to str and returns int64.
+@c.callback
+func jitCbToStr(ctx: Ptr, kind: int64, raw: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    s = h.formatVal(ctx, int(kind), int(raw))
+    return h.addStr(s)
+}
+
+## Performs cb str concat and returns int64.
+@c.callback
+func jitCbStrConcat(ctx: Ptr, idA: int64, idB: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    a = ""; b = ""
+    if int(idA) >= 0 && int(idA) < len(h.strs) { a = h.strs[int(idA)] }
+    if int(idB) >= 0 && int(idB) < len(h.strs) { b = h.strs[int(idB)] }
+    return h.addStr(a + b)
+}
+
+## Performs cb str len and returns int64.
+@c.callback
+func jitCbStrLen(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    if int(id) >= 0 && int(id) < len(h.strs) { return len(h.strs[int(id)]) }
+    return 0
+}
+
+## Performs cb str eq and returns int64.
+@c.callback
+func jitCbStrEq(ctx: Ptr, idA: int64, idB: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    a = ""; b = ""
+    if int(idA) >= 0 && int(idA) < len(h.strs) { a = h.strs[int(idA)] }
+    if int(idB) >= 0 && int(idB) < len(h.strs) { b = h.strs[int(idB)] }
+    if a == b { return 1 }
+    return 0
+}
+
+## Performs cb str to int and returns int64.
+@c.callback
+func jitCbStrToInt(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    if int(id) >= 0 && int(id) < len(h.strs) { return h.strs[int(id)].toInt() }
+    return 0
+}
+
+## Performs cb str truthy and returns int64.
+@c.callback
+func jitCbStrTruthy(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    if int(id) >= 0 && int(id) < len(h.strs) && h.strs[int(id)] != "" { return 1 }
+    return 0
+}
+
+## Performs cb str to float and returns int64.
+@c.callback
+func jitCbStrToFloat(ctx: Ptr, id: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    fv = 0.0
+    if int(id) >= 0 && int(id) < len(h.strs) { fv = h.strs[int(id)].toFloat() }
+    ctx.writeF64(120, fv)
+    return 0
+}
+
+## Performs cb list new and returns int64.
+@c.callback
+func jitCbListNew(ctx: Ptr, initCap: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.allocList(int(initCap))
+}
+
+## Performs cb list grow and returns int64.
+@c.callback
+func jitCbListGrow(ctx: Ptr, hdrAddr: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.growList(int(hdrAddr))
+}
+
+## Performs cb list alloc len and returns int64.
+@c.callback
+@c.callback
+func jitCbListAllocLen(ctx: Ptr, n: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.allocListLen(int(n))
+}
+
+## Performs cb list fill i and returns int64.
+@c.callback
+func jitCbListFillI(ctx: Ptr, n: int64, val: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.fillListI(int(n), int(val))
+}
+
+## Performs cb list fill f and returns int64.
+@c.callback
+func jitCbListFillF(ctx: Ptr, n: int64) -> int64 {
+    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    return h.fillListF(int(n), ctx.readF64(120))
+}
+
+# Direct x86-64 machine code emitter writing straight into an mmap RW page.
+
+## Performs init ctx and returns int.
+func jitInitCtx(ctx: CMem, host: JitHost, pol: SandboxPolicy) -> int {
+    maxDepth = pol.maxCallDepth
+    if maxDepth <= 0 { maxDepth = 512 }
+    ctx.writeI64(0, pol.maxSteps)
+    ctx.writeI64(8, 0)
+    ctx.writeI64(16, maxDepth)
+    ctx.writeI64(24, 0)
+    ctx.writePtr(32, c.fnPtr(jitCbPrintBegin))
+    ctx.writePtr(40, c.fnPtr(jitCbPrintArg))
+    ctx.writePtr(48, c.fnPtr(jitCbPrintEnd))
+    ctx.writePtr(56, c.fnPtr(jitCbToStr))
+    ctx.writePtr(64, c.fnPtr(jitCbStrConcat))
+    ctx.writePtr(72, c.fnPtr(jitCbStrLen))
+    ctx.writePtr(80, c.fnPtr(jitCbStrEq))
+    ctx.writePtr(88, c.fnPtr(jitCbStrToInt))
+    ctx.writeI64(96, 0)
+    ctx.writePtr(104, c.fnPtr(jitCbStrTruthy))
+    ctx.writeI64(112, c.handleOf(host).addr())
+    ctx.writeF64(120, 0.0)
+    ctx.writePtr(128, c.fnPtr(jitCbStrToFloat))
+    ctx.writePtr(136, c.fnPtr(jitCbListNew))
+    ctx.writePtr(144, c.fnPtr(jitCbListGrow))
+    ctx.writePtr(152, c.fnPtr(jitCbListFillI))
+    ctx.writePtr(160, c.fnPtr(jitCbListAllocLen))
+    return maxDepth
+}
+
+## Performs err message and returns str.
+func jitErrMessage(rc: int, maxSteps: int, maxDepth: int) -> str {
+    if rc == 1 { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+    if rc == 2 { return "E_SANDBOX: max call depth exceeded (" + str(maxDepth) + ")" }
+    if rc == 3 { return "E_DIV_ZERO: division by zero" }
+    if rc == 4 { return "E_DIV_ZERO: modulo by zero" }
+    if rc == 5 { return "E_DIV_ZERO: division by zero" }
+    if rc == 6 { return "E_BOUNDS: list index out of bounds" }
+    return ""
+}
+
+# Persistent compiled JIT module for zero-overhead repeated host calls (e.g. UpEngine ticks).
+
+## Performs should compile and returns bool.
+func jitShouldCompile(ch: BcChunk) -> bool {
+    n = len(ch.ops)
+    if n >= 48 { return true }
+    calls = 0
+    for pc in range(n) {
+        op = ch.ops[pc]
+        if op == BcOp.ForStep { return true }
+        if op == BcOp.Jmp && ch.ra[pc] < pc { return true }
+        if op == BcOp.Call {
+            calls += 1
+            if calls >= 2 { return true }
+        }
+    }
+    return false
+}
+
+## Represents jit report state and operations.
+class JitReport {
+    supported: bool
+    fnCount: int
+    codeBytes: int
+    hoistedListCount: int
+    bceLoopCount: int
+    hoistedMagicCount: int
+    hoistedFconstCount: int
+    spillCount: int
+
+    func init() {
+        this.supported = false
+        this.fnCount = 0
+        this.codeBytes = 0
+        this.hoistedListCount = 0
+        this.bceLoopCount = 0
+        this.hoistedMagicCount = 0
+        this.hoistedFconstCount = 0
+        this.spillCount = 0
+    }
+}
+

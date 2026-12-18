@@ -1,0 +1,426 @@
+# upx parser submodule: TypeScript/up type expression parser.
+
+import TokKind, Tok from token
+import UsTok, usIsIdentLike from upx_tok
+import UsParser from upx_parser
+
+## Parses type expr.
+func usParseTypeExpr(p: UsParser) -> str {
+    # Fast-path bare primitive/named type (e.g. `int`, `str`, `float`, `bool`) not followed by type combinators
+    if p.curTok.kind == TokKind.Ident {
+        pk = p.peekKind()
+        if pk == TokKind.RParen || pk == TokKind.Comma || pk == TokKind.LBrace || pk == TokKind.Assign || pk == TokKind.Semicolon || pk == TokKind.Arrow || pk == TokKind.Gt || pk == TokKind.EOF {
+            return p.adv().val
+        }
+    }
+    return p.parseConditionalType()
+}
+
+## Parses conditional type.
+func usParseConditionalType(p: UsParser) -> str {
+    t = p.parseUnionType()
+    if p.curTok.kind == TokKind.KwExtends {
+        p.adv()
+        ext = p.parseUnionType()
+        if p.curTok.kind == TokKind.Question {
+            p.adv()
+            tr = p.parseTypeExpr()
+            p.expect(TokKind.Colon)
+            fl = p.parseTypeExpr()
+            return t + " extends " + ext + " ? " + tr + " : " + fl
+        }
+        if ext.endsWith("?") {
+            extClean = ext.readN(0, len(ext) - 1).toStr()
+            tr = p.parseTypeExpr()
+            p.expect(TokKind.Colon)
+            fl = p.parseTypeExpr()
+            return t + " extends " + extClean + " ? " + tr + " : " + fl
+        }
+    }
+    return t
+}
+
+## Parses union type.
+func usParseUnionType(p: UsParser) -> str {
+    if p.curTok.kind == TokKind.Pipe { p.adv() }
+    left = p.parseInterType()
+    while p.curTok.kind == TokKind.Pipe {
+        p.adv()
+        right = p.parseInterType()
+        left = left + " | " + right
+    }
+    return left
+}
+
+## Parses inter type.
+func usParseInterType(p: UsParser) -> str {
+    if p.curTok.kind == TokKind.Amp { p.adv() }
+    left = p.parsePostfixType()
+    while p.curTok.kind == TokKind.Amp {
+        p.adv()
+        right = p.parsePostfixType()
+        left = left + " & " + right
+    }
+    return left
+}
+
+## Parses postfix type.
+func usParsePostfixType(p: UsParser) -> str {
+    base = p.parsePrimaryType()
+    while true {
+        if p.curTok.kind == TokKind.LBracket && p.curTok.line == p.prevTok.line {
+            p.adv()
+            if p.curTok.kind == TokKind.RBracket {
+                p.adv()
+                base = "List<" + base + ">"
+            } else {
+                idxT = p.parseTypeExpr()
+                p.expect(TokKind.RBracket)
+                base = base + "[" + idxT + "]"
+            }
+            continue
+        }
+        if p.curTok.kind == TokKind.Question {
+            p.adv()
+            base = base + "?"
+            continue
+        }
+        break
+    }
+    return base
+}
+
+## Parses type arg list.
+func usParseTypeArgList(p: UsParser) -> str {
+    p.expect(TokKind.Lt)
+    sb = StrBuf()
+    sb.append("<")
+    idx = 0
+    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ge && p.curTok.kind != TokKind.EOF {
+        taB = p.curTok.startByte
+        if idx > 0 { sb.append(", ") }
+        sb.append(p.parseTypeExpr())
+        idx += 1
+        if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+        if p.curTok.startByte == taB && p.curTok.kind != TokKind.EOF { p.adv() }
+    }
+    p.expectGt()
+    sb.append(">")
+    return sb.str()
+}
+
+## Parses type param decls.
+func usParseTypeParamDecls(p: UsParser) -> List<str> {
+    res = List<str>()
+    if p.curTok.kind != TokKind.Lt { return res }
+    p.adv()
+    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != TokKind.EOF {
+        tp = p.expectIdentName().val
+        if p.curTok.kind == TokKind.KwExtends || p.curTok.kind == TokKind.Colon {
+            p.adv()
+            tp = tp + " extends " + p.parseTypeExpr()
+        }
+        if p.curTok.kind == TokKind.Assign {
+            p.adv()
+            tp = tp + " = " + p.parseTypeExpr()
+        }
+        res.push(tp)
+        if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+    }
+    p.expectGt()
+    return res
+}
+
+## Parses object type body.
+func usParseObjectTypeBody(p: UsParser) -> str {
+    p.expect(TokKind.LBrace)
+    sb = StrBuf()
+    sb.append("{")
+    first = true
+    while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+        p.skipSemi()
+        if p.curTok.kind == TokKind.RBrace { break }
+        obBefore = p.curTok.startByte
+        if !first { sb.append("; ") }
+        first = false
+        if p.curTok.kind == UsTok.KwReadonly {
+            p.adv()
+            sb.append("readonly ")
+        }
+        # Index signature `[k: str]: T` or mapped type `[K in keyof T]: V`
+        if p.curTok.kind == TokKind.LBracket {
+            p.adv()
+            kn = p.expectIdentName().val
+            if p.curTok.kind == TokKind.KwIn {
+                p.adv()
+                dom = p.parseTypeExpr()
+                p.expect(TokKind.RBracket)
+                opt = ""
+                if p.curTok.kind == TokKind.Question { p.adv(); opt = "?" }
+                p.expect(TokKind.Colon)
+                vt = p.parseTypeExpr()
+                sb.append("[" + kn + " in " + dom + "]" + opt + ": " + vt)
+            } else {
+                p.expect(TokKind.Colon)
+                kt = p.parseTypeExpr()
+                p.expect(TokKind.RBracket)
+                p.expect(TokKind.Colon)
+                vt = p.parseTypeExpr()
+                sb.append("[" + kn + ": " + kt + "]: " + vt)
+            }
+        } else if p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Lt || p.curTok.kind == UsTok.KwNew {
+            # Call / construct signature
+            if p.curTok.kind == UsTok.KwNew { p.adv(); sb.append("new ") }
+            if p.curTok.kind == TokKind.Lt { p.parseTypeParamDecls() }
+            sb.append(p.parseFnSigType(TokKind.Colon))
+        } else {
+            pname = ""
+            if p.curTok.kind == TokKind.Str {
+                pname = p.adv().val
+            } else {
+                pname = p.expectIdentName().val
+            }
+            opt = ""
+            if p.curTok.kind == TokKind.Question {
+                p.adv()
+                opt = "?"
+            }
+            if p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Lt {
+                if p.curTok.kind == TokKind.Lt { p.parseTypeParamDecls() }
+                sig = p.parseFnSigType(TokKind.Colon)
+                sb.append(pname + opt + sig)
+            } else if p.curTok.kind == TokKind.Colon {
+                p.adv()
+                ft = p.parseTypeExpr()
+                sb.append(pname + opt + ": " + ft)
+            } else {
+                sb.append(pname + opt)
+            }
+        }
+        if p.curTok.kind == TokKind.Comma || p.curTok.kind == TokKind.Semicolon {
+            p.adv()
+        }
+        if p.curTok.startByte == obBefore && p.curTok.kind != TokKind.EOF { p.adv() }
+    }
+    p.expect(TokKind.RBrace)
+    sb.append("}")
+    return sb.str()
+}
+
+## Parses fn sig type.
+func usParseFnSigType(p: UsParser, retSep: int) -> str {
+    p.expect(TokKind.LParen)
+    sb = StrBuf()
+    sb.append("(")
+    idx = 0
+    while p.curTok.kind != TokKind.RParen && p.curTok.kind != TokKind.EOF {
+        if idx > 0 { sb.append(", ") }
+        if p.curTok.kind == TokKind.Ellipsis {
+            p.adv()
+            sb.append("...")
+        }
+        # Either `name[?]: Type` or bare `Type`
+        st = p.save()
+        if usIsIdentLike(p.curTok.kind) {
+            pn = p.adv().val
+            opt = ""
+            if p.curTok.kind == TokKind.Question { p.adv(); opt = "?" }
+            if p.curTok.kind == TokKind.Colon {
+                p.adv()
+                pt = p.parseTypeExpr()
+                sb.append(pn + opt + ": " + pt)
+            } else {
+                p.restore(st)
+                sb.append(p.parseTypeExpr())
+            }
+        } else {
+            sb.append(p.parseTypeExpr())
+        }
+        idx += 1
+        if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+    }
+    p.expect(TokKind.RParen)
+    sb.append(")")
+    if p.curTok.kind == retSep || p.curTok.kind == TokKind.Arrow || p.curTok.kind == TokKind.FatArrow {
+        p.adv()
+        rt = p.parseTypeExpr()
+        if p.curTok.kind == TokKind.KwIs {
+            p.adv()
+            pred = p.parseTypeExpr()
+            sb.append(" -> bool")
+        } else {
+            sb.append(" -> " + rt)
+        }
+    }
+    return sb.str()
+}
+
+## Parses primary type.
+func usParsePrimaryType(p: UsParser) -> str {
+    p.depth += 1
+    if p.depth > 256 {
+        p.reportNestingLimit()
+        p.depth -= 1
+        return "int"
+    }
+    res = p.parsePrimaryTypeInner()
+    p.depth -= 1
+    return res
+}
+
+## Parses primary type inner.
+func usParsePrimaryTypeInner(p: UsParser) -> str {
+    t = p.cur()
+    if t.kind == UsTok.KwReadonly {
+        p.adv()
+        return "readonly " + p.parsePostfixType()
+    }
+    if t.kind == UsTok.KwKeyof {
+        p.adv()
+        return "keyof " + p.parsePostfixType()
+    }
+    if t.kind == UsTok.KwTypeof {
+        p.adv()
+        q = p.expectIdentName().val
+        while p.curTok.kind == TokKind.Dot {
+            p.adv()
+            q = q + "." + p.expectIdentName().val
+        }
+        return "typeof " + q
+    }
+    if t.kind == UsTok.KwInfer {
+        p.adv()
+        return "infer " + p.expectIdentName().val
+    }
+    if t.kind == TokKind.Str {
+        p.adv()
+        return "\"" + t.val + "\""
+    }
+    if t.kind == TokKind.Int || t.kind == TokKind.Float {
+        p.adv()
+        return t.val
+    }
+    if t.kind == TokKind.Minus {
+        p.adv()
+        return "-" + p.adv().val
+    }
+    if t.kind == TokKind.KwTrue { p.adv(); return "true" }
+    if t.kind == TokKind.KwFalse { p.adv(); return "false" }
+    if t.kind == TokKind.KwNil || t.kind == UsTok.KwNull { p.adv(); return "nil" }
+    if t.kind == UsTok.KwUndefined || t.kind == UsTok.KwVoid { p.adv(); return "nil" }
+    if t.kind == TokKind.KwFunc && p.peekKind() == TokKind.LParen {
+        p.adv()
+        return p.parseFnSigType(TokKind.Arrow)
+    }
+    if t.kind == TokKind.LBrace {
+        return p.parseObjectTypeBody()
+    }
+    # `[T]` up shorthand list OR `[A, B]` tuple type
+    if t.kind == TokKind.LBracket {
+        p.adv()
+        if p.curTok.kind == TokKind.RBracket {
+            p.adv()
+            return "List<unknown>"
+        }
+        elems = List<str>()
+        while p.curTok.kind != TokKind.RBracket && p.curTok.kind != TokKind.EOF {
+            prefix = ""
+            if p.curTok.kind == TokKind.Ellipsis { p.adv(); prefix = "..." }
+            elems.push(prefix + p.parseTypeExpr())
+            if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+        }
+        p.expect(TokKind.RBracket)
+        if len(elems) == 1 && !elems[0].startsWith("...") {
+            return "List<" + elems[0] + ">"
+        }
+        sb = StrBuf()
+        sb.append("(")
+        for i in range(len(elems)) {
+            if i > 0 { sb.append(", ") }
+            sb.append(elems[i])
+        }
+        sb.append(")")
+        return sb.str()
+    }
+    # Generic function type `<T>(...) => R`
+    if t.kind == TokKind.Lt {
+        p.parseTypeParamDecls()
+        return p.parseFnSigType(TokKind.FatArrow)
+    }
+    # Parenthesized type, tuple `(A, B)`, or function type `(a: T) => R` / `(T) -> R`
+    if t.kind == TokKind.LParen {
+        st = p.save()
+        sig = p.parseFnSigType(TokKind.FatArrow)
+        if sig.contains(" -> ") {
+            return sig
+        }
+        p.restore(st)
+        p.adv()
+        if p.curTok.kind == TokKind.RParen {
+            p.adv()
+            return "()"
+        }
+        first = p.parseTypeExpr()
+        if p.curTok.kind == TokKind.Comma {
+            sb = StrBuf()
+            sb.append("(" + first)
+            while p.curTok.kind == TokKind.Comma {
+                p.adv()
+                if p.curTok.kind == TokKind.RParen { break }
+                sb.append(", " + p.parseTypeExpr())
+            }
+            p.expect(TokKind.RParen)
+            sb.append(")")
+            return sb.str()
+        }
+        p.expect(TokKind.RParen)
+        return first
+    }
+    if t.kind == TokKind.KwImport && p.peekKind() == TokKind.LParen {
+        p.adv()
+        p.adv()
+        spec = p.expect(TokKind.Str).val
+        p.expect(TokKind.RParen)
+        q = "import(\"" + spec + "\")"
+        while p.curTok.kind == TokKind.Dot {
+            p.adv()
+            q = q + "." + p.expectIdentName().val
+        }
+        if p.curTok.kind == TokKind.Lt {
+            q = q + p.parseTypeArgList()
+        }
+        return q
+    }
+    # Named / qualified / generic / fixed array type
+    name = p.expectIdentName().val
+    while p.curTok.kind == TokKind.Dot {
+        p.adv()
+        name = name + "." + p.expectIdentName().val
+    }
+    # `Array[T|N]` fixed-length up array
+    if name == "Array" && p.curTok.kind == TokKind.LBracket {
+        arrTok = p.adv()
+        elem = p.parseInterType()
+        if p.curTok.kind != TokKind.Pipe {
+            p.addErr("E_PARSE", "fixed-length Array requires '|N' size", "use `Array[T|N]` for fixed-length arrays or `List<T>` for growable lists", arrTok)
+            if p.curTok.kind == TokKind.RBracket { p.adv() }
+            return "Array[" + elem + "|0]"
+        }
+        p.adv()
+        szTok = p.adv()
+        sz = szTok.val
+        if szTok.kind != TokKind.Int {
+            p.addErr("E_PARSE", "fixed-length Array size must be a positive integer literal, got '" + sz + "'", "use a positive integer literal such as `Array[" + elem + "|4]`", szTok)
+        }
+        p.expect(TokKind.RBracket)
+        return "Array[" + elem + "|" + sz + "]"
+    }
+    if p.curTok.kind == TokKind.Lt {
+        args = p.parseTypeArgList()
+        return name + args
+    }
+    return name
+}
+
+# --- Program & Top-Level Declarations ---
+

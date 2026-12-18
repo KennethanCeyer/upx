@@ -1,78 +1,352 @@
-# upx core: Capability-based SandboxPolicy for safe embedded game/app scripting.
-# Allows host `up` applications (e.g. game engines) to run untrusted `.us` scripts
-# with file I/O, network, process/syscalls, and env blocked plus deterministic step/depth budgets.
+# upx core: Capability-based SandboxPolicy for safe embedded game/app/plugin scripting.
+# Enforces capability gates (FS root containment, network host allowlist, FFI/syscall blocking),
+# resource limits (gas/instruction budget, wall-clock timeout, heap memory cap, call depth, max objects),
+# and deterministic clock/RNG injection for reproducible plugin hosts.
 
-## Represents sandbox policy state and operations.
+## Normalizes a POSIX/Windows-style path and resolves '.' / '..' segments without hitting disk.
+func sandboxNormalizePath(rawPath: str) -> str {
+    if len(rawPath) == 0 { return "" }
+    # Normalize backslashes to forward slashes so Windows-style traversal cannot slip past checks.
+    sb = StrBuf()
+    for i in range(len(rawPath)) {
+        b = rawPath.byteAt(i)
+        if b == 0 { return "" }
+        if b == 92 { sb.append("/") }
+        else { sb.appendByte(byte(b)) }
+    }
+    norm = sb.str()
+    isAbs = norm.startsWith("/")
+    parts = norm.split("/")
+    stack = List<str>()
+    for i in range(len(parts)) {
+        seg = parts[i]
+        if seg == "" || seg == "." { continue }
+        if seg == ".." {
+            if len(stack) > 0 && stack[len(stack) - 1] != ".." {
+                stack.pop()
+            } else if !isAbs {
+                stack.push("..")
+            }
+        } else {
+            stack.push(seg)
+        }
+    }
+    out = StrBuf()
+    if isAbs { out.append("/") }
+    for i in range(len(stack)) {
+        if i > 0 { out.append("/") }
+        out.append(stack[i])
+    }
+    res = out.str()
+    if res == "" {
+        if isAbs { return "/" }
+        return "."
+    }
+    return res
+}
+
+## Detects explicit traversal, null-byte injection, or suspicious path escape patterns.
+func sandboxHasTraversal(rawPath: str) -> bool {
+    if len(rawPath) == 0 { return true }
+    for i in range(len(rawPath)) {
+        if rawPath.byteAt(i) == 0 { return true }
+    }
+    cleaned = rawPath.replace("\\", "/")
+    parts = cleaned.split("/")
+    depth = 0
+    for i in range(len(parts)) {
+        seg = parts[i]
+        if seg == "" || seg == "." { continue }
+        if seg == ".." {
+            if depth <= 0 { return true }
+            depth -= 1
+        } else {
+            depth += 1
+        }
+    }
+    return false
+}
+
+## Extracts lowercase hostname from a URL or host:port string.
+func sandboxExtractHost(target: str) -> str {
+    s = target.trim().toLower()
+    if s == "" { return "" }
+    schemePos = s.indexOf("://")
+    if schemePos >= 0 {
+        s = s.slice(schemePos + 3, len(s))
+    }
+    slashPos = s.indexOf("/")
+    if slashPos >= 0 { s = s.slice(0, slashPos) }
+    atPos = s.indexOf("@")
+    if atPos >= 0 { s = s.slice(atPos + 1, len(s)) }
+    if s.startsWith("[") {
+        endB = s.indexOf("]")
+        if endB > 0 { return s.slice(1, endB) }
+    }
+    colonPos = s.indexOf(":")
+    if colonPos >= 0 { s = s.slice(0, colonPos) }
+    return s
+}
+
+## Checks whether a lowercase host matches an exact host or '*.domain' wildcard pattern.
+func sandboxHostMatches(host: str, pat: str) -> bool {
+    if pat == host { return true }
+    if pat.startsWith("*.") {
+        suffix = pat.slice(1, len(pat))
+        if host.endsWith(suffix) && len(host) > len(suffix) { return true }
+    }
+    return false
+}
+
+## Checks whether a host refers to loopback, link-local metadata, or private RFC1918 space.
+func sandboxIsPrivateHost(host: str) -> bool {
+    h = host.trim().toLower()
+    if h == "" || h == "localhost" || h == "::1" || h == "0.0.0.0" { return true }
+    if h.startsWith("127.") || h.startsWith("10.") || h.startsWith("169.254.") || h.startsWith("192.168.") {
+        return true
+    }
+    if h.startsWith("172.") {
+        parts = h.split(".")
+        if len(parts) >= 2 {
+            oct = parts[1].toInt()
+            if oct >= 16 && oct <= 31 { return true }
+        }
+    }
+    return false
+}
+
+## Represents capability-based sandbox policy, resource quotas, and deterministic host hooks.
 class SandboxPolicy {
     allowFs: bool
+    allowFsWrite: bool
     allowNet: bool
     allowProcess: bool
     allowEnv: bool
     allowThreads: bool
+    allowFfi: bool
     maxSteps: int
     maxCallDepth: int
     maxObjects: int
     maxMemoryBytes: int
     maxTimeMs: int
     allowJit: bool
+    osrThreshold: int
     allowedModules: List<str>
+    allowedFsRoots: List<str>
+    allowedNetHosts: List<str>
+    blockedBuiltins: List<str>
+    deterministicClock: bool
+    clockNowNs: int
+    clockStepNs: int
+    deterministicRng: bool
+    rngState: int
 
     func init(allowFs: bool, allowNet: bool, allowProcess: bool, allowEnv: bool, allowThreads: bool, maxSteps: int, maxCallDepth: int, maxObjects: int) {
         this.allowFs = allowFs
+        this.allowFsWrite = allowFs
         this.allowNet = allowNet
         this.allowProcess = allowProcess
         this.allowEnv = allowEnv
         this.allowThreads = allowThreads
+        this.allowFfi = allowProcess
         this.maxSteps = maxSteps
         this.maxCallDepth = maxCallDepth
         this.maxObjects = maxObjects
         this.maxMemoryBytes = 0
         this.maxTimeMs = 0
         this.allowJit = true
+        this.osrThreshold = 1000
         this.allowedModules = List<str>()
         this.allowedModules.push("math")
         this.allowedModules.push("strings")
         this.allowedModules.push("json")
         this.allowedModules.push("time")
         this.allowedModules.push("crypto")
+        this.allowedFsRoots = List<str>()
+        this.allowedNetHosts = List<str>()
+        this.blockedBuiltins = List<str>()
+        this.deterministicClock = false
+        this.clockNowNs = 0
+        this.clockStepNs = 0
+        this.deterministicRng = false
+        this.rngState = 0
     }
 
-    ## Checks whether import.
+    ## Checks whether importing a module is permitted by this policy.
     func canImport(modName: str) -> bool {
         if modName == "file" || modName == "fs" || modName == "node:fs" { return this.allowFs }
         if modName == "net" || modName == "http" || modName == "https" || modName == "tcp" || modName == "udp" || modName == "node:http" || modName == "node:https" {
             return this.allowNet
         }
-        if modName == "process" || modName == "os" || modName == "dynlib" || modName == "node:child_process" {
+        if modName == "process" || modName == "os" || modName == "node:child_process" || modName == "syscall" {
             return this.allowProcess
         }
+        if modName == "c" || modName == "ffi" || modName == "dynlib" || modName == "ctypes" {
+            return this.allowFfi
+        }
         if modName == "env" { return this.allowEnv }
+        if modName == "threads" || modName == "worker_threads" { return this.allowThreads }
         for i in range(len(this.allowedModules)) {
             if this.allowedModules[i] == modName { return true }
         }
         return false
     }
 
-    ## Performs allow module on SandboxPolicy.
+    ## Adds a module name to the import allowlist.
     func allowModule(modName: str) -> nil {
+        for i in range(len(this.allowedModules)) {
+            if this.allowedModules[i] == modName { return }
+        }
         this.allowedModules.push(modName)
     }
 
-    ## Performs describe violation on SandboxPolicy and returns str.
+    ## Grants read (or read/write if allowFsWrite is true) access scoped strictly inside rootDir.
+    func allowFsRoot(rootDir: str) -> nil {
+        norm = sandboxNormalizePath(rootDir)
+        if norm == "" { return }
+        this.allowFs = true
+        this.allowedFsRoots.push(norm)
+    }
+
+    ## Checks whether accessing targetPath (read or write) satisfies FS capability and containment rules.
+    func canAccessPath(targetPath: str, isWrite: bool) -> bool {
+        if !this.allowFs { return false }
+        if isWrite && !this.allowFsWrite { return false }
+        if len(targetPath) == 0 { return false }
+        for i in range(len(targetPath)) {
+            if targetPath.byteAt(i) == 0 { return false }
+        }
+        if len(this.allowedFsRoots) == 0 {
+            return true
+        }
+        # Reject any relative escape attempt or raw '..' traversal before containment check.
+        if sandboxHasTraversal(targetPath) { return false }
+        normTarget = sandboxNormalizePath(targetPath)
+        if normTarget == "" { return false }
+        for i in range(len(this.allowedFsRoots)) {
+            root = this.allowedFsRoots[i]
+            if normTarget == root { return true }
+            if root == "/" && normTarget.startsWith("/") { return true }
+            if normTarget.startsWith(root + "/") { return true }
+        }
+        return false
+    }
+
+    ## Adds a permitted host pattern (exact host or '*.example.com') to the network allowlist.
+    func allowNetHost(host: str) -> nil {
+        h = sandboxExtractHost(host)
+        if h == "" { return }
+        this.allowNet = true
+        this.allowedNetHosts.push(h)
+    }
+
+    ## Checks whether connecting to a URL or host is permitted by network capability rules.
+    func canAccessNet(target: str) -> bool {
+        if !this.allowNet { return false }
+        host = sandboxExtractHost(target)
+        if host == "" { return false }
+        if len(this.allowedNetHosts) == 0 { return true }
+        for i in range(len(this.allowedNetHosts)) {
+            if sandboxHostMatches(host, this.allowedNetHosts[i]) { return true }
+        }
+        return false
+    }
+
+    ## Adds a builtin function name to the explicit deny list.
+    func blockBuiltin(name: str) -> nil {
+        this.blockedBuiltins.push(name)
+    }
+
+    ## Checks whether calling a builtin or syscall-adjacent function is permitted.
+    func canCallBuiltin(name: str) -> bool {
+        for i in range(len(this.blockedBuiltins)) {
+            if this.blockedBuiltins[i] == name { return false }
+        }
+        if name == "exec" || name == "spawn" || name == "system" || name == "syscall" || name == "dlopen" || name == "ffiCall" {
+            return this.allowProcess && this.allowFfi
+        }
+        if name == "readFile" || name == "writeFile" || name == "deleteFile" || name == "listDir" {
+            return this.allowFs
+        }
+        if name == "fetch" || name == "httpGet" || name == "httpPost" || name == "connect" {
+            return this.allowNet
+        }
+        if name == "getEnv" || name == "setEnv" {
+            return this.allowEnv
+        }
+        return true
+    }
+
+    ## Configures deterministic virtual clock injection for reproducible script execution.
+    func enableDeterministicClock(startNs: int, stepNs: int) -> nil {
+        this.deterministicClock = true
+        this.clockNowNs = startNs
+        this.clockStepNs = stepNs
+    }
+
+    ## Returns the current deterministic timestamp (ns) and advances by clockStepNs.
+    func nextClockNs() -> int {
+        cur = this.clockNowNs
+        if this.clockStepNs > 0 {
+            this.clockNowNs = this.clockNowNs + this.clockStepNs
+        }
+        return cur
+    }
+
+    ## Configures a deterministic PRNG seed for reproducible random number generation.
+    func enableDeterministicRng(seed: int) -> nil {
+        this.deterministicRng = true
+        st = seed
+        if st == 0 { st = 0x9E3779B97F4A7C15 }
+        this.rngState = st
+    }
+
+    ## Advances the deterministic SplitMix64-style PRNG and returns a non-negative 63-bit integer.
+    func nextRandInt() -> int {
+        x = this.rngState
+        if x == 0 { x = 0x9E3779B97F4A7C15 }
+        # Pure 64-bit xorshift* mixing with explicit mask for positive range.
+        x = x ^ ((x >> 12) & 0x000FFFFFFFFFFFFF)
+        x = x ^ (x << 25)
+        x = x ^ ((x >> 27) & 0x0000001FFFFFFFFF)
+        this.rngState = x
+        res = x * 2685821657736338717
+        return res & 0x7FFFFFFFFFFFFFFF
+    }
+
+    ## Returns a deterministic floating-point value in [0.0, 1.0).
+    func nextRandFloat() -> float {
+        r = this.nextRandInt() & 0x1FFFFFFFFFFFFF
+        return float(r) / 9007199254740992.0
+    }
+
+    ## Formats a standardized capability violation message.
     func describeViolation(cap: str) -> str {
         return "E_SANDBOX: capability '" + cap + "' is blocked by SandboxPolicy"
+    }
+
+    ## Formats a standardized filesystem path containment violation message.
+    func describePathViolation(targetPath: str, isWrite: bool) -> str {
+        mode = "read"
+        if isWrite { mode = "write" }
+        return "E_SANDBOX: fs " + mode + " access denied for path '" + targetPath + "'"
+    }
+
+    ## Formats a standardized network host allowlist violation message.
+    func describeNetViolation(target: str) -> str {
+        return "E_SANDBOX: network access denied for target '" + target + "'"
     }
 }
 
 # Strict sandbox for untrusted game mods / plugins (zero FS, zero net, zero syscalls, bounded fuel).
-## Performs sandbox strict and returns SandboxPolicy.
+## Creates a strict zero-capability sandbox policy with bounded step, call depth, and object budgets.
 func sandboxStrict() -> SandboxPolicy {
     return SandboxPolicy(false, false, false, false, false, 500000, 128, 32768)
 }
 
 # Strict Bytecode VM sandbox for UpStudio IDE extensions (zero FS/net/OS/env/threads,
 # JIT disabled for deterministic memory & wall-clock time enforcement).
-## Performs sandbox extension and returns SandboxPolicy.
+## Creates a strict extension sandbox enforcing memory, wall-clock time, and step budgets.
 func sandboxExtension(maxMemoryBytes: int, maxTimeMs: int, maxSteps: int) -> SandboxPolicy {
     p = SandboxPolicy(false, false, false, false, false, maxSteps, 64, 4096)
     p.maxMemoryBytes = maxMemoryBytes
@@ -81,10 +355,37 @@ func sandboxExtension(maxMemoryBytes: int, maxTimeMs: int, maxSteps: int) -> San
     return p
 }
 
+# Deterministic sandbox for reproducible embedded plugin hosts (seeded RNG + virtual clock).
+## Creates a deterministic sandbox with seeded PRNG, virtual clock, and strict resource quotas.
+func sandboxDeterministic(seed: int, startNs: int, maxSteps: int, maxMemoryBytes: int) -> SandboxPolicy {
+    p = SandboxPolicy(false, false, false, false, false, maxSteps, 64, 8192)
+    p.maxMemoryBytes = maxMemoryBytes
+    p.allowJit = false
+    p.enableDeterministicClock(startNs, 1000000)
+    p.enableDeterministicRng(seed)
+    return p
+}
+
+# Capability-scoped host sandbox allowing confined FS root and/or explicit network host allowlist.
+## Creates a scoped plugin host sandbox with FS root confinement and network host allowlisting.
+func sandboxPluginHost(fsRoot: str, netHosts: List<str>, maxSteps: int, maxMemoryBytes: int, maxTimeMs: int) -> SandboxPolicy {
+    p = SandboxPolicy(false, false, false, false, false, maxSteps, 96, 16384)
+    p.maxMemoryBytes = maxMemoryBytes
+    p.maxTimeMs = maxTimeMs
+    p.allowFsWrite = false
+    if fsRoot != "" { p.allowFsRoot(fsRoot) }
+    for i in range(len(netHosts)) {
+        p.allowNetHost(netHosts[i])
+    }
+    return p
+}
+
 # Trusted policy for standalone CLI UpScript execution (`upx run`, Lua/Python replacement).
-## Performs sandbox trusted and returns SandboxPolicy.
+## Creates a trusted policy permitting full host FS, network, process, env, and thread access.
 func sandboxTrusted() -> SandboxPolicy {
     p = SandboxPolicy(true, true, true, true, true, 0, 512, 0)
+    p.allowFfi = true
+    p.allowFsWrite = true
     p.allowModule("file")
     p.allowModule("os")
     p.allowModule("process")

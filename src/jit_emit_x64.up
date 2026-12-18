@@ -1,0 +1,762 @@
+# upx JIT x86-64 lowering & codegen submodule: prologue/epilogue, constant mul/div magic,
+# BCE loop specialization, and flat-register bytecode-to-x86-64 machine code emission.
+
+import BcOp, BcChunk from bytecode
+import RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, JCC_B, JCC_AE, JCC_E, JCC_NE, JCC_BE, JCC_A, JCC_S, JCC_P, JCC_L, JCC_GE, JCC_LE, JCC_G, SET_B, SET_AE, SET_E, SET_NE, SET_BE, SET_A, SET_L, SET_GE, SET_LE, SET_G, JitMagic, jitMagicSigned64, JitAsm from jit_asm_x64
+import JT_UNK, JT_INT, JT_FLT, JT_STR, JT_BOOL, JT_NIL, JT_LIST_I, JT_LIST_F, JT_LIST_UNK, JT_CONFLICT, JitFuncInfo, jitIsCmpOp, jitBranchTarget from jit_cfg
+import JitCompiler from jit
+import jitX64EmitLoadAndStep, jitX64EmitAdd, jitX64EmitSubMulDiv, jitX64EmitModUnaryBits, jitX64EmitCmpBranches, jitX64EmitCallRetPrint, jitX64EmitConvAndLen, jitX64EmitListAllocPush, jitX64EmitListAccess from jit_emit_x64_ops
+
+## Performs spill disp on JitCompiler and returns int.
+func jitX64SpillDisp(jc: JitCompiler, fn: JitFuncInfo, loc: int) -> int {
+    slot = -loc - 1
+    return -8 * (len(fn.savedGprs) + slot + 1)
+}
+
+## Returns or computes load gpr.
+func jitX64LoadGpr(jc: JitCompiler, fn: JitFuncInfo, v: int, tmp: int) -> int {
+    loc = fn.vlocGpr[v]
+    if loc >= 0 { return loc }
+    jc.asm.movRM(tmp, RBP, jc.spillDisp(fn, loc))
+    return tmp
+}
+
+## Performs store gpr on JitCompiler.
+func jitX64StoreGpr(jc: JitCompiler, fn: JitFuncInfo, v: int, srcReg: int) -> nil {
+    loc = fn.vlocGpr[v]
+    if loc >= 0 {
+        jc.asm.movRR(loc, srcReg)
+    } else {
+        jc.asm.movMR(RBP, jc.spillDisp(fn, loc), srcReg)
+    }
+}
+
+## Performs dst gpr on JitCompiler and returns int.
+func jitX64DstGpr(jc: JitCompiler, fn: JitFuncInfo, v: int, fallback: int) -> int {
+    loc = fn.vlocGpr[v]
+    if loc >= 0 { return loc }
+    return fallback
+}
+
+## Performs finish gpr on JitCompiler.
+func jitX64FinishGpr(jc: JitCompiler, fn: JitFuncInfo, v: int, reg: int) -> nil {
+    if fn.vlocGpr[v] < 0 {
+        jc.asm.movMR(RBP, jc.spillDisp(fn, fn.vlocGpr[v]), reg)
+    }
+}
+
+## Returns or computes load flt.
+func jitX64LoadFlt(jc: JitCompiler, fn: JitFuncInfo, v: int, vTy: int, tmpX: int, fcReg: List<int>) -> int {
+    if vTy == JT_FLT {
+        if fcReg[v] >= 0 { return fcReg[v] }
+        loc = fn.vlocFlt[v]
+        if loc >= 0 { return loc }
+        jc.asm.movsdXM(tmpX, RBP, jc.spillDisp(fn, loc))
+        return tmpX
+    }
+    g = jc.loadGpr(fn, v, RAX)
+    jc.asm.cvtsi2sdXR(tmpX, g)
+    return tmpX
+}
+
+## Performs store flt on JitCompiler.
+func jitX64StoreFlt(jc: JitCompiler, fn: JitFuncInfo, v: int, srcX: int) -> nil {
+    loc = fn.vlocFlt[v]
+    if loc >= 0 {
+        jc.asm.movsdXX(loc, srcX)
+    } else {
+        jc.asm.movsdMX(RBP, jc.spillDisp(fn, loc), srcX)
+    }
+}
+
+## Updates state to emit reload fconsts.
+func jitX64EmitReloadFconsts(jc: JitCompiler, fn: JitFuncInfo) -> nil {
+    if !fn.hasHoistedFconsts { return }
+    for ci in range(len(fn.fconstRegs)) {
+        xr = fn.fconstRegs[ci]
+        if xr >= 0 {
+            jc.asm.movsdImm(xr, jc.ch.fconsts[ci])
+        }
+    }
+}
+
+## Performs need fconst reload after on JitCompiler and returns bool.
+func jitX64NeedFconstReloadAfter(jc: JitCompiler, fn: JitFuncInfo, afterPc: int) -> bool {
+    if !fn.hasHoistedFconsts { return false }
+    for pc in range(afterPc + 1, fn.endPc) {
+        op = jc.ch.ops[pc]
+        if op == BcOp.LoadFloat { return true }
+        if op == BcOp.ForStep { return true }
+        if op == BcOp.Jmp && jc.ch.ra[pc] <= afterPc { return true }
+        if op == BcOp.JmpFalse && jc.ch.rb[pc] <= afterPc { return true }
+    }
+    return false
+}
+
+## Updates state to emit prologue.
+func jitX64EmitPrologue(jc: JitCompiler, fn: JitFuncInfo) -> nil {
+    if fn.trackDepth {
+        jc.asm.decR(R15)
+        jc.trapDepthPatches.push(jc.asm.jccRel32(JCC_L))
+    }
+    if fn.useRbp {
+        jc.asm.push(RBP)
+        jc.asm.movRR(RBP, RSP)
+    }
+    for i in range(len(fn.savedGprs)) {
+        jc.asm.push(fn.savedGprs[i])
+    }
+    if fn.frameSub > 0 {
+        jc.asm.subRI(RSP, fn.frameSub)
+    }
+    argGprs = [RDI, RSI, RDX, RCX, R8, R9]
+    if fn.arity == 1 {
+        if fn.paramTy[0] == JT_FLT {
+            jc.storeFlt(fn, 0, 0)
+        } else {
+            jc.storeGpr(fn, 0, RDI)
+        }
+    } else if fn.arity > 1 {
+        intParamIdx = List<int>()
+        fltParamIdx = List<int>()
+        for pi in range(fn.arity) {
+            if fn.paramTy[pi] == JT_FLT {
+                fltParamIdx.push(pi)
+            } else {
+                intParamIdx.push(pi)
+            }
+        }
+        for k in range(len(intParamIdx)) {
+            jc.asm.push(argGprs[k])
+        }
+        k = len(intParamIdx) - 1
+        while k >= 0 {
+            pi = intParamIdx[k]
+            jc.asm.pop(RAX)
+            jc.storeGpr(fn, pi, RAX)
+            k -= 1
+        }
+        k = len(fltParamIdx) - 1
+        while k >= 0 {
+            pi = fltParamIdx[k]
+            if fn.vlocFlt[pi] != k {
+                jc.asm.movsdXX(15, k)
+                jc.storeFlt(fn, pi, 15)
+            }
+            k -= 1
+        }
+    }
+    # Preload hoisted float constants and 64-bit magic multipliers
+    jc.emitReloadFconsts(fn)
+    if fn.hasHoistedMagics {
+        for mi in range(len(fn.magicDivs)) {
+            mg = jitMagicSigned64(fn.magicDivs[mi])
+            jc.asm.movAbs(fn.magicRegs[mi], mg.m)
+        }
+    }
+    if fn.hoistListVreg >= 0 && fn.hoistListVreg < fn.arity && fn.hoistListPtrReg >= 0 {
+        gLst = jc.loadGpr(fn, fn.hoistListVreg, RAX)
+        jc.asm.movRM(fn.hoistListPtrReg, gLst, 0)
+        if fn.hoistListLenReg >= 0 {
+            jc.asm.movRM(fn.hoistListLenReg, gLst, 8)
+        }
+    }
+}
+
+## Updates state to emit epilogue.
+func jitX64EmitEpilogue(jc: JitCompiler, fn: JitFuncInfo) -> nil {
+    if fn.frameSub > 0 {
+        jc.asm.addRI(RSP, fn.frameSub)
+    }
+    i = len(fn.savedGprs) - 1
+    while i >= 0 {
+        jc.asm.pop(fn.savedGprs[i])
+        i -= 1
+    }
+    if fn.useRbp {
+        jc.asm.pop(RBP)
+    }
+    if fn.trackDepth {
+        jc.asm.incR(R15)
+    }
+    jc.asm.ret()
+}
+
+## Updates state to emit const mul.
+func jitX64EmitConstMul(jc: JitCompiler, dst: int, src: int, k: int) -> nil {
+    if k == 0 {
+        jc.asm.movRI(dst, 0)
+        return
+    }
+    if k == 1 {
+        jc.asm.movRR(dst, src)
+        return
+    }
+    if k == -1 {
+        jc.asm.movRR(dst, src)
+        jc.asm.negR(dst)
+        return
+    }
+    if k == 2 {
+        jc.asm.leaScale(dst, src, src, 0)
+        return
+    }
+    if k == 3 {
+        jc.asm.leaScale(dst, src, src, 1)
+        return
+    }
+    if k == 5 {
+        jc.asm.leaScale(dst, src, src, 2)
+        return
+    }
+    if k == 9 {
+        jc.asm.leaScale(dst, src, src, 3)
+        return
+    }
+    if k > 0 && (k & (k - 1)) == 0 {
+        sh = 0
+        tmp = k
+        while tmp > 1 { tmp = tmp >> 1; sh += 1 }
+        jc.asm.movRR(dst, src)
+        jc.asm.shlRI(dst, sh)
+        return
+    }
+    jc.asm.imulRRI(dst, src, k)
+}
+
+# Emit fast signed 64-bit constant division/modulo/floorDiv using magic multiplier (ZERO idiv!).
+# mode: 0 = Mod (%), 1 = FloorDiv (//)
+## Updates state to emit const div mod.
+func jitX64EmitConstDivMod(jc: JitCompiler, fn: JitFuncInfo, dst: int, rx: int, d: int, mode: int) -> nil {
+    xReg = rx
+    if xReg == RAX || xReg == RDX {
+        jc.asm.movRR(RCX, rx)
+        xReg = RCX
+    }
+    if (d & (d - 1)) == 0 {
+        k = 0
+        tmpD = d
+        while tmpD > 1 { tmpD = tmpD >> 1; k += 1 }
+        if mode == 1 {
+            jc.asm.movRR(dst, xReg)
+            jc.asm.sarRI(dst, k)
+            return
+        }
+        jc.asm.movRR(RAX, xReg)
+        jc.asm.sarRI(RAX, 63)
+        jc.asm.aluRI(4, RAX, d - 1)
+        jc.asm.addRR(RAX, xReg)
+        jc.asm.sarRI(RAX, k)
+        jc.asm.shlRI(RAX, k)
+        jc.asm.movRR(dst, xReg)
+        jc.asm.subRR(dst, RAX)
+        return
+    }
+    mg = jitMagicSigned64(d)
+    hoistedReg = -1
+    for mi in range(len(fn.magicDivs)) {
+        if fn.magicDivs[mi] == d {
+            hoistedReg = fn.magicRegs[mi]
+            break
+        }
+    }
+    if hoistedReg >= 0 {
+        jc.asm.movRR(RAX, hoistedReg)
+    } else {
+        jc.asm.movAbs(RAX, mg.m)
+    }
+    jc.asm.imul1R(xReg)
+    if mg.addFlag {
+        jc.asm.addRR(RDX, xReg)
+    }
+    if mg.shift > 0 {
+        jc.asm.sarRI(RDX, mg.shift)
+    }
+    jc.asm.movRR(RAX, xReg)
+    jc.asm.sarRI(RAX, 63)
+    jc.asm.subRR(RDX, RAX)
+    if mode == 0 {
+        jc.emitConstMul(RDX, RDX, d)
+        jc.asm.movRR(dst, xReg)
+        jc.asm.subRR(dst, RDX)
+    } else {
+        jc.emitConstMul(RAX, RDX, d)
+        jc.asm.movRR(RCX, xReg)
+        jc.asm.subRR(RCX, RAX)
+        jc.asm.sarRI(RCX, 63)
+        jc.asm.addRR(RDX, RCX)
+        jc.asm.movRR(dst, RDX)
+    }
+}
+
+## Performs inv jcc for cmp on JitCompiler and returns int.
+func jitX64InvJccForCmp(jc: JitCompiler, op: int) -> int {
+    if op == BcOp.Lt { return JCC_GE }
+    if op == BcOp.Le { return JCC_G }
+    if op == BcOp.Gt { return JCC_LE }
+    if op == BcOp.Ge { return JCC_L }
+    if op == BcOp.Eq { return JCC_NE }
+    return JCC_E
+}
+
+## Updates state to emit int cmp jmp false.
+func jitX64EmitIntCmpJmpFalse(jc: JitCompiler, op: int, fn: JitFuncInfo, rL: int, rR: int, cValid: List<int>, cVal: List<int>) -> int {
+    gL = jc.loadGpr(fn, rL, RAX)
+    if cValid[rR] == 1 && cVal[rR] >= -2147483648 && cVal[rR] <= 2147483647 {
+        jc.asm.cmpRI(gL, cVal[rR])
+    } else {
+        gR = jc.loadGpr(fn, rR, RCX)
+        jc.asm.cmpRR(gL, gR)
+    }
+    return jc.asm.jccRel32(jc.invJccForCmp(op))
+}
+
+## Checks whether elide load int.
+func jitX64CanElideLoadInt(jc: JitCompiler, fn: JitFuncInfo, pc: int, a: int, imm: int, isTarget: List<int>) -> bool {
+    if !fn.hasLiveness { return false }
+    if pc + 1 >= fn.endPc { return false }
+    relNext = (pc + 1) - fn.startPc
+    if isTarget[relNext] != 0 { return false }
+    if ((fn.liveOut[relNext] >> a) & 1) != 0 { return false }
+    nop = jc.ch.ops[pc + 1]
+    nb = jc.ch.rb[pc + 1]
+    nc = jc.ch.rc[pc + 1]
+    if nop == BcOp.Add && jc.pcDstTy[pc + 1] == JT_INT {
+        if ((nc == a && nb != a) || (nb == a && nc != a)) && imm >= -2147483648 && imm <= 2147483647 { return true }
+        return false
+    }
+    if nop == BcOp.Sub && jc.pcDstTy[pc + 1] == JT_INT {
+        if nc == a && nb != a && imm >= -2147483647 && imm <= 2147483647 { return true }
+        return false
+    }
+    if nop == BcOp.Mul && jc.pcDstTy[pc + 1] == JT_INT {
+        if ((nc == a && nb != a) || (nb == a && nc != a)) && imm >= -2147483648 && imm <= 2147483647 { return true }
+        return false
+    }
+    if nop == BcOp.Mod || nop == BcOp.FloorDiv {
+        if nc == a && nb != a && imm >= 2 { return true }
+        return false
+    }
+    if jitIsCmpOp(nop) {
+        tb = jc.pcBTy[pc + 1]
+        tc = jc.pcCTy[pc + 1]
+        if tb != JT_FLT && tc != JT_FLT && tb != JT_STR && tc != JT_STR {
+            if nc == a && nb != a && imm >= -2147483648 && imm <= 2147483647 { return true }
+        }
+        return false
+    }
+    if nop == BcOp.Shl || nop == BcOp.Shr {
+        if nc == a && nb != a { return true }
+        return false
+    }
+    if nop == BcOp.ListSet && jc.pcDstTy[pc + 1] != JT_LIST_F {
+        if nc == a && jc.ch.ra[pc + 1] != a && nb != a && imm >= -2147483648 && imm <= 2147483647 {
+            return true
+        }
+        return false
+    }
+    return false
+}
+
+## Checks whether elide load float.
+func jitX64CanElideLoadFloat(jc: JitCompiler, fn: JitFuncInfo, pc: int, a: int, isTarget: List<int>) -> bool {
+    if !fn.hasLiveness { return false }
+    if pc + 1 >= fn.endPc { return false }
+    relNext = (pc + 1) - fn.startPc
+    if isTarget[relNext] != 0 { return false }
+    if ((fn.liveOut[relNext] >> a) & 1) != 0 { return false }
+    nop = jc.ch.ops[pc + 1]
+    if nop == BcOp.Add || nop == BcOp.Sub || nop == BcOp.Mul || nop == BcOp.Div || jitIsCmpOp(nop) {
+        if jc.ch.rb[pc + 1] == a || jc.ch.rc[pc + 1] == a { return true }
+    }
+    return false
+}
+
+## Updates state to emit func.
+## Per-function mutable state shared across x86-64 lowering passes.
+class JitEmitState {
+    fn: JitFuncInfo
+    isTarget: List<int>
+    isLoopHead: List<int>
+    pcOff: List<int>
+    brOffs: List<int>
+    brTargets: List<int>
+    cValid: List<int>
+    cVal: List<int>
+    fcReg: List<int>
+    fcNonZero: List<int>
+    pc: int
+    relPc: int
+
+    func init(fn: JitFuncInfo, isTarget: List<int>, isLoopHead: List<int>, fLen: int) {
+        this.fn = fn
+        this.isTarget = isTarget
+        this.isLoopHead = isLoopHead
+        this.pcOff = listFill(fLen + 1, 0)
+        this.brOffs = List<int>()
+        this.brTargets = List<int>()
+        this.cValid = listFill(fn.frame, 0)
+        this.cVal = listFill(fn.frame, 0)
+        this.fcReg = listFill(fn.frame, -1)
+        this.fcNonZero = listFill(fn.frame, 0)
+        this.pc = fn.startPc
+        this.relPc = 0
+    }
+}
+
+## Emits fast recursive base-case shrink-wrapping before prologue; returns updated startEmitPc.
+func jitX64TryShrinkWrap(jc: JitCompiler, fn: JitFuncInfo, isTarget: List<int>, fLen: int) -> int {
+    # Fast recursive base-case shrink-wrapping:
+    # Pattern: LoadInt t1, K; Cmp t2, r0, t1; JmpFalse t2, nextPc; (Ret r0 | LoadInt rRet, K2; Ret rRet)
+    # Executes base-case returns in 4 instructions with ZERO prologue push/pop!
+    startEmitPc = fn.startPc
+    if !fn.isLeaf && fn.arity == 1 && fn.paramTy[0] == JT_INT && fn.retTy == JT_INT && fLen >= 4 && isTarget[0] == 0 && isTarget[1] == 0 && isTarget[2] == 0 && isTarget[3] == 0 {
+        p0 = fn.startPc
+        if jc.ch.ops[p0] == BcOp.LoadInt {
+            kVal = jc.ch.rb[p0]
+            t1 = jc.ch.ra[p0]
+            op1 = jc.ch.ops[p0 + 1]
+            isCmp = op1 == BcOp.Lt || op1 == BcOp.Le || op1 == BcOp.Gt || op1 == BcOp.Ge || op1 == BcOp.Eq || op1 == BcOp.Ne
+            if isCmp && t1 != 0 && kVal >= -2147483648 && kVal <= 2147483647 && jc.ch.rb[p0 + 1] == 0 && jc.ch.rc[p0 + 1] == t1 && jc.ch.ops[p0 + 2] == BcOp.JmpFalse && jc.ch.ra[p0 + 2] == jc.ch.ra[p0 + 1] {
+                jfTgt = jc.ch.rb[p0 + 2]
+                if jfTgt == p0 + 4 && jc.ch.ops[p0 + 3] == BcOp.Ret && jc.ch.ra[p0 + 3] == 0 {
+                    jc.asm.cmpRI(RDI, kVal)
+                    jSlow = jc.asm.jccRel32(jc.invJccForCmp(op1))
+                    jc.asm.movRR(RAX, RDI)
+                    jc.asm.ret()
+                    jc.asm.patchRel32(jSlow, jc.asm.pos)
+                    startEmitPc = p0 + 4
+                } else if fLen >= 5 && isTarget[4] == 0 && jfTgt == p0 + 5 && jc.ch.ops[p0 + 3] == BcOp.Mov && jc.ch.rb[p0 + 3] == 0 && jc.ch.ops[p0 + 4] == BcOp.Ret && jc.ch.ra[p0 + 4] == jc.ch.ra[p0 + 3] {
+                    jc.asm.cmpRI(RDI, kVal)
+                    jSlow = jc.asm.jccRel32(jc.invJccForCmp(op1))
+                    jc.asm.movRR(RAX, RDI)
+                    jc.asm.ret()
+                    jc.asm.patchRel32(jSlow, jc.asm.pos)
+                    startEmitPc = p0 + 5
+                } else if fLen >= 5 && isTarget[4] == 0 && jfTgt == p0 + 5 && jc.ch.ops[p0 + 3] == BcOp.LoadInt && jc.ch.ops[p0 + 4] == BcOp.Ret && jc.ch.ra[p0 + 4] == jc.ch.ra[p0 + 3] {
+                    jc.asm.cmpRI(RDI, kVal)
+                    jSlow = jc.asm.jccRel32(jc.invJccForCmp(op1))
+                    jc.asm.movRI(RAX, jc.ch.rb[p0 + 3])
+                    jc.asm.ret()
+                    jc.asm.patchRel32(jSlow, jc.asm.pos)
+                    startEmitPc = p0 + 5
+                }
+            }
+        }
+    }
+
+    return startEmitPc
+}
+
+## Attempts Loop-Preheader BCE + bottom-tested strided List<int> store loop (Pattern A).
+func jitX64TryPatternA(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    # General Loop-Preheader BCE + Bottom-Tested Fast Loop (Pattern A):
+    # Strided `while idx < limit { list[idx] = val; idx += step }` on List<int>.
+    if st.isLoopHead[st.relPc] == 1 && op == BcOp.Lt && jc.pcBTy[st.pc] == JT_INT && jc.pcCTy[st.pc] == JT_INT && b != c && st.pc + 4 < st.fn.endPc && st.isTarget[st.relPc + 1] == 0 && jc.ch.ops[st.pc + 1] == BcOp.JmpFalse && jc.ch.ra[st.pc + 1] == a {
+        exitPc = jc.ch.rb[st.pc + 1]
+        vIdx = b
+        vLim = c
+        hasImmVal = false
+        immVal = 0
+        vVal = -1
+        setPc = st.pc + 2
+        if st.isTarget[st.relPc + 2] == 0 && jc.ch.ops[st.pc + 2] == BcOp.LoadInt {
+            iv = jc.ch.rb[st.pc + 2]
+            if iv >= -2147483648 && iv <= 2147483647 {
+                hasImmVal = true
+                immVal = iv
+                vVal = jc.ch.ra[st.pc + 2]
+                setPc = st.pc + 3
+            }
+        }
+        stepPc = setPc + 1
+        jmpPc = stepPc + 1
+        if jmpPc < st.fn.endPc && exitPc == jmpPc + 1 && st.isTarget[setPc - st.fn.startPc] == 0 && st.isTarget[stepPc - st.fn.startPc] == 0 && st.isTarget[jmpPc - st.fn.startPc] == 0 && jc.ch.ops[setPc] == BcOp.ListSet && jc.pcDstTy[setPc] == JT_LIST_I && jc.ch.rb[setPc] == vIdx && jc.ch.ops[jmpPc] == BcOp.Jmp && jc.ch.ra[jmpPc] == st.pc {
+            vLst = jc.ch.ra[setPc]
+            vSetVal = jc.ch.rc[setPc]
+            valOk = (!hasImmVal && vSetVal != vIdx && vSetVal != vLim && vSetVal != vLst) || (hasImmVal && vSetVal == vVal && vVal != vIdx && vVal != vLim && vVal != vLst)
+            stepOp = jc.ch.ops[stepPc]
+            stepOk = false
+            isImmStep = false
+            vStep = -1
+            stepImm = 0
+            if stepOp == BcOp.Add && jc.pcDstTy[stepPc] == JT_INT && jc.ch.ra[stepPc] == vIdx {
+                if jc.ch.rb[stepPc] == vIdx && jc.ch.rc[stepPc] != vIdx {
+                    vStep = jc.ch.rc[stepPc]
+                    stepOk = true
+                } else if jc.ch.rc[stepPc] == vIdx && jc.ch.rb[stepPc] != vIdx {
+                    vStep = jc.ch.rb[stepPc]
+                    stepOk = true
+                }
+            } else if stepOp == BcOp.AddImm && jc.ch.ra[stepPc] == vIdx && jc.ch.rb[stepPc] == vIdx && jc.ch.rc[stepPc] > 0 && jc.ch.rc[stepPc] <= 2147483647 {
+                isImmStep = true
+                stepImm = jc.ch.rc[stepPc]
+                stepOk = true
+            }
+            if valOk && stepOk && vLst != vIdx && vLst != vLim && (!hasImmVal || vVal != vStep) && st.fn.vlocGpr[vIdx] >= 0 && st.fn.vlocGpr[vLim] >= 0 && st.fn.vlocGpr[vLst] >= 0 && (isImmStep || st.fn.vlocGpr[vStep] >= 0) && (hasImmVal || st.fn.vlocGpr[vSetVal] >= 0) {
+                gIdx = st.fn.vlocGpr[vIdx]
+                gLim = st.fn.vlocGpr[vLim]
+                gLst = st.fn.vlocGpr[vLst]
+                gStep = -1
+                if !isImmStep { gStep = st.fn.vlocGpr[vStep] }
+                gVal = -1
+                if !hasImmVal { gVal = st.fn.vlocGpr[vSetVal] }
+
+                # 1. Entry condition: if idx >= limit, skip loop completely
+                jc.asm.cmpRR(gIdx, gLim)
+                st.brOffs.push(jc.asm.jccRel32(JCC_GE))
+                st.brTargets.push(exitPc)
+
+                # 2. Pre-loop BCE guard (checked ONCE before entering fast inner loop):
+                #    idx >= 0 && step > 0 && (uint64)limit <= len && (uint64)step <= len
+                jc.asm.testRR(gIdx, gIdx)
+                jSlow1 = jc.asm.jccRel32(JCC_S)
+                jSlow2 = -1
+                if !isImmStep {
+                    jc.asm.testRR(gStep, gStep)
+                    jSlow2 = jc.asm.jccRel32(JCC_LE)
+                }
+                lenR = RCX
+                if st.fn.hoistListVreg == vLst && st.fn.hoistListLenReg >= 0 {
+                    lenR = st.fn.hoistListLenReg
+                } else {
+                    jc.asm.movRM(RCX, gLst, 8)
+                }
+                jc.asm.cmpRR(gLim, lenR)
+                jSlow3 = jc.asm.jccRel32(JCC_A)
+                if isImmStep {
+                    jc.asm.movRI(RAX, stepImm)
+                    jc.asm.cmpRR(RAX, lenR)
+                } else {
+                    jc.asm.cmpRR(gStep, lenR)
+                }
+                jSlow4 = jc.asm.jccRel32(JCC_A)
+
+                ptrR = RDX
+                if st.fn.hoistListVreg == vLst && st.fn.hoistListPtrReg >= 0 {
+                    ptrR = st.fn.hoistListPtrReg
+                } else {
+                    jc.asm.movRM(RDX, gLst, 0)
+                }
+
+                # 3. Fast bottom-tested inner loop (4 instructions, 0 bounds checks, 0 dataPtr loads!)
+                jc.asm.align16()
+                fastHead = jc.asm.pos
+                if hasImmVal {
+                    jc.asm.movMIIdx8(ptrR, gIdx, immVal)
+                } else {
+                    jc.asm.movMRIdx8(ptrR, gIdx, gVal)
+                }
+                if isImmStep {
+                    jc.asm.addRI(gIdx, stepImm)
+                } else {
+                    jc.asm.addRR(gIdx, gStep)
+                }
+                if jc.hasSteps {
+                    jc.asm.decR(R15)
+                    jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+                }
+                jc.asm.cmpRR(gIdx, gLim)
+                jFastBack = jc.asm.jccRel32(JCC_L)
+                jc.asm.patchRel32(jFastBack, fastHead)
+                st.brOffs.push(jc.asm.jmpRel32())
+                st.brTargets.push(exitPc)
+
+                # 4. Exact bounds-checked fallback loop for edge cases (negative idx/step, out-of-bounds)
+                slowHead = jc.asm.pos
+                jc.asm.patchRel32(jSlow1, slowHead)
+                if jSlow2 >= 0 { jc.asm.patchRel32(jSlow2, slowHead) }
+                jc.asm.patchRel32(jSlow3, slowHead)
+                jc.asm.patchRel32(jSlow4, slowHead)
+                slowLoop = jc.asm.pos
+                jc.asm.cmpRM(gIdx, gLst, 8)
+                jc.trapBoundsPatches.push(jc.asm.jccRel32(JCC_AE))
+                jc.asm.movRM(RDX, gLst, 0)
+                if hasImmVal {
+                    jc.asm.movMIIdx8(RDX, gIdx, immVal)
+                } else {
+                    jc.asm.movMRIdx8(RDX, gIdx, gVal)
+                }
+                if isImmStep {
+                    jc.asm.addRI(gIdx, stepImm)
+                } else {
+                    jc.asm.addRR(gIdx, gStep)
+                }
+                if jc.hasSteps {
+                    jc.asm.decR(R15)
+                    jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+                }
+                jc.asm.cmpRR(gIdx, gLim)
+                jSlowBack = jc.asm.jccRel32(JCC_L)
+                jc.asm.patchRel32(jSlowBack, slowLoop)
+
+                st.fn.bceLoopCount += 1
+                st.cValid[a] = 0; st.cValid[vIdx] = 0
+                if hasImmVal { st.cValid[vVal] = 0 }
+                st.pc = exitPc
+                return true
+            }
+        }
+    }
+
+    return false
+}
+
+## Attempts Loop-Preheader BCE + fused List<int> reduction loop (Pattern B).
+func jitX64TryPatternB(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    # General Loop-Preheader BCE + Fused Reduction Loop (Pattern B):
+    # Counted `for i in range(n) { acc += list[i] }` on List<int>.
+    if st.isLoopHead[st.relPc] == 1 && op == BcOp.ListGet && jc.pcDstTy[st.pc] == JT_INT && st.fn.hasLiveness && st.pc + 2 < st.fn.endPc && st.isTarget[st.relPc + 1] == 0 && st.isTarget[st.relPc + 2] == 0 && jc.ch.ops[st.pc + 1] == BcOp.Add && jc.pcDstTy[st.pc + 1] == JT_INT && jc.ch.ops[st.pc + 2] == BcOp.ForStep && jc.ch.rc[st.pc + 2] == st.pc && ((st.fn.liveOut[st.relPc + 1] >> a) & 1) == 0 {
+        vTmp = a
+        vLst = b
+        vI = c
+        vLim = jc.ch.rb[st.pc + 2]
+        vAcc = jc.ch.ra[st.pc + 1]
+        accOk = (jc.ch.rb[st.pc + 1] == vAcc && jc.ch.rc[st.pc + 1] == vTmp) || (jc.ch.rc[st.pc + 1] == vAcc && jc.ch.rb[st.pc + 1] == vTmp)
+        if accOk && jc.ch.ra[st.pc + 2] == vI && vAcc != vI && vAcc != vLim && vAcc != vLst && vLst != vI && vLim != vI && st.fn.vlocGpr[vI] >= 0 && st.fn.vlocGpr[vLim] >= 0 && st.fn.vlocGpr[vLst] >= 0 && st.fn.vlocGpr[vAcc] >= 0 {
+            gI = st.fn.vlocGpr[vI]
+            gLim = st.fn.vlocGpr[vLim]
+            gLst = st.fn.vlocGpr[vLst]
+            gAcc = st.fn.vlocGpr[vAcc]
+
+            # Pre-loop BCE guard: i >= 0 && i < lim && (uint64)lim <= len
+            jc.asm.testRR(gI, gI)
+            jSlow1 = jc.asm.jccRel32(JCC_S)
+            jc.asm.cmpRR(gI, gLim)
+            jSlow2 = jc.asm.jccRel32(JCC_GE)
+            lenR = RCX
+            if st.fn.hoistListVreg == vLst && st.fn.hoistListLenReg >= 0 {
+                lenR = st.fn.hoistListLenReg
+            } else {
+                jc.asm.movRM(RCX, gLst, 8)
+            }
+            jc.asm.cmpRR(gLim, lenR)
+            jSlow3 = jc.asm.jccRel32(JCC_A)
+
+            ptrR = RDX
+            if st.fn.hoistListVreg == vLst && st.fn.hoistListPtrReg >= 0 {
+                ptrR = st.fn.hoistListPtrReg
+            } else {
+                jc.asm.movRM(RDX, gLst, 0)
+            }
+
+            # Fast inner reduction loop: 4 instructions (fused add gAcc, [ptrR + gI*8]!)
+            jc.asm.align16()
+            fastHead = jc.asm.pos
+            jc.asm.addRMIdx8(gAcc, ptrR, gI)
+            jc.asm.incR(gI)
+            jc.asm.cmpRR(gI, gLim)
+            if jc.hasSteps {
+                jDoneFast = jc.asm.jccRel32(JCC_GE)
+                jc.asm.decR(R15)
+                jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+                jFastBack = jc.asm.jmpRel32()
+                jc.asm.patchRel32(jFastBack, fastHead)
+                jc.asm.patchRel32(jDoneFast, jc.asm.pos)
+            } else {
+                jFastBack = jc.asm.jccRel32(JCC_L)
+                jc.asm.patchRel32(jFastBack, fastHead)
+            }
+            jExit = jc.asm.jmpRel32()
+
+            # Exact checked fallback loop for edge cases
+            slowLoop = jc.asm.pos
+            jc.asm.patchRel32(jSlow1, slowLoop)
+            jc.asm.patchRel32(jSlow2, slowLoop)
+            jc.asm.patchRel32(jSlow3, slowLoop)
+            jc.asm.cmpRM(gI, gLst, 8)
+            jc.trapBoundsPatches.push(jc.asm.jccRel32(JCC_AE))
+            jc.asm.movRM(RAX, gLst, 0)
+            jc.asm.addRMIdx8(gAcc, RAX, gI)
+            jc.asm.incR(gI)
+            jc.asm.cmpRR(gI, gLim)
+            if jc.hasSteps {
+                jDoneSlow = jc.asm.jccRel32(JCC_GE)
+                jc.asm.decR(R15)
+                jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+                jSlowBack = jc.asm.jmpRel32()
+                jc.asm.patchRel32(jSlowBack, slowLoop)
+                jc.asm.patchRel32(jDoneSlow, jc.asm.pos)
+            } else {
+                jSlowBack = jc.asm.jccRel32(JCC_L)
+                jc.asm.patchRel32(jSlowBack, slowLoop)
+            }
+            jc.asm.patchRel32(jExit, jc.asm.pos)
+
+            st.fn.bceLoopCount += 1
+            st.cValid[vTmp] = 0; st.cValid[vAcc] = 0; st.cValid[vI] = 0
+            st.fcReg[vTmp] = -1; st.fcReg[vAcc] = -1; st.fcReg[vI] = -1
+            st.pc += 3
+            return true
+        }
+    }
+
+    return false
+}
+
+## Emits x86-64 machine code for function fi and patches all intra-function branch offsets.
+func jitX64EmitFunc(jc: JitCompiler, fi: int) -> nil {
+    fn = jc.funcs[fi]
+    fn.codeOff = jc.asm.pos
+    fLen = fn.endPc - fn.startPc
+    isTarget = listFill(fLen + 1, 0)
+    isLoopHead = listFill(fLen + 1, 0)
+    for pc in range(fn.startPc, fn.endPc) {
+        t = jitBranchTarget(jc.ch, pc)
+        if t >= fn.startPc && t <= fn.endPc {
+            isTarget[t - fn.startPc] = 1
+            if t <= pc { isLoopHead[t - fn.startPc] = 1 }
+        }
+    }
+    st = JitEmitState(fn, isTarget, isLoopHead, fLen)
+    st.pc = jitX64TryShrinkWrap(jc, fn, isTarget, fLen)
+    jc.emitPrologue(fn)
+
+    while st.pc < fn.endPc {
+        st.relPc = st.pc - fn.startPc
+        if isLoopHead[st.relPc] == 1 { jc.asm.align16() }
+        st.pcOff[st.relPc] = jc.asm.pos
+        if st.isTarget[st.relPc] == 1 {
+            for ci in range(fn.frame) { st.cValid[ci] = 0; st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+        }
+        op = jc.ch.ops[st.pc]; a = jc.ch.ra[st.pc]; b = jc.ch.rb[st.pc]; c = jc.ch.rc[st.pc]
+        if jitX64TryPatternA(jc, st, op, a, b, c) { continue }
+        if jitX64TryPatternB(jc, st, op, a, b, c) { continue }
+        if jitX64EmitLoadAndStep(jc, st, op, a, b, c) { continue }
+        if jitX64EmitAdd(jc, st, op, a, b, c) { continue }
+        if jitX64EmitSubMulDiv(jc, st, op, a, b, c) { continue }
+        if jitX64EmitModUnaryBits(jc, st, op, a, b, c) { continue }
+        if jitX64EmitCmpBranches(jc, st, op, a, b, c) { continue }
+        if jitX64EmitCallRetPrint(jc, st, op, a, b, c) { continue }
+        if jitX64EmitConvAndLen(jc, st, op, a, b, c) { continue }
+        if jitX64EmitListAllocPush(jc, st, op, a, b, c) { continue }
+        if jitX64EmitListAccess(jc, st, op, a, b, c) { continue }
+        st.pc += 1
+    }
+
+    st.pcOff[fLen] = jc.asm.pos
+    for bi in range(len(st.brOffs)) {
+        rel = st.brTargets[bi] - fn.startPc
+        if rel >= 0 && rel <= fLen {
+            jc.asm.patchRel32(st.brOffs[bi], st.pcOff[rel])
+        }
+    }
+    if fi == jc.entryFi {
+        jc.asm.movRI(RAX, 0)
+        jc.emitEpilogue(fn)
+    }
+}
+
+## Updates state to emit trap stub.
+func jitX64EmitTrapStub(jc: JitCompiler, patches: List<int>, code: int, exitLabel: int) -> nil {
+    if len(patches) == 0 { return }
+    off = jc.asm.pos
+    for i in range(len(patches)) {
+        jc.asm.patchRel32(patches[i], off)
+    }
+    jc.asm.movRM(RSP, R14, 96)
+    jc.asm.movRI(RAX, code)
+    jc.asm.movMR(R14, 24, RAX)
+    jExit = jc.asm.jmpRel32()
+    jc.asm.patchRel32(jExit, exitLabel)
+}

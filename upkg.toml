@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Lightweight cross-platform Bytecode VM and capability-sandboxed interpreter engine for up"
 
 [toolchain]
-up = "0.4.1"
+up = "0.4.2"
 
 [dependencies]
 up = ".."

@@ -1,0 +1,409 @@
+# upx interpreter module loader (with circular import detection) and builtin function dispatch.
+
+import file
+import time
+import NodeKind, Node from ast
+import UsNode from upx_ast
+import UsParser, usParseSource from upx_parser
+import upxCanonBuiltin from upx_types
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
+
+## Resolves an imported module specifier, detects circular import cycles, and executes module top-level code once.
+func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
+    # Virtual or local file modules can be loaded when registered or allowed by SandboxPolicy.
+    hasVirt = vm.virtualModules.has(mod)
+    isLocal = hasVirt || mod.startsWith("./") || mod.startsWith("../") || mod.endsWith(".up") || mod.endsWith(".us")
+    if !hasVirt && !vm.policy.canImport(mod) {
+        if !(isLocal && vm.policy.allowFs && vm.policy.canAccessPath(mod, false)) {
+            vm.raiseError(vm.policy.describeViolation("import:" + mod))
+            return
+        }
+    }
+    if !isLocal { return }
+    # Check active import stack for circular reference cycles (`a.up -> b.up -> a.up`).
+    for i in range(len(vm.importStack)) {
+        if vm.importStack[i] == mod {
+            sb = StrBuf()
+            for j in range(i, len(vm.importStack)) {
+                sb.append(vm.importStack[j])
+                sb.append(" -> ")
+            }
+            sb.append(mod)
+            vm.raiseError("E_CIRCULAR_IMPORT: circular module import detected: " + sb.str())
+            return
+        }
+    }
+    if vm.loadedModules.has(mod) { return }
+    modSrc = ""
+    if hasVirt {
+        modSrc = vm.virtualModules[mod]
+    } else if vm.policy.allowFs {
+        if !vm.policy.canAccessPath(mod, false) {
+            vm.raiseError(vm.policy.describePathViolation(mod, false))
+            return
+        }
+        if !file.exists(mod) {
+            vm.raiseError("E_MODULE_NOT_FOUND: cannot find module '" + mod + "'")
+            return
+        }
+        modSrc = file.readAll(mod)
+    } else {
+        return
+    }
+    vm.importStack.push(mod)
+    subP = usParseSource(modSrc, mod)
+    if len(subP.diags) > 0 {
+        vm.importStack.pop()
+        vm.raiseError("E_MODULE_PARSE: failed to parse module '" + mod + "': " + subP.diags[0].msg)
+        return
+    }
+    # Splice module AST nodes into vm.p and execute its top-level statements in envId.
+    base = len(vm.p.nodes)
+    for ni in range(len(subP.nodes)) {
+        nd = subP.nodes[ni]
+        na = nd.a; if na >= 0 { na += base }
+        nb = nd.b; if nb >= 0 { nb += base }
+        nc = nd.c; if nc >= 0 { nc += base }
+        nk = List<int>()
+        for ki in range(len(nd.kids)) {
+            kv = nd.kids[ki]; if kv >= 0 { kv += base }; nk.push(kv)
+        }
+        ns = List<str>(); for si in range(len(nd.slist)) { ns.push(nd.slist[si]) }
+        nt = List<str>(); for ti in range(len(nd.tlist)) { nt.push(nd.tlist[ti]) }
+        vm.p.nodes.push(Node(nd.kind, nd.s1, nd.s2, nd.i1, na, nb, nc, nd.line, nd.file, nk, ns, nt))
+    }
+    for si in range(len(subP.stmts)) {
+        vm.hoistDecl(subP.stmts[si] + base, envId)
+    }
+    for si in range(len(subP.stmts)) {
+        if vm.hasError || vm.sigKind != 0 { break }
+        vm.execStmt(subP.stmts[si] + base, envId)
+    }
+    vm.importStack.pop()
+    if !vm.hasError {
+        vm.loadedModules[mod] = true
+    }
+}
+
+## Dispatches I/O, type conversion, container, and utility built-in functions; sets handled[0]=true on match.
+func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVal>, handled: List<bool>) -> UsVal {
+    handled[0] = true
+    if name == "print" || name == "println" || name == "eprint" || name == "write" {
+        sb = StrBuf()
+        for i in range(len(args)) {
+            if i > 0 { sb.append(" ") }
+            sb.append(vm.valToStr(args[i]))
+        }
+        vm.outputs.push(sb.str())
+        return vNil()
+    }
+    if name == "len" && len(args) >= 1 {
+        a = args[0]
+        if a.kind == ValKind.VStr { return vInt(len(a.sv)) }
+        if a.kind == ValKind.VList && a.refId >= 0 { return vInt(len(vm.lists[a.refId].items)) }
+        if a.kind == ValKind.VObj && a.refId >= 0 {
+            ob = vm.objs[a.refId]
+            if (ob.clsName == "StrBuf" || ob.clsName == "StrSpan" || ob.clsName == "Bytes") && ob.vals.has("_buf") {
+                return vInt(len(ob.vals["_buf"].sv))
+            }
+            return vInt(len(ob.keys))
+        }
+        if a.kind == ValKind.VJson && a.refId >= 0 { return vInt(vm.jsons[a.refId].len()) }
+        return vInt(0)
+    }
+    if name == "format" && len(args) >= 1 {
+        tmpl = vm.valToStr(args[0]); sb = StrBuf(); argIdx = 1; i = 0; n = len(tmpl)
+        while i < n {
+            if tmpl.byteAt(i) == 123 {
+                j = i + 1
+                while j < n && tmpl.byteAt(j) != 125 { j += 1 }
+                if j < n && argIdx < len(args) {
+                    spec = tmpl.readN(i + 1, j - i - 1).toStr()
+                    if spec.startsWith(":.") && spec.endsWith("f") {
+                        prec = spec.readN(2, len(spec) - 3).toStr().toInt()
+                        sb.append(vNum(args[argIdx]).toFloat(prec))
+                    } else { sb.append(vm.valToStr(args[argIdx])) }
+                    argIdx += 1; i = j + 1; continue
+                }
+            }
+            sb.appendByte(byte(tmpl.byteAt(i))); i += 1
+        }
+        return vStr(sb.str())
+    }
+    if name == "dbg" && len(args) >= 1 { vm.outputs.push(vm.valToStr(args[0])); return vClone(args[0]) }
+    if name == "cap" && len(args) >= 1 {
+        a = args[0]
+        if a.kind == ValKind.VList && a.refId >= 0 { return vInt(len(vm.lists[a.refId].items)) }
+        if a.kind == ValKind.VObj && a.refId >= 0 { return vInt(len(vm.objs[a.refId].keys)) }
+        if a.kind == ValKind.VStr { return vInt(len(a.sv)) }
+        return vInt(0)
+    }
+    if name == "str" && len(args) >= 1 { return vStr(vm.valToStr(args[0])) }
+    if name == "int" && len(args) >= 1 {
+        if args[0].kind == ValKind.VInt { return args[0] }
+        if args[0].kind == ValKind.VStr { return vInt(args[0].sv.toInt()) }
+        return vInt(int(vNum(args[0])))
+    }
+    if name == "byte" && len(args) >= 1 {
+        bv = 0
+        if args[0].kind == ValKind.VInt { bv = args[0].iv }
+        else if args[0].kind == ValKind.VStr && len(args[0].sv) > 0 { bv = args[0].sv.byteAt(0) }
+        else { bv = int(vNum(args[0])) }
+        return vInt(bv & 255)
+    }
+    if name == "float" && len(args) >= 1 {
+        if args[0].kind == ValKind.VStr { return vFloat(args[0].sv.toFloat()) }
+        return vFloat(vNum(args[0]))
+    }
+    if name == "bool" && len(args) >= 1 { return vBool(vIsTruthy(args[0])) }
+    if name == "chr" && len(args) >= 1 { return vStr(chr(int(vNum(args[0])))) }
+    if name == "ord" && len(args) >= 1 { return vInt(ord(vm.valToStr(args[0]))) }
+    if canon == "list_fill" && len(args) >= 2 {
+        cnt = int(vNum(args[0]))
+        if cnt < 0 { cnt = 0 }
+        if !vm.chargeMemBytes(cnt * 32 + 64) { return vNil() }
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(cnt) { vm.lists[lid].items.push(vClone(args[1])) }
+        return vListRef(lid)
+    }
+    if canon == "format_float" && len(args) >= 2 { return vStr(vNum(args[0]).toFloat(int(vNum(args[1])))) }
+    if name == "hash" && len(args) >= 1 {
+        a = args[0]
+        if a.kind == ValKind.VInt { return vInt(hash(a.iv)) }
+        if a.kind == ValKind.VStr { return vInt(hash(a.sv)) }
+        if a.kind == ValKind.VBool { if a.bv { return vInt(1) }; return vInt(0) }
+        return vInt(hash(vm.valToStr(a)))
+    }
+    if name == "range" {
+        st = 0; ed = 0
+        if len(args) == 1 { ed = args[0].iv }
+        else if len(args) >= 2 { st = args[0].iv; ed = args[1].iv }
+        cnt = ed - st; if cnt < 0 { cnt = 0 }
+        if !vm.chargeMemBytes(cnt * 32 + 64) { return vNil() }
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        i = st
+        while i < ed { vm.lists[lid].items.push(vInt(i)); i += 1 }
+        return vListRef(lid)
+    }
+    if canon == "clock_ms" {
+        if vm.policy.deterministicClock { return vInt(vm.policy.nextClockNs() / 1000000) }
+        return vInt(time.nowMs())
+    }
+    if canon == "rand_int" {
+        if vm.policy.deterministicRng { return vInt(vm.policy.nextRandInt()) }
+        return vInt(time.nowNs() & 0x7FFFFFFF)
+    }
+    if canon == "rand_float" {
+        if vm.policy.deterministicRng { return vFloat(vm.policy.nextRandFloat()) }
+        return vFloat(float(time.nowNs() & 0xFFFF) / 65536.0)
+    }
+    if name == "typeof" && len(args) >= 1 { return vStr(vm.valTypeName(args[0])) }
+    handled[0] = false
+    return vNil()
+}
+
+## Dispatches math, optional, copy/freeze, and test assertion built-in functions; sets handled[0]=true on match.
+func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsVal>, handled: List<bool>) -> UsVal {
+    handled[0] = true
+    if name == "abs" && len(args) >= 1 {
+        if args[0].kind == ValKind.VInt { if args[0].iv < 0 { return vInt(0 - args[0].iv) }; return args[0] }
+        fv = vNum(args[0]); if fv < 0.0 { return vFloat(0.0 - fv) }; return vFloat(fv)
+    }
+    if name == "sign" && len(args) >= 1 {
+        if args[0].kind == ValKind.VInt {
+            if args[0].iv < 0 { return vInt(-1) }; if args[0].iv > 0 { return vInt(1) }; return vInt(0)
+        }
+        fv = vNum(args[0]); if fv < 0.0 { return vFloat(-1.0) }; if fv > 0.0 { return vFloat(1.0) }; return vFloat(0.0)
+    }
+    if name == "sqrt" && len(args) >= 1 { return vFloat(sqrt(vNum(args[0]))) }
+    if name == "pow" && len(args) >= 2 { return vFloat(usPow(vNum(args[0]), vNum(args[1]))) }
+    if name == "floor" && len(args) >= 1 { return vFloat(floor(vNum(args[0]))) }
+    if name == "ceil" && len(args) >= 1 { return vFloat(ceil(vNum(args[0]))) }
+    if name == "round" && len(args) >= 1 { return vFloat(round(vNum(args[0]))) }
+    if name == "trunc" && len(args) >= 1 { return vFloat(trunc(vNum(args[0]))) }
+    if name == "min" && len(args) >= 2 {
+        a = args[0]; b = args[1]
+        if a.kind == ValKind.VInt && b.kind == ValKind.VInt { if a.iv <= b.iv { return a }; return b }
+        if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if usStrCmp(a.sv, b.sv) <= 0 { return a }; return b }
+        if vNum(a) <= vNum(b) { return a }; return b
+    }
+    if name == "max" && len(args) >= 2 {
+        a = args[0]; b = args[1]
+        if a.kind == ValKind.VInt && b.kind == ValKind.VInt { if a.iv >= b.iv { return a }; return b }
+        if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if usStrCmp(a.sv, b.sv) >= 0 { return a }; return b }
+        if vNum(a) >= vNum(b) { return a }; return b
+    }
+    if name == "clamp" && len(args) >= 3 {
+        x = args[0]; lo = args[1]; hi = args[2]
+        if x.kind == ValKind.VInt && lo.kind == ValKind.VInt && hi.kind == ValKind.VInt {
+            if x.iv < lo.iv { return lo }; if x.iv > hi.iv { return hi }; return x
+        }
+        if x.kind == ValKind.VStr && lo.kind == ValKind.VStr && hi.kind == ValKind.VStr {
+            if usStrCmp(x.sv, lo.sv) < 0 { return lo }; if usStrCmp(x.sv, hi.sv) > 0 { return hi }; return x
+        }
+        xv = vNum(x); lov = vNum(lo); hiv = vNum(hi)
+        if xv < lov { return lo }; if xv > hiv { return hi }; return x
+    }
+    if canon == "is_nan" && len(args) >= 1 { return vBool(is_nan(vNum(args[0]))) }
+    if canon == "is_inf" && len(args) >= 1 { return vBool(is_inf(vNum(args[0]))) }
+    if canon == "is_finite" && len(args) >= 1 { return vBool(is_finite(vNum(args[0]))) }
+    if canon == "is_nil" && len(args) >= 1 { return vBool(args[0].kind == ValKind.VNil) }
+    if canon == "is_some" && len(args) >= 1 { return vBool(args[0].kind != ValKind.VNil) }
+    if canon == "unwrap_or" && len(args) >= 2 { if args[0].kind == ValKind.VNil { return args[1] }; return args[0] }
+    if name == "expect" && len(args) >= 1 {
+        if args[0].kind == ValKind.VNil {
+            emsg = "expect() called on nil"
+            if len(args) >= 2 { emsg = vm.valToStr(args[1]) }
+            vm.raiseError(emsg)
+            return vNil()
+        }
+        return args[0]
+    }
+    if name == "assert" && len(args) >= 1 {
+        if !vIsTruthy(args[0]) {
+            amsg = "assertion failed"; if len(args) >= 2 { amsg = vm.valToStr(args[1]) }
+            vm.raiseError("E_ASSERT: " + amsg)
+        }
+        return vNil()
+    }
+    if canon == "assert_eq" && len(args) >= 2 {
+        if !vm.valEq(args[0], args[1]) { vm.raiseError("E_ASSERT: assertEq failed: " + vm.valToStr(args[0]) + " != " + vm.valToStr(args[1])) }
+        return vNil()
+    }
+    if canon == "assert_ne" && len(args) >= 2 {
+        if vm.valEq(args[0], args[1]) { vm.raiseError("E_ASSERT: assertNe failed: both equal " + vm.valToStr(args[0])) }
+        return vNil()
+    }
+    if canon == "assert_true" && len(args) >= 1 {
+        if !vIsTruthy(args[0]) { vm.raiseError("E_ASSERT: assertTrue failed") }; return vNil()
+    }
+    if canon == "assert_false" && len(args) >= 1 {
+        if vIsTruthy(args[0]) { vm.raiseError("E_ASSERT: assertFalse failed") }; return vNil()
+    }
+    if canon == "assert_lt" && len(args) >= 2 {
+        if !(vNum(args[0]) < vNum(args[1])) { vm.raiseError("E_ASSERT: assertLt failed: " + vm.valToStr(args[0]) + " >= " + vm.valToStr(args[1])) }
+        return vNil()
+    }
+    if canon == "assert_gt" && len(args) >= 2 {
+        if !(vNum(args[0]) > vNum(args[1])) { vm.raiseError("E_ASSERT: assertGt failed: " + vm.valToStr(args[0]) + " <= " + vm.valToStr(args[1])) }
+        return vNil()
+    }
+    if canon == "assert_le" && len(args) >= 2 {
+        if !(vNum(args[0]) <= vNum(args[1])) { vm.raiseError("E_ASSERT: assertLe failed: " + vm.valToStr(args[0]) + " > " + vm.valToStr(args[1])) }
+        return vNil()
+    }
+    if canon == "assert_ge" && len(args) >= 2 {
+        if !(vNum(args[0]) >= vNum(args[1])) { vm.raiseError("E_ASSERT: assertGe failed: " + vm.valToStr(args[0]) + " < " + vm.valToStr(args[1])) }
+        return vNil()
+    }
+    if name == "panic" || name == "fail" || name == "todo" || name == "unreachable" {
+        pmsg = name; if len(args) >= 1 { pmsg = vm.valToStr(args[0]) }
+        vm.raiseError("E_PANIC: " + pmsg)
+        return vNil()
+    }
+    handled[0] = false
+    return vNil()
+}
+
+## Resolves and invokes a named builtin, constructor, class, or user function with SandboxPolicy checks.
+func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> UsVal {
+    if !vm.policy.canCallBuiltin(name) {
+        vm.raiseError(vm.policy.describeViolation("builtin:" + name))
+        return vNil()
+    }
+    canon = upxCanonBuiltin(name)
+    handled = [false]
+    r1 = interpCallCoreBuiltins(vm, name, canon, args, handled)
+    if handled[0] { return r1 }
+    r2 = interpCallMathAndAssert(vm, name, canon, args, handled)
+    if handled[0] { return r2 }
+    if name == "copy" && len(args) >= 2 {
+        if args[0].kind == ValKind.VList && args[0].refId >= 0 && args[1].kind == ValKind.VList && args[1].refId >= 0 {
+            dstL = vm.lists[args[0].refId]; srcL = vm.lists[args[1].refId]
+            if dstL.frozen || args[0].frozen { vm.raiseError("E_FROZEN_MUT: cannot copy into frozen list"); return vInt(0) }
+            n = len(dstL.items); if len(srcL.items) < n { n = len(srcL.items) }
+            for i in range(n) { dstL.items[i] = vClone(srcL.items[i]) }
+            return vInt(n)
+        }
+        return vInt(0)
+    }
+    if name == "copy" && len(args) >= 1 {
+        a = args[0]
+        if a.kind == ValKind.VList && a.refId >= 0 {
+            nid = vm.newList()
+            for i in range(len(vm.lists[a.refId].items)) { vm.lists[nid].items.push(vClone(vm.lists[a.refId].items[i])) }
+            return vListRef(nid)
+        }
+        if a.kind == ValKind.VObj && a.refId >= 0 {
+            ob = vm.objs[a.refId]; nid = vm.newObj(ob.clsName)
+            for i in range(len(ob.keys)) { kk = ob.keys[i]; vm.objs[nid].setKey(kk, ob.vals[kk]) }
+            return vObjRef(nid, ob.clsName)
+        }
+        return vClone(a)
+    }
+    if name == "freeze" && len(args) >= 1 {
+        fv = vClone(args[0]); fv.frozen = true
+        if fv.kind == ValKind.VList && fv.refId >= 0 { vm.lists[fv.refId].frozen = true }
+        if fv.kind == ValKind.VObj && fv.refId >= 0 { vm.objs[fv.refId].frozen = true }
+        return fv
+    }
+    if canon == "down_all" {
+        fids = List<int>()
+        if len(args) == 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+            items = vm.lists[args[0].refId].items
+            for i in range(len(items)) { if items[i].kind == ValKind.VFlow { fids.push(items[i].refId) } }
+        } else {
+            for i in range(len(args)) { if args[i].kind == ValKind.VFlow { fids.push(args[i].refId) } }
+        }
+        res = vm.joinFlowsParallel(fids)
+        lid = vm.newList()
+        for i in range(len(res)) { vm.lists[lid].items.push(res[i]) }
+        return vListRef(lid)
+    }
+    if name == "clear" && len(args) >= 1 {
+        a = args[0]
+        if a.kind == ValKind.VList && a.refId >= 0 {
+            if vm.lists[a.refId].frozen || a.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen list") }
+            else { vm.lists[a.refId].items = List<UsVal>() }
+        } else if a.kind == ValKind.VObj && a.refId >= 0 {
+            if vm.objs[a.refId].frozen || a.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen object") }
+            else { vm.objs[a.refId].keys = List<str>(); vm.objs[a.refId].vals = Map<str, UsVal>() }
+        }
+        return vNil()
+    }
+    if canon == "is_frozen" && len(args) >= 1 {
+        a = args[0]
+        if a.frozen { return vBool(true) }
+        if a.kind == ValKind.VList && a.refId >= 0 { return vBool(vm.lists[a.refId].frozen) }
+        if a.kind == ValKind.VObj && a.refId >= 0 { return vBool(vm.objs[a.refId].frozen) }
+        return vBool(false)
+    }
+    if name == "Error" {
+        eid = vm.newObj("Error"); ec = -1; em = ""
+        if len(args) >= 2 { ec = int(vNum(args[0])); em = vm.valToStr(args[1]) }
+        else if len(args) == 1 {
+            if args[0].kind == ValKind.VInt { ec = args[0].iv } else { em = vm.valToStr(args[0]) }
+        }
+        vm.objs[eid].setKey("_code", vInt(ec)); vm.objs[eid].setKey("message", vStr(em))
+        return vObjRef(eid, "Error")
+    }
+    if name == "List" { return vListRef(vm.newList()) }
+    if name == "Map" || name == "Set" { return vObjRef(vm.newObj(name), name) }
+    if name == "StrBuf" {
+        sid = vm.newObj("StrBuf"); vm.objs[sid].setKey("_buf", vStr("")); return vObjRef(sid, "StrBuf")
+    }
+    if name == "Pipe" {
+        cap = 0; if len(args) >= 1 { cap = args[0].iv }
+        pid = len(vm.pipes); vm.pipes.push(UsPipeBox(cap)); return vPipeRef(pid)
+    }
+    if name == "FlowGroup" {
+        gid = len(vm.groups); vm.groups.push(UsGroupBox()); return vGroupRef(gid)
+    }
+    if vm.clsDecls.has(name) { return vm.instantiateClass(name, args) }
+    fv = vm.envGet(envId, name)
+    if fv.kind == ValKind.VFunc { return vm.invokeFunc(fv.refId, args, vNil()) }
+    vm.raiseError("E_UNDEFINED: undefined function '" + name + "'")
+    return vNil()
+}

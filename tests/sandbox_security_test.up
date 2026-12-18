@@ -1,0 +1,317 @@
+# Sandbox Security, Escape/DoS Defense, Deterministic Host, Circular Import,
+# Sampling CPU Profiler, and REPL Auto-completion/History Test Suite.
+
+import file
+import os
+import time
+import SandboxPolicy, sandboxStrict, sandboxExtension, sandboxDeterministic, sandboxPluginHost, sandboxTrusted, sandboxNormalizePath, sandboxHasTraversal, sandboxExtractHost, sandboxIsPrivateHost, sandboxHostMatches from sandbox
+import usParseSource from upx_parser
+import bcCompileProgram, bcRunResult from bytecode
+import jitRunDirect from jit
+import UsInterp from interp
+import upxReplComplete, upxReplLoadHistory, upxReplSaveHistory, upxReplHandleLine from cli
+
+test "sandbox capability policy: path traversal, FS root confinement, and read-only enforcement" {
+    # Path normalization & traversal detection
+    assertEq(sandboxNormalizePath("/sandbox/a/./b/../c.txt"), "/sandbox/a/c.txt")
+    assertEq(sandboxNormalizePath("a\\b\\c"), "a/b/c")
+    assertEq(sandboxNormalizePath(""), "")
+    assertEq(sandboxNormalizePath("/"), "/")
+    assertTrue(sandboxHasTraversal("../etc/passwd"))
+    assertTrue(sandboxHasTraversal("a/../../etc/passwd"))
+    assertTrue(sandboxHasTraversal("..\\..\\windows\\system32"))
+    assertTrue(sandboxHasTraversal(""))
+    assertFalse(sandboxHasTraversal("/sandbox/data/config.json"))
+    assertFalse(sandboxHasTraversal("sub/nested/file.txt"))
+
+    # Confined plugin host policy (read-only inside /tmp/upx_sbx_root)
+    td = file.tempDir().replace("\\", "/") + "/upx_sbx_root_" + str(time.nowUs())
+    file.mkdirAll(td)
+    safeFile = td + "/allowed.txt"
+    file.writeAll(safeFile, "plugin-data-ok")
+    pol = sandboxPluginHost(td, ["api.example.com", "*.cdn.uplang.dev"], 50000, 1048576, 2000)
+
+    # Direct policy API checks
+    assertTrue(pol.canAccessPath(safeFile, false))
+    assertFalse(pol.canAccessPath(safeFile, true)) # read-only!
+    assertFalse(pol.canAccessPath("/etc/passwd", false))
+    assertFalse(pol.canAccessPath(td + "/../etc/passwd", false))
+    assertFalse(pol.canAccessPath(td + "_evil/secret.txt", false)) # prefix confusion attack!
+    assertFalse(pol.canAccessPath("..\\..\\etc\\passwd", false))
+    assertTrue(pol.describePathViolation("/etc/passwd", false).contains("E_SANDBOX: fs read access denied"))
+    assertTrue(pol.describePathViolation(safeFile, true).contains("E_SANDBOX: fs write access denied"))
+
+    # End-to-end VM FS enforcement: reading inside root succeeds
+    vmOk = UsInterp("print(file.exists('" + safeFile + "'), file.readAll('" + safeFile + "'))", "ok.us", pol)
+    vmOk.runProgram()
+    assertFalse(vmOk.hasError)
+    assertEq(vmOk.outputs[0], "true plugin-data-ok")
+
+    # End-to-end VM FS traversal escape blocked!
+    vmEsc = UsInterp("file.readAll('" + td + "/../etc/passwd')", "esc.us", pol)
+    vmEsc.runProgram()
+    assertTrue(vmEsc.hasError)
+    assertTrue(vmEsc.errMsg.contains("E_SANDBOX: fs read access denied"))
+
+    # End-to-end VM write inside read-only root blocked!
+    vmWr = UsInterp("file.writeAll('" + safeFile + "', 'pwned')", "wr.us", pol)
+    vmWr.runProgram()
+    assertTrue(vmWr.hasError)
+    assertTrue(vmWr.errMsg.contains("E_SANDBOX: fs write access denied"))
+    assertEq(file.readAll(safeFile), "plugin-data-ok")
+
+    # Prefix confusion attack blocked in VM
+    vmPref = UsInterp("file.readAll('" + td + "_evil/secret.txt')", "pref.us", pol)
+    vmPref.runProgram()
+    assertTrue(vmPref.hasError)
+    assertTrue(vmPref.errMsg.contains("E_SANDBOX"))
+
+    file.remove(safeFile)
+}
+
+test "sandbox capability policy: network allowlist, wildcard matching, SSRF/private IP detection, and FFI/syscall blocking" {
+    assertEq(sandboxExtractHost("https://API.Example.com:8443/v1/items"), "api.example.com")
+    assertEq(sandboxExtractHost("http://user@sub.cdn.uplang.dev/a"), "sub.cdn.uplang.dev")
+    assertEq(sandboxExtractHost("http://[::1]:8080/"), "::1")
+    assertTrue(sandboxIsPrivateHost("localhost"))
+    assertTrue(sandboxIsPrivateHost("127.0.0.1"))
+    assertTrue(sandboxIsPrivateHost("169.254.169.254"))
+    assertTrue(sandboxIsPrivateHost("10.0.0.5"))
+    assertTrue(sandboxIsPrivateHost("192.168.1.1"))
+    assertTrue(sandboxIsPrivateHost("172.16.0.1"))
+    assertTrue(sandboxIsPrivateHost("172.31.255.255"))
+    assertFalse(sandboxIsPrivateHost("172.15.0.1"))
+    assertFalse(sandboxIsPrivateHost("api.example.com"))
+    assertTrue(sandboxHostMatches("a.cdn.uplang.dev", "*.cdn.uplang.dev"))
+    assertFalse(sandboxHostMatches("cdn.uplang.dev", "*.cdn.uplang.dev"))
+
+    pol = sandboxPluginHost("", ["api.example.com", "*.cdn.uplang.dev"], 50000, 1048576, 2000)
+    assertTrue(pol.canAccessNet("https://api.example.com/v1"))
+    assertTrue(pol.canAccessNet("https://assets.cdn.uplang.dev/logo.svg"))
+    assertFalse(pol.canAccessNet("https://evil.attacker.com/exfil"))
+    assertFalse(pol.canAccessNet("http://169.254.169.254/latest/meta-data/"))
+    assertFalse(pol.canAccessNet("http://127.0.0.1:8080/admin"))
+
+    # End-to-end VM net capability gate
+    vmNetOk = UsInterp("print(net.canConnect('https://api.example.com/v1'))", "net_ok.us", pol)
+    vmNetOk.runProgram()
+    assertFalse(vmNetOk.hasError)
+    assertEq(vmNetOk.outputs[0], "true")
+
+    vmNetBad = UsInterp("net.canConnect('http://169.254.169.254/latest/meta-data/')", "net_bad.us", pol)
+    vmNetBad.runProgram()
+    assertTrue(vmNetBad.hasError)
+    assertTrue(vmNetBad.errMsg.contains("E_SANDBOX: network access denied"))
+
+    # Disallowed syscall / FFI / sensitive module imports blocked in strict sandbox
+    strict = sandboxStrict()
+    assertFalse(strict.canImport("c"))
+    assertFalse(strict.canImport("ffi"))
+    assertFalse(strict.canImport("dynlib"))
+    assertFalse(strict.canImport("ctypes"))
+    assertFalse(strict.canImport("syscall"))
+    assertFalse(strict.canImport("process"))
+    assertFalse(strict.canImport("os"))
+    assertFalse(strict.canImport("file"))
+    assertFalse(strict.canImport("net"))
+    assertFalse(strict.canImport("env"))
+    assertFalse(strict.canImport("threads"))
+    assertTrue(strict.canImport("math"))
+    assertTrue(strict.canImport("json"))
+
+    assertFalse(strict.canCallBuiltin("exec"))
+    assertFalse(strict.canCallBuiltin("spawn"))
+    assertFalse(strict.canCallBuiltin("system"))
+    assertFalse(strict.canCallBuiltin("dlopen"))
+    assertFalse(strict.canCallBuiltin("ffiCall"))
+    assertFalse(strict.canCallBuiltin("readFile"))
+    assertFalse(strict.canCallBuiltin("fetch"))
+    assertFalse(strict.canCallBuiltin("getEnv"))
+
+    # Explicit builtin deny list
+    strict.blockBuiltin("print")
+    assertFalse(strict.canCallBuiltin("print"))
+    vmBlk = UsInterp("print('blocked')", "blk.us", strict)
+    vmBlk.runProgram()
+    assertTrue(vmBlk.hasError)
+    assertTrue(vmBlk.errMsg.contains("E_SANDBOX"))
+
+    # Import FFI blocked at runtime
+    vmFfi = UsInterp("import ffi", "ffi.us", sandboxStrict())
+    vmFfi.runProgram()
+    assertTrue(vmFfi.hasError)
+    assertTrue(vmFfi.errMsg.contains("E_SANDBOX"))
+}
+
+test "sandbox DoS defense: infinite loop, exponential memory blowup, stack overflow, and wall-clock timeout" {
+    # 1. Exponential string doubling memory DoS in Interpreter
+    polMem = sandboxStrict()
+    polMem.maxMemoryBytes = 16384
+    vmStrDos = UsInterp("s = 'AAAAAAAA'\nfor i in range(30) { s = s + s }", "str_dos.us", polMem)
+    vmStrDos.runProgram()
+    assertTrue(vmStrDos.hasError)
+    assertTrue(vmStrDos.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 2. Huge listFill memory DoS in Interpreter and Bytecode VM
+    polMem2 = sandboxStrict()
+    polMem2.maxMemoryBytes = 8192
+    vmListDos = UsInterp("xs = listFill(100000, 1)", "list_dos.us", polMem2)
+    vmListDos.runProgram()
+    assertTrue(vmListDos.hasError)
+    assertTrue(vmListDos.errMsg.contains("E_SANDBOX_MEM"))
+
+    pDos = usParseSource("xs = listFill(100000, 1)", "list_dos.up")
+    bcDos = bcCompileProgram(pDos, "list_dos.up")
+    polBcMem = sandboxExtension(8192, 1000, 100000)
+    resBcMem = bcRunResult(bcDos, polBcMem, List<str>())
+    assertFalse(resBcMem.ok)
+    assertTrue(resBcMem.error.contains("E_SANDBOX_MEM"))
+
+    # 3. Repeated List.push / StrBuf.append DoS in Interpreter
+    polMem3 = sandboxStrict()
+    polMem3.maxMemoryBytes = 4096
+    vmPushDos = UsInterp("xs = List<int>()\nfor i in range(1000) { xs.push(i) }", "push_dos.us", polMem3)
+    vmPushDos.runProgram()
+    assertTrue(vmPushDos.hasError)
+    assertTrue(vmPushDos.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 4. Wall-clock timeout DoS in Interpreter
+    polTime = sandboxStrict()
+    polTime.maxSteps = 0
+    polTime.maxTimeMs = 15
+    vmTime = UsInterp("i = 0\nwhile true { i += 1 }", "time_dos.us", polTime)
+    vmTime.runProgram()
+    assertTrue(vmTime.hasError)
+    assertTrue(vmTime.errMsg.contains("E_SANDBOX_TIME"))
+
+    # 5. Infinite loop gas DoS across JIT
+    pInf = usParseSource("i = 0\nwhile true { i += 1 }", "inf.up")
+    bcInf = bcCompileProgram(pInf, "inf.up")
+    polGas = sandboxStrict()
+    polGas.maxSteps = 200
+    rJit = jitRunDirect(bcInf, polGas, List<str>())
+    if rJit.supported {
+        assertTrue(rJit.err.contains("E_SANDBOX"))
+    }
+}
+
+test "deterministic plugin host: identical virtual clock & seeded RNG across independent runs" {
+    src = """
+t1 = time.nowNs()
+t2 = time.nowNs()
+t3 = time.nowMs()
+r1 = randInt()
+r2 = randInt()
+f1 = Math.random()
+f2 = randFloat()
+print(t1, t2, t3, r1, r2, f1, f2)
+"""
+    polA = sandboxDeterministic(1337, 1700000000000000000, 10000, 262144)
+    polB = sandboxDeterministic(1337, 1700000000000000000, 10000, 262144)
+    polC = sandboxDeterministic(9999, 1700000000000000000, 10000, 262144)
+
+    vmA = UsInterp(src, "det.us", polA)
+    vmA.runProgram()
+    assertFalse(vmA.hasError)
+
+    vmB = UsInterp(src, "det.us", polB)
+    vmB.runProgram()
+    assertFalse(vmB.hasError)
+
+    vmC = UsInterp(src, "det.us", polC)
+    vmC.runProgram()
+    assertFalse(vmC.hasError)
+
+    assertEq(vmA.outputs[0], vmB.outputs[0])
+    assertTrue(vmA.outputs[0] != vmC.outputs[0])
+    assertTrue(vmA.outputs[0].startsWith("1700000000000000000 1700000000001000000 "))
+}
+
+test "module loader: circular reference detection (self, 2-cycle, 3-cycle) and valid diamond caching" {
+    # 1. Self-cycle: a.up -> a.up
+    vmSelf = UsInterp("import 'a.up'", "a.up", sandboxStrict())
+    vmSelf.registerModule("a.up", "import 'a.up'")
+    vmSelf.runProgram()
+    assertTrue(vmSelf.hasError)
+    assertTrue(vmSelf.errMsg.contains("E_CIRCULAR_IMPORT"))
+    assertTrue(vmSelf.errMsg.contains("a.up -> a.up"))
+
+    # 2. 2-node cycle: a.up -> b.up -> a.up
+    vm2 = UsInterp("import 'b.up'", "a.up", sandboxStrict())
+    vm2.registerModule("b.up", "import 'a.up'")
+    vm2.registerModule("a.up", "import 'b.up'")
+    vm2.runProgram()
+    assertTrue(vm2.hasError)
+    assertTrue(vm2.errMsg.contains("E_CIRCULAR_IMPORT"))
+    assertTrue(vm2.errMsg.contains("a.up -> b.up -> a.up"))
+
+    # 3. 3-node cycle: main.up -> m1.up -> m2.up -> m3.up -> m1.up
+    vm3 = UsInterp("import 'm1.up'", "main.up", sandboxStrict())
+    vm3.registerModule("m1.up", "import 'm2.up'")
+    vm3.registerModule("m2.up", "import 'm3.up'")
+    vm3.registerModule("m3.up", "import 'm1.up'")
+    vm3.runProgram()
+    assertTrue(vm3.hasError)
+    assertTrue(vm3.errMsg.contains("E_CIRCULAR_IMPORT"))
+    assertTrue(vm3.errMsg.contains("m1.up -> m2.up -> m3.up -> m1.up"))
+
+    # 4. Valid diamond dependency: main -> left & right, both import shared.up (executed once!)
+    vmDia = UsInterp("import 'left.up'\nimport 'right.up'\nprint(sharedVal, leftVal, rightVal)", "main.up", sandboxStrict())
+    vmDia.disableFastPath = true
+    vmDia.registerModule("shared.up", "sharedVal = 10\nprint('init_shared')")
+    vmDia.registerModule("left.up", "import 'shared.up'\nleftVal = sharedVal + 5")
+    vmDia.registerModule("right.up", "import 'shared.up'\nrightVal = sharedVal + 20")
+    vmDia.runProgram()
+    assertFalse(vmDia.hasError)
+    assertEq(len(vmDia.outputs), 2)
+    assertEq(vmDia.outputs[0], "init_shared")
+    assertEq(vmDia.outputs[1], "10 15 30")
+}
+
+test "sampling CPU profiler and REPL auto-completion / history persistence" {
+    # 1. Sampling CPU profiler ranks hot function above cold function
+    profSrc = """
+func hotWork(n: int) -> int {
+    s = 0
+    for i in range(n) { s += i }
+    return s
+}
+func coldWork() -> int { return 42 }
+print(hotWork(300) + coldWork())
+"""
+    vmP = UsInterp(profSrc, "prof.us", sandboxStrict())
+    vmP.profEnabled = true
+    vmP.profInterval = 5
+    vmP.runProgram()
+    assertFalse(vmP.hasError)
+    assertTrue(vmP.profTotalSamples > 10)
+    rep = vmP.profileReport()
+    assertTrue(rep.contains("CPU profile ("))
+    assertTrue(rep.contains("hotWork"))
+    assertTrue(rep.contains("Hot lines:"))
+
+    # 2. REPL auto-completion across commands, builtins, and user declarations/vars
+    decls = ["func myHelper(x: int) -> int => x + 1", "class MyWidget { x: int }"]
+    stmts = ["myCount = 10"]
+    cMy = upxReplComplete("my", decls, stmts)
+    assertTrue(cMy.contains("myHelper"))
+    assertTrue(cMy.contains("myCount"))
+    cCmd = upxReplComplete(":p", decls, stmts)
+    assertTrue(cCmd.contains(":profile"))
+    cCls = upxReplComplete("My", decls, stmts)
+    assertTrue(cCls.contains("MyWidget"))
+
+    # 3. REPL history save & load roundtrip + max entry cap
+    hPath = file.tempDir().replace("\\", "/") + "/upx_repl_hist_" + str(time.nowUs()) + ".txt"
+    histIn = ["x = 1", "y = 2", "z = x + y", "print(z)"]
+    assertTrue(upxReplSaveHistory(hPath, histIn, 3))
+    histOut = upxReplLoadHistory(hPath)
+    assertEq(len(histOut), 3)
+    assertEq(histOut[0], "y = 2")
+    assertEq(histOut[2], "print(z)")
+    file.remove(hPath)
+
+    # 4. REPL :complete and :profile commands execute cleanly
+    assertTrue(upxReplHandleLine(":complete my", decls, stmts, sandboxStrict()))
+    assertTrue(upxReplHandleLine(":profile myHelper(41)", decls, stmts, sandboxStrict()))
+}

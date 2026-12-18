@@ -6,7 +6,8 @@ import file
 import usParseSource, usParseSourceWithOpts, usDecodeJsxEntities from upx_parser
 import UsNode from upx_ast
 import bcCompileProgram, bcRun, bcWantsJit from bytecode
-import jitRun, jitInspect, jitIsX64Linux from jit
+import jitRun, jitInspect from jit
+import jitIsX64Linux from jit_runtime
 import UsInterp, usPow from interp
 import sandboxTrusted, sandboxStrict from sandbox
 import fastCompileUp, fastWantsJit, fastRunVm from upx_fast

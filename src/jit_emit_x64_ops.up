@@ -1,0 +1,1140 @@
+# upx JIT x86-64 opcode emitter submodule: focused per-category bytecode lowering
+# (loads/moves, arithmetic, div/mod/bitwise, comparisons/branches, calls/conversions, lists).
+
+import BcOp, BcChunk from bytecode
+import RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, JCC_B, JCC_AE, JCC_E, JCC_NE, JCC_BE, JCC_A, JCC_S, JCC_P, JCC_L, JCC_GE, JCC_LE, JCC_G, SET_B, SET_AE, SET_E, SET_NE, SET_BE, SET_A, SET_P, SET_NP, SET_L, SET_GE, SET_LE, SET_G, JitMagic, jitMagicSigned64, JitAsm from jit_asm_x64
+import JT_UNK, JT_INT, JT_FLT, JT_STR, JT_BOOL, JT_NIL, JT_LIST_I, JT_LIST_F, JT_LIST_UNK, JT_CONFLICT, JitFuncInfo, jitIsCmpOp, jitBranchTarget from jit_cfg
+import JitCompiler from jit
+import JitEmitState from jit_emit_x64
+
+## Emits Halt, loads, Mov, AddImm/SubImm (with call fusion), and ForStep.
+func jitX64EmitLoadAndStep(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.Halt {
+        jc.emitEpilogue(st.fn)
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.LoadInt {
+        st.cValid[a] = 1
+        st.cVal[a] = b
+        st.fcReg[a] = -1
+        if !jc.canElideLoadInt(st.fn, st.pc, a, b, st.isTarget) {
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.movRI(d, b)
+            jc.finishGpr(st.fn, a, d)
+        }
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.LoadFloat {
+        st.cValid[a] = 0
+        fv = jc.ch.fconsts[b]
+        if fv != 0.0 { st.fcNonZero[a] = 1 } else { st.fcNonZero[a] = 0 }
+        cx = -1
+        if b >= 0 && b < len(st.fn.fconstRegs) { cx = st.fn.fconstRegs[b] }
+        if cx >= 0 {
+            st.fcReg[a] = cx
+            if !jc.canElideLoadFloat(st.fn, st.pc, a, st.isTarget) {
+                jc.storeFlt(st.fn, a, cx)
+            }
+        } else {
+            st.fcReg[a] = -1
+            if st.fn.vlocFlt[a] >= 0 {
+                jc.asm.movsdImm(st.fn.vlocFlt[a], fv)
+            } else {
+                jc.asm.movsdImm(14, fv)
+                jc.storeFlt(st.fn, a, 14)
+            }
+        }
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.LoadStr || op == BcOp.LoadBool {
+        d = jc.dstGpr(st.fn, a, RAX)
+        jc.asm.movRI(d, b)
+        jc.finishGpr(st.fn, a, d)
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.LoadNil {
+        if st.fn.vHasGpr[a] == 1 {
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.movRI(d, 0)
+            jc.finishGpr(st.fn, a, d)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Mov {
+        if jc.pcDstTy[st.pc] == JT_FLT {
+            sx = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
+            jc.storeFlt(st.fn, a, sx)
+            st.cValid[a] = 0; st.fcReg[a] = -1
+        } else {
+            sb = jc.loadGpr(st.fn, b, RAX)
+            jc.storeGpr(st.fn, a, sb)
+            st.cValid[a] = st.cValid[b]
+            st.cVal[a] = st.cVal[b]
+            st.fcReg[a] = -1
+        }
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.AddImm || op == BcOp.SubImm {
+        delta = c
+        if op == BcOp.SubImm { delta = -c }
+        # Peephole: fuse AddImm/SubImm -> 1-arg int Call directly into RDI!
+        if st.fn.hasLiveness && !jc.hasSteps && st.pc + 1 < st.fn.endPc && st.isTarget[st.relPc + 1] == 0 && jc.ch.ops[st.pc + 1] == BcOp.Call && jc.ch.rc[st.pc + 1] == a && ((st.fn.liveOut[st.relPc + 1] >> a) & 1) == 0 && delta >= -2147483648 && delta <= 2147483647 {
+            calleeId = jc.ch.rb[st.pc + 1]
+            callee = jc.funcs[calleeId]
+            if callee.arity == 1 && callee.paramTy[0] != JT_FLT {
+                sb = jc.loadGpr(st.fn, b, RAX)
+                jc.asm.leaRM(RDI, sb, delta)
+                jc.callPatchesOff.push(jc.asm.callRel32())
+                jc.callPatchesFid.push(calleeId)
+                callDst = jc.ch.ra[st.pc + 1]
+                if callee.retTy == JT_FLT {
+                    jc.storeFlt(st.fn, callDst, 0)
+                } else {
+                    jc.storeGpr(st.fn, callDst, RAX)
+                }
+                for ci in range(st.fn.frame) { st.fcReg[ci] = -1 }
+                if jc.needFconstReloadAfter(st.fn, st.pc + 1) { jc.emitReloadFconsts(st.fn) }
+                st.cValid[a] = 0
+                st.cValid[callDst] = 0
+                st.pc += 2
+                return true
+            }
+        }
+        sb = jc.loadGpr(st.fn, b, RAX)
+        d = jc.dstGpr(st.fn, a, RAX)
+        if d == sb {
+            if op == BcOp.AddImm { jc.asm.addRI(d, c) }
+            else { jc.asm.subRI(d, c) }
+        } else if delta >= -2147483648 && delta <= 2147483647 {
+            jc.asm.leaRM(d, sb, delta)
+        } else {
+            jc.asm.movRR(d, sb)
+            if op == BcOp.AddImm { jc.asm.addRI(d, c) }
+            else { jc.asm.subRI(d, c) }
+        }
+        jc.finishGpr(st.fn, a, d)
+        if st.cValid[b] == 1 { st.cValid[a] = 1; st.cVal[a] = st.cVal[b] + delta }
+        else { st.cValid[a] = 0 }
+        st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.ForStep {
+        ga = jc.loadGpr(st.fn, a, RAX)
+        jc.asm.incR(ga)
+        jc.finishGpr(st.fn, a, ga)
+        gb = jc.loadGpr(st.fn, b, RCX)
+        jc.asm.cmpRR(ga, gb)
+        if jc.hasSteps {
+            jDone = jc.asm.jccRel32(JCC_GE)
+            jc.asm.decR(R15)
+            jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+            st.brOffs.push(jc.asm.jmpRel32())
+            st.brTargets.push(c)
+            jc.asm.patchRel32(jDone, jc.asm.pos)
+        } else {
+            st.brOffs.push(jc.asm.jccRel32(JCC_L))
+            st.brTargets.push(c)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits Add (int, float, and string concatenation).
+func jitX64EmitAdd(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.Add {
+        ta = jc.pcDstTy[st.pc]
+        tb = jc.pcBTy[st.pc]
+        tc = jc.pcCTy[st.pc]
+        if ta == JT_STR {
+            if tb == JT_STR {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                jc.asm.movRR(RSI, gb)
+            } else {
+                if tb == JT_FLT {
+                    xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
+                    jc.asm.movsdMX(R14, 120, xb)
+                    jc.asm.movRI(RDX, 0)
+                } else {
+                    gb = jc.loadGpr(st.fn, b, RAX)
+                    jc.asm.movRR(RDX, gb)
+                }
+                jc.asm.movRR(RDI, R14)
+                jc.asm.movRI(RSI, tb)
+                jc.asm.callM(R14, 56)
+                jc.asm.movRR(RSI, RAX)
+            }
+            if tc == JT_STR {
+                gc = jc.loadGpr(st.fn, c, RAX)
+                jc.asm.movRR(RDX, gc)
+                jc.asm.movRR(RDI, R14)
+                jc.asm.callM(R14, 64)
+            } else {
+                jc.asm.push(RSI)
+                jc.asm.subRI(RSP, 8)
+                if tc == JT_FLT {
+                    xc = jc.loadFlt(st.fn, c, tc, 14, st.fcReg)
+                    jc.asm.movsdMX(R14, 120, xc)
+                    jc.asm.movRI(RDX, 0)
+                } else {
+                    gc = jc.loadGpr(st.fn, c, RAX)
+                    jc.asm.movRR(RDX, gc)
+                }
+                jc.asm.movRR(RDI, R14)
+                jc.asm.movRI(RSI, tc)
+                jc.asm.callM(R14, 56)
+                jc.asm.addRI(RSP, 8)
+                jc.asm.pop(RSI)
+                jc.asm.movRR(RDX, RAX)
+                jc.asm.movRR(RDI, R14)
+                jc.asm.callM(R14, 64)
+            }
+            jc.storeGpr(st.fn, a, RAX)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        } else if ta == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
+            xc = jc.loadFlt(st.fn, c, tc, 15, st.fcReg)
+            dx = st.fn.vlocFlt[a]
+            if dx >= 0 {
+                if jc.useAvx {
+                    jc.asm.vaddsdXXX(dx, xb, xc)
+                } else if dx == xb { jc.asm.addsdXX(dx, xc) }
+                else if dx == xc { jc.asm.addsdXX(dx, xb) }
+                else { jc.asm.movsdXX(dx, xb); jc.asm.addsdXX(dx, xc) }
+            } else {
+                if jc.useAvx {
+                    jc.asm.vaddsdXXX(14, xb, xc)
+                } else {
+                    jc.asm.movsdXX(14, xb)
+                    jc.asm.addsdXX(14, xc)
+                }
+                jc.storeFlt(st.fn, a, 14)
+            }
+        } else {
+            if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                d = jc.dstGpr(st.fn, a, RAX)
+                if d == gb { jc.asm.addRI(d, st.cVal[c]) }
+                else { jc.asm.leaRM(d, gb, st.cVal[c]) }
+                jc.finishGpr(st.fn, a, d)
+            } else if st.cValid[b] == 1 && st.cVal[b] >= -2147483648 && st.cVal[b] <= 2147483647 {
+                gc = jc.loadGpr(st.fn, c, RAX)
+                d = jc.dstGpr(st.fn, a, RAX)
+                if d == gc { jc.asm.addRI(d, st.cVal[b]) }
+                else { jc.asm.leaRM(d, gc, st.cVal[b]) }
+                jc.finishGpr(st.fn, a, d)
+            } else {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                gc = jc.loadGpr(st.fn, c, RCX)
+                d = jc.dstGpr(st.fn, a, RAX)
+                if d == gb { jc.asm.addRR(d, gc) }
+                else if d == gc { jc.asm.addRR(d, gb) }
+                else { jc.asm.movRR(d, gb); jc.asm.addRR(d, gc) }
+                jc.finishGpr(st.fn, a, d)
+            }
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits Sub, Mul, and Div (with constant mul/div elision).
+func jitX64EmitSubMulDiv(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.Sub {
+        if jc.pcDstTy[st.pc] == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
+            xc = jc.loadFlt(st.fn, c, jc.pcCTy[st.pc], 15, st.fcReg)
+            dx = st.fn.vlocFlt[a]
+            if dx >= 0 {
+                if jc.useAvx {
+                    jc.asm.vsubsdXXX(dx, xb, xc)
+                } else if dx != xc {
+                    jc.asm.movsdXX(dx, xb)
+                    jc.asm.subsdXX(dx, xc)
+                } else {
+                    jc.asm.movsdXX(14, xb)
+                    jc.asm.subsdXX(14, xc)
+                    jc.storeFlt(st.fn, a, 14)
+                }
+            } else {
+                if jc.useAvx {
+                    jc.asm.vsubsdXXX(14, xb, xc)
+                } else {
+                    jc.asm.movsdXX(14, xb)
+                    jc.asm.subsdXX(14, xc)
+                }
+                jc.storeFlt(st.fn, a, 14)
+            }
+        } else {
+            if st.cValid[c] == 1 && st.cVal[c] >= -2147483647 && st.cVal[c] <= 2147483647 {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                d = jc.dstGpr(st.fn, a, RAX)
+                if d == gb { jc.asm.subRI(d, st.cVal[c]) }
+                else { jc.asm.leaRM(d, gb, -st.cVal[c]) }
+                jc.finishGpr(st.fn, a, d)
+            } else {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                gc = jc.loadGpr(st.fn, c, RCX)
+                d = jc.dstGpr(st.fn, a, RAX)
+                if d == gc && d != gb {
+                    jc.asm.movRR(RDX, gc)
+                    jc.asm.movRR(d, gb)
+                    jc.asm.subRR(d, RDX)
+                } else {
+                    jc.asm.movRR(d, gb)
+                    jc.asm.subRR(d, gc)
+                }
+                jc.finishGpr(st.fn, a, d)
+            }
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Mul {
+        if jc.pcDstTy[st.pc] == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
+            xc = jc.loadFlt(st.fn, c, jc.pcCTy[st.pc], 15, st.fcReg)
+            dx = st.fn.vlocFlt[a]
+            if dx >= 0 {
+                if jc.useAvx {
+                    jc.asm.vmulsdXXX(dx, xb, xc)
+                } else if dx == xb { jc.asm.mulsdXX(dx, xc) }
+                else if dx == xc { jc.asm.mulsdXX(dx, xb) }
+                else { jc.asm.movsdXX(dx, xb); jc.asm.mulsdXX(dx, xc) }
+            } else {
+                if jc.useAvx {
+                    jc.asm.vmulsdXXX(14, xb, xc)
+                } else {
+                    jc.asm.movsdXX(14, xb)
+                    jc.asm.mulsdXX(14, xc)
+                }
+                jc.storeFlt(st.fn, a, 14)
+            }
+        } else {
+            d = jc.dstGpr(st.fn, a, RAX)
+            if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                jc.emitConstMul(d, gb, st.cVal[c])
+            } else if st.cValid[b] == 1 && st.cVal[b] >= -2147483648 && st.cVal[b] <= 2147483647 {
+                gc = jc.loadGpr(st.fn, c, RAX)
+                jc.emitConstMul(d, gc, st.cVal[b])
+            } else {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                gc = jc.loadGpr(st.fn, c, RCX)
+                if d == gb { jc.asm.imulRR(d, gc) }
+                else if d == gc { jc.asm.imulRR(d, gb) }
+                else { jc.asm.movRR(d, gb); jc.asm.imulRR(d, gc) }
+            }
+            jc.finishGpr(st.fn, a, d)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Div {
+        xb = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
+        xc = jc.loadFlt(st.fn, c, jc.pcCTy[st.pc], 15, st.fcReg)
+        # Elide zero check when divisor is a known non-zero float constant
+        if !(st.fcNonZero[c] == 1 && st.fcReg[c] >= 0) {
+            jc.asm.movqRX(RAX, xc)
+            jc.asm.shlRI(RAX, 1)
+            jc.trapDivPatches.push(jc.asm.jccRel32(JCC_E))
+        }
+        dx = st.fn.vlocFlt[a]
+        if dx >= 0 {
+            if jc.useAvx {
+                jc.asm.vdivsdXXX(dx, xb, xc)
+            } else if dx != xc {
+                jc.asm.movsdXX(dx, xb)
+                jc.asm.divsdXX(dx, xc)
+            } else {
+                jc.asm.movsdXX(14, xb)
+                jc.asm.divsdXX(14, xc)
+                jc.storeFlt(st.fn, a, 14)
+            }
+        } else {
+            if jc.useAvx {
+                jc.asm.vdivsdXXX(14, xb, xc)
+            } else {
+                jc.asm.movsdXX(14, xb)
+                jc.asm.divsdXX(14, xc)
+            }
+            jc.storeFlt(st.fn, a, 14)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1; st.fcNonZero[a] = 0
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits Mod, FloorDiv, Neg, Abs, Not, and bitwise/shift opcodes.
+func jitX64EmitModUnaryBits(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.Mod || op == BcOp.FloorDiv {
+        mode = 0
+        if op == BcOp.FloorDiv { mode = 1 }
+        d = jc.dstGpr(st.fn, a, RAX)
+        if st.cValid[c] == 1 && st.cVal[c] >= 2 {
+            gb = jc.loadGpr(st.fn, b, RCX)
+            jc.emitConstDivMod(st.fn, d, gb, st.cVal[c], mode)
+            jc.finishGpr(st.fn, a, d)
+        } else {
+            gc = jc.loadGpr(st.fn, c, RCX)
+            if gc != RCX { jc.asm.movRR(RCX, gc) }
+            jc.asm.testRR(RCX, RCX)
+            if mode == 0 {
+                jc.trapModPatches.push(jc.asm.jccRel32(JCC_E))
+            } else {
+                jc.trapFdivPatches.push(jc.asm.jccRel32(JCC_E))
+            }
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movRR(RAX, gb)
+            jc.asm.cmpRI(RCX, -1)
+            jNotM1 = jc.asm.jccRel32(JCC_NE)
+            if mode == 0 {
+                jc.asm.xorRR(RDX, RDX)
+            } else {
+                jc.asm.negR(RAX)
+            }
+            jDivDone = jc.asm.jmpRel32()
+            jc.asm.patchRel32(jNotM1, jc.asm.pos)
+            jc.asm.cqo()
+            jc.asm.idivR(RCX)
+            if mode != 0 {
+                jc.asm.testRR(RDX, RDX)
+                jExact = jc.asm.jccRel32(JCC_E)
+                jc.asm.xorRR(RDX, RCX)
+                jc.asm.sarRI(RDX, 63)
+                jc.asm.addRR(RAX, RDX)
+                jc.asm.patchRel32(jExact, jc.asm.pos)
+            }
+            jc.asm.patchRel32(jDivDone, jc.asm.pos)
+            if mode == 0 {
+                jc.storeGpr(st.fn, a, RDX)
+            } else {
+                jc.storeGpr(st.fn, a, RAX)
+            }
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Neg {
+        if jc.pcDstTy[st.pc] == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
+            if xb != 14 { jc.asm.movsdXX(14, xb) }
+            signBit = (-4611686018427387904) - 4611686018427387904
+            jc.asm.movAbs(RAX, signBit)
+            jc.asm.movqXR(15, RAX)
+            jc.asm.xorpdXX(14, 15)
+            jc.storeFlt(st.fn, a, 14)
+        } else {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.movRR(d, gb)
+            jc.asm.negR(d)
+            jc.finishGpr(st.fn, a, d)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Abs {
+        if jc.pcDstTy[st.pc] == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
+            if xb != 14 { jc.asm.movsdXX(14, xb) }
+            jc.asm.movAbs(RAX, 0x7FFFFFFFFFFFFFFF)
+            jc.asm.movqXR(15, RAX)
+            jc.asm.andpdXX(14, 15)
+            jc.storeFlt(st.fn, a, 14)
+        } else {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movRR(RAX, gb)
+            jc.asm.cqo()
+            jc.asm.xorRR(RAX, RDX)
+            jc.asm.subRR(RAX, RDX)
+            jc.storeGpr(st.fn, a, RAX)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Not {
+        tb = jc.pcBTy[st.pc]
+        if tb == JT_STR {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRR(RSI, gb)
+            jc.asm.callM(R14, 104)
+            jc.asm.testRR(RAX, RAX)
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.setccR(SET_E, d)
+            jc.finishGpr(st.fn, a, d)
+        } else if tb == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
+            jc.asm.xorpdXX(15, 15)
+            jc.asm.ucomisdXX(xb, 15)
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.setccR(SET_E, d)
+            jc.finishGpr(st.fn, a, d)
+        } else {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.testRR(gb, gb)
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.setccR(SET_E, d)
+            jc.finishGpr(st.fn, a, d)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor {
+        gb = jc.loadGpr(st.fn, b, RAX)
+        gc = jc.loadGpr(st.fn, c, RCX)
+        d = jc.dstGpr(st.fn, a, RAX)
+        if d == gc && d != gb {
+            jc.asm.movRR(RDX, gc)
+            jc.asm.movRR(d, gb)
+            if op == BcOp.BitAnd { jc.asm.andRR(d, RDX) }
+            else if op == BcOp.BitOr { jc.asm.orRR(d, RDX) }
+            else { jc.asm.xorRR(d, RDX) }
+        } else {
+            jc.asm.movRR(d, gb)
+            if op == BcOp.BitAnd { jc.asm.andRR(d, gc) }
+            else if op == BcOp.BitOr { jc.asm.orRR(d, gc) }
+            else { jc.asm.xorRR(d, gc) }
+        }
+        jc.finishGpr(st.fn, a, d)
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Shl || op == BcOp.Shr {
+        gb = jc.loadGpr(st.fn, b, RAX)
+        d = jc.dstGpr(st.fn, a, RAX)
+        if st.cValid[c] == 1 {
+            jc.asm.movRR(d, gb)
+            if op == BcOp.Shl { jc.asm.shlRI(d, st.cVal[c]) }
+            else { jc.asm.sarRI(d, st.cVal[c]) }
+        } else {
+            gc = jc.loadGpr(st.fn, c, RCX)
+            if d == RCX {
+                jc.asm.movRR(RDX, gb)
+                jc.asm.movRR(RCX, gc)
+                if op == BcOp.Shl { jc.asm.shlCl(RDX) } else { jc.asm.sarCl(RDX) }
+                jc.asm.movRR(d, RDX)
+            } else {
+                jc.asm.movRR(RCX, gc)
+                jc.asm.movRR(d, gb)
+                if op == BcOp.Shl { jc.asm.shlCl(d) } else { jc.asm.sarCl(d) }
+            }
+        }
+        jc.finishGpr(st.fn, a, d)
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits comparisons (with fused cmp+JmpFalse), Jmp, and JmpFalse.
+func jitX64EmitCmpBranches(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne {
+        tb = jc.pcBTy[st.pc]
+        tc = jc.pcCTy[st.pc]
+        canFuse = st.fn.hasLiveness && (st.pc + 1 < st.fn.endPc) && (st.isTarget[st.relPc + 1] == 0) && (jc.ch.ops[st.pc + 1] == BcOp.JmpFalse) && (jc.ch.ra[st.pc + 1] == a) && (((st.fn.liveOut[st.relPc + 1] >> a) & 1) == 0)
+        if tb == JT_STR || tc == JT_STR {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            gc = jc.loadGpr(st.fn, c, RCX)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRR(RSI, gb)
+            jc.asm.movRR(RDX, gc)
+            jc.asm.callM(R14, 80)
+            if canFuse {
+                jc.asm.testRR(RAX, RAX)
+                jcc = JCC_E
+                if op == BcOp.Ne { jcc = JCC_NE }
+                st.brOffs.push(jc.asm.jccRel32(jcc))
+                st.brTargets.push(jc.ch.rb[st.pc + 1])
+                st.cValid[a] = 0; st.fcReg[a] = -1
+                st.pc += 2
+                return true
+            }
+            if op == BcOp.Ne {
+                jc.asm.aluRI(6, RAX, 1)
+            }
+            jc.storeGpr(st.fn, a, RAX)
+            st.cValid[a] = 0; st.fcReg[a] = -1
+            st.pc += 1
+            return true
+        }
+        if tb == JT_FLT || tc == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
+            xc = jc.loadFlt(st.fn, c, tc, 15, st.fcReg)
+            jc.asm.ucomisdXX(xb, xc)
+            if canFuse {
+                tgt = jc.ch.rb[st.pc + 1]
+                if op == BcOp.Lt {
+                    st.brOffs.push(jc.asm.jccRel32(JCC_AE)); st.brTargets.push(tgt)
+                    st.brOffs.push(jc.asm.jccRel32(JCC_P)); st.brTargets.push(tgt)
+                } else if op == BcOp.Le {
+                    st.brOffs.push(jc.asm.jccRel32(JCC_A)); st.brTargets.push(tgt)
+                    st.brOffs.push(jc.asm.jccRel32(JCC_P)); st.brTargets.push(tgt)
+                } else if op == BcOp.Gt {
+                    st.brOffs.push(jc.asm.jccRel32(JCC_BE)); st.brTargets.push(tgt)
+                    st.brOffs.push(jc.asm.jccRel32(JCC_P)); st.brTargets.push(tgt)
+                } else if op == BcOp.Ge {
+                    st.brOffs.push(jc.asm.jccRel32(JCC_B)); st.brTargets.push(tgt)
+                    st.brOffs.push(jc.asm.jccRel32(JCC_P)); st.brTargets.push(tgt)
+                } else if op == BcOp.Eq {
+                    st.brOffs.push(jc.asm.jccRel32(JCC_NE)); st.brTargets.push(tgt)
+                    st.brOffs.push(jc.asm.jccRel32(JCC_P)); st.brTargets.push(tgt)
+                } else {
+                    jNan = jc.asm.jccRel32(JCC_P)
+                    st.brOffs.push(jc.asm.jccRel32(JCC_E)); st.brTargets.push(tgt)
+                    jc.asm.patchRel32(jNan, jc.asm.pos)
+                }
+                st.cValid[a] = 0; st.fcReg[a] = -1
+                st.pc += 2
+                return true
+            }
+            d = jc.dstGpr(st.fn, a, RAX)
+            if op == BcOp.Lt {
+                jc.asm.ucomisdXX(xc, xb)
+                jc.asm.setccR(SET_A, d)
+            } else if op == BcOp.Le {
+                jc.asm.ucomisdXX(xc, xb)
+                jc.asm.setccR(SET_AE, d)
+            } else if op == BcOp.Gt {
+                jc.asm.setccR(SET_A, d)
+            } else if op == BcOp.Ge {
+                jc.asm.setccR(SET_AE, d)
+            } else if op == BcOp.Eq {
+                d1 = d
+                if d1 == RAX { d1 = RDX }
+                tmpP = RCX
+                if d1 == RCX { tmpP = RDX }
+                jc.asm.setccR(SET_E, d1)
+                jc.asm.setccR(SET_NP, tmpP)
+                jc.asm.andRR(d1, tmpP)
+                d = d1
+            } else {
+                d1 = d
+                if d1 == RAX { d1 = RDX }
+                tmpP = RCX
+                if d1 == RCX { tmpP = RDX }
+                jc.asm.setccR(SET_NE, d1)
+                jc.asm.setccR(SET_P, tmpP)
+                jc.asm.orRR(d1, tmpP)
+                d = d1
+            }
+            jc.finishGpr(st.fn, a, d)
+            st.cValid[a] = 0; st.fcReg[a] = -1
+            st.pc += 1
+            return true
+        }
+        if canFuse {
+            st.brOffs.push(jc.emitIntCmpJmpFalse(op, st.fn, b, c, st.cValid, st.cVal))
+            st.brTargets.push(jc.ch.rb[st.pc + 1])
+            st.cValid[a] = 0; st.fcReg[a] = -1
+            st.pc += 2
+            return true
+        }
+        gL = jc.loadGpr(st.fn, b, RAX)
+        if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
+            jc.asm.cmpRI(gL, st.cVal[c])
+        } else {
+            gR = jc.loadGpr(st.fn, c, RCX)
+            jc.asm.cmpRR(gL, gR)
+        }
+        d = jc.dstGpr(st.fn, a, RAX)
+        so = SET_E
+        if op == BcOp.Lt { so = SET_L }
+        else if op == BcOp.Le { so = SET_LE }
+        else if op == BcOp.Gt { so = SET_G }
+        else if op == BcOp.Ge { so = SET_GE }
+        else if op == BcOp.Ne { so = SET_NE }
+        jc.asm.setccR(so, d)
+        jc.finishGpr(st.fn, a, d)
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Jmp {
+        if a < st.pc && jc.hasSteps {
+            jc.asm.decR(R15)
+            jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+        }
+        st.brOffs.push(jc.asm.jmpRel32())
+        st.brTargets.push(a)
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.JmpFalse {
+        ta = jc.pcBTy[st.pc]
+        if ta == JT_STR {
+            ga = jc.loadGpr(st.fn, a, RAX)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRR(RSI, ga)
+            jc.asm.callM(R14, 104)
+            jc.asm.testRR(RAX, RAX)
+            st.brOffs.push(jc.asm.jccRel32(JCC_E))
+            st.brTargets.push(b)
+        } else if ta == JT_FLT {
+            xa = jc.loadFlt(st.fn, a, ta, 14, st.fcReg)
+            jc.asm.xorpdXX(15, 15)
+            jc.asm.ucomisdXX(xa, 15)
+            st.brOffs.push(jc.asm.jccRel32(JCC_E))
+            st.brTargets.push(b)
+        } else {
+            ga = jc.loadGpr(st.fn, a, RAX)
+            jc.asm.testRR(ga, ga)
+            st.brOffs.push(jc.asm.jccRel32(JCC_E))
+            st.brTargets.push(b)
+        }
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits Call, Ret, and Print opcodes.
+func jitX64EmitCallRetPrint(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.Call {
+        callee = jc.funcs[b]
+        argGprs = [RDI, RSI, RDX, RCX, R8, R9]
+        intIdx = 0
+        fltIdx = 0
+        cOff = jc.pcCallOff[st.pc]
+        for ai in range(callee.arity) {
+            srcV = c + ai
+            srcTy = jc.callArgTys[cOff + ai]
+            if callee.paramTy[ai] == JT_FLT {
+                sx = jc.loadFlt(st.fn, srcV, srcTy, 14, st.fcReg)
+                jc.asm.movsdXX(fltIdx, sx)
+                fltIdx += 1
+            } else {
+                sg = jc.loadGpr(st.fn, srcV, RAX)
+                jc.asm.movRR(argGprs[intIdx], sg)
+                intIdx += 1
+            }
+        }
+        if jc.hasSteps {
+            jc.asm.decR(R15)
+            jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+            jc.asm.incM(R14, 8)
+            jc.asm.movRM(RAX, R14, 8)
+            jc.asm.movRM(RCX, R14, 16)
+            jc.asm.cmpRR(RAX, RCX)
+            jc.trapDepthPatches.push(jc.asm.jccRel32(JCC_G))
+        }
+        jc.callPatchesOff.push(jc.asm.callRel32())
+        jc.callPatchesFid.push(b)
+        if jc.hasSteps {
+            jc.asm.decM(R14, 8)
+        }
+        if callee.retTy == JT_FLT {
+            jc.storeFlt(st.fn, a, 0)
+        } else {
+            jc.storeGpr(st.fn, a, RAX)
+        }
+        for ci in range(st.fn.frame) { st.fcReg[ci] = -1 }
+        if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        st.cValid[a] = 0
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Ret {
+        ta = jc.pcBTy[st.pc]
+        if st.fn.retTy == JT_FLT {
+            if ta == JT_NIL {
+                jc.asm.xorpdXX(0, 0)
+            } else {
+                xa = jc.loadFlt(st.fn, a, ta, 0, st.fcReg)
+                if xa != 0 { jc.asm.movsdXX(0, xa) }
+            }
+        } else {
+            if ta == JT_NIL {
+                jc.asm.movRI(RAX, 0)
+            } else {
+                ga = jc.loadGpr(st.fn, a, RAX)
+                if ga != RAX { jc.asm.movRR(RAX, ga) }
+            }
+        }
+        jc.emitEpilogue(st.fn)
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.Print {
+        jc.asm.movRR(RDI, R14)
+        jc.asm.callM(R14, 32)
+        for ci in range(st.fn.frame) { st.fcReg[ci] = -1 }
+        pOff = jc.pcPrintOff[st.pc]
+        for pi in range(b) {
+            vr = a + pi
+            vt = jc.printArgTys[pOff + pi]
+            if vt == JT_FLT {
+                xv = jc.loadFlt(st.fn, vr, vt, 14, st.fcReg)
+                jc.asm.movsdMX(R14, 120, xv)
+                jc.asm.movRI(RDX, 0)
+            } else {
+                gv = jc.loadGpr(st.fn, vr, RAX)
+                jc.asm.movRR(RDX, gv)
+            }
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRI(RSI, vt)
+            jc.asm.callM(R14, 40)
+        }
+        jc.asm.movRR(RDI, R14)
+        jc.asm.callM(R14, 48)
+        if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits ToStr, ToInt, ToFloat, and StrLen opcodes.
+func jitX64EmitConvAndLen(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.ToStr {
+        tb = jc.pcBTy[st.pc]
+        if tb == JT_STR {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.storeGpr(st.fn, a, gb)
+        } else {
+            if tb == JT_FLT {
+                xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
+                jc.asm.movsdMX(R14, 120, xb)
+                jc.asm.movRI(RDX, 0)
+            } else {
+                gb = jc.loadGpr(st.fn, b, RAX)
+                jc.asm.movRR(RDX, gb)
+            }
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRI(RSI, tb)
+            jc.asm.callM(R14, 56)
+            jc.storeGpr(st.fn, a, RAX)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.ToInt {
+        tb = jc.pcBTy[st.pc]
+        if tb == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.cvttsd2siRX(d, xb)
+            jc.finishGpr(st.fn, a, d)
+        } else if tb == JT_STR {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRR(RSI, gb)
+            jc.asm.callM(R14, 88)
+            jc.storeGpr(st.fn, a, RAX)
+        } else {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.storeGpr(st.fn, a, gb)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.ToFloat {
+        tb = jc.pcBTy[st.pc]
+        if tb == JT_FLT {
+            xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
+            jc.storeFlt(st.fn, a, xb)
+        } else if tb == JT_STR {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRR(RSI, gb)
+            jc.asm.callM(R14, 128)
+            jc.asm.movsdXM(14, R14, 120)
+            jc.storeFlt(st.fn, a, 14)
+        } else {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            dx = st.fn.vlocFlt[a]
+            if dx >= 0 {
+                jc.asm.cvtsi2sdXR(dx, gb)
+            } else {
+                jc.asm.cvtsi2sdXR(14, gb)
+                jc.storeFlt(st.fn, a, 14)
+            }
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.StrLen {
+        tb = jc.pcBTy[st.pc]
+        if tb == JT_LIST_I || tb == JT_LIST_F {
+            if st.fn.hoistListVreg == b && st.fn.hoistListLenReg >= 0 {
+                jc.storeGpr(st.fn, a, st.fn.hoistListLenReg)
+            } else {
+                gLst = jc.loadGpr(st.fn, b, RAX)
+                d = jc.dstGpr(st.fn, a, RAX)
+                jc.asm.movRM(d, gLst, 8)
+                jc.finishGpr(st.fn, a, d)
+            }
+        } else {
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.movRR(RSI, gb)
+            jc.asm.callM(R14, 72)
+            jc.storeGpr(st.fn, a, RAX)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1; st.fcNonZero[a] = 0
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits ListNew, ListFill (inline rep stosq), and ListPush.
+func jitX64EmitListAllocPush(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.ListNew {
+        jc.asm.movRR(RDI, R14)
+        jc.asm.movRI(RSI, 16)
+        jc.asm.callM(R14, 136)  # cbListNew
+        jc.storeGpr(st.fn, a, RAX)
+        if st.fn.hoistListVreg == a && st.fn.hoistListPtrReg >= 0 {
+            jc.asm.movRM(st.fn.hoistListPtrReg, RAX, 0)
+            if st.fn.hoistListLenReg >= 0 { jc.asm.movRM(st.fn.hoistListLenReg, RAX, 8) }
+        }
+        for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+        if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        st.cValid[a] = 0
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.ListFill {
+        gn = jc.loadGpr(st.fn, b, RAX)
+        if jc.pcDstTy[st.pc] == JT_LIST_F {
+            xv = jc.loadFlt(st.fn, c, jc.pcCTy[st.pc], 14, st.fcReg)
+            jc.asm.movqRX(RDX, xv)
+            jc.asm.push(gn)
+            jc.asm.push(RDX)
+            jc.asm.movRR(RSI, gn)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.callM(R14, 160)  # cbListAllocLen
+            jc.asm.pop(RDX)
+            jc.asm.pop(RCX)
+        } else if st.cValid[c] == 1 && st.cVal[c] == 0 {
+            jc.asm.movRI(RDX, 0)
+            jc.asm.movRR(RSI, gn)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.callM(R14, 152)  # cbListFillI (calloc zero-fill fast path)
+            jc.storeGpr(st.fn, a, RAX)
+            if st.fn.hoistListVreg == a && st.fn.hoistListPtrReg >= 0 {
+                jc.asm.movRM(st.fn.hoistListPtrReg, RAX, 0)
+                if st.fn.hoistListLenReg >= 0 { jc.asm.movRM(st.fn.hoistListLenReg, RAX, 8) }
+            }
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+            st.cValid[a] = 0
+            st.pc += 1
+            return true
+        } else {
+            gv = jc.loadGpr(st.fn, c, RCX)
+            jc.asm.push(gn)
+            jc.asm.push(gv)
+            jc.asm.movRR(RSI, gn)
+            jc.asm.movRR(RDI, R14)
+            jc.asm.callM(R14, 160)  # cbListAllocLen
+            jc.asm.pop(RDX)
+            jc.asm.pop(RCX)
+        }
+        # Inline hardware rep stosq fill: RAX=hdr, RCX=cnt, RDX=raw64 val
+        jc.asm.testRR(RAX, RAX)
+        jSkip1 = jc.asm.jccRel32(JCC_E)
+        jc.asm.testRR(RCX, RCX)
+        jSkip2 = jc.asm.jccRel32(JCC_LE)
+        jc.asm.movRM(RDI, RAX, 0)
+        jc.asm.movRR(RSI, RAX)
+        jc.asm.movRR(RAX, RDX)
+        jc.asm.repStosq()
+        jc.asm.movRR(RAX, RSI)
+        jc.asm.patchRel32(jSkip1, jc.asm.pos)
+        jc.asm.patchRel32(jSkip2, jc.asm.pos)
+        jc.storeGpr(st.fn, a, RAX)
+        if st.fn.hoistListVreg == a && st.fn.hoistListPtrReg >= 0 {
+            jc.asm.movRM(st.fn.hoistListPtrReg, RAX, 0)
+            if st.fn.hoistListLenReg >= 0 { jc.asm.movRM(st.fn.hoistListLenReg, RAX, 8) }
+        }
+        for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+        if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        st.cValid[a] = 0
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.ListPush {
+        # Inline fast path: if len < cap store directly, else call cbListGrow
+        gLst = jc.loadGpr(st.fn, a, RDX)
+        jc.asm.movRM(RAX, gLst, 8)
+        jc.asm.cmpRM(RAX, gLst, 16)
+        jFast = jc.asm.jccRel32(JCC_B)
+        jc.asm.movRR(RDI, R14)
+        jc.asm.movRR(RSI, gLst)
+        jc.asm.callM(R14, 144)  # cbListGrow
+        jc.emitReloadFconsts(st.fn)
+        jc.asm.patchRel32(jFast, jc.asm.pos)
+        # Note: on slow path, callee-saved regs survived; reload gLst if spilled
+        gLst2 = jc.loadGpr(st.fn, a, RDX)
+        if jc.pcDstTy[st.pc] == JT_LIST_F {
+            xv = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
+            jc.asm.movRM(RAX, gLst2, 8)
+            jc.asm.movRM(RCX, gLst2, 0)
+            jc.asm.movsdMXIdx8(RCX, RAX, xv)
+        } else {
+            jc.asm.movRM(RCX, gLst2, 0)
+            jc.asm.movRM(RDX, gLst2, 8)
+            gv = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movMRIdx8(RCX, RDX, gv)
+            gLst2 = jc.loadGpr(st.fn, a, RDX)
+        }
+        jc.asm.incM(gLst2, 8)
+        for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+        st.pc += 1
+        return true
+    }
+
+    return false
+}
+
+## Emits ListGet (with fused add) and ListSet with bounds-check traps.
+func jitX64EmitListAccess(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c: int) -> bool {
+    if op == BcOp.ListGet {
+        gIdx = jc.loadGpr(st.fn, c, RCX)
+        dataR = RAX
+        if st.fn.hoistListVreg == b && st.fn.hoistListPtrReg >= 0 {
+            if st.fn.hoistListLenReg >= 0 {
+                jc.asm.cmpRR(gIdx, st.fn.hoistListLenReg)
+            } else {
+                gLst = jc.loadGpr(st.fn, b, RDX)
+                jc.asm.cmpRM(gIdx, gLst, 8)
+            }
+            jc.trapBoundsPatches.push(jc.asm.jccRel32(JCC_AE))
+            dataR = st.fn.hoistListPtrReg
+        } else {
+            gLst = jc.loadGpr(st.fn, b, RDX)
+            jc.asm.cmpRM(gIdx, gLst, 8)
+            jc.trapBoundsPatches.push(jc.asm.jccRel32(JCC_AE))
+            jc.asm.movRM(RAX, gLst, 0)
+        }
+        if jc.pcDstTy[st.pc] == JT_FLT {
+            dx = st.fn.vlocFlt[a]
+            if dx >= 0 {
+                jc.asm.movsdXMIdx8(dx, dataR, gIdx)
+            } else {
+                jc.asm.movsdXMIdx8(14, dataR, gIdx)
+                jc.storeFlt(st.fn, a, 14)
+            }
+        } else {
+            # Peephole: fuse `tmp = list[i]; acc = acc + tmp` -> `add acc, [dataR + i*8]`!
+            fusedAdd = false
+            if st.fn.hasLiveness && st.pc + 1 < st.fn.endPc && st.isTarget[st.relPc + 1] == 0 && jc.ch.ops[st.pc + 1] == BcOp.Add && jc.pcDstTy[st.pc + 1] == JT_INT && ((st.fn.liveOut[st.relPc + 1] >> a) & 1) == 0 {
+                na = jc.ch.ra[st.pc + 1]
+                nb = jc.ch.rb[st.pc + 1]
+                nc = jc.ch.rc[st.pc + 1]
+                if ((nb == na && nc == a) || (nc == na && nb == a)) && st.fn.vlocGpr[na] >= 0 && na != a {
+                    jc.asm.addRMIdx8(st.fn.vlocGpr[na], dataR, gIdx)
+                    st.cValid[a] = 0; st.cValid[na] = 0
+                    st.fcReg[a] = -1; st.fcReg[na] = -1
+                    st.fcNonZero[a] = 0; st.fcNonZero[na] = 0
+                    st.pc += 2
+                    fusedAdd = true
+                }
+            }
+            if fusedAdd { return true }
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.movRMIdx8(d, dataR, gIdx)
+            jc.finishGpr(st.fn, a, d)
+        }
+        st.cValid[a] = 0; st.fcReg[a] = -1; st.fcNonZero[a] = 0
+        st.pc += 1
+        return true
+    }
+
+    if op == BcOp.ListSet {
+        gIdx = jc.loadGpr(st.fn, b, RCX)
+        dataR = RDX
+        if st.fn.hoistListVreg == a && st.fn.hoistListPtrReg >= 0 {
+            if st.fn.hoistListLenReg >= 0 {
+                jc.asm.cmpRR(gIdx, st.fn.hoistListLenReg)
+            } else {
+                gLst = jc.loadGpr(st.fn, a, RDX)
+                jc.asm.cmpRM(gIdx, gLst, 8)
+            }
+            jc.trapBoundsPatches.push(jc.asm.jccRel32(JCC_AE))
+            dataR = st.fn.hoistListPtrReg
+        } else {
+            gLst = jc.loadGpr(st.fn, a, RDX)
+            jc.asm.cmpRM(gIdx, gLst, 8)
+            jc.trapBoundsPatches.push(jc.asm.jccRel32(JCC_AE))
+            jc.asm.movRM(RDX, gLst, 0)
+        }
+        if jc.pcDstTy[st.pc] == JT_LIST_F {
+            xv = jc.loadFlt(st.fn, c, jc.pcCTy[st.pc], 14, st.fcReg)
+            jc.asm.movsdMXIdx8(dataR, gIdx, xv)
+        } else if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
+            jc.asm.movMIIdx8(dataR, gIdx, st.cVal[c])
+        } else {
+            gv = jc.loadGpr(st.fn, c, RAX)
+            jc.asm.movMRIdx8(dataR, gIdx, gv)
+        }
+        st.pc += 1
+        return true
+    }
+    return false
+}
+

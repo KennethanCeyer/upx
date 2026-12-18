@@ -1,0 +1,985 @@
+# upx parser submodule: Program, import/export, class, interface, enum, and function declarations.
+
+import TokKind, Tok from token
+import NodeKind, Node from ast
+import Diag, diagDedup from diag
+import UsTok, usIsIdentLike, usIsAssignOp from upx_tok
+import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
+import UsParser from upx_parser
+
+## Parses program.
+func usParseProgram(p: UsParser) -> nil {
+    testIdx = 0
+    stmtCnt = 0
+    while p.curTok.kind != TokKind.EOF {
+        p.skipSemi()
+        if p.curTok.kind == TokKind.EOF { break }
+        if stmtCnt > 0 {
+            prevT = p.prevTok
+            curT = p.curTok
+            if prevT.kind != TokKind.EOF && prevT.kind != TokKind.Semicolon && prevT.kind != TokKind.RBrace && prevT.kind != TokKind.LBrace && curT.line == prevT.line && curT.file == prevT.file {
+                if prevT.kind == TokKind.Str && curT.kind == TokKind.Str {
+                    p.addErr("E_ADJACENT_LITERAL", "adjacent string literals are not allowed", "use '+' to concatenate strings or separate statements with a newline or ';'", curT)
+                } else {
+                    p.addErr("E_PARSE", "unexpected token '" + curT.val + "' on the same line", "separate statements with a newline or ';'", curT)
+                }
+                badLn = curT.line
+                recBefore = p.sc.pos
+                while p.curTok.kind != TokKind.EOF && p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.Semicolon && p.curTok.line == badLn {
+                    p.adv()
+                }
+                if p.sc.pos == recBefore && p.curTok.kind != TokKind.EOF {
+                    p.adv()
+                }
+                continue
+            }
+        }
+        beforePos = p.sc.pos
+        beforeTok = p.cur().startByte
+        st = p.parseTopLevel(testIdx)
+        if st >= 0 {
+            nd = p.nodes[st]
+            if nd.kind == NodeKind.FuncDecl && nd.i1 == 1 {
+                testIdx += 1
+            }
+            p.stmts.push(st)
+        }
+        stmtCnt += 1
+        if p.sc.pos == beforePos && p.curTok.startByte == beforeTok && p.curTok.kind != TokKind.EOF {
+            p.adv()
+        }
+    }
+    for di in range(len(p.sc.diags)) {
+        d0 = p.sc.diags[di]
+        p.diags.push(d0)
+        p.errs.push("lex error at " + d0.file + ":" + str(d0.line) + ":" + str(d0.col) + ": " + d0.msg)
+    }
+    if len(p.diags) > 1 {
+        p.diags = diagDedup(p.diags)
+    }
+}
+
+## Parses annotation val.
+func usParseAnnotationVal(p: UsParser) -> str {
+    t = p.cur()
+    if t.kind == TokKind.Str { p.adv(); return "s:" + t.val }
+    if t.kind == TokKind.Int { p.adv(); return "i:" + t.val }
+    if t.kind == TokKind.Float { p.adv(); return "f:" + t.val }
+    if t.kind == TokKind.Minus {
+        p.adv()
+        nt = p.adv()
+        if nt.kind == TokKind.Float { return "f:-" + nt.val }
+        return "i:-" + nt.val
+    }
+    if t.kind == TokKind.KwTrue { p.adv(); return "b:true" }
+    if t.kind == TokKind.KwFalse { p.adv(); return "b:false" }
+    if t.kind == TokKind.KwNil || t.kind == UsTok.KwNull { p.adv(); return "n:" }
+    v = p.expectIdentName().val
+    while p.curTok.kind == TokKind.Dot {
+        p.adv()
+        v = v + "." + p.expectIdentName().val
+    }
+    return "s:" + v
+}
+
+## Parses annotations.
+func usParseAnnotations(p: UsParser) -> List<int> {
+    if p.curTok.kind != TokKind.At { return p.emptyKids }
+    res = List<int>()
+    while p.curTok.kind == TokKind.At {
+        t0 = p.adv()
+        annName = p.expectIdentName().val
+        while p.curTok.kind == TokKind.Dot {
+            p.adv()
+            annName = annName + "." + p.expectIdentName().val
+        }
+        aid = p.addNode(NodeKind.AnnotationDecl, annName, "", 0, -1, -1, -1, t0)
+        if p.curTok.kind == TokKind.LParen {
+            p.adv()
+            while p.curTok.kind != TokKind.RParen && p.curTok.kind != TokKind.EOF {
+                if usIsIdentLike(p.curTok.kind) && p.peekKind() == TokKind.Assign {
+                    k = p.adv().val
+                    p.adv()
+                    v = p.parseAnnotationVal()
+                    p.pushS(aid, k)
+                    p.pushT(aid, v)
+                } else {
+                    v = p.parseAnnotationVal()
+                    p.pushS(aid, "")
+                    p.pushT(aid, v)
+                }
+                if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+            }
+            p.expect(TokKind.RParen)
+        }
+        res.push(aid)
+        p.skipSemi()
+    }
+    return res
+}
+
+## Performs attach annotations on UsParser.
+func usAttachAnnotations(p: UsParser, anns: List<int>, kind: str, owner: str, target: str, meta: str) -> nil {
+    info = kind + "|" + owner + "|" + target + "|" + meta
+    for i in range(len(anns)) {
+        p.nodes[anns[i]].s2 = info
+        p.annotations.push(anns[i])
+    }
+}
+
+## Parses top level.
+func usParseTopLevel(p: UsParser, testIdx: int) -> int {
+    anns = p.parseAnnotations()
+    t = p.cur()
+    if t.kind == TokKind.KwImport && p.peekKind() != TokKind.LParen && p.peekKind() != TokKind.Dot {
+        iid = p.parseImport()
+        p.imports.push(iid)
+        return iid
+    }
+    if t.kind == UsTok.KwExport {
+        eid = p.parseExport(anns)
+        p.exports.push(eid)
+        return eid
+    }
+    if t.kind == UsTok.KwDeclare {
+        p.adv()
+        nt = p.cur()
+        if nt.val == "global" || nt.val == "module" || nt.val == "namespace" {
+            p.adv()
+            if p.cur().kind == TokKind.Str || usIsIdentLike(p.cur().kind) { p.adv() }
+            if p.cur().kind == TokKind.LBrace {
+                depth = 0
+                while p.cur().kind != TokKind.EOF {
+                    ck = p.cur().kind
+                    p.adv()
+                    if ck == TokKind.LBrace { depth += 1 }
+                    else if ck == TokKind.RBrace {
+                        depth -= 1
+                        if depth <= 0 { break }
+                    }
+                }
+            }
+            return p.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
+        }
+        return p.parseTopLevel(testIdx)
+    }
+    if t.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) {
+        tid = p.parseTypeAlias(false)
+        p.typeAliases.push(tid)
+        return tid
+    }
+    if t.kind == TokKind.KwInterface && usIsIdentLike(p.peekKind()) {
+        iid = p.parseInterface(false)
+        p.interfaces.push(iid)
+        return iid
+    }
+    if t.kind == TokKind.KwEnum {
+        eid = p.parseEnum()
+        p.enums.push(eid)
+        if len(anns) > 0 { p.attachAnnotations(anns, "enum", "", p.nodes[eid].s1, "") }
+        return eid
+    }
+    if t.kind == TokKind.KwClass || t.kind == TokKind.KwAbstract {
+        cid = p.parseClass(false)
+        p.classes.push(cid)
+        if len(anns) > 0 { p.attachAnnotations(anns, "class", "", p.nodes[cid].s1, p.nodes[cid].s2) }
+        return cid
+    }
+    if t.kind == TokKind.KwFunc || t.kind == UsTok.KwFunction || t.kind == TokKind.KwSide || (t.kind == UsTok.KwAsync && (p.peekKind() == TokKind.KwFunc || p.peekKind() == UsTok.KwFunction)) {
+        fid = p.parseFuncDecl("", false)
+        p.funcs.push(fid)
+        if len(anns) > 0 { p.attachAnnotations(anns, "func", "", p.nodes[fid].s1, p.nodes[fid].s2) }
+        return fid
+    }
+    if t.kind == TokKind.KwTest && p.peekKind() == TokKind.Str {
+        t0 = p.adv()
+        tname = p.expect(TokKind.Str).val
+        tid = p.addNode(NodeKind.FuncDecl, "__test_" + str(testIdx), "nil", 1, -1, -1, -1, t0)
+        if p.curTok.kind == TokKind.FatArrow {
+            p.adv()
+            st = p.parseStmt()
+            blk = p.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, t0)
+            p.pushKid(blk, st)
+            p.nodes[tid].a = blk
+        } else {
+            p.nodes[tid].a = p.parseBlock(0)
+        }
+        p.tests.push(tid)
+        p.testNames.push(tname)
+        return tid
+    }
+    return p.parseStmt()
+}
+
+# --- Import & Export ---
+
+## Parses import.
+func usParseImport(p: UsParser) -> int {
+    t0 = p.expect(TokKind.KwImport)
+    isTypeOnly = false
+    if p.curTok.kind == TokKind.KwType && (p.peekKind() == TokKind.LBrace || usIsIdentLike(p.peekKind()) || p.peekKind() == TokKind.Star) {
+        isTypeOnly = true
+        p.adv()
+    }
+    # Side-effect import `import './styles.css'`
+    if p.curTok.kind == TokKind.Str {
+        modStr = p.adv().val
+        return p.addNode(UsNode.UsImportDecl, modStr, "side", 0, -1, -1, -1, t0)
+    }
+    # Namespace import `import * as ns from 'mod'`
+    if p.curTok.kind == TokKind.Star {
+        p.adv()
+        p.expect(TokKind.KwAs)
+        ns = p.expectIdentName().val
+        p.expect(TokKind.KwFrom)
+        modStr = p.parseModuleSpec()
+        flag = 0
+        if isTypeOnly { flag = 1 }
+        return p.addNode(UsNode.UsImportDecl, modStr, "*:" + ns, flag, -1, -1, -1, t0)
+    }
+    # Named ESM import `import { a, b as c, type D } from 'mod'`
+    if p.curTok.kind == TokKind.LBrace {
+        nid = p.addNode(UsNode.UsImportDecl, "", "named", 0, -1, -1, -1, t0)
+        if isTypeOnly { p.nodes[nid].i1 = 1 }
+        p.parseImportNamedList(nid)
+        p.expect(TokKind.KwFrom)
+        p.nodes[nid].s1 = p.parseModuleSpec()
+        return nid
+    }
+    # Either `import Default[, { a, b }] from 'mod'` OR up-style `import a, b from mod.path` OR `import mod [as alias]`
+    first = p.expectIdentName().val
+    # `import Default, { ... } from 'mod'`
+    if p.curTok.kind == TokKind.Comma && p.peekKind() == TokKind.LBrace {
+        p.adv()
+        nid = p.addNode(UsNode.UsImportDecl, "", "def:" + first, 0, -1, -1, -1, t0)
+        if isTypeOnly { p.nodes[nid].i1 = 1 }
+        p.parseImportNamedList(nid)
+        p.expect(TokKind.KwFrom)
+        p.nodes[nid].s1 = p.parseModuleSpec()
+        return nid
+    }
+    # `import Default, * as ns from 'mod'`
+    if p.curTok.kind == TokKind.Comma && p.peekKind() == TokKind.Star {
+        p.adv()
+        p.adv()
+        p.expect(TokKind.KwAs)
+        ns = p.expectIdentName().val
+        p.expect(TokKind.KwFrom)
+        modStr = p.parseModuleSpec()
+        return p.addNode(UsNode.UsImportDecl, modStr, "defns:" + first + ":" + ns, 0, -1, -1, -1, t0)
+    }
+    # `import a, b from mod` (up-style multi-name import)
+    if p.curTok.kind == TokKind.Comma {
+        nid = p.addNode(UsNode.UsImportDecl, "", "named", 0, -1, -1, -1, t0)
+        p.pushS(nid, first)
+        p.pushT(nid, first)
+        while p.curTok.kind == TokKind.Comma {
+            p.adv()
+            nm = p.expectIdentName().val
+            loc = nm
+            if p.curTok.kind == TokKind.KwAs {
+                p.adv()
+                loc = p.expectIdentName().val
+            }
+            p.pushS(nid, nm)
+            p.pushT(nid, loc)
+        }
+        p.expect(TokKind.KwFrom)
+        p.nodes[nid].s1 = p.parseModuleSpec()
+        return nid
+    }
+    # `import x from 'mod'` (ESM default import if string spec, up single-name import if dotted path)
+    if p.curTok.kind == TokKind.KwFrom {
+        p.adv()
+        isStrSpec = p.cur().kind == TokKind.Str
+        modStr = p.parseModuleSpec()
+        if isStrSpec {
+            flag = 0
+            if isTypeOnly { flag = 1 }
+            return p.addNode(UsNode.UsImportDecl, modStr, "def:" + first, flag, -1, -1, -1, t0)
+        }
+        nid = p.addNode(UsNode.UsImportDecl, modStr, "named", 0, -1, -1, -1, t0)
+        p.pushS(nid, first)
+        p.pushT(nid, first)
+        return nid
+    }
+    # up-style `import mod.path [as alias]`
+    mp = first
+    while p.curTok.kind == TokKind.Dot {
+        p.adv()
+        mp = mp + "/" + p.expectIdentName().val
+    }
+    alias = ""
+    if p.curTok.kind == TokKind.KwAs {
+        p.adv()
+        alias = p.expectIdentName().val
+    }
+    return p.addNode(NodeKind.ImportDecl, mp, alias, 0, -1, -1, -1, t0)
+}
+
+## Parses import named list.
+func usParseImportNamedList(p: UsParser, nid: int) -> nil {
+    p.expect(TokKind.LBrace)
+    while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+        itemType = false
+        if p.curTok.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) && p.peekKind() != TokKind.KwAs {
+            itemType = true
+            p.adv()
+        }
+        imp = p.expectIdentName().val
+        loc = imp
+        if p.curTok.kind == TokKind.KwAs {
+            p.adv()
+            loc = p.expectIdentName().val
+        }
+        if itemType {
+            p.pushS(nid, "type:" + imp)
+        } else {
+            p.pushS(nid, imp)
+        }
+        p.pushT(nid, loc)
+        if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+    }
+    p.expect(TokKind.RBrace)
+}
+
+## Parses module spec.
+func usParseModuleSpec(p: UsParser) -> str {
+    if p.curTok.kind == TokKind.Str {
+        return p.adv().val
+    }
+    modPath = p.expectIdentName().val
+    while p.curTok.kind == TokKind.Dot {
+        p.adv()
+        modPath = modPath + "/" + p.expectIdentName().val
+    }
+    return modPath
+}
+
+## Parses export.
+func usParseExport(p: UsParser, anns: List<int>) -> int {
+    t0 = p.expect(UsTok.KwExport)
+    # `export default ...`
+    if p.curTok.kind == UsTok.KwDefault {
+        p.adv()
+        if p.curTok.kind == TokKind.KwFunc || p.curTok.kind == UsTok.KwFunction || (p.curTok.kind == UsTok.KwAsync && (p.peekKind() == TokKind.KwFunc || p.peekKind() == UsTok.KwFunction)) {
+            fid = p.parseFuncDecl("", true)
+            return p.addNode(UsNode.ExportDecl, "default", "", 0, fid, -1, -1, t0)
+        }
+        if p.curTok.kind == TokKind.KwClass || p.curTok.kind == TokKind.KwAbstract {
+            cid = p.parseClass(true)
+            return p.addNode(UsNode.ExportDecl, "default", "", 0, cid, -1, -1, t0)
+        }
+        ev = p.parseAssignExpr()
+        return p.addNode(UsNode.ExportDecl, "default", "", 0, ev, -1, -1, t0)
+    }
+    # `export * [as ns] from 'mod'`
+    if p.curTok.kind == TokKind.Star {
+        p.adv()
+        ns = ""
+        if p.curTok.kind == TokKind.KwAs {
+            p.adv()
+            ns = p.expectIdentName().val
+        }
+        p.expect(TokKind.KwFrom)
+        modStr = p.parseModuleSpec()
+        eid = p.addNode(UsNode.ExportDecl, "all", modStr, 0, -1, -1, -1, t0)
+        if ns != "" { p.pushS(eid, ns) }
+        return eid
+    }
+    # `export type { ... } [from 'mod']` OR `export type Alias = ...`
+    if p.curTok.kind == TokKind.KwType {
+        if p.peekKind() == TokKind.LBrace {
+            p.adv()
+            eid = p.parseExportNamedList(t0, true)
+            return eid
+        }
+        tid = p.parseTypeAlias(true)
+        p.typeAliases.push(tid)
+        return p.addNode(UsNode.ExportDecl, "type", "", 0, tid, -1, -1, t0)
+    }
+    # `export { a, b as c } [from 'mod']`
+    if p.curTok.kind == TokKind.LBrace {
+        return p.parseExportNamedList(t0, false)
+    }
+    # `export interface ...`
+    if p.curTok.kind == TokKind.KwInterface {
+        iid = p.parseInterface(true)
+        p.interfaces.push(iid)
+        return p.addNode(UsNode.ExportDecl, "type", "", 0, iid, -1, -1, t0)
+    }
+    # `export enum ...`
+    if p.curTok.kind == TokKind.KwEnum {
+        enid = p.parseEnum()
+        p.enums.push(enid)
+        return p.addNode(UsNode.ExportDecl, "decl", "", 0, enid, -1, -1, t0)
+    }
+    # `export class ...`
+    if p.curTok.kind == TokKind.KwClass || p.curTok.kind == TokKind.KwAbstract {
+        cid = p.parseClass(true)
+        p.classes.push(cid)
+        if len(anns) > 0 { p.attachAnnotations(anns, "class", "", p.nodes[cid].s1, p.nodes[cid].s2) }
+        return p.addNode(UsNode.ExportDecl, "decl", "", 0, cid, -1, -1, t0)
+    }
+    # `export [async] func ...`
+    if p.curTok.kind == TokKind.KwFunc || p.curTok.kind == UsTok.KwFunction || p.curTok.kind == TokKind.KwSide || (p.curTok.kind == UsTok.KwAsync && (p.peekKind() == TokKind.KwFunc || p.peekKind() == UsTok.KwFunction)) {
+        fid = p.parseFuncDecl("", true)
+        p.funcs.push(fid)
+        if len(anns) > 0 { p.attachAnnotations(anns, "func", "", p.nodes[fid].s1, p.nodes[fid].s2) }
+        return p.addNode(UsNode.ExportDecl, "decl", "", 0, fid, -1, -1, t0)
+    }
+    # `export const/let/var ...`
+    if p.curTok.kind == TokKind.KwConst || p.curTok.kind == UsTok.KwLet || p.curTok.kind == UsTok.KwVar {
+        vd = p.parseVarDecl(true)
+        return p.addNode(UsNode.ExportDecl, "decl", "", 0, vd, -1, -1, t0)
+    }
+    st = p.parseStmt()
+    return p.addNode(UsNode.ExportDecl, "decl", "", 0, st, -1, -1, t0)
+}
+
+## Parses export named list.
+func usParseExportNamedList(p: UsParser, t0: Tok, isType: bool) -> int {
+    kind = "named"
+    if isType { kind = "type" }
+    eid = p.addNode(UsNode.ExportDecl, kind, "", 0, -1, -1, -1, t0)
+    p.expect(TokKind.LBrace)
+    while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+        itemType = false
+        if p.curTok.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) && p.peekKind() != TokKind.KwAs {
+            itemType = true
+            p.adv()
+        }
+        loc = p.expectIdentName().val
+        exp = loc
+        if p.curTok.kind == TokKind.KwAs {
+            p.adv()
+            exp = p.expectIdentName().val
+        }
+        if itemType {
+            p.pushS(eid, "type:" + loc)
+        } else {
+            p.pushS(eid, loc)
+        }
+        p.pushT(eid, exp)
+        if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+    }
+    p.expect(TokKind.RBrace)
+    if p.curTok.kind == TokKind.KwFrom {
+        p.adv()
+        p.nodes[eid].s2 = p.parseModuleSpec()
+    }
+    return eid
+}
+
+# --- Type Alias, Interface, Enum, Class, Function Declarations ---
+
+## Parses type alias.
+func usParseTypeAlias(p: UsParser, isExp: bool) -> int {
+    t0 = p.expect(TokKind.KwType)
+    name = p.expectIdentName().val
+    tparams = p.parseTypeParamDecls()
+    p.expect(TokKind.Assign)
+    rhs = p.parseTypeExpr()
+    ef = 0
+    if isExp { ef = 1 }
+    tid = p.addNode(UsNode.TypeAliasDecl, name, rhs, ef, -1, -1, -1, t0)
+    for i in range(len(tparams)) { p.pushS(tid, tparams[i]) }
+    return tid
+}
+
+## Parses interface.
+func usParseInterface(p: UsParser, isExp: bool) -> int {
+    t0 = p.expect(TokKind.KwInterface)
+    name = p.expectIdentName().val
+    tparams = p.parseTypeParamDecls()
+    ext = ""
+    if p.curTok.kind == TokKind.KwExtends || p.curTok.kind == TokKind.Colon {
+        p.adv()
+        ext = p.parseTypeExpr()
+        while p.curTok.kind == TokKind.Comma {
+            p.adv()
+            ext = ext + ", " + p.parseTypeExpr()
+        }
+    }
+    ef = 0
+    if isExp { ef = 1 }
+    iid = p.addNode(UsNode.InterfaceDecl, name, ext, ef, -1, -1, -1, t0)
+    p.expect(TokKind.LBrace)
+    while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+        p.skipSemi()
+        if p.curTok.kind == TokKind.RBrace { break }
+        iBefore = p.curTok.startByte
+        if p.curTok.kind == UsTok.KwReadonly { p.adv() }
+        # Index signature `[k: str]: T`
+        if p.curTok.kind == TokKind.LBracket {
+            p.adv()
+            kn = p.expectIdentName().val
+            p.expect(TokKind.Colon)
+            kt = p.parseTypeExpr()
+            p.expect(TokKind.RBracket)
+            p.expect(TokKind.Colon)
+            vt = p.parseTypeExpr()
+            p.pushS(iid, "[" + kn + ":" + kt + "]")
+            p.pushT(iid, vt)
+            if p.curTok.kind == TokKind.Comma || p.curTok.kind == TokKind.Semicolon { p.adv() }
+            continue
+        }
+        if p.curTok.kind == TokKind.KwFunc { p.adv() }
+        mname = ""
+        if p.curTok.kind == TokKind.Str { mname = p.adv().val }
+        else { mname = p.expectIdentName().val }
+        opt = ""
+        if p.curTok.kind == TokKind.Question { p.adv(); opt = "?" }
+        if p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Lt {
+            if p.curTok.kind == TokKind.Lt { p.parseTypeParamDecls() }
+            sig = p.parseFnSigType(TokKind.Colon)
+            p.pushS(iid, mname + opt)
+            p.pushT(iid, sig)
+        } else if p.curTok.kind == TokKind.Colon {
+            p.adv()
+            ft = p.parseTypeExpr()
+            p.pushS(iid, mname + opt)
+            p.pushT(iid, ft)
+        }
+        if p.curTok.kind == TokKind.Comma || p.curTok.kind == TokKind.Semicolon { p.adv() }
+        if p.curTok.startByte == iBefore && p.curTok.kind != TokKind.EOF { p.adv() }
+    }
+    p.expect(TokKind.RBrace)
+    return iid
+}
+
+## Parses enum.
+func usParseEnum(p: UsParser) -> int {
+    t0 = p.expect(TokKind.KwEnum)
+    ename = p.expectIdentName().val
+    p.expect(TokKind.LBrace)
+    eid = p.addNode(NodeKind.EnumDecl, ename, "", 0, -1, -1, -1, t0)
+    nextV = 0
+    isStr = 0
+    while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+        p.skipSemi()
+        if p.curTok.kind == TokKind.RBrace || p.curTok.kind == TokKind.EOF { break }
+        beforePos = p.sc.pos
+        beforeTok = p.curTok.startByte
+        mname = p.expectIdentName().val
+        if p.sc.pos == beforePos && p.curTok.startByte == beforeTok {
+            p.adv()
+            continue
+        }
+        mval = str(nextV)
+        if p.curTok.kind == TokKind.Assign {
+            p.adv()
+            if p.curTok.kind == TokKind.Str {
+                isStr = 1
+                mval = p.adv().val
+            } else if p.curTok.kind == TokKind.Minus {
+                p.adv()
+                nextV = 0 - p.adv().val.toInt()
+                mval = str(nextV)
+                nextV += 1
+            } else {
+                nextV = p.adv().val.toInt()
+                mval = str(nextV)
+                nextV += 1
+            }
+        } else {
+            nextV += 1
+        }
+        p.pushS(eid, mname)
+        p.pushT(eid, mval)
+        if p.curTok.kind == TokKind.Comma { p.adv() }
+        p.skipSemi()
+    }
+    p.expect(TokKind.RBrace)
+    p.nodes[eid].i1 = isStr
+    return eid
+}
+
+## Parses class.
+func usParseClass(p: UsParser, isExp: bool) -> int {
+    t0 = p.cur()
+    flags = 0
+    if isExp { flags = flags | usFlagExport() }
+    if p.curTok.kind == TokKind.KwAbstract { p.adv() }
+    p.expect(TokKind.KwClass)
+    cname = ""
+    if usIsIdentLike(p.curTok.kind) && p.curTok.kind != TokKind.KwExtends && p.curTok.kind != UsTok.KwImplements {
+        cname = p.adv().val
+    }
+    p.parseTypeParamDecls()
+    parent = ""
+    if p.curTok.kind == TokKind.KwExtends || p.curTok.kind == TokKind.Colon {
+        p.adv()
+        parent = p.parsePrimaryType()
+        # Drop generic args from runtime parent class name
+        ltPos = parent.indexOf("<")
+        if ltPos > 0 { parent = parent.readN(0, ltPos).toStr() }
+    }
+    if p.curTok.kind == UsTok.KwImplements {
+        p.adv()
+        p.parseTypeExpr()
+        while p.curTok.kind == TokKind.Comma {
+            p.adv()
+            p.parseTypeExpr()
+        }
+    }
+    p.expect(TokKind.LBrace)
+    cid = p.addNode(UsNode.UsClassDecl, cname, parent, flags, -1, -1, -1, t0)
+    while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+        p.skipSemi()
+        if p.curTok.kind == TokKind.RBrace { break }
+        clsBefore = p.curTok.startByte
+        anns = p.parseAnnotations()
+        if p.curTok.kind == TokKind.RBrace { break }
+        mflags = 0
+        while true {
+            mk = p.cur().kind
+            if mk == UsTok.KwStatic { mflags = mflags | usFlagStatic(); p.adv(); continue }
+            if mk == UsTok.KwPublic || mk == UsTok.KwProtected || mk == UsTok.KwOverride || mk == TokKind.KwVirtual || mk == TokKind.KwAbstract { p.adv(); continue }
+            if mk == UsTok.KwPrivate { mflags = mflags | usFlagPrivate(); p.adv(); continue }
+            if mk == UsTok.KwReadonly { mflags = mflags | usFlagReadonly(); p.adv(); continue }
+            if mk == UsTok.KwAsync { mflags = mflags | usFlagAsync(); p.adv(); continue }
+            if mk == TokKind.KwSide { mflags = mflags | usFlagSide(); p.adv(); continue }
+            break
+        }
+        isFuncKw = false
+        if p.curTok.kind == TokKind.KwFunc {
+            isFuncKw = true
+            p.adv()
+        }
+        if p.curTok.kind == TokKind.Star {
+            mflags = mflags | usFlagGen()
+            p.adv()
+        }
+        if (p.curTok.kind == UsTok.KwGet || p.curTok.kind == UsTok.KwSet) && usIsIdentLike(p.peekKind()) {
+            if p.curTok.kind == UsTok.KwGet { mflags = mflags | usFlagGet() }
+            else { mflags = mflags | usFlagSet() }
+            p.adv()
+        }
+        mt0 = p.cur()
+        mname = ""
+        if p.curTok.kind == TokKind.LBracket {
+            p.adv()
+            comp = p.parseExpr()
+            p.expect(TokKind.RBracket)
+            mname = "[" + p.nodes[comp].s1 + "]"
+        } else if p.curTok.kind == TokKind.Str {
+            mname = p.adv().val
+        } else {
+            mname = p.expectIdentName().val
+        }
+        if p.curTok.kind == TokKind.Question {
+            mflags = mflags | usFlagOptional()
+            p.adv()
+        }
+        # Method if `func` keyword was present, or `(` / `<` follows
+        if isFuncKw || p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Lt {
+            if p.curTok.kind == TokKind.Lt { p.parseTypeParamDecls() }
+            mid = p.addNode(UsNode.ClassMethod, mname, "", mflags, -1, -1, -1, mt0)
+            p.parseParamList(mid)
+            if p.curTok.kind == TokKind.Arrow || p.curTok.kind == TokKind.Colon {
+                p.adv()
+                p.nodes[mid].s2 = p.parseTypeExpr()
+            }
+            if p.curTok.kind == TokKind.FatArrow {
+                et = p.adv()
+                ev = p.parseAssignExpr()
+                blk = p.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, et)
+                p.pushKid(blk, p.addNode(NodeKind.ReturnStmt, "", "", 0, ev, -1, -1, et))
+                p.nodes[mid].a = blk
+            } else if p.curTok.kind == TokKind.LBrace {
+                p.nodes[mid].a = p.parseBlock(0)
+            }
+            p.pushKid(cid, mid)
+            if len(anns) > 0 { p.attachAnnotations(anns, "method", cname, mname, p.nodes[mid].s2) }
+        } else {
+            ftype = ""
+            if p.curTok.kind == TokKind.Colon {
+                p.adv()
+                ftype = p.parseTypeExpr()
+            }
+            initE = -1
+            if p.curTok.kind == TokKind.Assign {
+                p.adv()
+                initE = p.parseAssignExpr()
+            }
+            fid = p.addNode(UsNode.ClassField, mname, ftype, mflags, initE, -1, -1, mt0)
+            p.pushKid(cid, fid)
+            p.pushS(cid, mname)
+            p.pushT(cid, ftype)
+            if len(anns) > 0 { p.attachAnnotations(anns, "field", cname, mname, ftype) }
+        }
+        p.skipSemi()
+        if p.curTok.startByte == clsBefore && p.curTok.kind != TokKind.EOF { p.adv() }
+    }
+    p.expect(TokKind.RBrace)
+    return cid
+}
+
+## Parses param list.
+func usParseParamList(p: UsParser, fnNode: int) -> nil {
+    p.expect(TokKind.LParen)
+    while p.curTok.kind != TokKind.RParen && p.curTok.kind != TokKind.EOF {
+        pmB = p.curTok.startByte
+        pt0 = p.cur()
+        pflags = 0
+        while p.curTok.kind == UsTok.KwPublic || p.curTok.kind == UsTok.KwPrivate || p.curTok.kind == UsTok.KwProtected || p.curTok.kind == UsTok.KwReadonly {
+            if p.curTok.kind == UsTok.KwPrivate { pflags = pflags | usFlagPrivate() }
+            if p.curTok.kind == UsTok.KwReadonly { pflags = pflags | usFlagReadonly() }
+            pflags = pflags | 2048
+            p.adv()
+        }
+        isRest = false
+        if p.curTok.kind == TokKind.Ellipsis {
+            isRest = true
+            p.adv()
+        }
+        patNode = -1
+        pname = ""
+        if p.curTok.kind == TokKind.LBrace || p.curTok.kind == TokKind.LBracket {
+            patNode = p.parseDestructPat()
+            pname = "__pat_" + str(len(p.nodes[fnNode].slist))
+        } else {
+            pname = p.expectIdentName().val
+        }
+        if p.curTok.kind == TokKind.Question {
+            pflags = pflags | usFlagOptional()
+            p.adv()
+        }
+        ptype = ""
+        if p.curTok.kind == TokKind.Colon {
+            p.adv()
+            if p.curTok.kind == TokKind.Ellipsis {
+                isRest = true
+                p.adv()
+            }
+            ptype = p.parseTypeExpr()
+        }
+        defE = -1
+        if p.curTok.kind == TokKind.Assign {
+            p.adv()
+            defE = p.parseAssignExpr()
+        }
+        if isRest {
+            pname = "..." + pname
+        }
+        pnode = p.addNode(UsNode.UsParam, pname, ptype, pflags, patNode, defE, -1, pt0)
+        p.pushS(fnNode, pname)
+        p.pushT(fnNode, ptype)
+        p.pushKid(fnNode, pnode)
+        if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+        if p.curTok.startByte == pmB && p.curTok.kind != TokKind.EOF { p.adv() }
+    }
+    p.expect(TokKind.RParen)
+}
+
+## Parses func decl.
+func usParseFuncDecl(p: UsParser, clsName: str, isExp: bool) -> int {
+    t0 = p.cur()
+    flags = 0
+    if isExp { flags = flags | usFlagExport() }
+    if p.curTok.kind == UsTok.KwAsync {
+        flags = flags | usFlagAsync()
+        p.adv()
+    }
+    if p.curTok.kind == TokKind.KwSide {
+        flags = flags | usFlagSide()
+        p.adv()
+    }
+    if p.curTok.kind == TokKind.KwFunc || p.curTok.kind == UsTok.KwFunction {
+        p.adv()
+    }
+    if p.curTok.kind == TokKind.Star {
+        flags = flags | usFlagGen()
+        p.adv()
+    }
+    recvType = ""
+    fname = ""
+    if clsName == "" {
+        # Check for `up` receiver method: `func Type.method(...)` or `func [T].method(...)`
+        st = p.save()
+        if p.curTok.kind == TokKind.LBracket || (usIsIdentLike(p.curTok.kind) && p.peekKind() == TokKind.Dot) {
+            rt = p.parsePrimaryType()
+            if p.curTok.kind == TokKind.Dot {
+                p.adv()
+                recvType = rt
+                fname = p.expectIdentName().val
+                flags = flags | usFlagRecv()
+            } else {
+                lastDot = rt.lastIndexOf(".")
+                if lastDot > 0 {
+                    recvType = rt.readN(0, lastDot).toStr()
+                    fname = rt.readN(lastDot + 1, len(rt) - lastDot - 1).toStr()
+                    flags = flags | usFlagRecv()
+                } else {
+                    p.restore(st)
+                    fname = p.expectIdentName().val
+                }
+            }
+        } else if usIsIdentLike(p.curTok.kind) {
+            fname = p.adv().val
+        }
+    } else {
+        fname = p.expectIdentName().val
+    }
+    fullName = fname
+    if recvType != "" {
+        fullName = "__recv_" + p.sanitizeRecvType(recvType) + "__" + fname
+    }
+    p.parseTypeParamDecls()
+    fid = p.addNode(UsNode.UsFuncDecl, fullName, "", flags, -1, -1, -1, t0)
+    if recvType != "" {
+        # Store original receiver type in a dedicated slot via b-field or first param
+        p.nodes[fid].b = p.addNode(NodeKind.Ident, recvType, fname, 0, -1, -1, -1, t0)
+    }
+    p.parseParamList(fid)
+    if p.curTok.kind == TokKind.Arrow || p.curTok.kind == TokKind.Colon {
+        p.adv()
+        if usIsIdentLike(p.curTok.kind) && p.peekKind() == TokKind.KwIs {
+            p.adv()
+            p.adv()
+            p.parseTypeExpr()
+            p.nodes[fid].s2 = "bool"
+        } else {
+            p.nodes[fid].s2 = p.parseTypeExpr()
+        }
+    }
+    # Optional `where T: Constraint` (up generic constraint clause)
+    if p.curTok.kind == TokKind.KwWhere {
+        p.adv()
+        while p.curTok.kind != TokKind.LBrace && p.curTok.kind != TokKind.FatArrow && p.curTok.kind != TokKind.EOF {
+            p.adv()
+        }
+    }
+    if p.curTok.kind == TokKind.FatArrow {
+        et = p.adv()
+        ev = p.parseAssignExpr()
+        blk = p.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, et)
+        p.pushKid(blk, p.addNode(NodeKind.ReturnStmt, "", "", 0, ev, -1, -1, et))
+        p.nodes[fid].a = blk
+        return fid
+    }
+    if p.curTok.kind == TokKind.LBrace {
+        p.nodes[fid].a = p.parseBlock(0)
+    }
+    return fid
+}
+
+# --- Destructuring Patterns & Variable Declarations ---
+
+## Parses destruct pat.
+func usParseDestructPat(p: UsParser) -> int {
+    t0 = p.cur()
+    if t0.kind == TokKind.LBrace {
+        p.adv()
+        pid = p.addNode(UsNode.DestructPat, "obj", "", 0, -1, -1, -1, t0)
+        while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+            if p.curTok.kind == TokKind.Ellipsis {
+                rt = p.adv()
+                rn = p.expectIdentName().val
+                rpat = p.addNode(UsNode.DestructPat, "rest", rn, 0, -1, -1, -1, rt)
+                p.pushS(pid, "...")
+                p.pushKid(pid, rpat)
+                if p.curTok.kind == TokKind.Comma { p.adv() }
+                break
+            }
+            kt = p.cur()
+            key = ""
+            if kt.kind == TokKind.Str { key = p.adv().val }
+            else { key = p.expectIdentName().val }
+            sub = -1
+            if p.curTok.kind == TokKind.Colon {
+                p.adv()
+                sub = p.parseDestructPat()
+            } else {
+                sub = p.addNode(UsNode.DestructPat, "ident", key, 0, -1, -1, -1, kt)
+            }
+            if p.curTok.kind == TokKind.Assign {
+                p.adv()
+                p.nodes[sub].a = p.parseAssignExpr()
+            }
+            p.pushS(pid, key)
+            p.pushKid(pid, sub)
+            if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+        }
+        p.expect(TokKind.RBrace)
+        return pid
+    }
+    if t0.kind == TokKind.LBracket {
+        p.adv()
+        pid = p.addNode(UsNode.DestructPat, "arr", "", 0, -1, -1, -1, t0)
+        while p.curTok.kind != TokKind.RBracket && p.curTok.kind != TokKind.EOF {
+            if p.curTok.kind == TokKind.Comma {
+                # Array destructuring hole `[, b]`
+                hole = p.addNode(UsNode.DestructPat, "hole", "", 0, -1, -1, -1, p.curTok)
+                p.pushKid(pid, hole)
+                p.adv()
+                continue
+            }
+            if p.curTok.kind == TokKind.Ellipsis {
+                rt = p.adv()
+                rn = p.expectIdentName().val
+                rpat = p.addNode(UsNode.DestructPat, "rest", rn, 0, -1, -1, -1, rt)
+                p.pushKid(pid, rpat)
+                if p.curTok.kind == TokKind.Comma { p.adv() }
+                break
+            }
+            sub = p.parseDestructPat()
+            if p.curTok.kind == TokKind.Assign {
+                p.adv()
+                p.nodes[sub].a = p.parseAssignExpr()
+            }
+            p.pushKid(pid, sub)
+            if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+        }
+        p.expect(TokKind.RBracket)
+        return pid
+    }
+    nm = p.expectIdentName().val
+    return p.addNode(UsNode.DestructPat, "ident", nm, 0, -1, -1, -1, t0)
+}
+
+## Parses var decl.
+func usParseVarDecl(p: UsParser, isExp: bool) -> int {
+    t0 = p.adv()
+    kind = t0.val
+    ef = 0
+    if isExp { ef = 1 }
+    pat = p.parseDestructPat()
+    tann = ""
+    if p.curTok.kind == TokKind.Colon {
+        p.adv()
+        tann = p.parseTypeExpr()
+    }
+    initE = -1
+    if p.curTok.kind == TokKind.Assign {
+        p.adv()
+        initE = p.parseAssignExpr()
+    }
+    vid = p.addNode(UsNode.VarDecl, kind, tann, ef, pat, initE, -1, t0)
+    # Support multi-declarator `let a = 1, b = 2`
+    if p.curTok.kind == TokKind.Comma {
+        blk = p.addNode(NodeKind.Block, "vardecls", "", 0, -1, -1, -1, t0)
+        p.pushKid(blk, vid)
+        while p.curTok.kind == TokKind.Comma {
+            ct = p.adv()
+            p2 = p.parseDestructPat()
+            ta2 = ""
+            if p.curTok.kind == TokKind.Colon {
+                p.adv()
+                ta2 = p.parseTypeExpr()
+            }
+            in2 = -1
+            if p.curTok.kind == TokKind.Assign {
+                p.adv()
+                in2 = p.parseAssignExpr()
+            }
+            p.pushKid(blk, p.addNode(UsNode.VarDecl, kind, ta2, ef, p2, in2, -1, ct))
+        }
+        return blk
+    }
+    return vid
+}
+
+# --- Statements ---
+

@@ -1,0 +1,651 @@
+# upx JIT CFG & type-flow analysis submodule: virtual register type inference,
+# intra-function fixed-point flow analysis, and bitmask liveness computation.
+
+import BcOp, BcChunk from bytecode
+import JitCompiler from jit
+
+# Virtual register inferred types
+const JT_UNK = 0
+const JT_INT = 1
+const JT_FLT = 2
+const JT_STR = 3
+const JT_BOOL = 4
+const JT_NIL = 5
+const JT_LIST_I = 6
+const JT_LIST_F = 7
+const JT_LIST_UNK = 8
+const JT_CONFLICT = 99
+
+## Performs is cmp op and returns bool.
+func jitIsCmpOp(op: int) -> bool {
+    return op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne
+}
+
+## Performs branch target and returns int.
+func jitBranchTarget(ch: BcChunk, pc: int) -> int {
+    op = ch.ops[pc]
+    if op == BcOp.Jmp { return ch.ra[pc] }
+    if op == BcOp.JmpFalse { return ch.rb[pc] }
+    if op == BcOp.ForStep { return ch.rc[pc] }
+    return -1
+}
+
+## Performs merge ty and returns int.
+func jitMergeTy(a: int, b: int) -> int {
+    if a == JT_UNK { return b }
+    if b == JT_UNK { return a }
+    if a == b { return a }
+    if a == JT_CONFLICT || b == JT_CONFLICT { return JT_CONFLICT }
+    if a == JT_NIL { return b }
+    if b == JT_NIL { return a }
+    if a == JT_LIST_UNK && (b == JT_LIST_I || b == JT_LIST_F) { return b }
+    if b == JT_LIST_UNK && (a == JT_LIST_I || a == JT_LIST_F) { return a }
+    return JT_CONFLICT
+}
+
+
+## Represents jit func info state and operations.
+class JitFuncInfo {
+    startPc: int
+    endPc: int
+    frame: int
+    arity: int
+    isLeaf: bool
+    isCalled: bool
+    retTy: int
+    paramTy: List<int>
+    vHasGpr: List<int>
+    vHasFlt: List<int>
+    # Physical allocation: >= 0 means hardware register (GPR in vlocGpr, XMM in vlocFlt),
+    # < 0 means stack spill slot index (-loc - 1); -999999 means unused
+    vlocGpr: List<int>
+    vlocFlt: List<int>
+    hasLiveness: bool
+    liveOut: List<int>
+    liveAcrossCall: int
+    fltAtCallMask: int
+    maxCallArity: int
+    fconstRegs: List<int>
+    hasHoistedFconsts: bool
+    magicDivs: List<int>
+    magicRegs: List<int>
+    hasHoistedMagics: bool
+    hoistListVreg: int
+    hoistListPtrReg: int
+    hoistListLenReg: int
+    bceLoopCount: int
+    trackDepth: bool
+    trampOff: int
+    savedGprs: List<int>
+    spillCount: int
+    useRbp: bool
+    frameSub: int
+    codeOff: int
+
+    func init(startPc: int, endPc: int, frame: int, arity: int) {
+        this.startPc = startPc
+        this.endPc = endPc
+        this.frame = frame
+        this.arity = arity
+        this.isLeaf = true
+        this.isCalled = false
+        this.retTy = JT_UNK
+        this.paramTy = listFill(arity, JT_UNK)
+        this.vHasGpr = listFill(frame, 0)
+        this.vHasFlt = listFill(frame, 0)
+        this.vlocGpr = listFill(frame, -999999)
+        this.vlocFlt = listFill(frame, -999999)
+        this.hasLiveness = false
+        this.liveOut = List<int>()
+        this.liveAcrossCall = 0
+        this.fltAtCallMask = 0
+        this.maxCallArity = 0
+        this.fconstRegs = List<int>()
+        this.hasHoistedFconsts = false
+        this.magicDivs = List<int>()
+        this.magicRegs = List<int>()
+        this.hasHoistedMagics = false
+        this.hoistListVreg = -1
+        this.hoistListPtrReg = -1
+        this.hoistListLenReg = -1
+        this.bceLoopCount = 0
+        this.trackDepth = false
+        this.trampOff = -1
+        this.savedGprs = List<int>()
+        this.spillCount = 0
+        this.useRbp = false
+        this.frameSub = 0
+        this.codeOff = 0
+    }
+}
+
+
+## Performs mark reg class on JitCompiler.
+func jitCfgMarkRegClass(jc: JitCompiler, fn: JitFuncInfo, r: int, ty: int) -> nil {
+    if r < 0 || r >= fn.frame { return }
+    if ty == JT_FLT { fn.vHasFlt[r] = 1 }
+    else if ty != JT_UNK && ty != JT_CONFLICT { fn.vHasGpr[r] = 1 }
+}
+
+## Checks whether bad read.
+func jitCfgIsBadRead(jc: JitCompiler, ty: int) -> bool {
+    return ty == JT_UNK || ty == JT_CONFLICT
+}
+
+## Performs mark flt at call on JitCompiler.
+func jitCfgMarkFltAtCall(jc: JitCompiler, fn: JitFuncInfo, curTy: List<int>) -> nil {
+    if fn.frame > 62 { return }
+    for r in range(fn.frame) {
+        if curTy[r] == JT_FLT {
+            fn.fltAtCallMask = fn.fltAtCallMask | (1 << r)
+        }
+    }
+}
+
+## Merges curTy into the CFG join state for jump target pc if it lies within fn.
+func jitCfgMergeTarget(fn: JitFuncInfo, targetPc: int, tgtSlot: List<int>, tgtState: List<int>, curTy: List<int>) -> nil {
+    if targetPc < fn.startPc || targetPc > fn.endPc { return }
+    dts = tgtSlot[targetPc - fn.startPc]
+    if dts < 0 { return }
+    dbase = dts * fn.frame
+    for r in range(fn.frame) {
+        tgtState[dbase + r] = jitMergeTy(tgtState[dbase + r], curTy[r])
+    }
+}
+
+## Analyzes load, move, immediate, arithmetic, and unary opcodes; returns 1=handled, 0=unhandled, -1=reject.
+func jitCfgStepLoadAndArith(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a: int, b: int, c: int, curTy: List<int>, recordNow: bool) -> int {
+    if op == BcOp.LoadInt || op == BcOp.LoadFloat || op == BcOp.LoadStr || op == BcOp.LoadBool || op == BcOp.LoadNil {
+        ty = JT_INT
+        if op == BcOp.LoadFloat { ty = JT_FLT }
+        else if op == BcOp.LoadStr { ty = JT_STR }
+        else if op == BcOp.LoadBool { ty = JT_BOOL }
+        else if op == BcOp.LoadNil { ty = JT_NIL }
+        curTy[a] = ty
+        jc.pcDstTy[pc] = ty
+        if recordNow { jc.markRegClass(fn, a, ty) }
+        return 1
+    }
+    if op == BcOp.Mov {
+        tb = curTy[b]
+        if recordNow && jc.isBadRead(tb) { return -1 }
+        jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = tb; curTy[a] = tb
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, a, tb) }
+        return 1
+    }
+    if op == BcOp.AddImm || op == BcOp.SubImm {
+        tb = curTy[b]
+        if recordNow && (tb != JT_INT && tb != JT_BOOL) { return -1 }
+        jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = JT_INT; curTy[a] = JT_INT
+        if recordNow { jc.markRegClass(fn, b, JT_INT); jc.markRegClass(fn, a, JT_INT) }
+        return 1
+    }
+    if op == BcOp.Mod || op == BcOp.FloorDiv || op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor || op == BcOp.Shl || op == BcOp.Shr {
+        tb = curTy[b]; tc = curTy[c]
+        if recordNow && (tb != JT_INT || tc != JT_INT) { return -1 }
+        jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc; jc.pcDstTy[pc] = JT_INT; curTy[a] = JT_INT
+        if recordNow { jc.markRegClass(fn, b, JT_INT); jc.markRegClass(fn, c, JT_INT); jc.markRegClass(fn, a, JT_INT) }
+        return 1
+    }
+    if op == BcOp.Div {
+        tb = curTy[b]; tc = curTy[c]
+        if recordNow && ((tb != JT_INT && tb != JT_FLT) || (tc != JT_INT && tc != JT_FLT)) { return -1 }
+        jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc; jc.pcDstTy[pc] = JT_FLT; curTy[a] = JT_FLT
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, c, tc); jc.markRegClass(fn, a, JT_FLT) }
+        return 1
+    }
+    if op == BcOp.Add || op == BcOp.Sub || op == BcOp.Mul {
+        tb = curTy[b]; tc = curTy[c]
+        jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc
+        dst = JT_UNK
+        if op == BcOp.Add && (tb == JT_STR || tc == JT_STR) {
+            if jc.isBadRead(tb) || jc.isBadRead(tc) {
+                if recordNow { return -1 }
+            } else {
+                dst = JT_STR; fn.isLeaf = false
+                if recordNow { jc.markFltAtCall(fn, curTy) }
+            }
+        } else if tb == JT_FLT || tc == JT_FLT {
+            if recordNow && ((tb != JT_FLT && tb != JT_INT) || (tc != JT_FLT && tc != JT_INT)) { return -1 }
+            dst = JT_FLT
+        } else if tb == JT_INT && tc == JT_INT {
+            dst = JT_INT
+        } else if recordNow {
+            return -1
+        }
+        jc.pcDstTy[pc] = dst; curTy[a] = dst
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, c, tc); jc.markRegClass(fn, a, dst) }
+        return 1
+    }
+    if op == BcOp.Neg || op == BcOp.Abs {
+        tb = curTy[b]
+        if recordNow && (tb != JT_INT && tb != JT_FLT) { return -1 }
+        jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = tb; curTy[a] = tb
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, a, tb) }
+        return 1
+    }
+    if op == BcOp.Not {
+        tb = curTy[b]
+        if recordNow && jc.isBadRead(tb) { return -1 }
+        if tb == JT_STR { fn.isLeaf = false; if recordNow { jc.markFltAtCall(fn, curTy) } }
+        jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = JT_BOOL; curTy[a] = JT_BOOL
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, a, JT_BOOL) }
+        return 1
+    }
+    return 0
+}
+
+## Analyzes comparison, conversion, string length, and list opcodes; returns 1=handled, 0=unhandled, -1=reject.
+func jitCfgStepCmpConvList(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a: int, b: int, c: int, curTy: List<int>, recordNow: bool) -> int {
+    if jitIsCmpOp(op) {
+        tb = curTy[b]; tc = curTy[c]
+        if recordNow && (jc.isBadRead(tb) || jc.isBadRead(tc)) { return -1 }
+        if (op == BcOp.Eq || op == BcOp.Ne) && (tb == JT_STR || tc == JT_STR) {
+            if recordNow && (tb != JT_STR || tc != JT_STR) { return -1 }
+            fn.isLeaf = false
+            if recordNow { jc.markFltAtCall(fn, curTy) }
+        } else if recordNow && (tb == JT_STR || tc == JT_STR) {
+            return -1
+        }
+        jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc; jc.pcDstTy[pc] = JT_BOOL; curTy[a] = JT_BOOL
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, c, tc); jc.markRegClass(fn, a, JT_BOOL) }
+        return 1
+    }
+    if op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat {
+        tb = curTy[b]
+        if recordNow && jc.isBadRead(tb) { return -1 }
+        if op == BcOp.ToStr || tb == JT_STR { fn.isLeaf = false; if recordNow { jc.markFltAtCall(fn, curTy) } }
+        dt = JT_STR
+        if op == BcOp.ToInt { dt = JT_INT } else if op == BcOp.ToFloat { dt = JT_FLT }
+        jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = dt; curTy[a] = dt
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, a, dt) }
+        return 1
+    }
+    if op == BcOp.StrLen {
+        tb = curTy[b]
+        if tb == JT_LIST_I || tb == JT_LIST_F {
+            jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = JT_INT; curTy[a] = JT_INT
+            if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, a, JT_INT) }
+            return 1
+        }
+        if recordNow && tb != JT_STR { return -1 }
+        fn.isLeaf = false
+        if recordNow { jc.markFltAtCall(fn, curTy) }
+        jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = JT_INT; curTy[a] = JT_INT
+        if recordNow { jc.markRegClass(fn, b, JT_STR); jc.markRegClass(fn, a, JT_INT) }
+        return 1
+    }
+    if op == BcOp.ListNew {
+        fn.isLeaf = false
+        if recordNow { jc.markFltAtCall(fn, curTy) }
+        lt = JT_LIST_I
+        if b == 1 { lt = JT_LIST_F } else if b == 2 { lt = JT_LIST_UNK }
+        curTy[a] = lt; jc.pcDstTy[pc] = lt
+        if recordNow { jc.markRegClass(fn, a, lt) }
+        return 1
+    }
+    if op == BcOp.ListPush {
+        fn.isLeaf = false
+        if recordNow { jc.markFltAtCall(fn, curTy) }
+        ta = curTy[a]; tb = curTy[b]
+        if recordNow && (tb != JT_INT && tb != JT_FLT) { return -1 }
+        if ta == JT_LIST_UNK {
+            if tb == JT_FLT { ta = JT_LIST_F } else if tb == JT_INT { ta = JT_LIST_I }
+            curTy[a] = ta
+        }
+        if recordNow && (ta != JT_LIST_I && ta != JT_LIST_F) { return -1 }
+        jc.pcDstTy[pc] = ta; jc.pcBTy[pc] = tb
+        if recordNow { jc.markRegClass(fn, a, ta); jc.markRegClass(fn, b, tb) }
+        return 1
+    }
+    if op == BcOp.ListGet {
+        tb = curTy[b]; tc = curTy[c]
+        if recordNow && ((tb != JT_LIST_I && tb != JT_LIST_F) || tc != JT_INT) { return -1 }
+        et = JT_UNK
+        if tb == JT_LIST_I { et = JT_INT } else if tb == JT_LIST_F { et = JT_FLT }
+        jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc; jc.pcDstTy[pc] = et; curTy[a] = et
+        if recordNow { jc.markRegClass(fn, b, tb); jc.markRegClass(fn, c, JT_INT); jc.markRegClass(fn, a, et) }
+        return 1
+    }
+    if op == BcOp.ListSet {
+        ta = curTy[a]; tb = curTy[b]; tc = curTy[c]
+        if recordNow && ((ta != JT_LIST_I && ta != JT_LIST_F) || tb != JT_INT || (tc != JT_INT && tc != JT_FLT)) { return -1 }
+        jc.pcDstTy[pc] = ta; jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc
+        if recordNow { jc.markRegClass(fn, a, ta); jc.markRegClass(fn, b, JT_INT); jc.markRegClass(fn, c, tc) }
+        return 1
+    }
+    if op == BcOp.ListFill {
+        fn.isLeaf = false
+        if recordNow { jc.markFltAtCall(fn, curTy) }
+        tb = curTy[b]; tc = curTy[c]
+        if recordNow && (tb != JT_INT || (tc != JT_INT && tc != JT_FLT)) { return -1 }
+        lt = JT_UNK
+        if tc == JT_FLT { lt = JT_LIST_F } else if tc == JT_INT { lt = JT_LIST_I }
+        jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc; jc.pcDstTy[pc] = lt; curTy[a] = lt
+        if recordNow { jc.markRegClass(fn, b, JT_INT); jc.markRegClass(fn, c, tc); jc.markRegClass(fn, a, lt) }
+        return 1
+    }
+    return 0
+}
+
+## Analyzes Call and Print opcodes; returns 1=handled, 0=unhandled, -1=reject.
+func jitCfgStepCallAndPrint(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a: int, b: int, c: int, curTy: List<int>, recordNow: bool) -> int {
+    if op == BcOp.Call {
+        fn.isLeaf = false
+        callee = jc.funcs[b]
+        callee.isCalled = true
+        if callee.arity > fn.maxCallArity { fn.maxCallArity = callee.arity }
+        if recordNow { jc.markFltAtCall(fn, curTy); jc.pcCallOff[pc] = len(jc.callArgTys) }
+        for ai in range(callee.arity) {
+            at = curTy[c + ai]
+            if recordNow {
+                if jc.isBadRead(at) { return -1 }
+                jc.callArgTys.push(at)
+                jc.markRegClass(fn, c + ai, at)
+            }
+            if at != JT_UNK && at != JT_CONFLICT {
+                m = jitMergeTy(callee.paramTy[ai], at)
+                if m == JT_CONFLICT {
+                    if (callee.paramTy[ai] == JT_FLT && at == JT_INT) || (callee.paramTy[ai] == JT_INT && at == JT_FLT) {
+                        callee.paramTy[ai] = JT_FLT
+                    } else {
+                        return -1
+                    }
+                } else {
+                    callee.paramTy[ai] = m
+                }
+            }
+        }
+        rt = callee.retTy
+        if recordNow && jc.isBadRead(rt) { return -1 }
+        jc.pcDstTy[pc] = rt; curTy[a] = rt
+        if recordNow { jc.markRegClass(fn, a, rt) }
+        return 1
+    }
+    if op == BcOp.Print {
+        fn.isLeaf = false
+        if recordNow { jc.markFltAtCall(fn, curTy); jc.pcPrintOff[pc] = len(jc.printArgTys) }
+        for pi in range(b) {
+            vt = curTy[a + pi]
+            if recordNow {
+                if jc.isBadRead(vt) { return -1 }
+                jc.printArgTys.push(vt)
+                jc.markRegClass(fn, a + pi, vt)
+            }
+        }
+        return 1
+    }
+    return 0
+}
+
+## Analyzes intra-function CFG and virtual register types via fixed-point iteration.
+func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
+    fn = jc.funcs[fi]
+    fLen = fn.endPc - fn.startPc
+    if fLen <= 0 { return true }
+    frame = fn.frame
+    tgtSlot = listFill(fLen + 1, -1)
+    nTgts = 0
+    for pc in range(fn.startPc, fn.endPc) {
+        t = jitBranchTarget(jc.ch, pc)
+        if t >= fn.startPc && t <= fn.endPc {
+            rel = t - fn.startPc
+            if tgtSlot[rel] < 0 { tgtSlot[rel] = nTgts; nTgts += 1 }
+        }
+    }
+    tgtState = listFill(nTgts * frame, JT_UNK)
+    for sp in range(3) {
+        recordNow = isFinal && (sp == 2)
+        curTy = listFill(frame, JT_UNK)
+        for p in range(fn.arity) {
+            curTy[p] = fn.paramTy[p]
+            if recordNow { jc.markRegClass(fn, p, curTy[p]) }
+        }
+        fallthrough = true
+        for pc in range(fn.startPc, fn.endPc) {
+            ts = tgtSlot[pc - fn.startPc]
+            if ts >= 0 {
+                base = ts * frame
+                for r in range(frame) {
+                    if fallthrough { curTy[r] = jitMergeTy(curTy[r], tgtState[base + r]) }
+                    else { curTy[r] = tgtState[base + r] }
+                }
+                fallthrough = true
+            }
+            if !fallthrough { continue }
+            op = jc.ch.ops[pc]; a = jc.ch.ra[pc]; b = jc.ch.rb[pc]; c = jc.ch.rc[pc]
+            if op == BcOp.Nullish || op == BcOp.HostCall || op == BcOp.StrContains || op == BcOp.StrStartsWith || op == BcOp.StrEndsWith || op == BcOp.StrTrim { return false }
+            if op != BcOp.Halt && op != BcOp.Jmp && (a < 0 || a >= frame) { return false }
+            if (op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.ForStep || op == BcOp.Neg || op == BcOp.Not || op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.Abs || op == BcOp.StrLen || op == BcOp.ListPush) && (b < 0 || b >= frame) { return false }
+            if ((op >= BcOp.Add && op <= BcOp.Mod) || (op >= BcOp.Lt && op <= BcOp.Shr) || op == BcOp.ListGet || op == BcOp.ListSet || op == BcOp.ListFill) && (b < 0 || b >= frame || c < 0 || c >= frame) { return false }
+            if op == BcOp.Print && (b < 0 || a + b > frame) { return false }
+            if op == BcOp.Call && (b < 0 || b >= len(jc.funcs) || c < 0 || c + jc.funcs[b].arity > frame) { return false }
+            if op == BcOp.Halt { fallthrough = false; continue }
+            if op == BcOp.Jmp {
+                jitCfgMergeTarget(fn, a, tgtSlot, tgtState, curTy)
+                fallthrough = false
+                continue
+            }
+            if op == BcOp.ForStep {
+                if recordNow && (curTy[a] != JT_INT || curTy[b] != JT_INT) { return false }
+                if recordNow { jc.markRegClass(fn, a, JT_INT); jc.markRegClass(fn, b, JT_INT) }
+                jitCfgMergeTarget(fn, c, tgtSlot, tgtState, curTy)
+                continue
+            }
+            if op == BcOp.JmpFalse {
+                ta = curTy[a]
+                if recordNow && jc.isBadRead(ta) { return false }
+                if ta == JT_STR { fn.isLeaf = false; if recordNow { jc.markFltAtCall(fn, curTy) } }
+                jc.pcBTy[pc] = ta
+                if recordNow { jc.markRegClass(fn, a, ta) }
+                jitCfgMergeTarget(fn, b, tgtSlot, tgtState, curTy)
+                continue
+            }
+            if op == BcOp.Ret {
+                ta = curTy[a]
+                if recordNow && jc.isBadRead(ta) { return false }
+                jc.pcBTy[pc] = ta
+                if recordNow { jc.markRegClass(fn, a, ta) }
+                if ta != JT_UNK && ta != JT_CONFLICT {
+                    m = jitMergeTy(fn.retTy, ta)
+                    if m == JT_CONFLICT { return false }
+                    fn.retTy = m
+                }
+                fallthrough = false
+                continue
+            }
+            r1 = jitCfgStepLoadAndArith(jc, fn, pc, op, a, b, c, curTy, recordNow)
+            if r1 < 0 { return false }
+            if r1 > 0 { continue }
+            r2 = jitCfgStepCmpConvList(jc, fn, pc, op, a, b, c, curTy, recordNow)
+            if r2 < 0 { return false }
+            if r2 > 0 { continue }
+            r3 = jitCfgStepCallAndPrint(jc, fn, pc, op, a, b, c, curTy, recordNow)
+            if r3 < 0 { return false }
+        }
+    }
+    return true
+}
+
+## Returns or computes compute liveness.
+func jitCfgComputeLiveness(jc: JitCompiler, fi: int) -> nil {
+    fn = jc.funcs[fi]
+    fLen = fn.endPc - fn.startPc
+    if fn.frame > 62 || fLen <= 0 {
+        fn.hasLiveness = false
+        return
+    }
+    liveIn = listFill(fLen + 1, 0)
+    liveOut = listFill(fLen + 1, 0)
+    useM = listFill(fLen, 0)
+    defM = listFill(fLen, 0)
+    succ1 = listFill(fLen, -1)
+    succ2 = listFill(fLen, -1)
+    callMask = listFill(fLen, 0)  # 1 = Call, 2 = Print/StrHostOp
+
+    for rel in range(fLen) {
+        pc = fn.startPc + rel
+        op = jc.ch.ops[pc]
+        a = jc.ch.ra[pc]
+        b = jc.ch.rb[pc]
+        c = jc.ch.rc[pc]
+        u = 0
+        d = 0
+        if op == BcOp.Halt {
+            succ1[rel] = -1
+        } else if op == BcOp.Ret {
+            u = 1 << a
+            succ1[rel] = -1
+        } else if op == BcOp.Jmp {
+            succ1[rel] = a - fn.startPc
+        } else if op == BcOp.JmpFalse {
+            u = 1 << a
+            succ1[rel] = rel + 1
+            succ2[rel] = b - fn.startPc
+            if jc.pcBTy[pc] == JT_STR { callMask[rel] = 2 }
+        } else if op == BcOp.ForStep {
+            u = (1 << a) | (1 << b)
+            succ1[rel] = rel + 1
+            succ2[rel] = c - fn.startPc
+        } else if op == BcOp.Call {
+            d = 1 << a
+            ar = jc.funcs[b].arity
+            for ai in range(ar) { u = u | (1 << (c + ai)) }
+            succ1[rel] = rel + 1
+            callMask[rel] = 1
+        } else if op == BcOp.Print {
+            for pi in range(b) { u = u | (1 << (a + pi)) }
+            succ1[rel] = rel + 1
+            callMask[rel] = 2
+        } else if op == BcOp.LoadInt || op == BcOp.LoadFloat || op == BcOp.LoadStr || op == BcOp.LoadBool || op == BcOp.LoadNil {
+            d = 1 << a
+            succ1[rel] = rel + 1
+        } else if op == BcOp.ListNew {
+            d = 1 << a
+            succ1[rel] = rel + 1
+            callMask[rel] = 2
+        } else if op == BcOp.ListPush {
+            u = (1 << a) | (1 << b)
+            succ1[rel] = rel + 1
+            callMask[rel] = 2
+        } else if op == BcOp.ListSet {
+            u = (1 << a) | (1 << b) | (1 << c)
+            succ1[rel] = rel + 1
+        } else if op == BcOp.ListFill {
+            d = 1 << a
+            u = (1 << b) | (1 << c)
+            succ1[rel] = rel + 1
+            callMask[rel] = 2
+        } else if op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.Neg || op == BcOp.Abs || op == BcOp.Not || op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.StrLen {
+            d = 1 << a
+            u = 1 << b
+            succ1[rel] = rel + 1
+            if op == BcOp.ToStr || (op == BcOp.StrLen && jc.pcBTy[pc] == JT_STR) || ((op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.Not) && jc.pcBTy[pc] == JT_STR) {
+                callMask[rel] = 2
+            }
+        } else {
+            d = 1 << a
+            u = (1 << b) | (1 << c)
+            succ1[rel] = rel + 1
+            if (op == BcOp.Add && jc.pcDstTy[pc] == JT_STR) || ((op == BcOp.Eq || op == BcOp.Ne) && (jc.pcBTy[pc] == JT_STR || jc.pcCTy[pc] == JT_STR)) {
+                callMask[rel] = 2
+            }
+        }
+        useM[rel] = u
+        defM[rel] = d
+    }
+
+    changed = true
+    iters = 0
+    while changed && iters < 32 {
+        changed = false
+        iters += 1
+        rel = fLen - 1
+        while rel >= 0 {
+            out = 0
+            s1 = succ1[rel]
+            if s1 >= 0 && s1 < fLen { out = out | liveIn[s1] }
+            s2 = succ2[rel]
+            if s2 >= 0 && s2 < fLen { out = out | liveIn[s2] }
+            inVal = (out & ((-1) ^ defM[rel])) | useM[rel]
+            if out != liveOut[rel] || inVal != liveIn[rel] {
+                liveOut[rel] = out
+                liveIn[rel] = inVal
+                changed = true
+            }
+            rel -= 1
+        }
+    }
+
+    across = 0
+    for rel in range(fLen) {
+        cm = callMask[rel]
+        if cm == 1 {
+            # Live out after Call (excluding Call's own destination register)
+            across = across | (liveOut[rel] & ((-1) ^ defM[rel]))
+        } else if cm == 2 {
+            # Multi-callback host ops (Print, str concat, etc.) may read operands after first callback
+            across = across | (liveOut[rel] & ((-1) ^ defM[rel])) | useM[rel]
+        }
+    }
+    fn.hasLiveness = true
+    fn.liveOut = liveOut
+    fn.liveAcrossCall = across
+}
+
+## Analyzes the target operation.
+func jitCfgAnalyze(jc: JitCompiler) -> bool {
+    nf = len(jc.ch.fnEntry)
+    nOps = len(jc.ch.ops)
+    for fi in range(nf) {
+        sp = jc.ch.fnEntry[fi]
+        ep = jc.ch.entryPc
+        if fi + 1 < nf { ep = jc.ch.fnEntry[fi + 1] }
+        if jc.ch.fnArity[fi] > 6 { return false }
+        finfo = JitFuncInfo(sp, ep, jc.ch.fnFrame[fi], jc.ch.fnArity[fi])
+        if jc.compileAll && fi < len(jc.ch.fnParamHints) {
+            ph = jc.ch.fnParamHints[fi]
+            allKnown = finfo.arity <= 2
+            for pi in range(finfo.arity) {
+                ht = 0
+                if pi < len(ph) { ht = ph[pi] }
+                if ht == 0 { allKnown = false }
+                else { finfo.paramTy[pi] = ht }
+            }
+            if fi < len(jc.ch.fnRetHint) && jc.ch.fnRetHint[fi] != 0 {
+                finfo.retTy = jc.ch.fnRetHint[fi]
+            }
+            if allKnown { finfo.isCalled = true }
+        }
+        jc.funcs.push(finfo)
+    }
+    entryFn = JitFuncInfo(jc.ch.entryPc, nOps, jc.ch.entryFrame, 0)
+    entryFn.isCalled = true
+    jc.entryFi = len(jc.funcs)
+    jc.funcs.push(entryFn)
+
+    # Inter-procedural fixed-point convergence across entry and called functions
+    for iterPass in range(5) {
+        # Entry first so callee param types are discovered on pass 0
+        if !jc.analyzeFuncFlow(jc.entryFi, false) { return false }
+        for fi in range(nf) {
+            if jc.funcs[fi].isCalled {
+                if !jc.analyzeFuncFlow(fi, false) { return false }
+            }
+        }
+    }
+
+    # Final validation & recording pass
+    jc.printArgTys = List<int>()
+    jc.callArgTys = List<int>()
+    for fi in range(len(jc.funcs)) {
+        fn = jc.funcs[fi]
+        if !fn.isCalled { continue }
+        if fn.retTy == JT_UNK { fn.retTy = JT_INT }
+        if !jc.analyzeFuncFlow(fi, true) { return false }
+        jc.computeLiveness(fi)
+        jc.allocateRegs(fi)
+    }
+    return true
+}
+

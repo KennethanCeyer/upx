@@ -1,0 +1,860 @@
+# upx JIT x86-64 assembler submodule: GPR/JCC/SET constants, signed 64-bit magic
+# division multipliers, and direct x86-64 / SSE2 / AVX machine code encoder (JitAsm).
+
+import c
+
+# Physical x86-64 GPR indices
+const RAX = 0
+const RCX = 1
+const RDX = 2
+const RBX = 3
+const RSP = 4
+const RBP = 5
+const RSI = 6
+const RDI = 7
+const R8 = 8
+const R9 = 9
+const R10 = 10
+const R11 = 11
+const R12 = 12
+const R13 = 13
+const R14 = 14  # pinned: JitCtx pointer
+const R15 = 15  # pinned: remaining step budget (sandbox) or call depth budget (trusted)
+
+
+# Conditional jump opcode second bytes (0F 8x)
+const JCC_B = 0x82
+const JCC_AE = 0x83
+const JCC_E = 0x84
+const JCC_NE = 0x85
+const JCC_BE = 0x86
+const JCC_A = 0x87
+const JCC_S = 0x88
+const JCC_P = 0x8A
+const JCC_L = 0x8C
+const JCC_GE = 0x8D
+const JCC_LE = 0x8E
+const JCC_G = 0x8F
+
+# Setcc opcode second bytes (0F 9x)
+const SET_B = 0x92
+const SET_AE = 0x93
+const SET_E = 0x94
+const SET_NE = 0x95
+const SET_BE = 0x96
+const SET_A = 0x97
+const SET_P = 0x9A
+const SET_NP = 0x9B
+const SET_L = 0x9C
+const SET_GE = 0x9D
+const SET_LE = 0x9E
+const SET_G = 0x9F
+
+
+## Represents jit magic state and operations.
+class JitMagic {
+    m: int
+    shift: int
+    addFlag: bool
+
+    func init(m: int, shift: int, addFlag: bool) {
+        this.m = m
+        this.shift = shift
+        this.addFlag = addFlag
+    }
+}
+
+# Hacker's Delight (Ch. 10-3) exact signed 64-bit magic multiplier for constant divisor d >= 2.
+## Performs magic signed64 and returns JitMagic.
+func jitMagicSigned64(d: int) -> JitMagic {
+    half = 4611686018427387904  # 2^62
+    minI64 = (-half) - half     # -2^63
+    maxI64 = (half - 1) + half  # 2^63 - 1
+    qh = half / d
+    rh = half % d
+    r2Mod = (rh * 2) % d
+    q2 = qh * 2 + (rh * 2) / d
+    r2 = r2Mod
+    anc = maxI64 - r2Mod
+    q1 = 1
+    r1 = r2Mod + 1
+    if r1 >= anc {
+        q1 += 1
+        r1 -= anc
+    }
+    p = 63
+    addFlag = false
+    while true {
+        p += 1
+        q1 = q1 * 2
+        r1 = r1 * 2
+        if r1 >= anc {
+            q1 += 1
+            r1 -= anc
+        }
+        if q2 >= half {
+            addFlag = true
+            q2 = (q2 - half) * 2
+        } else {
+            q2 = q2 * 2
+        }
+        r2 = r2 * 2
+        if r2 >= d {
+            q2 += 1
+            r2 -= d
+        }
+        delta = d - r2
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break
+        }
+    }
+    ms = 0
+    if addFlag {
+        ms = minI64 + q2 + 1
+    } else if q2 == maxI64 {
+        ms = minI64
+        addFlag = true
+    } else {
+        ms = q2 + 1
+    }
+    return JitMagic(ms, p - 64, addFlag)
+}
+
+# Host runtime state bridged into JIT via @c.callback pointers for Print, strings, and list buffers.
+
+## Represents jit asm state and operations.
+class JitAsm {
+    buf: Ptr
+    cap: int
+    pos: int
+    overflow: bool
+    fscratch: CMem
+
+    func init(buf: Ptr, cap: int) {
+        this.buf = buf
+        this.cap = cap
+        this.pos = 0
+        this.overflow = false
+        this.fscratch = c.alloc(16)
+    }
+
+    ## Performs ensure on JitAsm and returns bool.
+    func ensure(n: int) -> bool {
+        if this.pos + n > this.cap {
+            this.overflow = true
+            return false
+        }
+        return true
+    }
+
+    ## Performs b1 on JitAsm.
+    func b1(v: int) -> nil {
+        if !this.ensure(1) { return }
+        this.buf.writeU8(this.pos, v & 0xFF)
+        this.pos += 1
+    }
+
+    ## Performs i32 on JitAsm.
+    func i32(v: int) -> nil {
+        if !this.ensure(4) { return }
+        this.buf.writeI32(this.pos, v)
+        this.pos += 4
+    }
+
+    ## Performs i64 on JitAsm.
+    func i64(v: int) -> nil {
+        if !this.ensure(8) { return }
+        this.buf.writeI64(this.pos, v)
+        this.pos += 8
+    }
+
+    ## Updates state to patch rel32.
+    func patchRel32(dispOff: int, targetOff: int) -> nil {
+        rel = targetOff - (dispOff + 4)
+        this.buf.writeI32(dispOff, rel)
+    }
+
+    ## Performs float bits on JitAsm and returns int.
+    func floatBits(fv: float) -> int {
+        this.fscratch.writeF64(0, fv)
+        return int(this.fscratch.readI64(0))
+    }
+
+    ## Performs rex on JitAsm.
+    func rex(w: int, r: int, x: int, b: int) -> nil {
+        byte = 0x40 | (w << 3) | (((r >> 3) & 1) << 2) | (((x >> 3) & 1) << 1) | ((b >> 3) & 1)
+        this.b1(byte)
+    }
+
+    ## Performs opt rex on JitAsm.
+    func optRex(r: int, b: int) -> nil {
+        if r >= 8 || b >= 8 { this.rex(0, r, 0, b) }
+    }
+
+    ## Performs modrm on JitAsm.
+    func modrm(mod: int, reg: int, rm: int) -> nil {
+        this.b1((mod << 6) | ((reg & 7) << 3) | (rm & 7))
+    }
+
+    ## Updates state to push.
+    func push(r: int) -> nil {
+        if r >= 8 { this.b1(0x41) }
+        this.b1(0x50 + (r & 7))
+    }
+
+    ## Updates state to pop.
+    func pop(r: int) -> nil {
+        if r >= 8 { this.b1(0x41) }
+        this.b1(0x58 + (r & 7))
+    }
+
+    ## Performs ret on JitAsm.
+    func ret() -> nil { this.b1(0xC3) }
+
+    # rep stosq: fills RCX qwords at [RDI] with RAX (hardware ERMS memory bandwidth)
+    ## Performs rep stosq on JitAsm.
+    func repStosq() -> nil {
+        this.b1(0xF3)
+        this.b1(0x48)
+        this.b1(0xAB)
+    }
+
+    ## Performs mov rr on JitAsm.
+    func movRR(dst: int, src: int) -> nil {
+        if dst == src { return }
+        this.rex(1, src, 0, dst)
+        this.b1(0x89)
+        this.modrm(3, src, dst)
+    }
+
+    ## Performs mov ri on JitAsm.
+    func movRI(dst: int, imm: int) -> nil {
+        if imm == 0 {
+            if dst >= 8 { this.rex(0, dst, 0, dst) }
+            this.b1(0x31)
+            this.modrm(3, dst, dst)
+            return
+        }
+        if imm > 0 && imm <= 2147483647 {
+            if dst >= 8 { this.b1(0x41) }
+            this.b1(0xB8 + (dst & 7))
+            this.i32(imm)
+            return
+        }
+        if imm >= -2147483648 && imm < 0 {
+            this.rex(1, 0, 0, dst)
+            this.b1(0xC7)
+            this.modrm(3, 0, dst)
+            this.i32(imm)
+            return
+        }
+        this.rex(1, 0, 0, dst)
+        this.b1(0xB8 + (dst & 7))
+        this.i64(imm)
+    }
+
+    ## Performs mov abs on JitAsm.
+    func movAbs(dst: int, imm: int) -> nil {
+        this.rex(1, 0, 0, dst)
+        this.b1(0xB8 + (dst & 7))
+        this.i64(imm)
+    }
+
+    ## Performs mov rm on JitAsm.
+    func movRM(dst: int, base: int, disp: int) -> nil {
+        this.rex(1, dst, 0, base)
+        this.b1(0x8B)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    ## Performs mov mr on JitAsm.
+    func movMR(base: int, disp: int, src: int) -> nil {
+        this.rex(1, src, 0, base)
+        this.b1(0x89)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    ## Performs lea rm on JitAsm.
+    func leaRM(dst: int, base: int, disp: int) -> nil {
+        this.rex(1, dst, 0, base)
+        this.b1(0x8D)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    # lea dst, [base + idx * (1 << scaleBits)]  (idx != RSP)
+    ## Performs lea scale on JitAsm.
+    func leaScale(dst: int, base: int, idx: int, scaleBits: int) -> nil {
+        this.rex(1, dst, idx, base)
+        this.b1(0x8D)
+        if (base & 7) == 5 {
+            this.modrm(1, dst, 4)
+            this.b1((scaleBits << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dst, 4)
+            this.b1((scaleBits << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    ## Performs alu rr on JitAsm.
+    func aluRR(op: int, dst: int, src: int) -> nil {
+        this.rex(1, src, 0, dst)
+        this.b1(op)
+        this.modrm(3, src, dst)
+    }
+
+    ## Performs alu ri on JitAsm.
+    func aluRI(ext: int, dst: int, imm: int) -> nil {
+        if imm >= -128 && imm <= 127 {
+            this.rex(1, 0, 0, dst)
+            this.b1(0x83)
+            this.modrm(3, ext, dst)
+            this.b1(imm)
+            return
+        }
+        if imm >= -2147483648 && imm <= 2147483647 {
+            this.rex(1, 0, 0, dst)
+            this.b1(0x81)
+            this.modrm(3, ext, dst)
+            this.i32(imm)
+            return
+        }
+        this.movAbs(RCX, imm)
+        op = 0x01
+        if ext == 1 { op = 0x09 }
+        else if ext == 4 { op = 0x21 }
+        else if ext == 5 { op = 0x29 }
+        else if ext == 6 { op = 0x31 }
+        else if ext == 7 { op = 0x39 }
+        this.aluRR(op, dst, RCX)
+    }
+
+    ## Updates state to add rr.
+    func addRR(dst: int, src: int) -> nil { this.aluRR(0x01, dst, src) }
+    ## Performs sub rr on JitAsm.
+    func subRR(dst: int, src: int) -> nil { this.aluRR(0x29, dst, src) }
+    ## Performs and rr on JitAsm.
+    func andRR(dst: int, src: int) -> nil { this.aluRR(0x21, dst, src) }
+    ## Performs or rr on JitAsm.
+    func orRR(dst: int, src: int) -> nil { this.aluRR(0x09, dst, src) }
+    ## Performs xor rr on JitAsm.
+    func xorRR(dst: int, src: int) -> nil { this.aluRR(0x31, dst, src) }
+    ## Performs cmp rr on JitAsm.
+    func cmpRR(lhs: int, rhs: int) -> nil { this.aluRR(0x39, lhs, rhs) }
+
+    ## Updates state to add ri.
+    func addRI(dst: int, imm: int) -> nil {
+        if imm == 0 { return }
+        if imm == 1 { this.incR(dst); return }
+        if imm == -1 { this.decR(dst); return }
+        this.aluRI(0, dst, imm)
+    }
+
+    ## Performs sub ri on JitAsm.
+    func subRI(dst: int, imm: int) -> nil {
+        if imm == 0 { return }
+        if imm == 1 { this.decR(dst); return }
+        this.aluRI(5, dst, imm)
+    }
+
+    ## Performs cmp ri on JitAsm.
+    func cmpRI(dst: int, imm: int) -> nil {
+        if imm == 0 {
+            this.testRR(dst, dst)
+            return
+        }
+        this.aluRI(7, dst, imm)
+    }
+
+    ## Performs cmp rm on JitAsm.
+    func cmpRM(lhs: int, base: int, disp: int) -> nil {
+        this.rex(1, lhs, 0, base)
+        this.b1(0x3B)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, lhs, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, lhs, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    # mov dst, [base + idx*8]  (idx != RSP)
+    ## Performs mov rmidx8 on JitAsm.
+    func movRMIdx8(dst: int, base: int, idx: int) -> nil {
+        this.rex(1, dst, idx, base)
+        this.b1(0x8B)
+        if (base & 7) == 5 {
+            this.modrm(1, dst, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dst, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # mov [base + idx*8], src  (idx != RSP)
+    ## Performs mov mridx8 on JitAsm.
+    func movMRIdx8(base: int, idx: int, src: int) -> nil {
+        this.rex(1, src, idx, base)
+        this.b1(0x89)
+        if (base & 7) == 5 {
+            this.modrm(1, src, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, src, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # mov qword ptr [base + idx*8], imm32 (sign-extended to 64-bit, idx != RSP)
+    ## Performs mov miidx8 on JitAsm.
+    func movMIIdx8(base: int, idx: int, imm: int) -> nil {
+        this.rex(1, 0, idx, base)
+        this.b1(0xC7)
+        if (base & 7) == 5 {
+            this.modrm(1, 0, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, 0, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+        this.i32(imm)
+    }
+
+    # add dst, qword ptr [base + idx*8]  (idx != RSP)
+    ## Updates state to add rmidx8.
+    func addRMIdx8(dst: int, base: int, idx: int) -> nil {
+        this.rex(1, dst, idx, base)
+        this.b1(0x03)
+        if (base & 7) == 5 {
+            this.modrm(1, dst, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dst, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # movsd dstX, [base + idx*8]  (idx != RSP)
+    ## Performs movsd xmidx8 on JitAsm.
+    func movsdXMIdx8(dstX: int, base: int, idx: int) -> nil {
+        this.b1(0xF2)
+        if dstX >= 8 || idx >= 8 || base >= 8 { this.rex(0, dstX, idx, base) }
+        this.b1(0x0F)
+        this.b1(0x10)
+        if (base & 7) == 5 {
+            this.modrm(1, dstX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, dstX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    # movsd [base + idx*8], srcX  (idx != RSP)
+    ## Performs movsd mxidx8 on JitAsm.
+    func movsdMXIdx8(base: int, idx: int, srcX: int) -> nil {
+        this.b1(0xF2)
+        if srcX >= 8 || idx >= 8 || base >= 8 { this.rex(0, srcX, idx, base) }
+        this.b1(0x0F)
+        this.b1(0x11)
+        if (base & 7) == 5 {
+            this.modrm(1, srcX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+            this.b1(0)
+        } else {
+            this.modrm(0, srcX, 4)
+            this.b1((3 << 6) | ((idx & 7) << 3) | (base & 7))
+        }
+    }
+
+    ## Performs test rr on JitAsm.
+    func testRR(a: int, b: int) -> nil {
+        this.rex(1, b, 0, a)
+        this.b1(0x85)
+        this.modrm(3, b, a)
+    }
+
+    ## Performs inc r on JitAsm.
+    func incR(r: int) -> nil {
+        this.rex(1, 0, 0, r)
+        this.b1(0xFF)
+        this.modrm(3, 0, r)
+    }
+
+    ## Performs dec r on JitAsm.
+    func decR(r: int) -> nil {
+        this.rex(1, 0, 0, r)
+        this.b1(0xFF)
+        this.modrm(3, 1, r)
+    }
+
+    ## Performs inc m on JitAsm.
+    func incM(base: int, disp: int) -> nil {
+        this.rex(1, 0, 0, base)
+        this.b1(0xFF)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, 0, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, 0, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    ## Performs dec m on JitAsm.
+    func decM(base: int, disp: int) -> nil {
+        this.rex(1, 0, 0, base)
+        this.b1(0xFF)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, 1, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, 1, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    ## Performs neg r on JitAsm.
+    func negR(r: int) -> nil {
+        this.rex(1, 0, 0, r)
+        this.b1(0xF7)
+        this.modrm(3, 3, r)
+    }
+
+    ## Performs imul rr on JitAsm.
+    func imulRR(dst: int, src: int) -> nil {
+        this.rex(1, dst, 0, src)
+        this.b1(0x0F)
+        this.b1(0xAF)
+        this.modrm(3, dst, src)
+    }
+
+    ## Performs imul rri on JitAsm.
+    func imulRRI(dst: int, src: int, imm: int) -> nil {
+        if imm >= -128 && imm <= 127 {
+            this.rex(1, dst, 0, src)
+            this.b1(0x6B)
+            this.modrm(3, dst, src)
+            this.b1(imm)
+            return
+        }
+        if imm >= -2147483648 && imm <= 2147483647 {
+            this.rex(1, dst, 0, src)
+            this.b1(0x69)
+            this.modrm(3, dst, src)
+            this.i32(imm)
+            return
+        }
+        this.movAbs(RCX, imm)
+        this.movRR(dst, src)
+        this.imulRR(dst, RCX)
+    }
+
+    # Signed widen multiply: rdx:rax = rax * src
+    ## Performs imul1 r on JitAsm.
+    func imul1R(src: int) -> nil {
+        this.rex(1, 0, 0, src)
+        this.b1(0xF7)
+        this.modrm(3, 5, src)
+    }
+
+    ## Performs cqo on JitAsm.
+    func cqo() -> nil {
+        this.b1(0x48)
+        this.b1(0x99)
+    }
+
+    ## Performs idiv r on JitAsm.
+    func idivR(src: int) -> nil {
+        this.rex(1, 0, 0, src)
+        this.b1(0xF7)
+        this.modrm(3, 7, src)
+    }
+
+    ## Performs shl ri on JitAsm.
+    func shlRI(dst: int, cnt: int) -> nil {
+        if cnt == 0 { return }
+        this.rex(1, 0, 0, dst)
+        this.b1(0xC1)
+        this.modrm(3, 4, dst)
+        this.b1(cnt & 63)
+    }
+
+    ## Performs sar ri on JitAsm.
+    func sarRI(dst: int, cnt: int) -> nil {
+        if cnt == 0 { return }
+        this.rex(1, 0, 0, dst)
+        this.b1(0xC1)
+        this.modrm(3, 7, dst)
+        this.b1(cnt & 63)
+    }
+
+    ## Performs shl cl on JitAsm.
+    func shlCl(dst: int) -> nil {
+        this.rex(1, 0, 0, dst)
+        this.b1(0xD3)
+        this.modrm(3, 4, dst)
+    }
+
+    ## Performs sar cl on JitAsm.
+    func sarCl(dst: int) -> nil {
+        this.rex(1, 0, 0, dst)
+        this.b1(0xD3)
+        this.modrm(3, 7, dst)
+    }
+
+    ## Updates state to setcc r.
+    func setccR(setOp: int, dst: int) -> nil {
+        this.b1(0x0F)
+        this.b1(setOp)
+        this.b1(0xC0)
+        this.rex(1, dst, 0, RAX)
+        this.b1(0x0F)
+        this.b1(0xB6)
+        this.modrm(3, dst, RAX)
+    }
+
+    ## Performs jmp rel32 on JitAsm and returns int.
+    func jmpRel32() -> int {
+        this.b1(0xE9)
+        off = this.pos
+        this.i32(0)
+        return off
+    }
+
+    ## Performs jcc rel32 on JitAsm and returns int.
+    func jccRel32(jccOp: int) -> int {
+        this.b1(0x0F)
+        this.b1(jccOp)
+        off = this.pos
+        this.i32(0)
+        return off
+    }
+
+    ## Calls rel32.
+    func callRel32() -> int {
+        this.b1(0xE8)
+        off = this.pos
+        this.i32(0)
+        return off
+    }
+
+    ## Calls m.
+    func callM(base: int, disp: int) -> nil {
+        if base >= 8 { this.b1(0x41) }
+        this.b1(0xFF)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, 2, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, 2, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    # --- SSE2 double-precision scalar instructions ---
+
+    ## Performs movsd xx on JitAsm.
+    func movsdXX(dst: int, src: int) -> nil {
+        if dst == src { return }
+        this.b1(0xF2)
+        this.optRex(dst, src)
+        this.b1(0x0F)
+        this.b1(0x10)
+        this.modrm(3, dst, src)
+    }
+
+    ## Performs movsd xm on JitAsm.
+    func movsdXM(dst: int, base: int, disp: int) -> nil {
+        this.b1(0xF2)
+        this.optRex(dst, base)
+        this.b1(0x0F)
+        this.b1(0x10)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, dst, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    ## Performs movsd mx on JitAsm.
+    func movsdMX(base: int, disp: int, src: int) -> nil {
+        this.b1(0xF2)
+        this.optRex(src, base)
+        this.b1(0x0F)
+        this.b1(0x11)
+        if disp >= -128 && disp <= 127 {
+            this.modrm(1, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.b1(disp)
+        } else {
+            this.modrm(2, src, base)
+            if (base & 7) == 4 { this.b1(0x24) }
+            this.i32(disp)
+        }
+    }
+
+    ## Performs movq xr on JitAsm.
+    func movqXR(dstX: int, srcR: int) -> nil {
+        this.b1(0x66)
+        this.rex(1, dstX, 0, srcR)
+        this.b1(0x0F)
+        this.b1(0x6E)
+        this.modrm(3, dstX, srcR)
+    }
+
+    ## Performs movq rx on JitAsm.
+    func movqRX(dstR: int, srcX: int) -> nil {
+        this.b1(0x66)
+        this.rex(1, srcX, 0, dstR)
+        this.b1(0x0F)
+        this.b1(0x7E)
+        this.modrm(3, srcX, dstR)
+    }
+
+    ## Performs movsd imm on JitAsm.
+    func movsdImm(dstX: int, fv: float) -> nil {
+        bits = this.floatBits(fv)
+        if bits == 0 {
+            this.xorpdXX(dstX, dstX)
+            return
+        }
+        this.movAbs(RAX, bits)
+        this.movqXR(dstX, RAX)
+    }
+
+    ## Performs sse bin on JitAsm.
+    func sseBin(op: int, dstX: int, srcX: int) -> nil {
+        this.b1(0xF2)
+        this.optRex(dstX, srcX)
+        this.b1(0x0F)
+        this.b1(op)
+        this.modrm(3, dstX, srcX)
+    }
+
+    ## Updates state to addsd xx.
+    func addsdXX(dst: int, src: int) -> nil { this.sseBin(0x58, dst, src) }
+    ## Performs subsd xx on JitAsm.
+    func subsdXX(dst: int, src: int) -> nil { this.sseBin(0x5C, dst, src) }
+    ## Performs mulsd xx on JitAsm.
+    func mulsdXX(dst: int, src: int) -> nil { this.sseBin(0x59, dst, src) }
+    ## Performs divsd xx on JitAsm.
+    func divsdXX(dst: int, src: int) -> nil { this.sseBin(0x5E, dst, src) }
+
+    # 3-operand AVX scalar float64 (L=0, zero YMM upper state dirtying): dst = src1 op src2
+    ## Performs vex sd bin on JitAsm.
+    func vexSdBin(op: int, dstX: int, src1X: int, src2X: int) -> nil {
+        rBit = ((dstX >> 3) & 1) ^ 1
+        bBit = ((src2X >> 3) & 1) ^ 1
+        this.b1(0xC4)
+        this.b1((rBit << 7) | 0x40 | (bBit << 5) | 0x01)
+        this.b1((((src1X ^ 15) & 15) << 3) | 0x03)
+        this.b1(op)
+        this.modrm(3, dstX, src2X)
+    }
+
+    ## Performs vaddsd xxx on JitAsm.
+    func vaddsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x58, dst, s1, s2) }
+    ## Performs vsubsd xxx on JitAsm.
+    func vsubsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x5C, dst, s1, s2) }
+    ## Performs vmulsd xxx on JitAsm.
+    func vmulsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x59, dst, s1, s2) }
+    ## Performs vdivsd xxx on JitAsm.
+    func vdivsdXXX(dst: int, s1: int, s2: int) -> nil { this.vexSdBin(0x5E, dst, s1, s2) }
+
+    ## Performs align16 on JitAsm.
+    func align16() -> nil {
+        while (this.pos & 15) != 0 {
+            this.b1(0x90)
+        }
+    }
+
+    ## Performs xorpd xx on JitAsm.
+    func xorpdXX(dst: int, src: int) -> nil {
+        this.b1(0x66)
+        this.optRex(dst, src)
+        this.b1(0x0F)
+        this.b1(0x57)
+        this.modrm(3, dst, src)
+    }
+
+    ## Performs andpd xx on JitAsm.
+    func andpdXX(dst: int, src: int) -> nil {
+        this.b1(0x66)
+        this.optRex(dst, src)
+        this.b1(0x0F)
+        this.b1(0x54)
+        this.modrm(3, dst, src)
+    }
+
+    ## Performs cvtsi2sd xr on JitAsm.
+    func cvtsi2sdXR(dstX: int, srcR: int) -> nil {
+        this.b1(0xF2)
+        this.rex(1, dstX, 0, srcR)
+        this.b1(0x0F)
+        this.b1(0x2A)
+        this.modrm(3, dstX, srcR)
+    }
+
+    ## Performs cvttsd2si rx on JitAsm.
+    func cvttsd2siRX(dstR: int, srcX: int) -> nil {
+        this.b1(0xF2)
+        this.rex(1, dstR, 0, srcX)
+        this.b1(0x0F)
+        this.b1(0x2C)
+        this.modrm(3, dstR, srcX)
+    }
+
+    ## Performs ucomisd xx on JitAsm.
+    func ucomisdXX(aX: int, bX: int) -> nil {
+        this.b1(0x66)
+        this.optRex(aX, bX)
+        this.b1(0x0F)
+        this.b1(0x2E)
+        this.modrm(3, aX, bX)
+    }
+}
+

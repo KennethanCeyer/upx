@@ -1,0 +1,1616 @@
+# upx interpreter execution submodule: statements, expressions, pattern matching,
+# concurrency flows/coroutines, upquery, classes, casting, and function invocation.
+
+import time
+import json
+import TokKind from token
+import NodeKind, Node from ast
+import UsTok from upx_tok
+import UsNode, usFlagRecv, usFlagSide, usFlagStatic from upx_ast
+import UsParser from upx_parser
+import usNormalizeType, usStripOpt, usIsIntType, usIsFloatType from upx_types
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vFuncRef, vFlowRef, vSideRef, vPipeRef, vGroupRef, vJsonRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, usFloorInt, UsFuncBox, UsFlowBox, UsSideBox, UsPipeBox, UsGroupBox, usNativeFlowWorker, UsInterp from interp
+import interpExecImport from interp_mod
+
+## Calls by name.
+func interpCallByName(vm: UsInterp, fnName: str, args: List<UsVal>) -> UsVal {
+    vm.sigKind = 0
+    vm.hasError = false
+    vm.errMsg = ""
+    fv = vm.envGet(0, fnName)
+    if fv.kind != ValKind.VFunc {
+        vm.raiseError("E_UNDEFINED_FUNC: function '" + fnName + "' is not defined")
+        return vNil()
+    }
+    return vm.invokeFunc(fv.refId, args, vNil())
+}
+
+## Evals external expr.
+func interpEvalExternalExpr(vm: UsInterp, ep: UsParser, stmtId: int) -> UsVal {
+    savedP = vm.p
+    vm.p = ep
+    res = vm.execStmt(stmtId, 0)
+    vm.p = savedP
+    return res
+}
+
+## Performs hoist decl on UsInterp.
+func interpHoistDecl(vm: UsInterp, nid: int, envId: int) -> nil {
+    if nid < 0 || nid >= len(vm.p.nodes) { return }
+    n = vm.p.nodes[nid]
+    if n.kind == UsNode.ExportDecl {
+        if n.a >= 0 { vm.hoistDecl(n.a, envId) }
+        return
+    }
+    if n.kind == UsNode.UsFuncDecl || n.kind == NodeKind.FuncDecl {
+        fid = len(vm.funcs)
+        vm.funcs.push(UsFuncBox(nid, envId, n.s1, ""))
+        if (n.i1 & usFlagRecv()) != 0 && n.b >= 0 {
+            rn = vm.p.nodes[n.b]
+            rt = rn.s1
+            if rt == "string" { rt = "str" }
+            if rt == "number" { rt = "float" }
+            if rt == "boolean" { rt = "bool" }
+            if rt.startsWith("List<") || rt.startsWith("[") { rt = "List" }
+            vm.recvFuncs[rt + "." + rn.s2] = fid
+        } else {
+            vm.envDefine(envId, n.s1, vFuncRef(fid, n.s1))
+        }
+        return
+    }
+    if n.kind == UsNode.UsClassDecl {
+        vm.clsDecls[n.s1] = nid
+        fid = len(vm.funcs)
+        vm.funcs.push(UsFuncBox(nid, envId, n.s1, n.s1))
+        vm.envDefine(envId, n.s1, vFuncRef(fid, n.s1))
+        return
+    }
+    if n.kind == NodeKind.EnumDecl {
+        oid = vm.newObj("enum:" + n.s1)
+        for i in range(len(n.slist)) {
+            if n.i1 == 1 {
+                vm.objs[oid].setKey(n.slist[i], vStr(n.tlist[i]))
+            } else {
+                vm.objs[oid].setKey(n.slist[i], vInt(n.tlist[i].toInt()))
+            }
+        }
+        vm.envDefine(envId, n.s1, vObjRef(oid, "enum:" + n.s1))
+        return
+    }
+}
+
+# --- Statement Execution ---
+
+## Executes variable declarations, assignments, field/index mutations, and multi-assignments.
+func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
+    n = vm.p.nodes[nid]
+    if k == UsNode.VarDecl {
+        val = vNil()
+        if n.b >= 0 { val = vm.evalExpr(n.b, envId) }
+        if vm.sigKind != 0 { return vNil() }
+        vm.assignPattern(n.a, val, envId, true)
+        if n.s1 == "const" && n.a >= 0 && vm.p.nodes[n.a].kind == UsNode.DestructPat && vm.p.nodes[n.a].s1 == "ident" {
+            vm.envs[envId].frozen[vm.p.nodes[n.a].s2] = 1
+        }
+        return val
+    }
+    if k == NodeKind.VarAssign {
+        rhs = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 { return vNil() }
+        if n.i1 == TokKind.Assign {
+            if n.s2.startsWith("Array[") && n.s2.endsWith("]") && rhs.kind == ValKind.VList && rhs.refId >= 0 {
+                pIdx = n.s2.indexOf("|")
+                if pIdx > 6 {
+                    elemT = n.s2.readN(6, pIdx - 6).toStr().trim()
+                    nStr = n.s2.readN(pIdx + 1, len(n.s2) - pIdx - 2).toStr().trim()
+                    wantN = nStr.toInt()
+                    if wantN > 0 {
+                        srcItems = vm.lists[rhs.refId].items
+                        nidL = vm.newList()
+                        for ai in range(wantN) {
+                            if ai < len(srcItems) {
+                                vm.lists[nidL].items.push(vClone(srcItems[ai]))
+                            } else if elemT == "float" || elemT == "float32" || elemT == "float64" {
+                                vm.lists[nidL].items.push(vFloat(0.0))
+                            } else if elemT == "str" {
+                                vm.lists[nidL].items.push(vStr(""))
+                            } else if elemT == "bool" {
+                                vm.lists[nidL].items.push(vBool(false))
+                            } else {
+                                vm.lists[nidL].items.push(vInt(0))
+                            }
+                        }
+                        rhs = vListRef(nidL)
+                    }
+                }
+            }
+            vm.envSet(envId, n.s1, rhs)
+            return rhs
+        }
+        cur = vm.envGet(envId, n.s1)
+        nv = vm.applyCompoundOp(n.i1, cur, rhs)
+        vm.envSet(envId, n.s1, nv)
+        return nv
+    }
+    if k == NodeKind.FieldAssign {
+        obj = vm.evalExpr(n.a, envId)
+        rhs = vm.evalExpr(n.b, envId)
+        if vm.sigKind != 0 { return vNil() }
+        if obj.kind == ValKind.VObj && obj.refId >= 0 {
+            box = vm.objs[obj.refId]
+            if box.frozen || obj.frozen {
+                vm.raiseError("E_FROZEN_MUT: cannot mutate field '" + n.s1 + "' on frozen object")
+                return vNil()
+            }
+            if n.i1 == TokKind.Assign {
+                box.setKey(n.s1, rhs)
+            } else {
+                cur = vNil()
+                if box.vals.has(n.s1) { cur = box.vals[n.s1] }
+                box.setKey(n.s1, vm.applyCompoundOp(n.i1, cur, rhs))
+            }
+        }
+        return rhs
+    }
+    if k == NodeKind.IndexAssign {
+        cont = vm.evalExpr(n.a, envId)
+        idx = vm.evalExpr(n.b, envId)
+        rhs = vm.evalExpr(n.c, envId)
+        if vm.sigKind != 0 { return vNil() }
+        if cont.kind == ValKind.VList && cont.refId >= 0 {
+            lb = vm.lists[cont.refId]
+            if lb.frozen || cont.frozen {
+                vm.raiseError("E_FROZEN_MUT: cannot mutate frozen list")
+                return vNil()
+            }
+            ix = idx.iv
+            if ix >= 0 && ix < len(lb.items) {
+                if n.i1 == TokKind.Assign { lb.items[ix] = vClone(rhs) }
+                else { lb.items[ix] = vm.applyCompoundOp(n.i1, lb.items[ix], rhs) }
+            }
+        } else if cont.kind == ValKind.VObj && cont.refId >= 0 {
+            ob = vm.objs[cont.refId]
+            if ob.frozen || cont.frozen {
+                vm.raiseError("E_FROZEN_MUT: cannot mutate frozen map")
+                return vNil()
+            }
+            ks = vm.valToStr(idx)
+            if n.i1 == TokKind.Assign { ob.setKey(ks, rhs) }
+            else {
+                cur = vNil()
+                if ob.vals.has(ks) { cur = ob.vals[ks] }
+                ob.setKey(ks, vm.applyCompoundOp(n.i1, cur, rhs))
+            }
+        } else if cont.kind == ValKind.VJson && cont.refId >= 0 {
+            jv = vm.jsons[cont.refId]
+            ks = vm.valToStr(idx)
+            if rhs.kind == ValKind.VStr { jv.setStr(ks, rhs.sv) }
+            else if rhs.kind == ValKind.VInt { jv.setInt(ks, rhs.iv) }
+            else if rhs.kind == ValKind.VFloat { jv.setFloat(ks, rhs.fv) }
+            else if rhs.kind == ValKind.VBool { jv.setBool(ks, rhs.bv) }
+            else if rhs.kind == ValKind.VJson && rhs.refId >= 0 { jv.set(ks, vm.jsons[rhs.refId]) }
+        }
+        return rhs
+    }
+    if k == NodeKind.MultiAssign {
+        rhs = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 { return vNil() }
+        if rhs.kind == ValKind.VList && rhs.refId >= 0 {
+            its = vm.lists[rhs.refId].items
+            for i in range(len(n.slist)) {
+                if n.slist[i] != "_" && i < len(its) {
+                    vm.envSet(envId, n.slist[i], its[i])
+                }
+            }
+        }
+        return rhs
+    }
+    return vNil()
+}
+
+## Executes while, do-while, range/iterable for, for-of, and C-style for loops.
+func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
+    n = vm.p.nodes[nid]
+    if k == NodeKind.WhileStmt {
+        while true {
+            if !vm.tickStep() { break }
+            cv = vm.evalExpr(n.a, envId)
+            if vm.sigKind != 0 || !vIsTruthy(cv) { break }
+            vm.execStmt(n.b, envId)
+            if vm.sigKind == 2 { vm.sigKind = 0; break }
+            if vm.sigKind == 3 { vm.sigKind = 0; continue }
+            if vm.sigKind != 0 { break }
+        }
+        return vNil()
+    }
+    if k == UsNode.DoWhileStmt {
+        while true {
+            if !vm.tickStep() { break }
+            vm.execStmt(n.a, envId)
+            if vm.sigKind == 2 { vm.sigKind = 0; break }
+            if vm.sigKind == 3 { vm.sigKind = 0 }
+            if vm.sigKind != 0 { break }
+            cv = vm.evalExpr(n.b, envId)
+            if vm.sigKind != 0 || !vIsTruthy(cv) { break }
+        }
+        return vNil()
+    }
+    if k == NodeKind.ForStmt {
+        loopEnv = vm.newEnv(envId)
+        if n.i1 == 0 {
+            st = 0
+            if n.a >= 0 { st = vm.evalExpr(n.a, envId).iv }
+            ed = vm.evalExpr(n.b, envId).iv
+            i = st
+            while i < ed {
+                if !vm.tickStep() { break }
+                vm.envDefine(loopEnv, n.s1, vInt(i))
+                vm.execStmt(n.c, loopEnv)
+                if vm.sigKind == 2 { vm.sigKind = 0; break }
+                if vm.sigKind == 3 { vm.sigKind = 0 }
+                if vm.sigKind != 0 { break }
+                i += 1
+            }
+        } else {
+            it = vm.evalExpr(n.a, envId)
+            if it.kind == ValKind.VList && it.refId >= 0 {
+                its = vm.lists[it.refId].items
+                for i in range(len(its)) {
+                    if !vm.tickStep() { break }
+                    if n.s2 != "" { vm.envDefine(loopEnv, n.s2, vInt(i)) }
+                    vm.envDefine(loopEnv, n.s1, its[i])
+                    vm.execStmt(n.c, loopEnv)
+                    if vm.sigKind == 2 { vm.sigKind = 0; break }
+                    if vm.sigKind == 3 { vm.sigKind = 0 }
+                    if vm.sigKind != 0 { break }
+                }
+            } else if it.kind == ValKind.VObj && it.refId >= 0 {
+                ob = vm.objs[it.refId]
+                for i in range(len(ob.keys)) {
+                    if !vm.tickStep() { break }
+                    key = ob.keys[i]
+                    if n.s2 != "" {
+                        vm.envDefine(loopEnv, n.s2, vStr(key))
+                        vm.envDefine(loopEnv, n.s1, ob.vals[key])
+                    } else {
+                        vm.envDefine(loopEnv, n.s1, vStr(key))
+                    }
+                    vm.execStmt(n.c, loopEnv)
+                    if vm.sigKind == 2 { vm.sigKind = 0; break }
+                    if vm.sigKind == 3 { vm.sigKind = 0 }
+                    if vm.sigKind != 0 { break }
+                }
+            }
+        }
+        return vNil()
+    }
+    if k == UsNode.ForOfStmt {
+        loopEnv = vm.newEnv(envId)
+        it = vm.evalExpr(n.b, envId)
+        if it.kind == ValKind.VList && it.refId >= 0 {
+            its = vm.lists[it.refId].items
+            for i in range(len(its)) {
+                if !vm.tickStep() { break }
+                vm.assignPattern(n.a, its[i], loopEnv, true)
+                vm.execStmt(n.c, loopEnv)
+                if vm.sigKind == 2 { vm.sigKind = 0; break }
+                if vm.sigKind == 3 { vm.sigKind = 0 }
+                if vm.sigKind != 0 { break }
+            }
+        }
+        return vNil()
+    }
+    if k == UsNode.ForCStyle {
+        loopEnv = vm.newEnv(envId)
+        if n.a >= 0 { vm.execStmt(n.a, loopEnv) }
+        while true {
+            if !vm.tickStep() { break }
+            if n.b >= 0 {
+                cv = vm.evalExpr(n.b, loopEnv)
+                if vm.sigKind != 0 || !vIsTruthy(cv) { break }
+            }
+            if len(n.kids) > 0 { vm.execStmt(n.kids[0], loopEnv) }
+            if vm.sigKind == 2 { vm.sigKind = 0; break }
+            if vm.sigKind == 3 { vm.sigKind = 0 }
+            if vm.sigKind != 0 { break }
+            if n.c >= 0 { vm.evalExpr(n.c, loopEnv) }
+        }
+        return vNil()
+    }
+    return vNil()
+}
+
+## Execs stmt.
+func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
+    if nid < 0 || nid >= len(vm.p.nodes) { return vNil() }
+    if !vm.tickStep() { return vNil() }
+    n = vm.p.nodes[nid]
+    if n.line > 0 {
+        vm.curLine = n.line
+        vm.curCol = n.col
+    }
+    k = n.kind
+
+    if k == UsNode.ExportDecl {
+        if n.a >= 0 { return vm.execStmt(n.a, envId) }
+        return vNil()
+    }
+    if k == NodeKind.ImportDecl || k == UsNode.UsImportDecl {
+        interpExecImport(vm, n.s1, envId)
+        return vNil()
+    }
+    if k == UsNode.TypeAliasDecl || k == UsNode.InterfaceDecl || k == NodeKind.PassStmt || k == NodeKind.NoErrStmt || k == UsNode.UsFuncDecl || k == NodeKind.FuncDecl || k == UsNode.UsClassDecl || k == NodeKind.EnumDecl {
+        if envId > 0 && (k == UsNode.UsFuncDecl || k == NodeKind.EnumDecl || k == UsNode.UsClassDecl) {
+            vm.hoistDecl(nid, envId)
+        }
+        return vNil()
+    }
+    if k == NodeKind.Block {
+        childEnv = vm.newEnv(envId)
+        outNodes = List<int>()
+        last = vNil()
+        for i in range(len(n.kids)) {
+            if vm.sigKind != 0 { break }
+            kn = vm.p.nodes[n.kids[i]]
+            if kn.kind == NodeKind.OutStmt {
+                outNodes.push(n.kids[i])
+                continue
+            }
+            last = vm.execStmt(n.kids[i], childEnv)
+        }
+        # Deterministic LIFO `out` cleanup on scope exit!
+        oi = len(outNodes) - 1
+        while oi >= 0 {
+            savedSig = vm.sigKind
+            savedVal = vClone(vm.sigVal)
+            vm.sigKind = 0
+            on = vm.p.nodes[outNodes[oi]]
+            if on.i1 == 1 { vm.execStmt(on.a, childEnv) }
+            else { vm.evalExpr(on.a, childEnv) }
+            if vm.sigKind == 0 {
+                vm.sigKind = savedSig
+                vm.sigVal = savedVal
+            }
+            oi -= 1
+        }
+        return last
+    }
+    if vm.dbg.enabled && !vm.dbg.active && !vm.dbg.quitRequested && n.line > 0 {
+        vm.dbgOnStmt(n.line, envId)
+        if vm.dbg.quitRequested { return vNil() }
+    }
+    if k == UsNode.VarDecl || k == NodeKind.VarAssign || k == NodeKind.FieldAssign || k == NodeKind.IndexAssign || k == NodeKind.MultiAssign {
+        return interpExecAssignStmt(vm, nid, k, envId)
+    }
+    if k == NodeKind.ReturnStmt {
+        rv = vNil()
+        if n.a >= 0 { rv = vm.evalExpr(n.a, envId) }
+        if vm.sigKind == 0 {
+            vm.sigKind = 1
+            vm.sigVal = rv
+        }
+        return rv
+    }
+    if k == NodeKind.BreakStmt {
+        vm.sigKind = 2
+        return vNil()
+    }
+    if k == NodeKind.ContinueStmt {
+        vm.sigKind = 3
+        return vNil()
+    }
+    if k == NodeKind.ThrowStmt {
+        ev = vm.evalExpr(n.a, envId)
+        vm.sigKind = 4
+        vm.sigVal = ev
+        vm.hasError = true
+        vm.errMsg = vm.valToStr(ev)
+        return vNil()
+    }
+    if k == NodeKind.AssertStmt {
+        cv = vm.evalExpr(n.a, envId)
+        if !vIsTruthy(cv) {
+            msg = "assertion failed at " + n.file + ":" + str(n.line)
+            if n.b >= 0 { msg = vm.valToStr(vm.evalExpr(n.b, envId)) }
+            vm.raiseError(msg)
+        }
+        return vNil()
+    }
+    if k == NodeKind.IfStmt {
+        cv = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 { return vNil() }
+        if vIsTruthy(cv) { return vm.execStmt(n.b, envId) }
+        if n.c >= 0 { return vm.execStmt(n.c, envId) }
+        return vNil()
+    }
+    if k == NodeKind.WhileStmt || k == UsNode.DoWhileStmt || k == NodeKind.ForStmt || k == UsNode.ForOfStmt || k == UsNode.ForCStyle {
+        return interpExecLoopStmt(vm, nid, k, envId)
+    }
+    if k == NodeKind.MatchStmt {
+        return vm.evalMatch(n, envId)
+    }
+    if k == UsNode.SwitchStmt {
+        disc = vm.evalExpr(n.a, envId)
+        matched = false
+        for i in range(len(n.kids)) {
+            cs = vm.p.nodes[n.kids[i]]
+            if !matched {
+                if cs.a < 0 { matched = true }
+                else if vm.valEq(disc, vm.evalExpr(cs.a, envId)) { matched = true }
+            }
+            if matched {
+                for si in range(len(cs.kids)) {
+                    vm.execStmt(cs.kids[si], envId)
+                    if vm.sigKind == 2 { vm.sigKind = 0; return vNil() }
+                    if vm.sigKind != 0 { return vNil() }
+                }
+            }
+        }
+        return vNil()
+    }
+    if k == NodeKind.TryCatch {
+        vm.execStmt(n.a, envId)
+        if vm.sigKind == 4 && n.b >= 0 {
+            thrown = vClone(vm.sigVal)
+            vm.sigKind = 0
+            vm.hasError = false
+            vm.errMsg = ""
+            vm.errLine = 0
+            vm.errCol = 0
+            vm.errStack.clear()
+            cenv = vm.newEnv(envId)
+            if n.s1 != "" { vm.envDefine(cenv, n.s1, thrown) }
+            vm.execStmt(n.b, cenv)
+        }
+        if n.c >= 0 {
+            savedSig = vm.sigKind
+            savedVal = vClone(vm.sigVal)
+            vm.sigKind = 0
+            vm.execStmt(n.c, envId)
+            if vm.sigKind == 0 {
+                vm.sigKind = savedSig
+                vm.sigVal = savedVal
+            }
+        }
+        return vNil()
+    }
+    if k == NodeKind.WithStmt {
+        res = vm.evalExpr(n.a, envId)
+        wenv = vm.newEnv(envId)
+        if n.s1 != "" { vm.envDefine(wenv, n.s1, res) }
+        out = vm.execStmt(n.b, wenv)
+        # Call `.close()` on resource if present
+        if res.kind == ValKind.VObj && res.refId >= 0 {
+            ob = vm.objs[res.refId]
+            if ob.vals.has("close") && ob.vals["close"].kind == ValKind.VFunc {
+                vm.invokeFunc(ob.vals["close"].refId, List<UsVal>(), res)
+            }
+        }
+        return out
+    }
+    if k == UsNode.LabeledStmt {
+        return vm.execStmt(n.a, envId)
+    }
+    if k == NodeKind.ExprStmt {
+        return vm.evalExpr(n.a, envId)
+    }
+    return vNil()
+}
+
+## Performs assign pattern on UsInterp.
+func interpAssignPattern(vm: UsInterp, pid: int, val: UsVal, envId: int, defineNew: bool) -> nil {
+    if pid < 0 || pid >= len(vm.p.nodes) { return }
+    pn = vm.p.nodes[pid]
+    if pn.kind == NodeKind.Ident {
+        if defineNew { vm.envDefine(envId, pn.s1, val) } else { vm.envSet(envId, pn.s1, val) }
+        return
+    }
+    if pn.kind != UsNode.DestructPat { return }
+    if pn.s1 == "ident" {
+        v = val
+        if v.kind == ValKind.VNil && pn.a >= 0 { v = vm.evalExpr(pn.a, envId) }
+        if defineNew { vm.envDefine(envId, pn.s2, v) } else { vm.envSet(envId, pn.s2, v) }
+        return
+    }
+    if pn.s1 == "obj" && val.kind == ValKind.VObj && val.refId >= 0 {
+        ob = vm.objs[val.refId]
+        for i in range(len(pn.kids)) {
+            kn = pn.slist[i]
+            sub = vm.p.nodes[pn.kids[i]]
+            if kn == "..." {
+                restId = vm.newObj("")
+                for oi in range(len(ob.keys)) {
+                    ok = ob.keys[oi]
+                    used = false
+                    for ui in range(len(pn.slist)) {
+                        if pn.slist[ui] == ok { used = true; break }
+                    }
+                    if !used { vm.objs[restId].setKey(ok, ob.vals[ok]) }
+                }
+                vm.envDefine(envId, sub.s2, vObjRef(restId, ""))
+            } else {
+                fv = vNil()
+                if ob.vals.has(kn) { fv = ob.vals[kn] }
+                vm.assignPattern(pn.kids[i], fv, envId, defineNew)
+            }
+        }
+        return
+    }
+    if pn.s1 == "arr" && val.kind == ValKind.VList && val.refId >= 0 {
+        its = vm.lists[val.refId].items
+        for i in range(len(pn.kids)) {
+            sub = vm.p.nodes[pn.kids[i]]
+            if sub.s1 == "hole" { continue }
+            if sub.s1 == "rest" {
+                rid = vm.newList()
+                j = i
+                while j < len(its) {
+                    vm.lists[rid].items.push(vClone(its[j]))
+                    j += 1
+                }
+                vm.envDefine(envId, sub.s2, vListRef(rid))
+                break
+            }
+            ev = vNil()
+            if i < len(its) { ev = its[i] }
+            vm.assignPattern(pn.kids[i], ev, envId, defineNew)
+        }
+    }
+}
+
+## Evals match.
+func interpEvalMatch(vm: UsInterp, n: Node, envId: int) -> UsVal {
+    subj = vm.evalExpr(n.a, envId)
+    for i in range(len(n.kids)) {
+        arm = vm.p.nodes[n.kids[i]]
+        matched = false
+        armEnv = vm.newEnv(envId)
+        if arm.i1 == 1 {
+            matched = true
+        } else {
+            for pi in range(len(arm.kids)) {
+                pn = vm.p.nodes[arm.kids[pi]]
+                if pn.kind == UsNode.RangeExpr {
+                    lo = vm.evalExpr(pn.a, envId)
+                    hi = vm.evalExpr(pn.b, envId)
+                    if vNum(subj) >= vNum(lo) && vNum(subj) <= vNum(hi) {
+                        matched = true
+                        break
+                    }
+                } else if pn.kind == NodeKind.Ident && !vm.envHas(envId, pn.s1) {
+                    # Variable binding pattern with optional guard `n if n > 10`
+                    vm.envDefine(armEnv, pn.s1, subj)
+                    matched = true
+                    break
+                } else {
+                    pv = vm.evalExpr(arm.kids[pi], envId)
+                    if vm.valEq(subj, pv) {
+                        matched = true
+                        break
+                    }
+                }
+            }
+        }
+        if matched && arm.b >= 0 {
+            if !vIsTruthy(vm.evalExpr(arm.b, armEnv)) { matched = false }
+        }
+        if matched {
+            return vm.execStmt(arm.a, armEnv)
+        }
+    }
+    return vNil()
+}
+
+# --- Expression Evaluation ---
+
+## Evaluates field/index access (including optional chaining), calls, methods, flows, and queries.
+func interpEvalAccessAndCall(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
+    n = vm.p.nodes[nid]
+    if k == NodeKind.Field || k == UsNode.OptField {
+        obj = vm.evalExpr(n.a, envId)
+        if k == UsNode.OptField && obj.kind == ValKind.VNil { return vNil() }
+        return vm.getField(obj, n.s1)
+    }
+    if k == NodeKind.Index || k == UsNode.OptIndex {
+        cont = vm.evalExpr(n.a, envId)
+        if k == UsNode.OptIndex && cont.kind == ValKind.VNil { return vNil() }
+        idx = vm.evalExpr(n.b, envId)
+        if cont.kind == ValKind.VList && cont.refId >= 0 {
+            its = vm.lists[cont.refId].items
+            if idx.iv >= 0 && idx.iv < len(its) { return vClone(its[idx.iv]) }
+            return vNil()
+        }
+        if cont.kind == ValKind.VStr {
+            if idx.iv >= 0 && idx.iv < len(cont.sv) {
+                return vStr(cont.sv.readN(idx.iv, 1).toStr())
+            }
+            return vNil()
+        }
+        if cont.kind == ValKind.VObj && cont.refId >= 0 {
+            ks = vm.valToStr(idx)
+            if vm.objs[cont.refId].vals.has(ks) {
+                return vClone(vm.objs[cont.refId].vals[ks])
+            }
+        }
+        if cont.kind == ValKind.VJson && cont.refId >= 0 {
+            jv = vm.jsons[cont.refId]
+            sub = json.object()
+            if idx.kind == ValKind.VInt {
+                sub = jv.at(idx.iv)
+            } else {
+                sub = jv.get(vm.valToStr(idx))
+            }
+            jid = len(vm.jsons)
+            vm.jsons.push(sub)
+            return vJsonRef(jid)
+        }
+        return vNil()
+    }
+    if k == UsNode.NewExpr {
+        return vm.evalNew(n, envId)
+    }
+    if k == NodeKind.Call {
+        args = vm.evalArgs(n.kids, envId)
+        vm.callArgNames = n.slist
+        resC = vm.callNamed(n.s1, args, envId)
+        vm.callArgNames = List<str>()
+        return resC
+    }
+    if k == UsNode.CallExpr || k == UsNode.OptCall {
+        fv = vm.evalExpr(n.a, envId)
+        if k == UsNode.OptCall && fv.kind == ValKind.VNil { return vNil() }
+        args = vm.evalArgs(n.kids, envId)
+        if fv.kind == ValKind.VFunc {
+            vm.callArgNames = n.slist
+            resCe = vm.invokeFunc(fv.refId, args, vNil())
+            vm.callArgNames = List<str>()
+            return resCe
+        }
+        return vNil()
+    }
+    if k == NodeKind.MethodCall {
+        recv = vm.evalExpr(n.a, envId)
+        if n.i1 == 1 && recv.kind == ValKind.VNil { return vNil() }
+        args = vm.evalArgs(n.kids, envId)
+        vm.callArgNames = n.slist
+        resM = vm.callMethod(recv, n.s1, args)
+        vm.callArgNames = List<str>()
+        return resM
+    }
+    if k == NodeKind.UpFlow {
+        return vm.evalUpFlow(n.a, envId)
+    }
+    if k == NodeKind.DownFlow {
+        # Inside a `side func`, `down val` yields a value to the coroutine buffer!
+        if vm.activeSideId >= 0 {
+            yv = vm.evalExpr(n.a, envId)
+            vm.sides[vm.activeSideId].yields.push(vClone(yv))
+            return yv
+        }
+        fv = vm.evalExpr(n.a, envId)
+        if fv.kind == ValKind.VFlow && fv.refId >= 0 {
+            return vm.joinFlow(fv.refId)
+        }
+        if fv.kind == ValKind.VSide && fv.refId >= 0 {
+            return vm.nextSide(fv.refId)
+        }
+        return fv
+    }
+    if k == NodeKind.SideCall {
+        return vm.evalSideCall(n.a, envId)
+    }
+    if k == NodeKind.UpQuery {
+        return vm.evalUpQuery(n, envId)
+    }
+    if k == NodeKind.MatchStmt {
+        return vm.evalMatch(n, envId)
+    }
+    return vNil()
+}
+
+## Evals expr.
+func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
+    if nid < 0 || nid >= len(vm.p.nodes) { return vNil() }
+    if !vm.tickStep() { return vNil() }
+    n = vm.p.nodes[nid]
+    k = n.kind
+
+    if k == NodeKind.IntLit { return vInt(n.s1.toInt()) }
+    if k == NodeKind.FloatLit { return vFloat(n.s1.toFloat()) }
+    if k == NodeKind.StrLit { return vStr(n.s1) }
+    if k == NodeKind.BoolLit { return vBool(n.i1 == 1) }
+    if k == NodeKind.NilLit { return vNil() }
+    if k == UsNode.RegexLit { return vStr(n.s1) }
+    if k == NodeKind.Ident { return vm.envGet(envId, n.s1) }
+    if k == NodeKind.CastExpr {
+        v = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 { return vNil() }
+        if n.s1 == "record" { return v }
+        return vm.evalCast(v, n.s1, n.i1 == 1)
+    }
+    if k == NodeKind.IsExpr {
+        v = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 { return vNil() }
+        return vBool(vm.evalIs(v, n.s1))
+    }
+    if k == UsNode.SatisfiesExpr || k == UsNode.NonNull || k == UsNode.AwaitExpr {
+        return vm.evalExpr(n.a, envId)
+    }
+    if k == NodeKind.FreezeExpr {
+        if n.a >= 0 && vm.p.nodes[n.a].kind == NodeKind.Ident {
+            vm.envFreeze(envId, vm.p.nodes[n.a].s1)
+            return vm.envGet(envId, vm.p.nodes[n.a].s1)
+        }
+        v = vm.evalExpr(n.a, envId)
+        v.frozen = true
+        if v.kind == ValKind.VList && v.refId >= 0 { vm.lists[v.refId].frozen = true }
+        if v.kind == ValKind.VObj && v.refId >= 0 { vm.objs[v.refId].frozen = true }
+        return v
+    }
+    if k == UsNode.TmplLit {
+        sb = StrBuf()
+        for i in range(len(n.slist)) {
+            sb.append(n.slist[i])
+            if i < len(n.kids) {
+                sb.append(vm.valToStr(vm.evalExpr(n.kids[i], envId)))
+            }
+        }
+        return vStr(sb.str())
+    }
+    if k == NodeKind.ListLit || k == NodeKind.TupleLit {
+        lid = vm.newList()
+        for i in range(len(n.kids)) {
+            kn = vm.p.nodes[n.kids[i]]
+            if kn.kind == UsNode.SpreadExpr {
+                sv = vm.evalExpr(kn.a, envId)
+                if sv.kind == ValKind.VList && sv.refId >= 0 {
+                    its = vm.lists[sv.refId].items
+                    for si in range(len(its)) { vm.lists[lid].items.push(vClone(its[si])) }
+                }
+            } else {
+                vm.lists[lid].items.push(vm.evalExpr(n.kids[i], envId))
+            }
+        }
+        return vListRef(lid)
+    }
+    if k == UsNode.ObjLit {
+        if n.i1 == 1 {
+            sid = vm.newObj("Set")
+            for i in range(len(n.kids)) {
+                pr = vm.p.nodes[n.kids[i]]
+                ev = vm.evalExpr(pr.b, envId)
+                vm.objs[sid].setKey(vm.valToStr(ev), ev)
+            }
+            return vObjRef(sid, "Set")
+        }
+        oid = vm.newObj("")
+        for i in range(len(n.kids)) {
+            pr = vm.p.nodes[n.kids[i]]
+            if pr.s2 == "spread" {
+                sv = vm.evalExpr(pr.b, envId)
+                if sv.kind == ValKind.VObj && sv.refId >= 0 {
+                    so = vm.objs[sv.refId]
+                    for oi in range(len(so.keys)) {
+                        vm.objs[oid].setKey(so.keys[oi], so.vals[so.keys[oi]])
+                    }
+                }
+            } else if pr.s2 == "computed" {
+                ks = vm.valToStr(vm.evalExpr(pr.a, envId))
+                vm.objs[oid].setKey(ks, vm.evalExpr(pr.b, envId))
+            } else if pr.s2 == "method" {
+                fid = len(vm.funcs)
+                vm.funcs.push(UsFuncBox(pr.b, envId, pr.s1, ""))
+                vm.objs[oid].setKey(pr.s1, vFuncRef(fid, pr.s1))
+            } else {
+                vm.objs[oid].setKey(pr.s1, vm.evalExpr(pr.b, envId))
+            }
+        }
+        return vObjRef(oid, "")
+    }
+    if k == NodeKind.NewGen {
+        if n.s1 == "List" { return vListRef(vm.newList()) }
+        return vObjRef(vm.newObj(n.s1), n.s1)
+    }
+    if k == UsNode.ArrowFunc || k == UsNode.FuncExpr {
+        fid = len(vm.funcs)
+        vm.funcs.push(UsFuncBox(nid, envId, "<lambda>", ""))
+        return vFuncRef(fid, "<lambda>")
+    }
+    if k == NodeKind.Unary {
+        if n.i1 == UsTok.Inc || n.i1 == UsTok.Dec {
+            return vm.evalIncDec(n.a, n.i1 == UsTok.Inc, true, envId)
+        }
+        sub = vm.evalExpr(n.a, envId)
+        if n.i1 == TokKind.Minus {
+            if sub.kind == ValKind.VInt { return vInt(0 - sub.iv) }
+            return vFloat(0.0 - vNum(sub))
+        }
+        if n.i1 == TokKind.Plus { return vFloat(vNum(sub)) }
+        if n.i1 == TokKind.Bang { return vBool(!vIsTruthy(sub)) }
+        if n.i1 == TokKind.Tilde { return vInt(~sub.iv) }
+        if n.i1 == UsTok.KwTypeof { return vStr(vm.valTypeName(sub)) }
+        if n.i1 == UsTok.KwVoid { return vNil() }
+        return sub
+    }
+    if k == UsNode.PostfixOp {
+        return vm.evalIncDec(n.a, n.i1 == UsTok.Inc, false, envId)
+    }
+    if k == NodeKind.Binary {
+        return vm.evalBinary(n, envId)
+    }
+    if k == UsNode.Ternary {
+        if vIsTruthy(vm.evalExpr(n.a, envId)) { return vm.evalExpr(n.b, envId) }
+        return vm.evalExpr(n.c, envId)
+    }
+    if k == UsNode.PipeExpr {
+        lv = vm.evalExpr(n.a, envId)
+        rv = vm.evalExpr(n.b, envId)
+        if rv.kind == ValKind.VFunc {
+            args = List<UsVal>()
+            args.push(lv)
+            return vm.invokeFunc(rv.refId, args, vNil())
+        }
+        return rv
+    }
+    if k == UsNode.AssignExpr {
+        rhs = vm.evalExpr(n.b, envId)
+        ln = vm.p.nodes[n.a]
+        if ln.kind == NodeKind.Ident {
+            if n.i1 == TokKind.Assign { vm.envSet(envId, ln.s1, rhs); return rhs }
+            nv = vm.applyCompoundOp(n.i1, vm.envGet(envId, ln.s1), rhs)
+            vm.envSet(envId, ln.s1, nv)
+            return nv
+        }
+        return rhs
+    }
+    if k == UsNode.SeqExpr {
+        res = vNil()
+        for i in range(len(n.kids)) { res = vm.evalExpr(n.kids[i], envId) }
+        return res
+    }
+    return interpEvalAccessAndCall(vm, nid, k, envId)
+}
+
+## Evals inc dec.
+func interpEvalIncDec(vm: UsInterp, targetId: int, isInc: bool, isPrefix: bool, envId: int) -> UsVal {
+    tn = vm.p.nodes[targetId]
+    if tn.kind == NodeKind.Ident {
+        cur = vm.envGet(envId, tn.s1)
+        delta = 1
+        if !isInc { delta = -1 }
+        nv = vInt(cur.iv + delta)
+        if cur.kind == ValKind.VFloat { nv = vFloat(cur.fv + float(delta)) }
+        vm.envSet(envId, tn.s1, nv)
+        if isPrefix { return nv }
+        return cur
+    }
+    return vNil()
+}
+
+## Evals arith op.
+func interpEvalArithOp(vm: UsInterp, op: int, lv: UsVal, rv: UsVal, exactIntDiv: bool) -> UsVal {
+    if op == TokKind.Plus || op == TokKind.AddAssign {
+        if lv.kind == ValKind.VStr || rv.kind == ValKind.VStr {
+            s1 = vm.valToStr(lv); s2 = vm.valToStr(rv)
+            if !vm.chargeMemBytes(len(s1) + len(s2) + 16) { return vNil() }
+            return vStr(s1 + s2)
+        }
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv + rv.iv) }
+        return vFloat(vNum(lv) + vNum(rv))
+    }
+    if op == TokKind.Minus || op == TokKind.SubAssign {
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv - rv.iv) }
+        return vFloat(vNum(lv) - vNum(rv))
+    }
+    if op == TokKind.Star || op == TokKind.MulAssign {
+        if op == TokKind.Star && lv.kind == ValKind.VStr && rv.kind == ValKind.VInt {
+            if rv.iv > 0 && !vm.chargeMemBytes(len(lv.sv) * rv.iv + 16) { return vNil() }
+            return vStr(lv.sv.repeat(rv.iv))
+        }
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv * rv.iv) }
+        return vFloat(vNum(lv) * vNum(rv))
+    }
+    if op == TokKind.Slash || op == TokKind.DivAssign {
+        d = vNum(rv)
+        if d == 0.0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+        if exactIntDiv && lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+            if lv.iv == -9223372036854775807 - 1 && rv.iv == -1 { return vFloat(vNum(lv) / d) }
+            if (lv.iv % rv.iv) == 0 { return vInt(lv.iv / rv.iv) }
+        }
+        return vFloat(vNum(lv) / d)
+    }
+    if op == TokKind.Percent || op == TokKind.ModAssign {
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+            if rv.iv == 0 { vm.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
+            if lv.iv == -9223372036854775807 - 1 && rv.iv == -1 { return vInt(0) }
+            return vInt(lv.iv % rv.iv)
+        }
+        d = vNum(rv)
+        if d == 0.0 { vm.raiseError("E_DIV_ZERO: modulo by zero"); return vNil() }
+        return vFloat(vNum(lv) - float(usFloorInt(vNum(lv) / d)) * d)
+    }
+    return rv
+}
+
+## Evals cmp op.
+func interpEvalCmpOp(vm: UsInterp, op: int, lv: UsVal, rv: UsVal) -> bool {
+    lk = lv.kind
+    rk = rv.kind
+    if lk == ValKind.VInt && rk == ValKind.VInt {
+        li = lv.iv
+        ri = rv.iv
+        if op == TokKind.Lt { return li < ri }
+        if op == TokKind.Le { return li <= ri }
+        if op == TokKind.Gt { return li > ri }
+        return li >= ri
+    }
+    if lk == ValKind.VStr && rk == ValKind.VStr {
+        c = usStrCmp(lv.sv, rv.sv)
+        if op == TokKind.Lt { return c < 0 }
+        if op == TokKind.Le { return c <= 0 }
+        if op == TokKind.Gt { return c > 0 }
+        return c >= 0
+    }
+    a = vNum(lv)
+    b = vNum(rv)
+    if op == TokKind.Lt { return a < b }
+    if op == TokKind.Le { return a <= b }
+    if op == TokKind.Gt { return a > b }
+    return a >= b
+}
+
+## Evals binary.
+func interpEvalBinary(vm: UsInterp, n: Node, envId: int) -> UsVal {
+    op = n.i1
+    if op == TokKind.And {
+        lv = vm.evalExpr(n.a, envId)
+        if !vIsTruthy(lv) { return lv }
+        return vm.evalExpr(n.b, envId)
+    }
+    if op == TokKind.Or {
+        lv = vm.evalExpr(n.a, envId)
+        if vIsTruthy(lv) { return lv }
+        return vm.evalExpr(n.b, envId)
+    }
+    if op == UsTok.Nullish {
+        lv = vm.evalExpr(n.a, envId)
+        if lv.kind != ValKind.VNil { return lv }
+        return vm.evalExpr(n.b, envId)
+    }
+    lv = vm.evalExpr(n.a, envId)
+    rv = vm.evalExpr(n.b, envId)
+    if op == TokKind.Eq || op == UsTok.StrictEq { return vBool(vm.valEq(lv, rv)) }
+    if op == TokKind.Ne || op == UsTok.StrictNe { return vBool(!vm.valEq(lv, rv)) }
+    if op == TokKind.Plus || op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent {
+        return vm.evalArithOp(op, lv, rv, true)
+    }
+    if op == TokKind.FloorDiv {
+        d = vNum(rv)
+        if d == 0.0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+        return vInt(usFloorInt(vNum(lv) / d))
+    }
+    if op == TokKind.Pow {
+        res = usPow(vNum(lv), vNum(rv))
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 { return vInt(int(res)) }
+        return vFloat(res)
+    }
+    if op == TokKind.Lt || op == TokKind.Le || op == TokKind.Gt || op == TokKind.Ge {
+        return vBool(vm.evalCmpOp(op, lv, rv))
+    }
+    if op == TokKind.Amp { return vInt(lv.iv & rv.iv) }
+    if op == TokKind.Pipe { return vInt(lv.iv | rv.iv) }
+    if op == TokKind.Caret { return vInt(lv.iv ^ rv.iv) }
+    if op == TokKind.Shl { return vInt(lv.iv << rv.iv) }
+    if op == TokKind.Shr || op == UsTok.UShr { return vInt(lv.iv >> rv.iv) }
+    if op == TokKind.KwIn && rv.kind == ValKind.VObj && rv.refId >= 0 {
+        return vBool(vm.objs[rv.refId].vals.has(vm.valToStr(lv)))
+    }
+    return vNil()
+}
+
+## Applys compound op.
+func interpApplyCompoundOp(vm: UsInterp, op: int, cur: UsVal, rhs: UsVal) -> UsVal {
+    if op == TokKind.AddAssign || op == TokKind.SubAssign || op == TokKind.MulAssign || op == TokKind.DivAssign || op == TokKind.ModAssign {
+        return vm.evalArithOp(op, cur, rhs, false)
+    }
+    if op == UsTok.NullishAssign { if cur.kind != ValKind.VNil { return cur }; return rhs }
+    return rhs
+}
+
+## Evals args.
+func interpEvalArgs(vm: UsInterp, kids: List<int>, envId: int) -> List<UsVal> {
+    res = List<UsVal>()
+    for i in range(len(kids)) {
+        kn = vm.p.nodes[kids[i]]
+        if kn.kind == UsNode.SpreadExpr {
+            sv = vm.evalExpr(kn.a, envId)
+            if sv.kind == ValKind.VList && sv.refId >= 0 {
+                its = vm.lists[sv.refId].items
+                for si in range(len(its)) { res.push(vClone(its[si])) }
+            }
+        } else {
+            res.push(vm.evalExpr(kids[i], envId))
+        }
+    }
+    return res
+}
+
+# --- Concurrency: Native M:N `up`/`down`, `side`, `Pipe`, `FlowGroup` ---
+
+## Evals up flow.
+func interpEvalUpFlow(vm: UsInterp, exprId: int, envId: int) -> UsVal {
+    en = vm.p.nodes[exprId]
+    # Support Kotlin/up fluent chain `up work(10).then { it + 5 }.down()`
+    if en.kind == NodeKind.MethodCall && (en.s1 == "then" || en.s1 == "down" || en.s1 == "wait" || en.s1 == "recover") {
+        baseFlow = vm.evalUpFlow(en.a, envId)
+        args = vm.evalArgs(en.kids, envId)
+        return vm.callMethod(baseFlow, en.s1, args)
+    }
+    fid = len(vm.flows)
+    fbox = UsFlowBox()
+    vm.flows.push(fbox)
+    # Spawn on real native `up` M:N thread pool when allowed & call args are Sendable primitives!
+    if vm.policy.allowThreads && en.kind == NodeKind.Call && vm.envHas(0, en.s1) {
+        args = vm.evalArgs(en.kids, envId)
+        allPrim = true
+        argSb = StrBuf()
+        for i in range(len(args)) {
+            if i > 0 { argSb.append("\n") }
+            a = args[i]
+            if a.kind == ValKind.VInt || a.kind == ValKind.VFloat || a.kind == ValKind.VBool || a.kind == ValKind.VStr || a.kind == ValKind.VNil {
+                argSb.append(vm.serializeVal(a))
+            } else {
+                allPrim = false
+                break
+            }
+        }
+        if allPrim {
+            vm.flows[fid].hasNative = true
+            vm.flows[fid].pendingFn = en.s1
+            vm.flows[fid].pendingArgs = argSb.str()
+            return vFlowRef(fid)
+        }
+    }
+    # Cooperative execution fallback (e.g. strict sandbox or closure capturing local state)
+    val = vm.evalExpr(exprId, envId)
+    vm.flows[fid].done = true
+    vm.flows[fid].val = vClone(val)
+    return vFlowRef(fid)
+}
+
+## Performs join flow on UsInterp and returns UsVal.
+func interpJoinFlow(vm: UsInterp, flowId: int) -> UsVal {
+    fb = vm.flows[flowId]
+    if fb.hasNative && !fb.done {
+        nf = up usNativeFlowWorker(vm.src, fb.pendingFn, fb.pendingArgs)
+        raw = down nf
+        fb.nativeRes = raw
+        fb.val = vm.deserializeVal(raw)
+        fb.done = true
+    }
+    return vClone(fb.val)
+}
+
+# Structured multi-core M:N parallel batch join for FlowGroup.waitAll()
+## Performs join flows parallel on UsInterp and returns List<UsVal>.
+func interpJoinFlowsParallel(vm: UsInterp, flowIds: List<int>) -> List<UsVal> {
+    res = List<UsVal>()
+    n = len(flowIds)
+    i = 0
+    while i < n {
+        if i + 3 < n && vm.flows[flowIds[i]].hasNative && !vm.flows[flowIds[i]].done && vm.flows[flowIds[i + 1]].hasNative && !vm.flows[flowIds[i + 1]].done && vm.flows[flowIds[i + 2]].hasNative && !vm.flows[flowIds[i + 2]].done && vm.flows[flowIds[i + 3]].hasNative && !vm.flows[flowIds[i + 3]].done {
+            nf1 = up usNativeFlowWorker(vm.src, vm.flows[flowIds[i]].pendingFn, vm.flows[flowIds[i]].pendingArgs)
+            nf2 = up usNativeFlowWorker(vm.src, vm.flows[flowIds[i + 1]].pendingFn, vm.flows[flowIds[i + 1]].pendingArgs)
+            nf3 = up usNativeFlowWorker(vm.src, vm.flows[flowIds[i + 2]].pendingFn, vm.flows[flowIds[i + 2]].pendingArgs)
+            nf4 = up usNativeFlowWorker(vm.src, vm.flows[flowIds[i + 3]].pendingFn, vm.flows[flowIds[i + 3]].pendingArgs)
+            r1 = down nf1
+            r2 = down nf2
+            r3 = down nf3
+            r4 = down nf4
+            vm.flows[flowIds[i]].val = vm.deserializeVal(r1); vm.flows[flowIds[i]].done = true
+            vm.flows[flowIds[i + 1]].val = vm.deserializeVal(r2); vm.flows[flowIds[i + 1]].done = true
+            vm.flows[flowIds[i + 2]].val = vm.deserializeVal(r3); vm.flows[flowIds[i + 2]].done = true
+            vm.flows[flowIds[i + 3]].val = vm.deserializeVal(r4); vm.flows[flowIds[i + 3]].done = true
+            res.push(vClone(vm.flows[flowIds[i]].val))
+            res.push(vClone(vm.flows[flowIds[i + 1]].val))
+            res.push(vClone(vm.flows[flowIds[i + 2]].val))
+            res.push(vClone(vm.flows[flowIds[i + 3]].val))
+            i += 4
+        } else if i + 1 < n && vm.flows[flowIds[i]].hasNative && !vm.flows[flowIds[i]].done && vm.flows[flowIds[i + 1]].hasNative && !vm.flows[flowIds[i + 1]].done {
+            nf1 = up usNativeFlowWorker(vm.src, vm.flows[flowIds[i]].pendingFn, vm.flows[flowIds[i]].pendingArgs)
+            nf2 = up usNativeFlowWorker(vm.src, vm.flows[flowIds[i + 1]].pendingFn, vm.flows[flowIds[i + 1]].pendingArgs)
+            r1 = down nf1
+            r2 = down nf2
+            vm.flows[flowIds[i]].val = vm.deserializeVal(r1); vm.flows[flowIds[i]].done = true
+            vm.flows[flowIds[i + 1]].val = vm.deserializeVal(r2); vm.flows[flowIds[i + 1]].done = true
+            res.push(vClone(vm.flows[flowIds[i]].val))
+            res.push(vClone(vm.flows[flowIds[i + 1]].val))
+            i += 2
+        } else {
+            res.push(vm.joinFlow(flowIds[i]))
+            i += 1
+        }
+    }
+    return res
+}
+
+## Evals side call.
+func interpEvalSideCall(vm: UsInterp, exprId: int, envId: int) -> UsVal {
+    sid = len(vm.sides)
+    vm.sides.push(UsSideBox())
+    prevSide = vm.activeSideId
+    vm.activeSideId = sid
+    vm.evalExpr(exprId, envId)
+    vm.activeSideId = prevSide
+    return vSideRef(sid)
+}
+
+## Performs next side on UsInterp and returns UsVal.
+func interpNextSide(vm: UsInterp, sideId: int) -> UsVal {
+    sb = vm.sides[sideId]
+    if sb.cursor < len(sb.yields) {
+        v = vClone(sb.yields[sb.cursor])
+        sb.cursor += 1
+        return v
+    }
+    return vNil()
+}
+
+# --- Declarative `upquery` Execution ---
+
+## Evals up query.
+func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
+    srcV = vm.evalExpr(n.a, envId)
+    outId = vm.newList()
+    if srcV.kind != ValKind.VList || srcV.refId < 0 { return vListRef(outId) }
+    srcItems = vm.lists[srcV.refId].items
+    filtered = List<UsVal>()
+    keys = List<float>()
+    orderE = -1
+    skipE = -1
+    takeE = -1
+    if len(n.kids) >= 3 {
+        orderE = n.kids[0]
+        skipE = n.kids[1]
+        takeE = n.kids[2]
+    }
+    qenv = vm.newEnv(envId)
+    for i in range(len(srcItems)) {
+        vm.envDefine(qenv, n.s1, srcItems[i])
+        if n.b >= 0 {
+            if !vIsTruthy(vm.evalExpr(n.b, qenv)) { continue }
+        }
+        filtered.push(vClone(srcItems[i]))
+        if orderE >= 0 {
+            keys.push(vNum(vm.evalExpr(orderE, qenv)))
+        }
+    }
+    if orderE >= 0 {
+        desc = n.s2 == "desc"
+        # Stable insertion sort by computed key
+        fi = 1
+        while fi < len(filtered) {
+            curItem = filtered[fi]
+            curKey = keys[fi]
+            j = fi - 1
+            while j >= 0 && ((desc && keys[j] < curKey) || (!desc && keys[j] > curKey)) {
+                filtered[j + 1] = filtered[j]
+                keys[j + 1] = keys[j]
+                j -= 1
+            }
+            filtered[j + 1] = curItem
+            keys[j + 1] = curKey
+            fi += 1
+        }
+    }
+    skipN = 0
+    if skipE >= 0 { skipN = vm.evalExpr(skipE, envId).iv }
+    takeN = len(filtered)
+    if takeE >= 0 { takeN = vm.evalExpr(takeE, envId).iv }
+    emitted = 0
+    idx = skipN
+    while idx < len(filtered) && emitted < takeN {
+        vm.envDefine(qenv, n.s1, filtered[idx])
+        vm.lists[outId].items.push(vm.evalExpr(n.c, qenv))
+        emitted += 1
+        idx += 1
+    }
+    return vListRef(outId)
+}
+
+# --- Functions, Classes, Receivers, Built-in Methods ---
+
+## Performs instantiate class on UsInterp and returns UsVal.
+func interpInstantiateClass(vm: UsInterp, clsName: str, args: List<UsVal>) -> UsVal {
+    oid = vm.newObj(clsName)
+    inst = vObjRef(oid, clsName)
+    vm.initClassHierarchy(clsName, oid)
+    # Call `init` or `constructor`
+    ctor = vm.findClassMethod(clsName, "init")
+    if ctor < 0 { ctor = vm.findClassMethod(clsName, "constructor") }
+    if ctor >= 0 {
+        fid = len(vm.funcs)
+        vm.funcs.push(UsFuncBox(ctor, 0, "init", clsName))
+        vm.invokeFunc(fid, args, inst)
+    }
+    return inst
+}
+
+## Performs init class hierarchy on UsInterp.
+func interpInitClassHierarchy(vm: UsInterp, clsName: str, oid: int) -> nil {
+    if !vm.clsDecls.has(clsName) { return }
+    cn = vm.p.nodes[vm.clsDecls[clsName]]
+    if cn.s2 != "" && vm.clsDecls.has(cn.s2) {
+        vm.initClassHierarchy(cn.s2, oid)
+    }
+    for i in range(len(cn.kids)) {
+        m = vm.p.nodes[cn.kids[i]]
+        if m.kind == UsNode.ClassField && (m.i1 & usFlagStatic()) == 0 {
+            fv = vNil()
+            if m.a >= 0 { fv = vm.evalExpr(m.a, 0) }
+            vm.objs[oid].setKey(m.s1, fv)
+        }
+    }
+}
+
+## Checks whether subclass runtime.
+func interpIsSubclassRuntime(vm: UsInterp, sub: str, sup: str) -> bool {
+    if sub == sup { return true }
+    cur = sub
+    steps = 0
+    while cur != "" && vm.clsDecls.has(cur) && steps < 16 {
+        cn = vm.p.nodes[vm.clsDecls[cur]]
+        if cn.s2 == sup { return true }
+        cur = cn.s2
+        steps += 1
+    }
+    return false
+}
+
+## Evals is.
+func interpEvalIs(vm: UsInterp, v: UsVal, target: str) -> bool {
+    db = usStripOpt(usNormalizeType(target))
+    if db == "nil" {
+        if v.kind == ValKind.VNil { return true }
+        if v.kind == ValKind.VJson && v.refId >= 0 {
+            k = vm.jsons[v.refId].kind()
+            return k == "null" || k == "invalid"
+        }
+        return false
+    }
+    if v.kind == ValKind.VNil { return false }
+    if v.kind == ValKind.VJson && v.refId >= 0 {
+        if db == "Json" { return true }
+        k = vm.jsons[v.refId].kind()
+        if usIsIntType(db) { return k == "int" }
+        if usIsFloatType(db) { return k == "float" }
+        if db == "str" { return k == "string" }
+        if db == "bool" { return k == "bool" }
+        return false
+    }
+    if usIsIntType(db) { return v.kind == ValKind.VInt }
+    if usIsFloatType(db) { return v.kind == ValKind.VFloat }
+    if db == "str" { return v.kind == ValKind.VStr }
+    if db == "bool" { return v.kind == ValKind.VBool }
+    if v.kind == ValKind.VObj && v.refId >= 0 {
+        return vm.isSubclassRuntime(vm.objs[v.refId].clsName, db)
+    }
+    return false
+}
+
+## Evals cast.
+func interpEvalCast(vm: UsInterp, v: UsVal, target: str, isSafe: bool) -> UsVal {
+    dt = usNormalizeType(target)
+    db = usStripOpt(dt)
+    if v.kind == ValKind.VNil {
+        if isSafe || dt.endsWith("?") || db == "nil" { return vNil() }
+        vm.sigKind = 4
+        vm.sigVal = vStr("bad cast: cannot cast nil to " + dt)
+        return vNil()
+    }
+    if v.kind == ValKind.VJson && v.refId >= 0 && db != "Json" {
+        jv = vm.jsons[v.refId]
+        jk = jv.kind()
+        if usIsIntType(db) {
+            if jk == "int" { return vInt(jv.asInt()) }
+            if isSafe { return vNil() }
+            vm.sigKind = 4
+            vm.sigVal = vStr("bad cast: expected Json integer for 'as " + db + "'")
+            return vNil()
+        }
+        if usIsFloatType(db) {
+            if jk == "float" || jk == "int" { return vFloat(jv.asFloat()) }
+            if isSafe { return vNil() }
+            vm.sigKind = 4
+            vm.sigVal = vStr("bad cast: expected Json number for 'as " + db + "'")
+            return vNil()
+        }
+        if db == "str" {
+            if jk == "string" { return vStr(jv.asStr()) }
+            if isSafe { return vNil() }
+            vm.sigKind = 4
+            vm.sigVal = vStr("bad cast: expected Json string for 'as str'")
+            return vNil()
+        }
+        if db == "bool" {
+            if jk == "bool" { return vBool(jv.asBool()) }
+            if isSafe { return vNil() }
+            vm.sigKind = 4
+            vm.sigVal = vStr("bad cast: expected Json bool for 'as bool'")
+            return vNil()
+        }
+    }
+    if usIsFloatType(db) {
+        if v.kind == ValKind.VFloat { return v }
+        if v.kind == ValKind.VInt { return vFloat(float(v.iv)) }
+        if v.kind == ValKind.VBool { if v.bv { return vFloat(1.0) }; return vFloat(0.0) }
+        if v.kind == ValKind.VStr {
+            pf = v.sv as? float
+            if pf.isSome() { return vFloat(pf ?: 0.0) }
+            if isSafe { return vNil() }
+            vm.sigKind = 4
+            vm.sigVal = vStr("bad cast: cannot parse str as " + db)
+            return vNil()
+        }
+    }
+    if usIsIntType(db) {
+        iv = 0
+        hasIv = false
+        if v.kind == ValKind.VInt { iv = v.iv; hasIv = true }
+        else if v.kind == ValKind.VFloat {
+            if isFinite(v.fv) {
+                iv = int(v.fv)
+                hasIv = true
+            } else if isSafe {
+                return vNil()
+            } else {
+                iv = int(v.fv)
+                hasIv = true
+            }
+        } else if v.kind == ValKind.VBool {
+            if v.bv { iv = 1 } else { iv = 0 }
+            hasIv = true
+        } else if v.kind == ValKind.VStr {
+            pi = v.sv as? int
+            if pi.isSome() { iv = pi ?: 0; hasIv = true }
+            else if isSafe { return vNil() }
+            else {
+                vm.sigKind = 4
+                vm.sigVal = vStr("bad cast: cannot parse str as " + db)
+                return vNil()
+            }
+        }
+        if hasIv {
+            if db == "uint8" || db == "byte" { iv = iv & 255 }
+            else if db == "uint16" { iv = iv & 65535 }
+            else if db == "uint32" { iv = iv & 4294967295 }
+            else if db == "uint4" { iv = iv & 15 }
+            return vInt(iv)
+        }
+    }
+    if db == "str" {
+        if v.kind == ValKind.VStr { return v }
+        return vStr(vm.valToStr(v))
+    }
+    if db == "bool" {
+        return vBool(vIsTruthy(v))
+    }
+    if vm.clsDecls.has(db) {
+        if v.kind == ValKind.VObj && v.refId >= 0 && vm.isSubclassRuntime(vm.objs[v.refId].clsName, db) {
+            return v
+        }
+        if isSafe { return vNil() }
+        vm.sigKind = 4
+        vm.sigVal = vStr("bad cast: cannot cast value to " + db)
+        return vNil()
+    }
+    return v
+}
+
+## Returns or computes find class method.
+func interpFindClassMethod(vm: UsInterp, clsName: str, methodName: str) -> int {
+    cur = clsName
+    steps = 0
+    while cur != "" && vm.clsDecls.has(cur) && steps < 16 {
+        cn = vm.p.nodes[vm.clsDecls[cur]]
+        for i in range(len(cn.kids)) {
+            m = vm.p.nodes[cn.kids[i]]
+            if m.kind == UsNode.ClassMethod && m.s1 == methodName {
+                return cn.kids[i]
+            }
+        }
+        cur = cn.s2
+        steps += 1
+    }
+    return -1
+}
+
+## Evals new.
+func interpEvalNew(vm: UsInterp, n: Node, envId: int) -> UsVal {
+    args = vm.evalArgs(n.kids, envId)
+    cn = vm.p.nodes[n.a]
+    if cn.kind == NodeKind.Ident {
+        if cn.s1 == "Pipe" {
+            cap = 16
+            if len(args) > 0 { cap = args[0].iv }
+            pid = len(vm.pipes)
+            vm.pipes.push(UsPipeBox(cap))
+            return vPipeRef(pid)
+        }
+        if cn.s1 == "FlowGroup" {
+            gid = len(vm.groups)
+            vm.groups.push(UsGroupBox())
+            return vGroupRef(gid)
+        }
+        if cn.s1 == "Map" || cn.s1 == "Set" {
+            return vObjRef(vm.newObj(cn.s1), cn.s1)
+        }
+        if cn.s1 == "Error" {
+            msg = ""
+            if len(args) > 0 { msg = vm.valToStr(args[0]) }
+            oid = vm.newObj("Error")
+            vm.objs[oid].setKey("message", vStr(msg))
+            return vObjRef(oid, "Error")
+        }
+        if vm.clsDecls.has(cn.s1) {
+            return vm.instantiateClass(cn.s1, args)
+        }
+    }
+    return vNil()
+}
+
+
+## Invokes func.
+func interpInvokeFunc(vm: UsInterp, funcId: int, args: List<UsVal>, thisVal: UsVal) -> UsVal {
+    fb = vm.funcs[funcId]
+    if fb.isHost {
+        sb = StrBuf()
+        sb.append(fb.name + "(")
+        for i in range(len(args)) {
+            if i > 0 { sb.append(",") }
+            sb.append(vm.valToStr(args[i]))
+        }
+        sb.append(")")
+        vm.hostLog.push(sb.str())
+        return vInt(fb.hostId)
+    }
+    if vm.callDepth >= vm.policy.maxCallDepth {
+        vm.raiseError("E_SANDBOX_DEPTH: call stack depth exceeded (" + str(vm.policy.maxCallDepth) + ")")
+        return vNil()
+    }
+    vm.callDepth += 1
+    vm.callFnStack.push(fb.name)
+    vm.callLineStack.push(vm.curLine)
+    fn = vm.p.nodes[fb.nodeId]
+    argNames = vm.callArgNames
+    vm.callArgNames = List<str>()
+    fenv = vm.newEnv(fb.envId)
+    if thisVal.kind != ValKind.VNil {
+        vm.envDefine(fenv, "this", thisVal)
+        if (fn.i1 & usFlagRecv()) != 0 {
+            vm.envDefine(fenv, "it", thisVal)
+        }
+    }
+    # Reorder named arguments and trailing lambda into parameter slots if present
+    hasNamedOrTrail = false
+    for ni in range(len(argNames)) {
+        if argNames[ni] != "" { hasNamedOrTrail = true; break }
+    }
+    boundArgs = args
+    boundHas = List<int>()
+    if hasNamedOrTrail && len(fn.kids) > 0 {
+        nP = len(fn.kids)
+        reord = List<UsVal>()
+        for pj in range(nP) {
+            reord.push(vNil())
+            boundHas.push(0)
+        }
+        posI = 0
+        for ai in range(len(args)) {
+            anm = ""
+            if ai < len(argNames) { anm = argNames[ai] }
+            if anm == "__trailing__" {
+                tSlot = nP - 1
+                if boundHas[tSlot] == 0 {
+                    reord[tSlot] = args[ai]
+                    boundHas[tSlot] = 1
+                } else {
+                    while posI < nP && boundHas[posI] == 1 { posI += 1 }
+                    if posI < nP { reord[posI] = args[ai]; boundHas[posI] = 1 }
+                }
+            } else if anm != "" {
+                for pj in range(nP) {
+                    if vm.p.nodes[fn.kids[pj]].s1 == anm {
+                        reord[pj] = args[ai]
+                        boundHas[pj] = 1
+                        break
+                    }
+                }
+            } else {
+                while posI < nP && boundHas[posI] == 1 { posI += 1 }
+                if posI < nP {
+                    reord[posI] = args[ai]
+                    boundHas[posI] = 1
+                    posI += 1
+                }
+            }
+        }
+        boundArgs = reord
+    }
+    for pi in range(len(fn.kids)) {
+        pn = vm.p.nodes[fn.kids[pi]]
+        if pn.s1.startsWith("...") {
+            rname = pn.s1.readN(3, len(pn.s1) - 3).toStr()
+            rid = vm.newList()
+            j = pi
+            while j < len(args) {
+                vm.lists[rid].items.push(vClone(args[j]))
+                j += 1
+            }
+            vm.envDefine(fenv, rname, vListRef(rid))
+            break
+        }
+        av = vNil()
+        if hasNamedOrTrail && pi < len(boundHas) {
+            if boundHas[pi] == 1 { av = boundArgs[pi] }
+            else if pn.b >= 0 { av = vm.evalExpr(pn.b, fenv) }
+        } else if pi < len(boundArgs) {
+            av = boundArgs[pi]
+        } else if pn.b >= 0 {
+            av = vm.evalExpr(pn.b, fenv)
+        }
+        if pn.a >= 0 {
+            vm.assignPattern(pn.a, av, fenv, true)
+        } else {
+            vm.envDefine(fenv, pn.s1, av)
+        }
+    }
+    res = vNil()
+    pushedDbg = false
+    if vm.dbg.enabled && !vm.dbg.active {
+        pushedDbg = true
+        vm.dbg.stackFn.push(fb.name)
+        vm.dbg.stackLine.push(fn.line)
+        vm.dbg.stackEnv.push(fenv)
+        vm.dbg.justEntered = true
+        if vm.dbg.traceEnabled {
+            vm.dbg.recordTrace(1, time.nowNs(), fb.name, fn.line, len(vm.dbg.stackFn), len(vm.lists), len(vm.objs))
+        }
+    }
+    if fn.kind == UsNode.ArrowFunc && fn.i1 == 1 {
+        res = vm.evalExpr(fn.a, fenv)
+    } else {
+        vm.execStmt(fn.a, fenv)
+        if vm.sigKind == 1 {
+            res = vClone(vm.sigVal)
+            vm.sigKind = 0
+            vm.sigVal = vNil()
+        }
+    }
+    if pushedDbg {
+        if vm.dbg.traceEnabled {
+            vm.dbg.recordTrace(2, time.nowNs(), fb.name, fn.line, len(vm.dbg.stackFn), len(vm.lists), len(vm.objs))
+        }
+        if len(vm.dbg.stackFn) > 0 { vm.dbg.stackFn.pop() }
+        if len(vm.dbg.stackLine) > 0 { vm.dbg.stackLine.pop() }
+        if len(vm.dbg.stackEnv) > 0 { vm.dbg.stackEnv.pop() }
+    }
+    if len(vm.callFnStack) > 0 { vm.callFnStack.pop() }
+    if len(vm.callLineStack) > 0 { vm.callLineStack.pop() }
+    vm.callDepth -= 1
+    return res
+}
+
+## Returns or computes get field.
+func interpGetField(vm: UsInterp, obj: UsVal, field: str) -> UsVal {
+    if field == "length" {
+        if obj.kind == ValKind.VStr { return vInt(len(obj.sv)) }
+        if obj.kind == ValKind.VList && obj.refId >= 0 { return vInt(len(vm.lists[obj.refId].items)) }
+    }
+    if obj.kind == ValKind.VObj && obj.refId >= 0 {
+        ob = vm.objs[obj.refId]
+        if ob.vals.has(field) { return vClone(ob.vals[field]) }
+    }
+    return vNil()
+}
+

@@ -1,0 +1,111 @@
+# upx builtins submodule: shared String & Numeric methods for Interpreter and Bytecode VM.
+
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vNum, UsInterp from interp
+
+## Shared string contains helper used by both Bytecode VM and Interpreter.
+func upxStrContains(s: str, sub: str) -> bool { return s.contains(sub) }
+
+## Shared string startsWith helper used by both Bytecode VM and Interpreter.
+func upxStrStartsWith(s: str, pref: str) -> bool { return s.startsWith(pref) }
+
+## Shared string endsWith helper used by both Bytecode VM and Interpreter.
+func upxStrEndsWith(s: str, suf: str) -> bool { return s.endsWith(suf) }
+
+## Shared string trim helper used by both Bytecode VM and Interpreter.
+func upxStrTrim(s: str) -> str { return s.trim() }
+
+## Dispatches built-in methods on string values (up + JS compatible).
+func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if recv.kind == ValKind.VStr {
+        s = recv.sv
+        if mname == "len" { return vInt(len(s)) }
+        if canon == "is_empty" { return vBool(len(s) == 0) }
+        if canon == "byte_at" && len(args) >= 1 {
+            bi = args[0].iv
+            if bi >= 0 && bi < len(s) { return vInt(s.byteAt(bi)) }
+            return vInt(0)
+        }
+        if mname == "trim" { return vStr(s.trim()) }
+        if canon == "trim_start" { return vStr(s.trimStart()) }
+        if canon == "trim_end" { return vStr(s.trimEnd()) }
+        if canon == "strip_prefix" && len(args) >= 1 { return vStr(s.stripPrefix(vm.valToStr(args[0]))) }
+        if canon == "strip_suffix" && len(args) >= 1 { return vStr(s.stripSuffix(vm.valToStr(args[0]))) }
+        if canon == "to_upper" || mname == "toUpperCase" { return vStr(s.toUpper()) }
+        if canon == "to_lower" || mname == "toLowerCase" { return vStr(s.toLower()) }
+        if canon == "starts_with" && len(args) >= 1 { return vBool(s.startsWith(vm.valToStr(args[0]))) }
+        if canon == "ends_with" && len(args) >= 1 { return vBool(s.endsWith(vm.valToStr(args[0]))) }
+        if (mname == "contains" || mname == "includes") && len(args) >= 1 { return vBool(s.contains(vm.valToStr(args[0]))) }
+        if canon == "index_of" && len(args) >= 1 { return vInt(s.indexOf(vm.valToStr(args[0]))) }
+        if canon == "last_index_of" && len(args) >= 1 { return vInt(s.lastIndexOf(vm.valToStr(args[0]))) }
+        if mname == "replace" && len(args) >= 2 { return vStr(s.replace(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
+        if mname == "repeat" && len(args) >= 1 { return vStr(s.repeat(args[0].iv)) }
+        if canon == "pad_left" && len(args) >= 2 { return vStr(s.padLeft(args[0].iv, vm.valToStr(args[1]))) }
+        if canon == "pad_right" && len(args) >= 2 { return vStr(s.padRight(args[0].iv, vm.valToStr(args[1]))) }
+        if mname == "lines" {
+            parts = s.lines()
+            lid = vm.newList()
+            for i in range(len(parts)) { vm.lists[lid].items.push(vStr(parts[i])) }
+            return vListRef(lid)
+        }
+        if mname == "chars" {
+            parts = s.chars()
+            lid = vm.newList()
+            for i in range(len(parts)) { vm.lists[lid].items.push(vStr(parts[i])) }
+            return vListRef(lid)
+        }
+        if mname == "split" && len(args) >= 1 {
+            parts = s.split(vm.valToStr(args[0]))
+            lid = vm.newList()
+            for i in range(len(parts)) { vm.lists[lid].items.push(vStr(parts[i])) }
+            return vListRef(lid)
+        }
+        if mname == "slice" && len(args) >= 1 {
+            st = args[0].iv
+            ed = len(s)
+            if len(args) >= 2 { ed = args[1].iv }
+            return vStr(s.slice(st, ed))
+        }
+        if canon == "read_n" && len(args) >= 2 {
+            off = args[0].iv
+            cnt = args[1].iv
+            if off < 0 { off = 0 }
+            if off > len(s) { off = len(s) }
+            if cnt < 0 { cnt = 0 }
+            if off + cnt > len(s) { cnt = len(s) - off }
+            subS = s.readN(off, cnt).toStr()
+            sidSp = vm.newObj("StrSpan")
+            vm.objs[sidSp].setKey("_buf", vStr(subS))
+            return vObjRef(sidSp, "StrSpan")
+        }
+        if canon == "to_bytes" {
+            bid = vm.newObj("Bytes")
+            vm.objs[bid].setKey("_buf", vStr(s))
+            return vObjRef(bid, "Bytes")
+        }
+        if canon == "to_int" { return vInt(s.toInt()) }
+        if canon == "to_float" { return vFloat(s.toFloat()) }
+        if canon == "to_str" { return recv }
+    }
+    return vNil()
+}
+
+## Dispatches built-in methods on int and float numeric values.
+func builtinCallNumMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if recv.kind == ValKind.VInt || recv.kind == ValKind.VFloat {
+        if recv.kind == ValKind.VInt {
+            if canon == "count_ones" { return vInt(recv.iv.countOnes()) }
+            if canon == "leading_zeros" { return vInt(recv.iv.leadingZeros()) }
+            if canon == "trailing_zeros" { return vInt(recv.iv.trailingZeros()) }
+            if canon == "rotate_left" && len(args) >= 1 { return vInt(recv.iv.rotateLeft(args[0].iv)) }
+            if canon == "rotate_right" && len(args) >= 1 { return vInt(recv.iv.rotateRight(args[0].iv)) }
+            if canon == "swap_bytes" { return vInt(recv.iv.swapBytes()) }
+        }
+        if canon == "to_str" || mname == "toString" { return vStr(vm.valToStr(recv)) }
+        if canon == "to_float" {
+            if len(args) >= 1 { return vStr(vNum(recv).toFloat(args[0].iv)) }
+            return vFloat(vNum(recv))
+        }
+        if canon == "to_int" { return vInt(int(vNum(recv))) }
+    }
+    return vNil()
+}
