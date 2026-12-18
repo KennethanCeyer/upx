@@ -455,6 +455,8 @@ pre {
 
 .install-cmd {
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
   white-space: nowrap;
   color: var(--text-primary);
 }
@@ -959,6 +961,8 @@ pre {
   tab-size: 4;
   white-space: pre;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
 }
 
 .pg-editor-hl {
@@ -968,7 +972,18 @@ pre {
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
-  overflow: hidden;
+  overflow: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.pg-editor-hl::-webkit-scrollbar {
+  display: none;
+}
+
+.pg-editor-hl code {
+  display: block;
+  min-width: max-content;
 }
 
 .pg-editor-ta {
@@ -979,6 +994,7 @@ pre {
   -webkit-text-fill-color: transparent;
   caret-color: var(--text-primary);
   background-color: transparent;
+  overscroll-behavior-x: contain;
 }
 
 .pg-output {
@@ -1449,6 +1465,9 @@ pre {
   background-color: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .docs-list {
@@ -1618,6 +1637,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 
 .pg-editor-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
@@ -1630,9 +1650,8 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 }
 
 .pg-editor-hints {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .pg-intellisense {
@@ -2602,7 +2621,9 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .accordion-title .inline-code {
@@ -2833,8 +2854,9 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 
 .install-cmd {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
   white-space: nowrap;
 }
 
@@ -3022,6 +3044,17 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
+@media (max-width: 640px) {
+  .pg-editor-hints,
+  .pg-bar-hint,
+  .pg-run-bar-kbd {
+    display: none;
+  }
+  .pg-editor {
+    padding: 12px;
+  }
+}
+
 @media (max-width: 560px) {
   .chart-row {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -3030,5 +3063,16 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   .chart-row > :nth-child(2) {
     grid-column: 1 / -1;
     order: 3;
+  }
+}
+
+@media (max-width: 480px) {
+  .termrec-player-mount .trp-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .termrec-player-mount .trp-scrubber {
+    min-width: 64px;
   }
 }

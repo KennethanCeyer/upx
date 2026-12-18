@@ -26,6 +26,13 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
     const taRef = useRef(null)
     const hlRef = useRef(null)
 
+    const syncScrollNow = () => {
+        if hlRef.current && taRef.current {
+            hlRef.current.scrollTop = taRef.current.scrollTop
+            hlRef.current.scrollLeft = taRef.current.scrollLeft
+        }
+    }
+
     const syncScroll = (e) => {
         if hlRef.current {
             hlRef.current.scrollTop = e.target.scrollTop
@@ -72,6 +79,10 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
     useEffect(() => {
         closePopup()
     }, [ariaLabel])
+
+    useEffect(() => {
+        syncScrollNow()
+    }, [value])
 
     const handleChange = (e) => {
         const nextCode = e.target.value
@@ -252,8 +263,11 @@ export func PlaygroundEditor({ value, onChange, onRun, ariaLabel }) {
                 ref={taRef}
                 className="pg-editor pg-editor-ta"
                 value={value}
+                wrap="off"
                 onChange={handleChange}
                 onScroll={syncScroll}
+                onTouchMove={syncScroll}
+                onKeyUp={syncScroll}
                 onKeyDown={handleKeyDown}
                 onClick={handleClickOrSelect}
                 onBlur={() => setTimeout(closePopup, 140)}
