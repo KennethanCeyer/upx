@@ -37,6 +37,9 @@ func jitIsX64Linux() -> bool {
 
 ## Detects whether the current host platform is ARM64 (aarch64 / arm64).
 func jitIsArm64() -> bool {
+    if !c.hasSym("libc.so.6", "uname") {
+        return false
+    }
     buf = c.alloc(512)
     rc = jitSysUname(buf.ptr())
     ok = false
@@ -376,7 +379,6 @@ func jitCbListGrow(ctx: Ptr, hdrAddr: int64) -> int64 {
 }
 
 ## Performs cb list alloc len and returns int64.
-@c.callback
 @c.callback
 func jitCbListAllocLen(ctx: Ptr, n: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
