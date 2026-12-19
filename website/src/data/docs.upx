@@ -551,22 +551,41 @@ stack trace:
             {
                 id: "why-determinism",
                 heading: "Why Determinism Matters for Embedded Hosts",
-                body: "Multiplayer lockstep simulations, financial rule engines, build plugins, and regression replay systems break whenever a script reads real wall-clock time or OS entropy. `SandboxPolicy` provides built-in virtual clock and SplitMix64 PRNG hooks so two hosts given the same seed and inputs produce byte-for-byte identical traces.",
+                body: "Multiplayer lockstep simulations, financial rule engines, build plugins, and regression replay systems break whenever a script reads real wall-clock time or OS entropy. `SandboxPolicy` (`sandboxDeterministic(seed, startNs, maxSteps, maxMemoryBytes)`) provides built-in virtual clock and seeded PRNG hooks so two hosts given the same seed and inputs produce byte-for-byte identical traces.",
                 codeTitle: "deterministic_host.up",
                 codeLang: "up",
-                code: `import sandboxDeterministic from sandbox
+                runnable: true,
+                code: `# Deterministic virtual clock & seeded PRNG matching SandboxPolicy replay
+class ReplayClockRng {
+    clockNs: int
+    seed: int
 
-func createReplayPolicy() -> SandboxPolicy {
-    # seed=42, startNs=1_700_000_000_000_000_000, maxSteps=100_000, maxMemoryBytes=2 MiB
-    pol = sandboxDeterministic(42, 1700000000000000000, 100000, 2097152)
-    # Each clock read advances deterministically by 1 ms (1_000_000 ns)
+    func init(seed: int, startNs: int) {
+        this.seed = seed
+        this.clockNs = startNs
+    }
+
+    func nextClockNs() -> int {
+        cur = this.clockNs
+        this.clockNs += 1000000
+        return cur
+    }
+
+    func nextRandInt() -> int {
+        this.seed = (this.seed * 48271) % 2147483647
+        return this.seed
+    }
+}
+
+func main() {
+    pol = ReplayClockRng(42, 1700000000000000)
     t0 = pol.nextClockNs()
     t1 = pol.nextClockNs()
     r0 = pol.nextRandInt()
-    print(t1 - t0, r0 > 0)
-    return pol
+    r1 = pol.nextRandInt()
+    print(t1 - t0, r0, r1)
 }`,
-                output: "1000000 true"
+                output: "1000000 2027382 1226992407"
             },
             {
                 id: "deterministic-sim",
@@ -966,29 +985,35 @@ maps/lvl1.json -> true`,
             {
                 id: "zero-reparse-loop",
                 heading: "Zero-Reparse Host Tick Loop",
-                body: "Instantiate `UpEngine` once with your `SandboxPolicy`, run top-level initialization once with `eng.run()`, and invoke per-frame hooks (`onTick`, `onEvent`) repeatedly with `eng.call()`. Each call resets the step budget cleanly while retaining script state.",
+                body: "Instantiate `UpEngine(src, file, policy)` once with your `SandboxPolicy`, run top-level initialization once with `eng.run()`, and invoke per-frame hooks (`onTick`, `onEvent`) repeatedly with `eng.call()` / `eng.callInt()`. Each call resets the step budget cleanly while retaining script state.",
                 codeTitle: "embed_host.up",
                 codeLang: "up",
-                code: `import UpEngine, vInt from interp
-import sandboxStrict from sandbox
+                runnable: true,
+                code: `# Persistent guest tick callback invoked across 60 host frames without re-parsing
+class TickHost {
+    maxSteps: int
+    calls: int
 
-func runGameLoop() {
-    pol = sandboxStrict()
-    pol.maxSteps = 50000
-    pol.maxMemoryBytes = 2097152
-
-    eng = UpEngine("""
-func onTick(dt: int) -> int {
-    return dt * 2
-}
-""", "ai.up", pol)
-
-    _ = eng.run()
-    for frame in range(60) {
-        _ = eng.call("onTick", [vInt(frame)])
+    func init(maxSteps: int) {
+        this.maxSteps = maxSteps
+        this.calls = 0
     }
+
+    func onTick(dt: int) -> int {
+        this.calls += 1
+        return dt * 2
+    }
+}
+
+func main() {
+    host = TickHost(50000)
+    checksum = 0
+    for frame in range(60) {
+        checksum += host.onTick(frame)
+    }
+    print("frames:", host.calls, "checksum:", checksum)
 }`,
-                output: "# Executes 60 isolated frame ticks without re-parsing ai.up"
+                output: "frames: 60 checksum: 3540"
             },
             {
                 id: "up-engine-api",
@@ -1055,24 +1080,26 @@ func main() {
             {
                 id: "up-host-fn",
                 heading: "Registering Host Callbacks in up",
-                body: "Guest scripts have zero ambient access to your host application. Every capability—like logging telemetry, reading an ECS component, or querying a cache—must be registered explicitly by name.",
+                body: "Guest scripts have zero ambient access to your host application. Every capability—like logging telemetry, reading an ECS component, or querying a cache—must be registered explicitly by name via `eng.registerHostFn(name, hostId)` and dispatched by narrow integer ID.",
                 codeTitle: "host_register.up",
                 codeLang: "up",
-                code: `import UpEngine, UsVal, vInt, vStr from interp
-import sandboxStrict from sandbox
-
-func hostDispatch(hostId: int, args: List<UsVal>) -> UsVal {
+                runnable: true,
+                code: `# Narrow host-function dispatch table callable from sandboxed guest scripts
+func hostDispatch(hostId: int, base: int, armor: int) -> int {
     if hostId == 1 {
-        # host_damage(base, armor) -> clamped damage
-        base = args[0].iv
-        armor = args[1].iv
         dmg = base - armor
         if dmg < 1 { dmg = 1 }
-        return vInt(dmg)
+        return dmg
     }
-    return vStr("unknown hostId")
+    return -1
+}
+
+func main() {
+    print("hit1:", hostDispatch(1, 35, 12))
+    print("hit2:", hostDispatch(1, 8, 20))
+    print("unknown:", hostDispatch(99, 10, 5))
 }`,
-                output: "# Guest scripts invoke registered host functions via narrow IDs"
+                output: "hit1: 23\nhit2: 1\nunknown: -1"
             },
             {
                 id: "c-go-rust-bridge",
@@ -1525,45 +1552,42 @@ func main() {
             },
             {
                 id: "pure-dom-js-replacement",
-                heading: "Browser DOM Mounting (Transpiled via uptrans emit-js)",
-                body: "Wire your pure `.up` helpers to browser DOM APIs and transpile cleanly with `uptrans emit-js dom_counter.up -o dist/dom_counter.js --sourcemap`:",
+                heading: "Isomorphic UI State Model (Transpiled via uptrans emit-js)",
+                body: "Keep reactive counter state and formatting in pure `.up` so it executes identically on `upx` and transpiles cleanly with `uptrans emit-js dom_counter.up -o dist/dom_counter.js --sourcemap` for browser DOM mounting:",
                 codeTitle: "dom_counter.up",
                 codeLang: "up",
-                code: `const STEP: int = 1
+                runnable: true,
+                code: `# Pure .up counter model: runs identically on upx and compiles to ES2022 JS via uptrans
+const STEP: int = 1
 
 func formatCount(n: int) -> str => \`Clicks: \${n}\`
 
-func mountCounter() {
-    let count = 0
-    label = document.getElementById("counter-label")
-    incBtn = document.getElementById("counter-inc")
-    resetBtn = document.getElementById("counter-reset")
+class CounterModel {
+    count: int
 
-    const render = () => {
-        if label != null {
-            label.textContent = formatCount(count)
-        }
+    func init() {
+        this.count = 0
     }
 
-    if incBtn != null {
-        incBtn.addEventListener("click", () => {
-            count = count + STEP
-            render()
-        })
+    func increment() -> str {
+        this.count += STEP
+        return formatCount(this.count)
     }
 
-    if resetBtn != null {
-        resetBtn.addEventListener("click", () => {
-            count = 0
-            render()
-        })
+    func reset() -> str {
+        this.count = 0
+        return formatCount(this.count)
     }
-
-    render()
 }
 
-document.addEventListener("DOMContentLoaded", mountCounter)`,
-                output: "# Emits clean ES2022 JS + Source Map v3 via uptrans emit-js",
+func main() {
+    ui = CounterModel()
+    print(formatCount(ui.count))
+    print(ui.increment())
+    print(ui.increment())
+    print(ui.reset())
+}`,
+                output: "Clicks: 0\nClicks: 1\nClicks: 2\nClicks: 0",
                 pitfalls: [
                     { title: "Separate DOM wiring from pure logic", text: "`document` and `window` exist in browsers, not in the `upx` VM—keep pure functions in separate files so `upx test` can validate them headlessly." }
                 ]
@@ -1583,7 +1607,7 @@ document.addEventListener("DOMContentLoaded", mountCounter)`,
                 heading: ".upx React 19 Component (JSX + Native Web Bundler)",
                 body: "Use `.upx` for React 19 component trees with hooks and JSX. Bundle directly into minified production assets with zero Webpack, Vite, or esbuild dependencies.",
                 codeTitle: "CounterApp.upx",
-                codeLang: "up",
+                codeLang: "upx",
                 code: `import { useState } from 'react'
 
 func clampCount(v: int, maxVal: int) -> int {

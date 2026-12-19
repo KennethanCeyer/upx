@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths:
       - "website/**"
-      - "docs/logo*.svg"
-      - "docs/assets/logo*.svg"
+      - "README.md"
+      - "docs/**"
       - "scripts/verify-snippets.mjs"
       - "scripts/verify-brand-logos.mjs"
       - "scripts/verify-html-entities.mjs"

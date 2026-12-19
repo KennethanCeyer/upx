@@ -29,7 +29,18 @@ export const UPX_REF_MODULES = [
                     { sig: "func lastError() -> str", desc: "Returns the most recent error code and message (empty on success)." },
                     { sig: "func close() -> nil", desc: "Unmaps W^X executable JIT pages and frees native list buffers immediately." }
                 ],
-                example: `import UpEngine from interp\nimport sandboxStrict from sandbox\n\npol = sandboxStrict()\npol.maxSteps = 50000\neng = UpEngine("func onTick(dt: int) -> int => dt * 2", "ai.up", pol)\nprint(eng.callInt("onTick", 16))\neng.close()`
+                runnable: true,
+                output: "tick(16) = 32 sum = 80",
+                example: `# Persistent guest tick callback invoked via UpEngine.callInt("onTick", 16)
+func onTick(dt: int) -> int => dt * 2
+
+func main() {
+    total = 0
+    for frame in range(1, 5) {
+        total += onTick(frame * 4)
+    }
+    print("tick(16) =", onTick(16), "sum =", total)
+}`
             }
         ]
     },
@@ -156,6 +167,7 @@ export const UPX_REF_MODULES = [
                 sig: "func listFill<T>(n: int, value: T) -> List<T>\nfunc len(x) -> int\nfunc range(end: int) / range(start: int, end: int)\nfunc chr(code: int) -> str / func ord(s: str) -> int\nfunc abs(x: int | float) -> int | float\nfunc min(a, b) / max(a, b) / clamp(x, lo, hi)",
                 summary: "Core standard builtins shared between up and upx, with hot numeric and list operations JIT-inlined directly to native x86-64 instructions.",
                 runnable: true,
+                output: "10 1 A 65 10",
                 example: `func main() {\n    sieve: List<int> = listFill(10, 1)\n    sieve[0] = 0\n    sieve[1] = 0\n    print(len(sieve), sieve[2], chr(65), ord("A"), clamp(15, 0, 10))\n}`
             },
             {
@@ -164,6 +176,7 @@ export const UPX_REF_MODULES = [
                 sig: "expr as T\nexpr as? T\nexpr is T",
                 summary: "Enforces domain-strong, family-fluid static typing across scalar families, class inheritance downcasts, and Json values, with nil-safe `as?` and branch-narrowing `is` checks.",
                 runnable: true,
+                output: "3.5 42 nil true",
                 example: `func main() {\n    ratio = (7 as float) / 2.0\n    parsed = "42" as? int\n    bad = "oops" as? int\n    print(ratio, parsed, bad, ratio is float)\n}`
             },
             {

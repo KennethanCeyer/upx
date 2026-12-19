@@ -159,6 +159,11 @@ export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
                     lang={sym.exampleLang || "up"}
                     code={sym.example}
                     runnable={!!sym.runnable}
+                    output={sym.output}
+                    outputKind={sym.outputKind}
+                    outputLabel={sym.outputLabel}
+                    defaultSandbox={sym.defaultSandbox}
+                    defaultMaxSteps={sym.defaultMaxSteps}
                     onOpenPlayground={openPlaygroundWith}
                 />}
             </section>)}

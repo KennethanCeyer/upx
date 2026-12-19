@@ -1,7 +1,39 @@
 import { UpxBenchmarkChart } from '../components/UpxBenchmarkChart.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 
-export func BenchmarksPage() {
+export const BENCH_SAMPLE_SNIPPET = {
+    id: "sieve-sample",
+    title: "sieve_sample.up",
+    output: "primes(1000) = 168",
+    code: `# Self-contained prime sieve kernel (same algorithm as benchmarks/sieve)
+func countPrimes(limit: int) -> int {
+    flags: List<int> = listFill(limit + 1, 1)
+    flags[0] = 0
+    flags[1] = 0
+    p = 2
+    while p * p <= limit {
+        if flags[p] == 1 {
+            m = p * p
+            while m <= limit {
+                flags[m] = 0
+                m += p
+            }
+        }
+        p += 1
+    }
+    total = 0
+    for i in range(limit + 1) {
+        total += flags[i]
+    }
+    return total
+}
+
+func main() {
+    print("primes(1000) =", countPrimes(1000))
+}`
+}
+
+export func BenchmarksPage({ openPlaygroundWith }) {
     return <div className="section">
         <div className="container">
             <h1 className="section-title">upx Benchmarks</h1>
@@ -12,6 +44,21 @@ export func BenchmarksPage() {
             <UpxBenchmarkChart />
 
             <div style={{ marginTop: "48px" }}>
+                <h2 className="section-title" style={{ fontSize: "22px" }}>Run a Benchmark Kernel Live</h2>
+                <p className="section-lead" style={{ marginBottom: "16px" }}>
+                    The 1M sieve workload uses bounds-checked <code>{"List<int>"}</code> loops compiled to x86-64 machine code in JIT mode. Run a compact 1,000-element sample right here:
+                </p>
+                <CodeBlock
+                    title={BENCH_SAMPLE_SNIPPET.title}
+                    lang="up"
+                    code={BENCH_SAMPLE_SNIPPET.code}
+                    runnable={true}
+                    output={BENCH_SAMPLE_SNIPPET.output}
+                    onOpenPlayground={openPlaygroundWith}
+                />
+            </div>
+
+            <div style={{ marginTop: "40px" }}>
                 <h2 className="section-title" style={{ fontSize: "22px" }}>Reproduce Locally</h2>
                 <CodeBlock
                     title="shell"

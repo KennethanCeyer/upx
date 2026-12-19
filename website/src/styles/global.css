@@ -3054,12 +3054,12 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   z-index: 9999;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
   background-color: var(--accent);
-  color: var(--accent-fg);
+  color: var(--accent-contrast);
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
   transition: top 0.12s ease;
 }
 
@@ -3083,8 +3083,9 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 }
 
 .code-action-btn.is-copied {
-  color: var(--status-ok, #16a34a);
-  border-color: var(--status-ok, #16a34a);
+  color: var(--status-success);
+  border-color: var(--border-strong);
+  background-color: var(--status-success-soft);
 }
 
 .pg-bar-actions {
@@ -3100,8 +3101,8 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   left: 0;
   right: 0;
   height: 21.45px;
-  background-color: rgba(239, 68, 68, 0.14);
-  border-left: 3px solid var(--status-danger, #dc2626);
+  background-color: var(--status-danger-soft);
+  border-left: 3px solid var(--status-danger);
   pointer-events: none;
   z-index: 0;
 }
@@ -3119,26 +3120,36 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   gap: 4px;
   padding: 1px 8px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(239, 68, 68, 0.45);
-  background-color: rgba(239, 68, 68, 0.12);
-  color: var(--status-danger, #dc2626);
+  border: 1px solid var(--status-danger);
+  background-color: var(--status-danger-soft);
+  color: var(--status-danger);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .pg-err-badge:hover {
-  background-color: rgba(239, 68, 68, 0.22);
+  background-color: var(--bg-elevated);
 }
 
-/* Docs Quality Overhaul v2: Verified Output, Inline Live Editor, Sandbox Bar, Pitfalls & Related Cards */
-.code-action-btn.is-primary-run {
-  color: var(--accent, #4f46e5);
-  border-color: var(--accent, #4f46e5);
+/* Docs Quality Overhaul v2: Verified Output (.code-output), Inline Live Editor, Sandbox Bar, Pitfalls & Related Cards */
+.code-action-btn.is-primary-run,
+.code-run-btn {
+  color: var(--accent);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+
+.code-action-btn.is-primary-run:hover,
+.code-run-btn:hover {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
 }
 
 .code-action-btn.is-active-edit {
-  background-color: var(--bg-muted, rgba(127, 127, 127, 0.12));
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
@@ -3150,7 +3161,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   gap: 8px 14px;
   padding: 7px 14px;
   border-bottom: 1px solid var(--border-subtle);
-  background-color: var(--bg-subtle, rgba(127, 127, 127, 0.04));
+  background-color: var(--bg-subtle);
   font-size: 12px;
 }
 
@@ -3164,7 +3175,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 }
 
 .code-sandbox-toggle input {
-  accent-color: var(--accent, #4f46e5);
+  accent-color: var(--accent);
 }
 
 .code-steps-group {
@@ -3180,7 +3191,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 
 .code-step-pill {
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-secondary);
@@ -3190,19 +3201,19 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 }
 
 .code-step-pill:hover {
-  border-color: var(--text-secondary);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
 .code-step-pill.is-active {
-  border-color: var(--accent, #4f46e5);
-  background-color: rgba(79, 70, 229, 0.12);
-  color: var(--accent, #4f46e5);
+  border-color: var(--accent);
+  background-color: var(--accent);
+  color: var(--accent-contrast);
   font-weight: 600;
 }
 
 .code-edit-hint {
-  color: var(--text-muted, var(--text-secondary));
+  color: var(--text-tertiary);
   font-size: 11px;
   margin-left: auto;
 }
@@ -3216,9 +3227,9 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   border: 0;
   outline: none;
   resize: vertical;
-  background-color: var(--bg-code, var(--bg-surface));
+  background-color: var(--bg-code);
   color: var(--text-primary);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.6;
   tab-size: 4;
@@ -3227,17 +3238,21 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   -webkit-overflow-scrolling: touch;
 }
 
+.code-output,
 .code-verified-out {
   border-top: 1px solid var(--border-subtle);
-  background-color: var(--bg-subtle, rgba(127, 127, 127, 0.04));
+  background-color: var(--bg-subtle);
 }
 
+.code-output.is-sandbox,
+.code-output.is-error,
 .code-verified-out.is-sandbox,
 .code-verified-out.is-error {
-  border-top-color: rgba(239, 68, 68, 0.3);
-  background-color: rgba(239, 68, 68, 0.04);
+  border-top-color: var(--border-strong);
+  background-color: var(--status-danger-soft);
 }
 
+.code-output-bar,
 .code-verified-bar {
   display: flex;
   align-items: center;
@@ -3249,6 +3264,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   font-size: 11.5px;
 }
 
+.code-output-meta,
 .code-verified-label {
   display: inline-flex;
   align-items: center;
@@ -3257,24 +3273,30 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   color: var(--text-secondary);
 }
 
+.code-output.is-ok .code-output-meta i,
 .code-verified-out.is-ok .code-verified-label i {
-  color: #16a34a;
+  color: var(--status-success);
 }
 
+.code-output.is-sandbox .code-output-meta,
+.code-output.is-error .code-output-meta,
 .code-verified-out.is-sandbox .code-verified-label,
 .code-verified-out.is-error .code-verified-label {
-  color: var(--status-danger, #dc2626);
+  color: var(--status-danger);
 }
 
+.code-output-time,
 .code-verified-hint {
   font-size: 11px;
-  color: var(--text-muted, var(--text-secondary));
+  font-weight: 400;
+  color: var(--text-tertiary);
 }
 
+.code-output-pre,
 .code-verified-pre {
   margin: 0;
   padding: 10px 16px 12px;
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-primary);
@@ -3283,8 +3305,9 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   overflow-x: auto;
 }
 
+.code-output-pre.is-err,
 .code-verified-pre.is-err {
-  color: var(--status-danger, #dc2626);
+  color: var(--status-danger);
 }
 
 .docs-shell > *,
@@ -3295,6 +3318,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 .docs-bench-embed,
 .code-block,
 .code-pre,
+.code-output,
 .code-verified-out,
 .code-run-output {
   min-width: 0;
@@ -3324,9 +3348,9 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 .docs-pitfalls {
   margin: 18px 0;
   padding: 14px 16px;
-  border-radius: 10px;
-  border: 1px solid rgba(217, 119, 6, 0.35);
-  background-color: rgba(245, 158, 11, 0.07);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--status-warning-soft);
 }
 
 .docs-pitfalls-head {
@@ -3339,7 +3363,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
 }
 
 .docs-pitfalls-head i {
-  color: #d97706;
+  color: var(--status-warning);
   font-size: 16px;
 }
 
@@ -3384,17 +3408,17 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   text-align: left;
   gap: 5px;
   padding: 13px 15px;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
+  background-color: var(--bg-subtle);
   cursor: pointer;
-  transition: border-color 0.16s ease, transform 0.16s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
   min-width: 0;
 }
 
 .docs-related-card:hover {
-  border-color: var(--accent, #4f46e5);
-  transform: translateY(-1px);
+  border-color: var(--accent);
+  background-color: var(--bg-elevated);
 }
 
 .docs-related-group {
@@ -3402,7 +3426,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--accent, #4f46e5);
+  color: var(--text-tertiary);
 }
 
 .docs-related-title {

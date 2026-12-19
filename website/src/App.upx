@@ -176,7 +176,7 @@ export func App({ initialPath }) {
     if route === "/install" {
         page = <InstallPage navigate={navigate} />
     } else if route === "/benchmarks" {
-        page = <BenchmarksPage />
+        page = <BenchmarksPage openPlaygroundWith={openPlaygroundWith} />
     } else if route === "/playground" {
         page = <PlaygroundPage initialCode={pgCode} />
     } else if route === "/reference" || route.startsWith("/reference/") {

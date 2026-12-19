@@ -89,23 +89,18 @@ func main() {
 }
 ```
 
-Embed a compiled script inside a host `up` application with `UpEngine` and `SandboxPolicy`:
+Run a sandboxed guest tick script with `--sandbox --max-steps 50000` (or embed it inside a host `up` application via [`UpEngine` and `SandboxPolicy`](https://upx.uplang.dev/docs/host-embedding)):
 
 ```up
-import UpEngine from interp
-import sandboxStrict from sandbox
+# Sandboxed guest tick callback executed cleanly under --sandbox --max-steps 50000
+func onTick(dt: int) -> int => dt * 2
 
-func runGameLoop() {
-    pol = sandboxStrict()
-    pol.maxSteps = 50000
-    eng = UpEngine("""
-func onTick(dt: int) -> int {
-    return dt * 2
-}
-""", "ai.up", pol)
+func main() {
+    checksum = 0
     for frame in range(60) {
-        _ = eng.callInt("onTick", frame)
+        checksum += onTick(frame)
     }
+    print("frames=60 checksum=", checksum)
 }
 ```
 

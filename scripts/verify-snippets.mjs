@@ -1,8 +1,16 @@
 #!/usr/bin/env node
-// Exhaustive runnable snippet regression gate for upx.uplang.dev.
-// Executes every runnable code snippet across docs, reference, presets, and HomePage hero tabs
-// against the browser fallback runner (website/.ssr/lib/upRunner.js), optionally against a
-// native upx binary (both JIT and --no-jit), and optionally against a live /api/run endpoint.
+// Exhaustive 100% zero-skip snippet regression gate for upx & upx.uplang.dev.
+// Verifies EVERY .up snippet across:
+//   - website/src/data/docs.upx (every .up block MUST have runnable=true + verified output)
+//   - website/src/data/reference.upx (every .up example MUST have runnable=true + verified output)
+//   - website/src/data/presets.upx
+//   - website/src/pages/HomePage.upx (HERO_TABS — every tab MUST have verified output)
+//   - website/src/pages/BenchmarksPage.upx (BENCH_SAMPLE_SNIPPET — MUST have verified output)
+//   - README.md and all docs/**/*.md fenced ```up blocks
+// Executes 100% of collected snippets with zero skips against:
+//   1. Browser runner (website/.ssr/lib/upRunner.js)
+//   2. Native upx binary — BOTH x86-64 JIT and --no-jit Bytecode VM (when --upx-bin / UPX_BIN is provided)
+//   3. Live /api/run endpoint (when --live-api / UPX_LIVE_API is provided)
 
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +44,7 @@ const { runUpInBrowser } = await import(path.join(ssrDir, "lib", "upRunner.js"))
 const { UPX_DOC_CHAPTERS } = await import(path.join(ssrDir, "data", "docs.js"));
 const { UPX_PRESETS } = await import(path.join(ssrDir, "data", "presets.js"));
 const { UPX_REF_MODULES } = await import(path.join(ssrDir, "data", "reference.js"));
+const { BENCH_SAMPLE_SNIPPET } = await import(path.join(ssrDir, "pages", "BenchmarksPage.js"));
 
 const EXPECTED_TRAPS = {
   "presets/sandbox-guard": "E_SANDBOX",
@@ -43,56 +52,201 @@ const EXPECTED_TRAPS = {
   "home/hero#budget": "E_STEP_LIMIT",
 };
 
-function collectSnippets() {
-  const list = [];
+function walkMd(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkMd(p, out);
+    else if (ent.name.endsWith(".md")) out.push(p);
+  }
+  return out.sort();
+}
 
+function lintUpSnippetFormatting(id, code) {
+  const errs = [];
+  let i = 0;
+  const n = code.length;
+  let line = 1;
+  while (i < n) {
+    const ch = code[i];
+    if (ch === "#") {
+      while (i < n && code[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "\n") {
+      line++;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "`") {
+      if (code.slice(i, i + 3) === ch + ch + ch) {
+        i += 3;
+        while (i < n && code.slice(i, i + 3) !== ch + ch + ch) {
+          if (code[i] === "\n") line++;
+          i++;
+        }
+        i += 3;
+        continue;
+      }
+      const startLine = line;
+      i++;
+      while (i < n && code[i] !== ch) {
+        if (code[i] === "\\" && i + 1 < n) {
+          if (code[i + 1] === "\n") line++;
+          i += 2;
+          continue;
+        }
+        if (code[i] === "\n") line++;
+        i++;
+      }
+      if (i >= n) {
+        errs.push(`unterminated ${ch} string at line ${startLine}`);
+      } else {
+        if (line > startLine) {
+          errs.push(`literal newline inside single-line ${ch}...${ch} string at line ${startLine}-${line}`);
+        }
+        i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  const lines = code.split("\n");
+  for (let idx = 0; idx < lines.length; idx++) {
+    const stripped = lines[idx]
+      .replace(/"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\])*'/g, '""')
+      .replace(/#.*$/, "");
+    if (/\/\//.test(stripped) && !/[\w)\]]\s*\/\/\s*[\w(\[]/.test(stripped)) {
+      errs.push(`C/JS '//' comment in up snippet at line ${idx + 1} (use '#'): ${lines[idx].trim()}`);
+    }
+  }
+  return errs;
+}
+
+function validateDocsStructure() {
+  const slugSet = new Set();
+  let errs = 0;
+  for (const ch of UPX_DOC_CHAPTERS) {
+    if (slugSet.has(ch.slug)) {
+      errs++;
+      console.error(`STRUCT FAIL duplicate chapter slug: ${ch.slug}`);
+    }
+    slugSet.add(ch.slug);
+  }
+  for (const ch of UPX_DOC_CHAPTERS) {
+    const rel = ch.related || [];
+    if (rel.length < 2) {
+      errs++;
+      console.error(`STRUCT FAIL docs/${ch.slug}: expected >= 2 related chapters, got ${rel.length}`);
+    }
+    for (const target of rel) {
+      if (!slugSet.has(target)) {
+        errs++;
+        console.error(`STRUCT FAIL docs/${ch.slug}: broken related slug '${target}'`);
+      }
+    }
+    const secIds = new Set();
+    for (const sec of ch.sections || []) {
+      if (secIds.has(sec.id)) {
+        errs++;
+        console.error(`STRUCT FAIL docs/${ch.slug}: duplicate section id '${sec.id}'`);
+      }
+      secIds.add(sec.id);
+    }
+  }
+  if (errs > 0) {
+    console.error(`\n[verify-snippets] ${errs} docs structure issue(s) found.`);
+    process.exit(1);
+  }
+  console.log(`[verify-snippets] ALL ${UPX_DOC_CHAPTERS.length} doc chapter(s) passed structure & Related Guides checks.`);
+}
+
+function collectAllSnippets() {
+  const list = [];
+  let coverageErrors = 0;
+
+  // 1. DocsPage (100% of .up blocks MUST be runnable with verified output — zero skips)
   for (const ch of UPX_DOC_CHAPTERS) {
     for (const sec of ch.sections) {
-      if (sec.code && sec.runnable) {
+      if (sec.code && (sec.codeLang || "up").toLowerCase() === "up") {
+        const id = `docs/${ch.slug}#${sec.id}`;
+        if (!sec.runnable) {
+          coverageErrors++;
+          console.error(`COVERAGE FAIL ${id}: .up snippet is missing runnable: true`);
+        }
+        if (!sec.output || !String(sec.output).trim()) {
+          coverageErrors++;
+          console.error(`COVERAGE FAIL ${id}: .up snippet is missing verified output`);
+        }
         list.push({
-          id: `docs/${ch.slug}#${sec.id}`,
+          id,
           code: sec.code,
           sandbox: sec.defaultSandbox !== false,
           maxSteps: sec.defaultMaxSteps || 50000,
           expectedTrap: sec.expectedTrap || null,
-          expectedOutput: sec.output || null,
+          expectedOutput: sec.output ? String(sec.output).trim() : null,
         });
       }
-      if (sec.secondaryCode && sec.secondaryCode.code && sec.secondaryCode.runnable) {
+      if (sec.secondaryCode && sec.secondaryCode.code && (sec.secondaryCode.lang || "up").toLowerCase() === "up") {
+        const id = `docs/${ch.slug}#${sec.id}:secondary`;
+        if (!sec.secondaryCode.runnable) {
+          coverageErrors++;
+          console.error(`COVERAGE FAIL ${id}: secondary .up snippet is missing runnable: true`);
+        }
+        if (!sec.secondaryCode.output || !String(sec.secondaryCode.output).trim()) {
+          coverageErrors++;
+          console.error(`COVERAGE FAIL ${id}: secondary .up snippet is missing verified output`);
+        }
         list.push({
-          id: `docs/${ch.slug}#${sec.id}:secondary`,
+          id,
           code: sec.secondaryCode.code,
           sandbox: sec.secondaryCode.defaultSandbox !== false,
           maxSteps: sec.secondaryCode.defaultMaxSteps || 50000,
           expectedTrap: sec.secondaryCode.expectedTrap || null,
-          expectedOutput: sec.secondaryCode.output || null,
+          expectedOutput: sec.secondaryCode.output ? String(sec.secondaryCode.output).trim() : null,
         });
       }
     }
   }
 
+  // 2. Playground presets
   for (const p of UPX_PRESETS) {
     list.push({
       id: `presets/${p.id}`,
       code: p.code,
       sandbox: p.defaultSandbox !== false,
       maxSteps: p.defaultMaxSteps || 50000,
+      expectedTrap: null,
+      expectedOutput: null,
     });
   }
 
+  // 3. ReferencePage (100% of .up examples MUST be runnable with verified output — zero skips)
   for (const mod of UPX_REF_MODULES) {
     for (const sym of mod.symbols) {
-      if (sym.example && sym.runnable) {
+      if (sym.example && (sym.exampleLang || "up").toLowerCase() === "up") {
+        const id = `reference/${mod.slug}#${sym.name}`;
+        if (!sym.runnable) {
+          coverageErrors++;
+          console.error(`COVERAGE FAIL ${id}: .up reference example is missing runnable: true`);
+        }
+        if (!sym.output || !String(sym.output).trim()) {
+          coverageErrors++;
+          console.error(`COVERAGE FAIL ${id}: .up reference example is missing verified output`);
+        }
         list.push({
-          id: `reference/${mod.slug}#${sym.name}`,
+          id,
           code: sym.example,
-          sandbox: true,
-          maxSteps: 50000,
+          sandbox: sym.defaultSandbox !== false,
+          maxSteps: sym.defaultMaxSteps || 50000,
+          expectedTrap: sym.expectedTrap || null,
+          expectedOutput: sym.output ? String(sym.output).trim() : null,
         });
       }
     }
   }
 
+  // 4. HomePage hero tabs (100% MUST have code + verified output)
   const homePath = path.join(ROOT, "website", "src", "pages", "HomePage.upx");
   const homeSrc = fs.readFileSync(homePath, "utf8");
   const heroMatch = homeSrc.match(/const HERO_TABS = \[([\s\S]*?)\n\]/);
@@ -101,12 +255,58 @@ function collectSnippets() {
   }
   const heroTabs = Function(`"use strict"; return [${heroMatch[1]}];`)();
   for (const t of heroTabs) {
+    const id = `home/hero#${t.id}`;
+    if (!t.output || !String(t.output).trim()) {
+      coverageErrors++;
+      console.error(`COVERAGE FAIL ${id}: HomePage hero tab is missing verified output`);
+    }
     list.push({
-      id: `home/hero#${t.id}`,
+      id,
       code: t.code,
       sandbox: !!t.sandbox,
       maxSteps: t.maxSteps || 50000,
+      expectedTrap: null,
+      expectedOutput: t.output ? String(t.output).trim() : null,
     });
+  }
+
+  // 5. BenchmarksPage runnable .up snippet (MUST exist with verified output)
+  if (!BENCH_SAMPLE_SNIPPET || !BENCH_SAMPLE_SNIPPET.code || !BENCH_SAMPLE_SNIPPET.output) {
+    coverageErrors++;
+    console.error("COVERAGE FAIL benchmarks/sieve-sample: missing BENCH_SAMPLE_SNIPPET code or verified output");
+  } else {
+    list.push({
+      id: `benchmarks/${BENCH_SAMPLE_SNIPPET.id}`,
+      code: BENCH_SAMPLE_SNIPPET.code,
+      sandbox: true,
+      maxSteps: 50000,
+      expectedTrap: null,
+      expectedOutput: String(BENCH_SAMPLE_SNIPPET.output).trim(),
+    });
+  }
+
+  // 6. All fenced ```up blocks across docs/**/*.md and README.md (zero skips)
+  const mdFiles = [...walkMd(path.join(ROOT, "docs")), path.join(ROOT, "README.md")].filter((p) => fs.existsSync(p));
+  for (const fpath of mdFiles) {
+    const rel = path.relative(ROOT, fpath).replace(/\\/g, "/");
+    const txt = fs.readFileSync(fpath, "utf8").replace(/\r\n/g, "\n");
+    let idx = 0;
+    for (const m of txt.matchAll(/```up\n([\s\S]*?)```/g)) {
+      idx++;
+      list.push({
+        id: `md/${rel}#${idx}`,
+        code: m[1].trim(),
+        sandbox: true,
+        maxSteps: 50000,
+        expectedTrap: null,
+        expectedOutput: null,
+      });
+    }
+  }
+
+  if (coverageErrors > 0) {
+    console.error(`\n[verify-snippets] ${coverageErrors} coverage requirement(s) failed (zero skips allowed).`);
+    process.exit(1);
   }
 
   return list;
@@ -174,8 +374,26 @@ function checkResult(label, snippetId, res, expectedTrap) {
   return null;
 }
 
-const snippets = collectSnippets();
-console.log(`[verify-snippets] checking ${snippets.length} runnable snippet(s)...`);
+validateDocsStructure();
+const snippets = collectAllSnippets();
+
+console.log(`[verify-snippets] static formatting & escaping gate across ${snippets.length} .up snippet(s)...`);
+let lintFailures = 0;
+for (const s of snippets) {
+  const lerrs = lintUpSnippetFormatting(s.id, s.code);
+  if (lerrs.length > 0) {
+    lintFailures++;
+    console.error(`LINT FAIL ${s.id}`);
+    for (const e of lerrs) console.error(`  - ${e}`);
+  }
+}
+if (lintFailures > 0) {
+  console.error(`\n[verify-snippets] ${lintFailures} snippet(s) failed formatting/escaping lint.`);
+  process.exit(1);
+}
+console.log(`[verify-snippets] ALL ${snippets.length} .up snippet(s) passed formatting & escaping lint.\n`);
+
+console.log(`[verify-snippets] executing 100% of ${snippets.length} .up snippet(s) (0 skipped)...`);
 
 let failures = 0;
 
@@ -191,8 +409,8 @@ for (const s of snippets) {
   const webErr = checkResult("browser", s.id, webRes, expectedTrap);
   if (webErr) errs.push(webErr);
 
-  if (!expectedTrap && s.expectedOutput && webRes.ok && webRes.output.trim() !== s.expectedOutput.trim()) {
-    errs.push(`browser vs documented output mismatch: ${JSON.stringify(webRes.output.trim())} vs ${JSON.stringify(s.expectedOutput.trim())}`);
+  if (!expectedTrap && s.expectedOutput && webRes.ok && webRes.output.trim() !== s.expectedOutput) {
+    errs.push(`browser vs documented output mismatch: ${JSON.stringify(webRes.output.trim())} vs ${JSON.stringify(s.expectedOutput)}`);
   }
 
   let natOut = null;
@@ -211,8 +429,8 @@ for (const s of snippets) {
     if (!expectedTrap && jitRes.ok && webRes.ok && jitRes.output !== webRes.output.trim()) {
       errs.push(`browser vs native output mismatch: ${JSON.stringify(webRes.output.trim())} vs ${JSON.stringify(jitRes.output)}`);
     }
-    if (!expectedTrap && s.expectedOutput && jitRes.ok && jitRes.output !== s.expectedOutput.trim()) {
-      errs.push(`native vs documented output mismatch: ${JSON.stringify(jitRes.output)} vs ${JSON.stringify(s.expectedOutput.trim())}`);
+    if (!expectedTrap && s.expectedOutput && jitRes.ok && jitRes.output !== s.expectedOutput) {
+      errs.push(`native vs documented output mismatch: ${JSON.stringify(jitRes.output)} vs ${JSON.stringify(s.expectedOutput)}`);
     }
     natOut = jitRes.output;
   }
@@ -241,4 +459,4 @@ if (failures > 0) {
   process.exit(1);
 }
 
-console.log(`\n[verify-snippets] ALL ${snippets.length} runnable snippet(s) passed.`);
+console.log(`\n[verify-snippets] ALL ${snippets.length}/${snippets.length} (100%, 0 skipped) .up snippet(s) passed.`);

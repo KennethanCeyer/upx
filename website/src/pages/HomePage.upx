@@ -14,6 +14,9 @@ const HERO_TABS = [
         file: "calc.up",
         sandbox: true,
         maxSteps: 50000,
+        outputKind: "ok",
+        outputLabel: "Verified upx output",
+        output: "result: 166",
         code: `func int.cube() -> int => it * it * it
 
 func sumFloor(n: int) -> int {
@@ -35,6 +38,9 @@ func main() {
         sandbox: true,
         maxSteps: 50000,
         flagLabel: "--sandbox",
+        outputKind: "sandbox",
+        outputLabel: "Verified upx --sandbox trap",
+        output: "runtime error: E_SANDBOX: capability 'import:file' is blocked by SandboxPolicy",
         code: `# Expected trap: --sandbox blocks host filesystem access (E_SANDBOX)
 import file
 
@@ -51,6 +57,9 @@ func main() {
         sandbox: true,
         maxSteps: 500,
         flagLabel: "--sandbox --max-steps 500",
+        outputKind: "sandbox",
+        outputLabel: "Verified upx --max-steps 500 trap",
+        output: "runtime error: E_SANDBOX: step budget exceeded (500)",
         code: `# Expected trap: --max-steps 500 halts deep recursion safely (E_STEP_LIMIT)
 func fib(n: int) -> int {
     if n <= 1 { return n }
@@ -297,10 +306,21 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                             </span>
                         </button>
 
-                        {heroResult && <pre className="hero-runner-out">
-                            {heroResult.output}
-                            {!heroResult.ok && ((heroResult.output ? "\n" : "") + "Error: " + heroResult.error)}
-                        </pre>}
+                        {heroResult ? <div className={"code-output code-output-live " + (heroResult.ok ? "is-ok" : "is-error")} role="region" aria-label="Live hero execution output" aria-live="polite">
+                            <pre className={heroResult.ok ? "code-output-pre hero-runner-out" : "code-output-pre hero-runner-out is-err"}>
+                                {heroResult.output}
+                                {!heroResult.ok && ((heroResult.output ? "\n" : "") + "Error: " + heroResult.error)}
+                            </pre>
+                        </div> : <div className={"code-output code-output-verified is-" + (activeHero.outputKind || "ok")} role="region" aria-label={activeHero.outputLabel || "Verified upx output"}>
+                            <div className="code-output-bar">
+                                <span className="code-output-meta">
+                                    <i className={activeHero.outputKind === "sandbox" ? "ri-shield-flash-line" : "ri-checkbox-circle-line"} aria-hidden="true" />
+                                    <span>{activeHero.outputLabel || "Verified upx output"}</span>
+                                </span>
+                                <span className="code-output-time">Click Run to execute live</span>
+                            </div>
+                            <pre className={activeHero.outputKind === "sandbox" ? "code-output-pre is-err" : "code-output-pre"}>{activeHero.output}</pre>
+                        </div>}
                     </div>
                 </div>
             </div>

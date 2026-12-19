@@ -158,6 +158,25 @@ jobs:
           test "$out_upx" = "626016"
           test "$out_script" = "626016"
 
+      - name: Set up Node.js 22 for website & 100% snippet verification (Linux)
+        if: matrix.coverage_gate
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: up/upx/website/package-lock.json
+
+      - name: Build website & verify 100% of .up snippets against native upx JIT + VM + browser (Linux)
+        if: matrix.coverage_gate
+        working-directory: up/upx
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd website && npm ci && npm run build)
+          node scripts/verify-brand-logos.mjs
+          node scripts/verify-html-entities.mjs
+          node scripts/verify-snippets.mjs --upx-bin "$HOME/.local/bin/upx"
+
       - name: Verify isomorphic .up parity across up, upx, and up --script (Windows)
         if: runner.os == 'Windows'
         working-directory: up/upx
