@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { UPX_PRESETS } from '../data/presets.upx'
 import { runUpRemote } from '../lib/upRunner.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 import { PlaygroundEditor } from '../components/PlaygroundEditor.upx'
 
 const STEP_MARKS = [100, 500, 1000, 5000, 10000, 50000, 100000, 200000]
@@ -37,8 +38,8 @@ export func PlaygroundPage({ initialCode }) {
     const [copiedOut, setCopiedOut] = useState(false)
     const [liveNotice, setLiveNotice] = useState("")
     const runSeq = useRef(0)
-    const latestRef = useRef({ code: startCode, maxSteps: UPX_PRESETS[0].defaultMaxSteps })
-    latestRef.current = { code: code, maxSteps: maxSteps }
+    const latestRef = useRef({ code: startCode, maxSteps: UPX_PRESETS[0].defaultMaxSteps, presetId: initialCode ? "custom" : UPX_PRESETS[0].id, initialCode: initialCode || "" })
+    latestRef.current = { code: code, maxSteps: maxSteps, presetId: presetId, initialCode: initialCode || "" }
 
     useEffect(() => {
         if initialCode {
@@ -50,9 +51,12 @@ export func PlaygroundPage({ initialCode }) {
         }
     }, [initialCode])
 
-    const execute = async (src, limit) => {
+    const execute = async (src, limit, curPresetId) => {
         const seq = runSeq.current + 1
         runSeq.current = seq
+        const activePresetId = curPresetId || latestRef.current.presetId || "custom"
+        const activePreset = UPX_PRESETS.find((p) => p.id === activePresetId)
+        const isModified = activePreset ? (src !== activePreset.code) : (latestRef.current.initialCode ? src !== latestRef.current.initialCode : true)
         setRunning(true)
         setLiveNotice("Running script on upx VM...")
         try {
@@ -64,6 +68,20 @@ export func PlaygroundPage({ initialCode }) {
                 } else {
                     setLiveNotice("Execution failed" + (res.errorLine ? " on line " + res.errorLine : "") + ": " + (res.error || "error"))
                 }
+                trackCodeRun({
+                    site: "upx",
+                    surface: "playground",
+                    preset: activePresetId,
+                    modified: isModified,
+                    code: src,
+                    ok: res.ok,
+                    engine: res.engine,
+                    elapsedMs: res.elapsedMs,
+                    error: res.error,
+                    errorLine: res.errorLine,
+                    blockedCapability: res.blockedCapability,
+                    fallbackReason: res.fallbackReason
+                })
             }
         } finally {
             if runSeq.current === seq {
@@ -79,7 +97,7 @@ export func PlaygroundPage({ initialCode }) {
                 const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : ""
                 if tag !== "textarea" {
                     e.preventDefault()
-                    execute(latestRef.current.code, latestRef.current.maxSteps)
+                    execute(latestRef.current.code, latestRef.current.maxSteps, latestRef.current.presetId)
                 }
             }
         }
@@ -88,7 +106,7 @@ export func PlaygroundPage({ initialCode }) {
     }, [])
 
     const handleRun = () => {
-        execute(code, maxSteps)
+        execute(code, maxSteps, presetId)
     }
 
     const handleCopyCode = () => {
@@ -231,6 +249,9 @@ export func PlaygroundPage({ initialCode }) {
                         onClick={handleRun}
                         disabled={running}
                         aria-label={running ? "Running script" : "Run script (Command or Control plus Enter)"}
+                        data-ga-event="code_run"
+                        data-ga-site="upx"
+                        data-ga-surface="playground"
                     >
                         <span className="pg-run-bar-main">
                             <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />

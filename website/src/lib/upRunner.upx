@@ -1171,6 +1171,7 @@ export func runUpInBrowser(source, options) {
             sandbox: sandbox,
             sandboxed: sandbox,
             engine: "browser fallback",
+            fallbackReason: opts.fallbackReason || "none",
             blockedCapability: "",
             error: "",
             errorLine: 0
@@ -1187,6 +1188,7 @@ export func runUpInBrowser(source, options) {
             sandbox: sandbox,
             sandboxed: sandbox,
             engine: "browser fallback",
+            fallbackReason: opts.fallbackReason || "none",
             blockedCapability: blockedCap,
             error: errText,
             errorLine: extractErrorLine(errText, err, source)
@@ -1271,6 +1273,7 @@ export async func runUpRemote(source, options) {
                                 error: "",
                                 elapsedMs: compat.elapsedMs,
                                 engine: "upx VM (compat)",
+                                fallbackReason: "stale_vm_compat",
                                 sandboxed: sandbox,
                                 sandbox: sandbox,
                                 maxSteps: maxSteps,
@@ -1292,6 +1295,7 @@ export async func runUpRemote(source, options) {
                         errorLine: errLn,
                         elapsedMs: typeof data.elapsedMs === "number" ? data.elapsedMs : null,
                         engine: data.engine || "upx VM",
+                        fallbackReason: "none",
                         sandboxed: data.sandboxed !== false,
                         sandbox: data.sandboxed !== false,
                         maxSteps: typeof data.maxSteps === "number" ? data.maxSteps : maxSteps,
@@ -1308,6 +1312,7 @@ export async func runUpRemote(source, options) {
     return runUpInBrowser(source, {
         sandbox: sandbox,
         maxSteps: maxSteps,
-        measureTime: true
+        measureTime: true,
+        fallbackReason: "api_unreachable"
     })
 }

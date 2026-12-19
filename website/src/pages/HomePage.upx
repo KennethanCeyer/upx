@@ -6,6 +6,7 @@ import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
 import { highlightCode } from '../components/CodeBlock.upx'
 import { UPX_HOME_CAST } from '../data/casts.upx'
 import { runUpRemote } from '../lib/upRunner.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 
 const HERO_TABS = [
     {
@@ -207,16 +208,32 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
     }
 
     const runHero = async () => {
+        if heroRunning { return }
         const seq = heroRunSeq.current + 1
         heroRunSeq.current = seq
+        const heroTab = activeHero
         setHeroRunning(true)
         try {
-            const res = await runUpRemote(activeHero.code, {
-                sandbox: activeHero.sandbox,
-                maxSteps: activeHero.maxSteps
+            const res = await runUpRemote(heroTab.code, {
+                sandbox: heroTab.sandbox,
+                maxSteps: heroTab.maxSteps
             })
             if heroRunSeq.current === seq {
                 setHeroResult(res)
+                trackCodeRun({
+                    site: "upx",
+                    surface: "hero",
+                    preset: heroTab.id || "hero",
+                    modified: false,
+                    code: heroTab.code,
+                    ok: res.ok,
+                    engine: res.engine,
+                    elapsedMs: res.elapsedMs,
+                    error: res.error,
+                    errorLine: res.errorLine,
+                    blockedCapability: res.blockedCapability,
+                    fallbackReason: res.fallbackReason
+                })
             }
         } finally {
             if heroRunSeq.current === seq {
@@ -284,7 +301,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
                         <pre className="hero-runner-code"><code>{highlightCode(activeHero.code, "up")}</code></pre>
 
-                        <button type="button" className="pg-run-bar" onClick={runHero} disabled={heroRunning}>
+                        <button type="button" className="pg-run-bar" onClick={runHero} disabled={heroRunning} data-ga-event="code_run" data-ga-site="upx" data-ga-surface="hero">
                             <span className="pg-run-bar-main">
                                 <i className={heroRunning ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
                                 <span>{heroRunning ? "Running..." : "Run " + activeHero.file}</span>

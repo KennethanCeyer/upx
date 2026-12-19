@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { runUpRemote } from '../lib/upRunner.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 import { highlightLine, highlightCode } from 'wrapup'
 
 export { highlightLine, highlightCode }
@@ -29,11 +30,14 @@ export func CodeBlock({
     const [maxSteps, setMaxSteps] = useState(defaultMaxSteps || 50000)
     const [running, setRunning] = useState(false)
     const [runResult, setRunResult] = useState(null)
+    const runSeqRef = useRef(0)
     const openPg = onOpenPlayground || onRun
 
     useEffect(() => {
+        runSeqRef.current = runSeqRef.current + 1
         setDraft(code)
         setEditing(false)
+        setRunning(false)
         setRunResult(null)
         setSandboxOn(defaultSandbox !== false)
         setMaxSteps(defaultMaxSteps || 50000)
@@ -52,12 +56,34 @@ export func CodeBlock({
 
     const handleInlineRun = async () => {
         if running { return }
+        const seq = runSeqRef.current + 1
+        runSeqRef.current = seq
+        const runCode = activeCode
+        const modified = runCode !== code
+        const presetName = title || lang || "snippet"
         setRunning(true)
         try {
-            const res = await runUpRemote(activeCode, { sandbox: sandboxOn, maxSteps: maxSteps })
+            const res = await runUpRemote(runCode, { sandbox: sandboxOn, maxSteps: maxSteps })
+            if runSeqRef.current !== seq { return }
             setRunResult(res)
+            trackCodeRun({
+                site: "upx",
+                surface: "code_block",
+                preset: presetName,
+                modified: modified,
+                code: runCode,
+                ok: res.ok,
+                engine: res.engine,
+                elapsedMs: res.elapsedMs,
+                error: res.error,
+                errorLine: res.errorLine,
+                blockedCapability: res.blockedCapability,
+                fallbackReason: res.fallbackReason
+            })
         } finally {
-            setRunning(false)
+            if runSeqRef.current === seq {
+                setRunning(false)
+            }
         }
     }
 
@@ -81,7 +107,7 @@ export func CodeBlock({
                 <span>{title || lang || "up"}</span>
             </span>
             <div className="code-actions">
-                {runnable && <button type="button" className="code-action-btn code-run-btn is-primary-run" onClick={handleInlineRun} disabled={running} aria-label={running ? "Running code snippet" : "Run code snippet"}>
+                {runnable && <button type="button" className="code-action-btn code-run-btn is-primary-run" onClick={handleInlineRun} disabled={running} aria-label={running ? "Running code snippet" : "Run code snippet"} data-ga-event="code_run" data-ga-site="upx" data-ga-surface="code_block">
                     <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
                     <span>{running ? "Running..." : "Run"}</span>
                 </button>}
