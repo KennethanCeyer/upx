@@ -1,18 +1,50 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { runUpRemote } from '../lib/upRunner.upx'
 import { highlightLine, highlightCode } from 'wrapup'
 
 export { highlightLine, highlightCode }
 
-export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) {
+const STEP_PRESETS = [200, 5000, 50000]
+
+export func CodeBlock({
+    code,
+    title,
+    lang,
+    runnable,
+    output,
+    outputKind,
+    outputLabel,
+    errorOutput,
+    errorOutputLabel,
+    defaultSandbox,
+    defaultMaxSteps,
+    sandboxControls,
+    onRun,
+    onOpenPlayground
+}) {
     const [copied, setCopied] = useState(false)
+    const [editing, setEditing] = useState(false)
+    const [draft, setDraft] = useState(code)
+    const [sandboxOn, setSandboxOn] = useState(defaultSandbox !== false)
+    const [maxSteps, setMaxSteps] = useState(defaultMaxSteps || 50000)
     const [running, setRunning] = useState(false)
     const [runResult, setRunResult] = useState(null)
     const openPg = onOpenPlayground || onRun
 
+    useEffect(() => {
+        setDraft(code)
+        setEditing(false)
+        setRunResult(null)
+        setSandboxOn(defaultSandbox !== false)
+        setMaxSteps(defaultMaxSteps || 50000)
+    }, [code, defaultSandbox, defaultMaxSteps])
+
+    const activeCode = editing ? draft : code
+    const isModified = draft !== code
+
     const handleCopy = () => {
         if typeof navigator !== "undefined" && navigator.clipboard {
-            navigator.clipboard.writeText(code).catch(() => {})
+            navigator.clipboard.writeText(activeCode).catch(() => {})
         }
         setCopied(true)
         setTimeout(() => setCopied(false), 1600)
@@ -22,12 +54,25 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
         if running { return }
         setRunning(true)
         try {
-            const res = await runUpRemote(code, { sandbox: true, maxSteps: 50000 })
+            const res = await runUpRemote(activeCode, { sandbox: sandboxOn, maxSteps: maxSteps })
             setRunResult(res)
         } finally {
             setRunning(false)
         }
     }
+
+    const handleEditorKeyDown = (e) => {
+        if (e.metaKey || e.ctrlKey) && e.key === "Enter" {
+            e.preventDefault()
+            handleInlineRun()
+        }
+    }
+
+    const showSandboxBar = runnable && (sandboxControls || editing)
+    const outKind = outputKind || "ok"
+    const verifiedBadge = outputLabel || (outKind === "sandbox" ? "Verified upx --sandbox output" : (outKind === "error" ? "Verified upx error output" : "Verified upx output"))
+    const lineCount = activeCode ? activeCode.split("\n").length : 4
+    const editorRows = Math.min(22, Math.max(4, lineCount + 1))
 
     return <div className="code-block">
         <div className="code-header">
@@ -36,11 +81,19 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
                 <span>{title || lang || "up"}</span>
             </span>
             <div className="code-actions">
-                {runnable && <button type="button" className="code-action-btn" onClick={handleInlineRun} disabled={running} aria-label={running ? "Running code snippet" : "Run code snippet"}>
+                {runnable && <button type="button" className="code-action-btn is-primary-run" onClick={handleInlineRun} disabled={running} aria-label={running ? "Running code snippet" : "Run code snippet"}>
                     <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
                     <span>{running ? "Running..." : "Run"}</span>
                 </button>}
-                {runnable && openPg && <button type="button" className="code-action-btn" onClick={() => openPg(code)} title="Open in Playground" aria-label="Open snippet in Playground">
+                {runnable && <button type="button" className={editing ? "code-action-btn is-active-edit" : "code-action-btn"} onClick={() => setEditing((v) => !v)} aria-pressed={editing} aria-label={editing ? "Close inline editor" : "Edit code inline"}>
+                    <i className={editing ? "ri-code-s-slash-line" : "ri-edit-line"} aria-hidden="true" />
+                    <span>{editing ? "View" : "Edit"}</span>
+                </button>}
+                {runnable && isModified && <button type="button" className="code-action-btn" onClick={() => { setDraft(code); setRunResult(null) }} aria-label="Reset snippet to original">
+                    <i className="ri-refresh-line" aria-hidden="true" />
+                    <span>Reset</span>
+                </button>}
+                {runnable && openPg && <button type="button" className="code-action-btn" onClick={() => openPg(activeCode)} title="Open in Playground" aria-label="Open snippet in Playground">
                     <i className="ri-terminal-box-line" aria-hidden="true" />
                     <span>Playground</span>
                 </button>}
@@ -51,17 +104,52 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
                 <span className="sr-only" role="status" aria-live="polite">{copied ? "Code copied to clipboard" : ""}</span>
             </div>
         </div>
-        <pre className="code-pre"><code>{highlightCode(code, lang || "up")}</code></pre>
-        {runResult && <div className="code-run-output" role="region" aria-label="Snippet output" aria-live="polite">
+
+        {showSandboxBar && <div className="code-sandbox-bar" role="group" aria-label="Inline sandbox controls">
+            <label className="code-sandbox-toggle">
+                <input
+                    type="checkbox"
+                    checked={sandboxOn}
+                    onChange={(e) => setSandboxOn(e.target.checked)}
+                />
+                <span><code>--sandbox</code></span>
+            </label>
+            <div className="code-steps-group">
+                <span className="code-steps-label"><code>--max-steps</code></span>
+                {STEP_PRESETS.map((n) => <button
+                    key={n}
+                    type="button"
+                    className={maxSteps === n ? "code-step-pill is-active tnum" : "code-step-pill tnum"}
+                    onClick={() => setMaxSteps(n)}
+                >
+                    {n.toLocaleString()}
+                </button>)}
+            </div>
+            {editing && <span className="code-edit-hint">Ctrl/Cmd+Enter to run</span>}
+        </div>}
+
+        {editing ? <textarea
+            className="code-inline-editor"
+            value={draft}
+            rows={editorRows}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            aria-label={"Edit " + (title || "upx") + " snippet"}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={handleEditorKeyDown}
+        /> : <pre className="code-pre"><code>{highlightCode(code, lang || "up")}</code></pre>}
+
+        {runResult && <div className="code-run-output" role="region" aria-label="Live snippet output" aria-live="polite">
             <div className="code-run-bar">
                 <span className="code-run-meta tnum">
                     <span className="vm-engine-badge">{runResult.engine || "upx VM"}</span>
                     <span>
-                        {runResult.ok ? "ok" : (runResult.blockedCapability ? "blocked" : "error")}
+                        {runResult.ok ? "ok" : (runResult.blockedCapability ? "blocked (" + runResult.blockedCapability + ")" : "error")}
                         {runResult.elapsedMs !== null ? ", " + runResult.elapsedMs + " ms" : ""}
                     </span>
                 </span>
-                <button type="button" className="code-action-btn" onClick={() => setRunResult(null)} aria-label="Clear output">
+                <button type="button" className="code-action-btn" onClick={() => setRunResult(null)} aria-label="Clear live output">
                     <i className="ri-close-line" aria-hidden="true" />
                     <span>Clear</span>
                 </button>
@@ -70,6 +158,27 @@ export func CodeBlock({ code, title, lang, runnable, onRun, onOpenPlayground }) 
                 {runResult.output}
                 {!runResult.ok && <span className="pg-error">{runResult.output ? "\n" : ""}Error: {runResult.error}</span>}
             </pre>
+        </div>}
+
+        {!runResult && output && <div className={"code-verified-out is-" + outKind} role="region" aria-label={verifiedBadge}>
+            <div className="code-verified-bar">
+                <span className="code-verified-label">
+                    <i className={outKind === "ok" ? "ri-checkbox-circle-line" : "ri-shield-flash-line"} aria-hidden="true" />
+                    <span>{verifiedBadge}</span>
+                </span>
+                {runnable && <span className="code-verified-hint">Click Run to execute live</span>}
+            </div>
+            <pre className={outKind === "ok" ? "code-verified-pre" : "code-verified-pre is-err"}>{output}</pre>
+        </div>}
+
+        {!runResult && errorOutput && <div className="code-verified-out is-sandbox" role="region" aria-label={errorOutputLabel || "Sandbox / budget violation output"}>
+            <div className="code-verified-bar">
+                <span className="code-verified-label">
+                    <i className="ri-shield-flash-line" aria-hidden="true" />
+                    <span>{errorOutputLabel || "When sandbox / budget is exceeded"}</span>
+                </span>
+            </div>
+            <pre className="code-verified-pre is-err">{errorOutput}</pre>
         </div>}
     </div>
 }

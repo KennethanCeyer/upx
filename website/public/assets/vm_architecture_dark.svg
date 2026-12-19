@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="upx 3-tier execution and sandbox architecture (dark)">
+  <defs>
+    <marker id="arr-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#818cf8"/>
+    </marker>
+    <marker id="arr-muted-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect width="880" height="340" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <text x="28" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#a5b4fc" letter-spacing="0.08em">UPX EXECUTION PIPELINE &amp; 3-TIER ENGINE</text>
+
+  <!-- Stage 1: Source -->
+  <rect x="28" y="58" width="142" height="96" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+  <text x="99" y="86" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#f0f6fc">.up Source</text>
+  <text x="99" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#8b949e">script.up / eval</text>
+  <text x="99" y="126" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#8b949e">UpEngine(src)</text>
+  <text x="99" y="143" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#6e7681">Same syntax as up</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="170" y1="106" x2="204" y2="106" stroke="#818cf8" stroke-width="2" marker-end="url(#arr-d)"/>
+
+  <!-- Stage 2: Shared Frontend -->
+  <rect x="208" y="58" width="176" height="96" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+  <text x="296" y="86" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" fill="#f0f6fc">Static Frontend</text>
+  <text x="296" y="108" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#8b949e">upx_lexer + upx_parser</text>
+  <text x="296" y="126" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#8b949e">upx_types + .up.d.type</text>
+  <text x="296" y="143" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#6e7681">Flat AST + Type Check</text>
+
+  <!-- Arrow 2 -> Tiers -->
+  <line x1="384" y1="106" x2="424" y2="74" stroke="#818cf8" stroke-width="1.8" marker-end="url(#arr-d)"/>
+  <line x1="384" y1="106" x2="424" y2="140" stroke="#818cf8" stroke-width="1.8" marker-end="url(#arr-d)"/>
+  <line x1="384" y1="106" x2="424" y2="206" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arr-muted-d)"/>
+
+  <!-- Tier 1: x86-64 JIT -->
+  <rect x="428" y="48" width="218" height="54" rx="9" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.8"/>
+  <text x="442" y="70" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#e0e7ff">Native x86-64 JIT</text>
+  <text x="442" y="89" font-family="ui-monospace, monospace" font-size="10.5" fill="#a5b4fc">jit_cfg + regalloc + emit_x64</text>
+
+  <!-- Tier 2: Bytecode VM -->
+  <rect x="428" y="114" width="218" height="54" rx="9" fill="#052e16" stroke="#4ade80" stroke-width="1.6"/>
+  <text x="442" y="136" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#dcfce7">Register Bytecode VM</text>
+  <text x="442" y="155" font-family="ui-monospace, monospace" font-size="10.5" fill="#86efac">4-int opcodes, OSR, 0 GC</text>
+
+  <!-- Deopt arrow JIT -> VM -->
+  <path d="M 646 75 C 668 75, 668 140, 648 140" fill="none" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-muted-d)"/>
+  <text x="674" y="104" font-family="ui-monospace, monospace" font-size="10" font-weight="600" fill="#fcd34d">Safe Deopt</text>
+  <text x="674" y="118" font-family="ui-monospace, monospace" font-size="9.5" fill="#fbbf24">Fallback</text>
+
+  <!-- Tier 3: Tree-Walk Interp -->
+  <rect x="428" y="180" width="218" height="54" rx="9" fill="#161b22" stroke="#484f58" stroke-width="1.5"/>
+  <text x="442" y="202" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#f0f6fc">Tree-Walk Interpreter</text>
+  <text x="442" y="221" font-family="ui-monospace, monospace" font-size="10.5" fill="#8b949e">udb debugger, REPL, trace</text>
+
+  <!-- Arena Runtime Box -->
+  <rect x="742" y="48" width="112" height="186" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+  <text x="798" y="78" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#f0f6fc">Arena</text>
+  <text x="798" y="95" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#f0f6fc">Runtime</text>
+  <line x1="756" y1="110" x2="840" y2="110" stroke="#30363d" stroke-width="1"/>
+  <text x="798" y="132" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">UsVal</text>
+  <text x="798" y="152" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">Lists/Maps</text>
+  <text x="798" y="172" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">Host Fns</text>
+  <text x="798" y="198" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="600" fill="#4ade80">0 ms GC</text>
+  <text x="798" y="216" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#8b949e">1.95 MB RSS</text>
+
+  <line x1="646" y1="207" x2="738" y2="207" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr-muted-d)"/>
+
+  <!-- Bottom SandboxPolicy Guard Bar -->
+  <rect x="28" y="256" width="826" height="62" rx="10" fill="#2d1318" stroke="#f85149" stroke-width="1.5"/>
+  <text x="46" y="280" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#ffa198">SandboxPolicy Guard (Enforced Across All 3 Execution Tiers)</text>
+  <text x="46" y="302" font-family="ui-monospace, monospace" font-size="11" fill="#ffc1ba">Capabilities: FS root / Net host / Process / FFI  |  Quotas: maxSteps, maxMemoryBytes, maxTimeMs, maxCallDepth  |  Clock &amp; Seeded RNG</text>
+</svg>

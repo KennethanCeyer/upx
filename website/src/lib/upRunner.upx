@@ -703,6 +703,19 @@ export func transpileUpToJs(source) {
             continue
         }
 
+        // catch e { (unparenthesized up catch clause)
+        const catchM = new RegExp("^\\}?\\s*catch\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{(.*)$").exec(trimmed)
+        if catchM {
+            const lead = trimmed.startsWith("}") ? "} " : ""
+            const tail = rewriteGenericCalls(catchM[2], classNames)
+            emitLine(lead + "catch (__upErr) { const " + catchM[1] + " = (__upErr && __upErr.message) ? __upErr.message : String(__upErr);" + tail)
+            braceDepth = braceDepth + lineDelta
+            if inClass { classBraceDepth = classBraceDepth + lineDelta }
+            if inRecvBlock { recvBraceDepth = recvBraceDepth + lineDelta }
+            popScopesAbove(braceDepth)
+            continue
+        }
+
         // if / else if without parens
         const elifM = new RegExp("^\\}?\\s*else\\s+if\\s+(.+?)\\s*\\{(.*)$").exec(trimmed)
         if elifM {
@@ -836,11 +849,39 @@ export func runUpInBrowser(source, options) {
         const restricted = new Set([
             "fs", "file", "node:fs",
             "net", "http", "https", "tcp", "udp", "node:http", "node:https",
-            "process", "os", "dynlib", "node:child_process", "env"
+            "process", "os", "dynlib", "node:child_process", "syscall",
+            "c", "ffi", "ctypes", "env", "threads", "worker_threads"
         ])
         if restricted.has(modName) {
             blockCapability("import:" + modName)
         }
+    }
+
+    const wrapJsonObj = (obj) => {
+        if obj && typeof obj === "object" && !Array.isArray(obj) {
+            if !Object.prototype.hasOwnProperty.call(obj, "set") {
+                Object.defineProperty(obj, "set", {
+                    value: function(k, v) { this[String(k)] = v; return this },
+                    enumerable: false,
+                    configurable: true
+                })
+            }
+            if !Object.prototype.hasOwnProperty.call(obj, "keys") {
+                Object.defineProperty(obj, "keys", {
+                    value: function() { return Object.keys(this) },
+                    enumerable: false,
+                    configurable: true
+                })
+            }
+        }
+        return obj
+    }
+
+    const jsonApi = {
+        parse: (s) => wrapJsonObj(JSON.parse(String(s))),
+        stringify: (v) => JSON.stringify(v),
+        object: () => wrapJsonObj({}),
+        array: () => []
     }
 
     const fsApi = {
@@ -1067,7 +1108,10 @@ export func runUpInBrowser(source, options) {
     const assert = (c, msg) => {
         if !c { throw new Error(msg ? String(msg) : "assertion failed") }
     }
-    const panic = (msg) => { throw new Error(msg ? String(msg) : "panic") }
+    const panic = (msg) => {
+        const s = msg ? String(msg) : "panic"
+        throw new Error(s.startsWith("E_") ? s : ("E_PANIC: " + s))
+    }
 
     // String numeric helpers
     if !String.prototype.__upToInt {
@@ -1097,7 +1141,7 @@ export func runUpInBrowser(source, options) {
             "assertEq", "assert_eq", "assertNe", "assert_ne", "assertTrue", "assert_true",
             "assertFalse", "assert_false", "assertLt", "assert_lt", "assertGt", "assert_gt",
             "assertLe", "assert_le", "assertGe", "assert_ge", "assert", "panic", "fail", "todo", "unreachable",
-            "fs", "file", "net", "http", "os", "process", "env",
+            "fs", "file", "net", "http", "os", "process", "env", "json", "range",
             "__upTick", "__upRange", "__upClone", "__upFlow", "__upDown",
             "__upCast", "__upTryCast", "__upIs",
             "__upList", "__upMap", "__upSet", "__upCheckImport",
@@ -1112,7 +1156,7 @@ export func runUpInBrowser(source, options) {
             assertEq, assertEq, assertNe, assertNe, assertTrue, assertTrue,
             assertFalse, assertFalse, assertLt, assertLt, assertGt, assertGt,
             assertLe, assertLe, assertGe, assertGe, assert, panic, panic, panic, panic,
-            fsApi, fsApi, netApi, netApi, osApi, osApi, envApi,
+            fsApi, fsApi, netApi, netApi, osApi, osApi, envApi, jsonApi, __upRange,
             __upTick, __upRange, __upClone, __upFlow, __upDown,
             __upCast, __upTryCast, __upIs,
             __upList, __upMap, __upSet, __upCheckImport

@@ -4,6 +4,7 @@ const BOLD = ESC + "[1m"
 const DIM = ESC + "[2m"
 const GREEN = ESC + "[32m"
 const RED = ESC + "[31m"
+const YELLOW = ESC + "[33m"
 const CYAN = ESC + "[36m"
 
 func roundTime(t) {
@@ -29,17 +30,17 @@ func buildCast(title, width, height, entries) {
             const text = step.text
             let pos = 0
             while pos < text.length {
-                const chunk = text.slice(pos, pos + 3)
+                const chunk = text.slice(pos, pos + 4)
                 lines.push(JSON.stringify([roundTime(t), "o", chunk]))
-                t = t + 0.065
-                pos = pos + 3
+                t = t + 0.055
+                pos = pos + 4
             }
             t = t + 0.14
             lines.push(JSON.stringify([roundTime(t), "o", "\r\n"]))
             t = t + 0.16
         } else if step.kind === "out" {
             lines.push(JSON.stringify([roundTime(t), "o", step.text + "\r\n"]))
-            t = t + (step.delay || 0.2)
+            t = t + (step.delay || 0.18)
         }
     }
 
@@ -49,14 +50,81 @@ func buildCast(title, width, height, entries) {
 }
 
 export const UPX_HOME_CAST = buildCast("upx - bytecode VM & sandbox", 80, 16, [
-    { kind: "cmd", text: "upx run calc.up" },
-    { kind: "out", text: "  " + GREEN + "result:" + RESET + " 162", delay: 0.18 },
-    { kind: "out", text: "  " + DIM + "vm: 0.41 ms | 428 steps | peak RSS 6.1 MB | 0 GC" + RESET, delay: 0.45 },
+    { kind: "cmd", text: "upx run --stats calc.up" },
+    { kind: "out", text: "result = 166", delay: 0.18 },
+    { kind: "out", text: DIM + CYAN + "[upx stats] engine=interp time=1.26ms rss=4.29MB steps=106" + RESET, delay: 0.45 },
     { kind: "cmd", text: "upx eval \"range(1, 6)\"" },
-    { kind: "out", text: "  " + CYAN + "[1, 2, 3, 4, 5]" + RESET, delay: 0.45 },
+    { kind: "out", text: CYAN + "[1, 2, 3, 4, 5]" + RESET, delay: 0.45 },
     { kind: "cmd", text: "upx run --sandbox --max-steps 50000 mod.up" },
-    { kind: "out", text: "  " + DIM + "sandbox: fs=deny net=deny proc=deny env=deny" + RESET, delay: 0.25 },
-    { kind: "out", text: "  " + RED + "error[E_SANDBOX]" + RESET + ": fs.read(\"/etc/hosts\") blocked by policy", delay: 0.2 },
-    { kind: "out", text: "    " + DIM + "--> mod.up:3:12" + RESET, delay: 0.16 },
-    { kind: "out", text: "    " + DIM + "halted cleanly at step 14 / 50000 (host unaffected)" + RESET, delay: 0.45 }
+    { kind: "out", text: RED + "runtime error: " + RESET + BOLD + "E_SANDBOX: capability 'import:fs' is blocked by SandboxPolicy" + RESET, delay: 0.2 },
+    { kind: "out", text: "  " + DIM + "--> mod.up:1:1" + RESET, delay: 0.14 },
+    { kind: "out", text: "   1 | import fs", delay: 0.14 },
+    { kind: "out", text: "     | " + RED + "^~~~~~~~~" + RESET, delay: 0.45 }
 ])
+
+export const UPX_SANDBOX_CAST = buildCast("upx --sandbox, --max-steps, and --max-mem", 84, 18, [
+    { kind: "cmd", text: "upx eval --sandbox \"import fs\"" },
+    { kind: "out", text: RED + "runtime error: " + RESET + BOLD + "E_SANDBOX: capability 'import:fs' is blocked by SandboxPolicy" + RESET, delay: 0.18 },
+    { kind: "out", text: "  " + DIM + "--> <eval>:1:1" + RESET, delay: 0.12 },
+    { kind: "out", text: "   1 | import fs", delay: 0.12 },
+    { kind: "out", text: "     | " + RED + "^~~~~~~~~" + RESET, delay: 0.4 },
+    { kind: "cmd", text: "upx run --sandbox --max-steps 200 spin.up" },
+    { kind: "out", text: RED + "runtime error: " + RESET + BOLD + "E_SANDBOX: step budget exceeded (200)" + RESET, delay: 0.18 },
+    { kind: "out", text: "  " + DIM + "--> spin.up:4:1" + RESET, delay: 0.12 },
+    { kind: "out", text: "   4 |         i += 1", delay: 0.12 },
+    { kind: "out", text: "     |         " + RED + "^~~~~~" + RESET, delay: 0.4 },
+    { kind: "cmd", text: "upx run --sandbox --max-mem 4096 alloc_bomb.up" },
+    { kind: "out", text: RED + "runtime error: " + RESET + BOLD + "E_SANDBOX_MEM: memory budget exceeded (4096 bytes)" + RESET, delay: 0.18 },
+    { kind: "out", text: "  " + DIM + "--> alloc_bomb.up:4:1" + RESET, delay: 0.12 },
+    { kind: "out", text: "   4 |         xs.push(i)", delay: 0.12 },
+    { kind: "out", text: "     |         " + RED + "^~~~~~~~~~" + RESET, delay: 0.45 }
+])
+
+export const UPX_DIAG_CAST = buildCast("upx error diagnostics, stack traces & suggestions", 84, 18, [
+    { kind: "cmd", text: "upx run --sandbx app.up" },
+    { kind: "out", text: RED + "upx run: unknown option '--sandbx'" + RESET, delay: 0.16 },
+    { kind: "out", text: YELLOW + "  Did you mean '--sandbox'?" + RESET, delay: 0.45 },
+    { kind: "cmd", text: "upx run crash.up" },
+    { kind: "out", text: RED + "runtime error: " + RESET + BOLD + "E_DIV_ZERO: division by zero" + RESET, delay: 0.18 },
+    { kind: "out", text: "  " + DIM + "--> crash.up:2:1" + RESET, delay: 0.12 },
+    { kind: "out", text: "   2 |     return a / b", delay: 0.12 },
+    { kind: "out", text: "     |     " + RED + "^~~~~~~~~~~~" + RESET, delay: 0.14 },
+    { kind: "out", text: "stack trace:", delay: 0.12 },
+    { kind: "out", text: "  " + DIM + "at divide (crash.up:2)" + RESET, delay: 0.1 },
+    { kind: "out", text: "  " + DIM + "at compute (crash.up:5)" + RESET, delay: 0.1 },
+    { kind: "out", text: "  " + DIM + "at main (crash.up:8)" + RESET, delay: 0.45 }
+])
+
+export const UPX_DEBUG_CAST = buildCast("upx debug --trace (udb --vm) session", 86, 20, [
+    { kind: "cmd", text: "upx debug --trace --no-stop-entry -b sumFloor --batch \"bt; lv; trace tree; jcmd vm; c\" calc.up" },
+    { kind: "out", text: CYAN + "[Breakpoint 1 (hits=1)] sumFloor() at calc.up:2" + RESET + DIM + "  [vm: 0 lists (+0), 11 objs (+0), 5 envs]" + RESET, delay: 0.16 },
+    { kind: "out", text: " ->    2 |     acc = 0", delay: 0.16 },
+    { kind: "out", text: BOLD + "udb(vm)> " + RESET + "bt", delay: 0.14 },
+    { kind: "out", text: "  #0 sumFloor() at calc.up:2", delay: 0.1 },
+    { kind: "out", text: "  #1 main() at calc.up:9", delay: 0.16 },
+    { kind: "out", text: BOLD + "udb(vm)> " + RESET + "lv", delay: 0.14 },
+    { kind: "out", text: "  n: int = 5", delay: 0.16 },
+    { kind: "out", text: BOLD + "udb(vm)> " + RESET + "trace tree", delay: 0.14 },
+    { kind: "out", text: "Live VM Call-Tree Trace (events=2):", delay: 0.1 },
+    { kind: "out", text: "  main()      calls=1  incl=0.063ms  self=0.063ms", delay: 0.1 },
+    { kind: "out", text: "  sumFloor()  calls=1  incl=0.000ms  self=0.000ms", delay: 0.16 },
+    { kind: "out", text: BOLD + "udb(vm)> " + RESET + "jcmd vm", delay: 0.14 },
+    { kind: "out", text: "jcmd VM.info (upx VM): steps=16  RSS=4536 KiB  call depth=2  envs=7", delay: 0.16 },
+    { kind: "out", text: BOLD + "udb(vm)> " + RESET + "c", delay: 0.14 },
+    { kind: "out", text: GREEN + "sum = 22" + RESET, delay: 0.45 }
+])
+
+export const UPX_DOCS_CASTS = {
+    "sandbox": {
+        cast: UPX_SANDBOX_CAST,
+        title: "upx --sandbox, --max-steps, and --max-mem"
+    },
+    "diagnostics": {
+        cast: UPX_DIAG_CAST,
+        title: "upx error diagnostics, stack traces & suggestions"
+    },
+    "debug": {
+        cast: UPX_DEBUG_CAST,
+        title: "upx debug --trace (udb --vm) session"
+    }
+}

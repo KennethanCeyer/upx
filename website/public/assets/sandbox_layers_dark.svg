@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 264" width="880" height="264" role="img" aria-label="upx defense-in-depth capability sandbox layers (dark)">
+  <rect width="880" height="264" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <text x="28" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#ffa198" letter-spacing="0.08em">UPX CAPABILITY SANDBOX — DEFENSE-IN-DEPTH LAYERS</text>
+
+  <!-- Layer 1 -->
+  <rect x="28" y="54" width="194" height="184" rx="10" fill="#161b22" stroke="#818cf8" stroke-width="1.6"/>
+  <text x="44" y="80" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#a5b4fc">LAYER 1 · IMPORT GATE</text>
+  <text x="44" y="102" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#f0f6fc">Default-Deny Modules</text>
+  <text x="44" y="128" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">canImport(mod)</text>
+  <text x="44" y="148" font-family="ui-monospace, monospace" font-size="10.5" fill="#ff7b72">x fs, net, os, ffi</text>
+  <text x="44" y="168" font-family="ui-monospace, monospace" font-size="10.5" fill="#7ee787">+ math, strings, json</text>
+  <text x="44" y="196" font-family="ui-monospace, monospace" font-size="10" fill="#8b949e">Fails fast: E_SANDBOX</text>
+
+  <!-- Layer 2 -->
+  <rect x="238" y="54" width="194" height="184" rx="10" fill="#161b22" stroke="#fb923c" stroke-width="1.6"/>
+  <text x="254" y="80" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#fdba74">LAYER 2 · CAPABILITIES</text>
+  <text x="254" y="102" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#f0f6fc">Path &amp; Host Scoping</text>
+  <text x="254" y="128" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">allowFsRoot("/data")</text>
+  <text x="254" y="148" font-family="ui-monospace, monospace" font-size="10.5" fill="#ff7b72">x ../ &amp; \0 traversal</text>
+  <text x="254" y="168" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">allowNetHost("*.api")</text>
+  <text x="254" y="188" font-family="ui-monospace, monospace" font-size="10.5" fill="#ff7b72">x 169.254/127.0 SSRF</text>
+  <text x="254" y="212" font-family="ui-monospace, monospace" font-size="10" fill="#8b949e">canCallBuiltin() deny</text>
+
+  <!-- Layer 3 -->
+  <rect x="448" y="54" width="194" height="184" rx="10" fill="#161b22" stroke="#fbbf24" stroke-width="1.6"/>
+  <text x="464" y="80" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#fcd34d">LAYER 3 · QUOTAS</text>
+  <text x="464" y="102" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#f0f6fc">Deterministic Ceilings</text>
+  <text x="464" y="128" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">maxSteps (fuel)</text>
+  <text x="464" y="148" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">maxMemoryBytes (heap)</text>
+  <text x="464" y="168" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">maxTimeMs (wall clock)</text>
+  <text x="464" y="188" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">maxCallDepth / Objects</text>
+  <text x="464" y="212" font-family="ui-monospace, monospace" font-size="10" fill="#8b949e">Halts cleanly; host safe</text>
+
+  <!-- Layer 4 -->
+  <rect x="658" y="54" width="194" height="184" rx="10" fill="#161b22" stroke="#4ade80" stroke-width="1.6"/>
+  <text x="674" y="80" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#86efac">LAYER 4 · HOST BRIDGE</text>
+  <text x="674" y="102" font-family="system-ui, sans-serif" font-size="13" font-weight="700" fill="#f0f6fc">Explicit Host ABI</text>
+  <text x="674" y="128" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">registerHostFn(name)</text>
+  <text x="674" y="148" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">Deterministic Clock</text>
+  <text x="674" y="168" font-family="ui-monospace, monospace" font-size="10.5" fill="#c9d1d9">Seeded SplitMix64 RNG</text>
+  <text x="674" y="196" font-family="ui-monospace, monospace" font-size="10" fill="#7ee787">+ OS seccomp/cgroup</text>
+  <text x="674" y="212" font-family="ui-monospace, monospace" font-size="10" fill="#8b949e">for multi-tenant prod</text>
+</svg>

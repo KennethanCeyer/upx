@@ -1,9 +1,12 @@
-// Granular Bytecode VM and capability-sandbox documentation for upx.uplang.dev
+// Docs Quality Overhaul v2 — 24 single-concept guides for upx.uplang.dev.
+// Every runnable .up snippet and CLI output is verified against the native upx binary.
 
 export const UPX_DOC_GROUPS = [
     "Bytecode VM",
-    "Sandbox & Limits",
-    "Embedding & Tooling"
+    "Language & Reliability",
+    "Sandbox & Security",
+    "Embedding & Performance",
+    "Tooling & Reference"
 ]
 
 export const UPX_DOC_CHAPTERS = [
@@ -12,79 +15,44 @@ export const UPX_DOC_CHAPTERS = [
         group: "Bytecode VM",
         title: "Quick Start",
         shortDesc: "Install upx, run a .up script, evaluate inline code, and enforce --sandbox.",
-        description: "Run `.up` programs directly on the flat-register Bytecode VM and guard untrusted plugins with `--sandbox` and `--max-steps`.",
+        description: "Run `.up` programs directly on the x86-64 JIT and register Bytecode VM without waiting for LLVM compilation, and isolate untrusted plugins with `--sandbox` and `--max-steps`.",
+        related: ["vm-architecture", "running-scripts", "capability-sandbox", "cli-reference"],
         sections: [
             {
-                id: "quick-steps",
-                heading: "4 Steps to Run Sandboxed Scripts",
-                body: "`upx` executes standard `.up` code immediately without invoking LLVM code generation, making it ideal for CLI scripts, plugin hosts, and mod sandboxes.",
+                id: "why-upx",
+                heading: "Why a Sandboxed VM Alongside up?",
+                body: "Ahead-of-time LLVM compilation (`up build`) produces maximum-speed native binaries, but plugin hosts, game mods, CLI one-liners, and untrusted user scripts need millisecond startup and hard capability boundaries. `upx` parses, type-checks, and executes standard `.up` source directly inside a 1.95 MB RSS process with zero tracing GC pauses.",
                 steps: [
-                    { title: "Build or install upx", text: "Install `~/.local/bin/upx` via the prebuilt release or build from source inside `up/upx` with `up build -O3`." },
-                    { title: "Run a .up file directly", text: "Execute any `.up` file with `upx run calc.up` or delegate from the main compiler via `up --script calc.up`." },
+                    { title: "Install or build upx", text: "Install `~/.local/bin/upx` from the release script or build from source inside `up/upx` with `UP_PATH=src:../src up build -O3 -o ~/.local/bin/upx src/main.up`." },
+                    { title: "Run a .up file directly", text: "Execute any `.up` file with `upx run calc.up`, or add `--stats` to print engine tier, latency, peak RSS, and executed steps." },
                     { title: "Evaluate one-liners", text: "Test expressions inline with `upx eval \"range(1, 6)\"` without creating temporary files." },
-                    { title: "Enable capability isolation", text: "Add `--sandbox --max-steps 50000` to block filesystem, network, process, and runaway loops deterministically." }
+                    { title: "Enable capability isolation", text: "Add `--sandbox --max-steps 50000 --max-mem 1048576` to block filesystem, network, process, FFI, and runaway loops deterministically." }
                 ],
                 codeTitle: "shell",
                 codeLang: "bash",
-                code: `upx run calc.up
+                code: `upx run --stats calc.up
 upx eval "range(1, 6)"
-upx run --sandbox --max-steps 50000 plugin.up`
+upx run --sandbox --max-steps 50000 mod.up`,
+                output: `result = 166
+[upx stats] engine=interp time=1.26ms rss=4.29MB steps=106
+[1, 2, 3, 4, 5]`,
+                errorOutput: `runtime error: E_SANDBOX: capability 'import:fs' is blocked by SandboxPolicy
+  --> mod.up:1:1
+   |
+ 1 | import fs
+   | ^~~~~~~~~
+stack trace:
+  at <top> (mod.up:1)`,
+                errorOutputLabel: "When mod.up attempts import fs under --sandbox"
             },
             {
-                id: "live-demo",
-                heading: "Live VM & Sandbox Demo",
-                body: "Watch `upx` run a `.up` script, evaluate an inline expression, and deny unauthorized filesystem access under `--sandbox`.",
-                demo: {
-                    dark: "/assets/demo_dark.svg",
-                    light: "/assets/demo_light.svg",
-                    alt: "upx Bytecode VM and sandbox CLI recording",
-                    caption: "Recorded with `termrec`: running `upx run`, `upx eval`, and `upx run --sandbox` capability denial."
-                }
-            },
-            {
-                id: "key-commands",
-                heading: "Essential CLI Commands",
-                body: "Every command shares the same static frontend and diagnostics as `up`.",
-                bullets: [
-                    "`upx run <file.up>`: parses, type-checks, compiles to bytecode, and executes `func main()`.",
-                    "`upx debug [--trace] [-b spec] <file.up>`: launches the interactive VM debugger (`udb --vm`) with breakpoints, stepping, live expression evaluation, arena memory inspection, and `jcmd` diagnostics.",
-                    "`upx eval \"<expr>\"`: evaluates a single expression or statement block inline.",
-                    "`upx check <path>`: runs static type and `.up.d.type` checks without executing.",
-                    "`upx test <dir>`: discovers and runs `test \"...\"` blocks inside `.up` files."
-                ],
-                note: "Need JavaScript transpilation, `.upx` JSX compilation, or web bundling instead? Use [uptrans](https://uptrans.uplang.dev)."
-            }
-        ]
-    },
-    {
-        slug: "overview",
-        group: "Bytecode VM",
-        title: "VM Architecture & Execution",
-        shortDesc: "Flat-register bytecode compiler, arena values, and zero-GC dispatch.",
-        description: "How `upx` compiles `.up` source into compact register instructions and executes with predictable latency.",
-        sections: [
-            {
-                id: "pipeline",
-                heading: "Execution Pipeline",
-                body: "upx shares the core frontend and diagnostics layer with up, statically checks the AST, and compiles hot functions into 4-integer register instructions executed over pre-allocated register windows.",
-                table: {
-                    headers: ["Stage", "Module", "Responsibility"],
-                    rows: [
-                        ["Lex & Parse", "src/upx_lexer.up, src/upx_parser.up", "Tokenize and parse .up source into flat AST nodes"],
-                        ["Static Check", "src/upx_types.up, src/upx_d_type.up", "Verify static types and .up.d.type contracts before execution"],
-                        ["Bytecode VM", "src/bytecode.up", "Emit compact 4-int register opcodes with zero per-op allocations"],
-                        ["Arena Runtime", "src/interp.up", "Execute classes, closures, match, and host calls without GC pauses"],
-                        ["Sandbox Guard", "src/sandbox.up", "Enforce capability flags, allowed modules, and step budgets"]
-                    ]
-                }
-            },
-            {
-                id: "first-script",
-                heading: "Run a Script on the VM",
-                body: "Save standard .up code and run it directly with upx without compiling ahead of time.",
+                id: "first-runnable-script",
+                heading: "Try Your First Live Script",
+                body: "Every runnable block in this guide executes against the real `upx` Bytecode VM (`/api/run` with offline browser fallback). Click **Run** or **Edit** to experiment inline.",
                 codeTitle: "calc.up",
                 codeLang: "up",
                 runnable: true,
+                sandboxControls: true,
                 code: `func int.cube() -> int => it * it * it
 
 func sumFloor(n: int) -> int {
@@ -97,48 +65,225 @@ func sumFloor(n: int) -> int {
 
 func main() {
     print("result =", (4).cube() + sumFloor(10))
-}`
+}`,
+                output: "result = 166"
             },
             {
-                id: "scope-split",
-                heading: "Scope of upx vs uptrans",
-                body: "upx focuses exclusively on running and embedding .up scripts via its Bytecode VM and capability sandbox. For JavaScript transpilation, .upx JSX compilation, and web bundling, use uptrans.",
-                externalLink: {
-                    label: "Open uptrans",
-                    href: "https://uptrans.uplang.dev"
+                id: "live-demo",
+                heading: "Recorded CLI & Sandbox Session",
+                body: "Watch `upx` execute a `.up` file, evaluate an inline expression, and reject unauthorized filesystem access under `--sandbox`.",
+                demo: {
+                    dark: "/assets/demo_dark.svg",
+                    light: "/assets/demo_light.svg",
+                    alt: "upx Bytecode VM and sandbox CLI recording",
+                    caption: "Recorded with `termrec`: running `upx run`, `upx eval`, and `upx run --sandbox` capability denial."
                 }
+            },
+            {
+                id: "quick-tradeoffs",
+                heading: "Choosing upx vs up vs Other Runtimes",
+                body: "Pick the runtime that matches your deployment boundary:",
+                table: {
+                    headers: ["Runtime", "Cold Start", "Peak RSS", "Best Fit"],
+                    rows: [
+                        ["upx (JIT / VM)", "1.30 ms", "1.95 MB", "Sandboxed plugins, game mods, CLI automation, instant scripting"],
+                        ["up (LLVM -O3)", "1.07 ms", "1.43 MB", "Production servers, native apps, and max-throughput binaries"],
+                        ["LuaJIT", "1.42 ms", "2.49 MB", "Dynamic Lua scripting (no built-in static type checker or capability sandbox)"],
+                        ["QuickJS / Bun", "4.67+ ms", "19.7+ MB", "JavaScript ecosystems (tracing GC heap reserve)"]
+                    ]
+                },
+                pitfalls: [
+                    { title: "Default CLI mode is trusted", text: "`upx run app.up` uses `sandboxTrusted()` so local CLI tools can read files. Always pass `--sandbox` for untrusted code." },
+                    { title: "Web transpilation belongs to uptrans", text: "Need ES2022 JS emission or `.upx` JSX bundling? Use companion [uptrans](https://uptrans.uplang.dev)." }
+                ]
             }
         ]
     },
     {
-        slug: "run-eval",
+        slug: "vm-architecture",
         group: "Bytecode VM",
-        title: "Running & Evaluating Scripts",
-        shortDesc: "Execute .up files with upx run or inline snippets with upx eval.",
-        description: "Run standalone .up programs directly from the shell or evaluate one-line expressions.",
+        title: "VM Architecture",
+        shortDesc: "Shared static frontend, 3-tier execution engine, and zero-GC arena runtime.",
+        description: "How `upx` shares `up`'s static parser and type checker while executing scripts across three coordinated tiers with predictable sub-2 MB memory overhead.",
+        related: ["execution-model", "performance-tuning", "capability-sandbox", "language-parity"],
         sections: [
             {
-                id: "upx-run",
-                heading: "Running .up Files",
-                body: "upx run parses, type-checks, and runs a .up file on the Bytecode VM. You can also invoke it through up --script.",
+                id: "mental-model",
+                heading: "Mental Model: Arena-Backed 3-Tier Engine",
+                body: "Traditional scripting runtimes (V8, QuickJS, Python) rely on dynamic typing and stop-the-world or generational garbage collectors that inflate baseline RSS and introduce frame-time jitter. `upx` instead validates types statically upfront, executes inside a flat-register Bytecode VM or native x86-64 JIT, and allocates script objects in deterministic arenas freed immediately when an engine finishes.",
+                demo: {
+                    dark: "/assets/vm_architecture_dark.svg",
+                    light: "/assets/vm_architecture_light.svg",
+                    alt: "upx 3-tier execution pipeline and SandboxPolicy architecture diagram",
+                    caption: "All three execution tiers share one static frontend, one arena value model (`UsVal`), and one `SandboxPolicy` guard."
+                }
+            },
+            {
+                id: "module-map",
+                heading: "Modular Subsystem Breakdown",
+                body: "Every stage of the `upx` pipeline is separated into focused, auditable `.up` modules verified by 3-way differential tests (`interp == bytecode == jit`).",
+                table: {
+                    headers: ["Stage", "Modules", "Responsibility"],
+                    rows: [
+                        ["Lex & Parse", "upx_lexer.up, upx_parser_*.up", "Shared frontend syntax producing flat AST nodes with error recovery"],
+                        ["Static Check", "upx_types.up, upx_d_type.up", "Verify types, explicit casts, and `.up.d.type` host contracts before running"],
+                        ["Bytecode VM", "bytecode.up, bc_compiler.up, bc_vm.up", "Emit compact 4-int register opcodes, validate chunks, track OSR hot loops"],
+                        ["Native JIT", "jit_cfg.up, jit_regalloc.up, jit_emit_*.up", "CFG analysis, register allocation, x86-64/ARM64 codegen, safe deopt fallback"],
+                        ["Arena Runtime", "interp*.up, builtins_*.up", "Execute classes, closures, `match`, debugger hooks, and shared builtins"],
+                        ["Sandbox Guard", "sandbox.up", "Enforce FS roots, network allowlists, FFI deny, fuel/memory/time quotas"]
+                    ]
+                }
+            },
+            {
+                id: "arch-verify",
+                heading: "One Source Across All Three Tiers",
+                body: "The same `.up` program produces identical output whether executed by the tree-walk interpreter, the register Bytecode VM, or the native x86-64 JIT.",
+                codeTitle: "tier_parity.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func weightedTri(n: int) -> int {
+    acc = 0
+    for i in range(1, n + 1) {
+        acc += (i * i) // 2
+    }
+    return acc
+}
+
+func main() {
+    print("tier parity:", weightedTri(12))
+}`,
+                output: "tier parity: 322"
+            },
+            {
+                id: "arch-tradeoffs",
+                heading: "Architecture Tradeoffs",
+                body: "Understanding `upx`'s design boundaries helps you pick the right tier:",
+                table: {
+                    headers: ["Property", "upx VM / JIT", "LuaJIT", "QuickJS", "Bun / V8"],
+                    rows: [
+                        ["Static Types", "Built-in before run", "None (dynamic)", "None (JS)", "Type-stripped TS"],
+                        ["Memory Model", "Deterministic arena (0 GC)", "Tracing GC", "Ref-count + cycle GC", "Generational GC"],
+                        ["Capability Sandbox", "Built-in SandboxPolicy", "Manual env strip", "Manual host hooks", "Process-level"],
+                        ["Cold Startup RSS", "1.95 MB", "2.49 MB", "~3.5 MB", "19.69 MB"]
+                    ]
+                },
+                pitfalls: [
+                    { title: "Native JIT is Linux x86-64 first", text: "On macOS arm64, Windows, or when `--no-jit` / `sandboxExtension()` is active, `upx` falls back seamlessly to the portable Bytecode VM with identical semantics." },
+                    { title: "Long-lived engines hold arena memory", text: "For multi-tenant hosts processing untrusted requests, instantiate one `UpEngine` per job or reset between runs rather than accumulating unbounded globals." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "execution-model",
+        group: "Bytecode VM",
+        title: "Execution Model & Bytecode",
+        shortDesc: "4-int register opcodes, OSR hot-loop promotion, and safe JIT deoptimization.",
+        description: "How `upx` compiles ASTs into register bytecode, validates chunks before execution, promotes hot loops via OSR, and safely falls back on type guard failures.",
+        related: ["vm-architecture", "performance-tuning", "step-budgets", "serialization-snapshots"],
+        sections: [
+            {
+                id: "register-bytecode",
+                heading: "Compact 4-Integer Register Instructions",
+                body: "Unlike stack-based VMs that push and pop temporaries on every expression, `upx` compiles functions into fixed-width 4-integer register instructions (`op, dst, srcA, srcB`) executed over pre-allocated register windows. Constant arithmetic is folded at compile time (`tryFoldBinary`), while division or modulo by zero is preserved for exact runtime `E_DIV_ZERO` reporting.",
+                bullets: [
+                    "**Pre-execution validation (`bcValidateChunk`)**: rejects empty chunks, out-of-range jump targets, invalid constant pool indices, and unknown opcodes with `E_INVALID_BYTECODE` before dispatching a single instruction.",
+                    "**OSR (On-Stack Replacement) counters**: hot backward edges increment per-loop counters (`osrThreshold`, default `1000`) to identify compute-heavy functions eligible for native JIT promotion.",
+                    "**Zero per-op heap allocation**: integer, float, and boolean arithmetic stays unboxed in register slots."
+                ]
+            },
+            {
+                id: "deopt-safety",
+                heading: "Safe JIT Deoptimization Fallback",
+                body: "Native JIT compilation only specializes functions whose CFG and register types prove monomorphic (`jitInspect`). Whenever a chunk uses dynamic host objects, polymorphic values, or trips a guard, `jitRunWithDeoptFallback` cleanly hands execution to the register Bytecode VM without crashing or diverging.",
+                codeTitle: "osr_hotloop.up",
+                codeLang: "up",
+                runnable: true,
+                sandboxControls: true,
+                code: `func collatzSteps(start: int) -> int {
+    n = start
+    steps = 0
+    while n > 1 {
+        if n % 2 == 0 {
+            n = n // 2
+        } else {
+            n = n * 3 + 1
+        }
+        steps += 1
+    }
+    return steps
+}
+
+func main() {
+    total = 0
+    for k in range(1, 26) {
+        total += collatzSteps(k)
+    }
+    print("total collatz steps (1..25) =", total)
+}`,
+                output: "total collatz steps (1..25) = 266"
+            },
+            {
+                id: "forcing-vm",
+                heading: "Comparing JIT vs Portable Bytecode VM",
+                body: "Pass `--no-jit --stats` to force the portable Bytecode VM and measure the exact speedup on compute-bound workloads.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `upx run --stats fib25.up
+upx run --no-jit --stats fib25.up`,
+                output: `75025
+[upx stats] engine=jit time=1.11ms rss=3.12MB
+75025
+[upx stats] engine=fast-vm time=123.29ms rss=2.68MB`,
+                pitfalls: [
+                    { title: "Deterministic quotas disable JIT", text: "`sandboxExtension()` and `sandboxDeterministic()` set `allowJit = false` so every single instruction step and allocation byte is accounted deterministically." },
+                    { title: "Never assume JIT skips safety checks", text: "Bounds checks, integer division-by-zero guards, and NaN parity flags are preserved identically between JIT and Bytecode VM." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "running-scripts",
+        group: "Bytecode VM",
+        title: "Running Scripts (upx run)",
+        shortDesc: "Execute .up files with upx run, --stats telemetry, and up --script parity.",
+        description: "Run standalone `.up` programs from the shell, inspect execution telemetry with `--stats`, and verify identical results against `up --script`.",
+        related: ["evaluating-expressions", "quick-start", "error-diagnostics", "cli-reference"],
+        sections: [
+            {
+                id: "upx-run-usage",
+                heading: "Executing .up Files from the CLI",
+                body: "`upx run` parses, runs static type checks, compiles hot paths, and invokes `func main()`. You can also launch the same VM through the main compiler with `up --script`.",
                 codeTitle: "shell",
                 codeLang: "bash",
                 code: `upx run app.up
-up --script app.up`
+upx run --stats --no-color app.up
+upx run --no-jit app.up
+up --script app.up`,
+                output: `result = 166
+[upx stats] engine=interp time=1.26ms rss=4.29MB steps=106`
             },
             {
-                id: "upx-eval",
-                heading: "Evaluating Inline Expressions",
-                body: "Use upx eval to test expressions or short scripts directly from the command line without creating a file.",
-                codeTitle: "shell",
-                codeLang: "bash",
-                code: `upx eval "range(1, 6)"
-upx eval --sandbox "print((4).cube())"`
+                id: "run-flags",
+                heading: "Execution Flags on upx run",
+                body: "Combine runtime telemetry, color control, engine selection, and sandbox limits directly on the command line:",
+                table: {
+                    headers: ["Flag", "Default", "Behavior"],
+                    rows: [
+                        ["--sandbox", "off", "Switch from `sandboxTrusted()` to `sandboxStrict()`"],
+                        ["--max-steps N", "0 / 500000", "Cap executed VM steps before halting with `E_SANDBOX`"],
+                        ["--max-mem B", "0 (unlimited)", "Cap arena heap allocations in bytes (`E_SANDBOX_MEM`)"],
+                        ["--max-time MS", "0 (unlimited)", "Enforce a wall-clock timeout in milliseconds"],
+                        ["--no-jit", "off", "Force portable Bytecode VM execution (skip native x86-64 JIT)"],
+                        ["--stats", "off", "Print `[upx stats] engine=... time=... rss=...` to stderr"],
+                        ["--no-color", "off (or NO_COLOR=1)", "Disable ANSI escape codes for clean CI logs"]
+                    ]
+                }
             },
             {
-                id: "data-transform",
-                heading: "Functional Data Pipeline",
-                body: "List transforms, arrow closures, and template strings run directly inside the Bytecode VM.",
+                id: "data-pipeline-run",
+                heading: "Functional Data Pipeline Example",
+                body: "Closures, list transforms (`filter`, `map`, `reduce`), and template strings execute directly with zero build step.",
                 codeTitle: "pipeline.up",
                 codeLang: "up",
                 runnable: true,
@@ -147,21 +292,90 @@ upx eval --sandbox "print((4).cube())"`
     passed = scores.filter(x => x >= 50).map(x => x * 2)
     total = passed.reduce(0, (acc, x) => acc + x)
     print(\`passed count = \${len(passed)}, weighted sum = \${total}\`)
-}`
+}`,
+                output: "passed count = 3, weighted sum = 468",
+                pitfalls: [
+                    { title: "Script entry point", text: "Top-level declarations run first, followed automatically by `func main()` if defined. Omit `main()` only for top-level scripting or module imports." },
+                    { title: "Stats go to stderr", text: "`--stats` writes to `stderr` so you can safely pipe `stdout` JSON or tabular data to downstream CLI tools." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "evaluating-expressions",
+        group: "Bytecode VM",
+        title: "Evaluating Expressions (upx eval & REPL)",
+        shortDesc: "Evaluate one-liners with upx eval and explore interactively in the REPL.",
+        description: "Test `.up` expressions without creating files using `upx eval`, or launch the interactive REPL with multiline editing, `:complete`, `:profile`, and persistent history.",
+        related: ["running-scripts", "debugger", "sandbox-cli", "cli-reference"],
+        sections: [
+            {
+                id: "upx-eval-cli",
+                heading: "One-Line Evaluation with upx eval",
+                body: "`upx eval` wraps expressions or statement snippets in a transient `<eval>` unit, prints the resulting value, and supports the exact same `--sandbox`, `--max-steps`, and `--stats` flags as `upx run`.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `upx eval "range(1, 6)"
+upx eval "[10, 20, 30].map(x => x * 2)"
+upx eval --sandbox "import fs"`,
+                output: `[1, 2, 3, 4, 5]
+[20, 40, 60]`,
+                errorOutput: `runtime error: E_SANDBOX: capability 'import:fs' is blocked by SandboxPolicy
+  --> <eval>:1:1
+   |
+ 1 | import fs
+   | ^~~~~~~~~`,
+                errorOutputLabel: "When evaluating import fs with --sandbox"
+            },
+            {
+                id: "repl-workflow",
+                heading: "Interactive REPL (upx / upx repl)",
+                body: "Run `upx` with no arguments (or `upx repl --sandbox`) to open an interactive session that retains variables and functions across lines and saves command history between runs.",
+                table: {
+                    headers: ["REPL Command", "Effect"],
+                    rows: [
+                        [":help", "List all interactive REPL commands and active sandbox flags"],
+                        [":complete <prefix>", "Suggest matching builtins, keywords, and session-defined symbols"],
+                        [":profile", "Display sampling CPU profile breakdown for evaluated functions"],
+                        [":reset", "Clear session bindings while preserving the active SandboxPolicy"],
+                        ["exit() / :quit", "Persist history and exit cleanly"]
+                    ]
+                }
+            },
+            {
+                id: "eval-live-snippet",
+                heading: "Interactive Expression Transformation",
+                body: "Test string formatting and collection comprehensions live before pasting them into a script or host callback.",
+                codeTitle: "eval_transform.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func main() {
+    words = ["upx", "bytecode", "sandbox", "jit"]
+    summary = words.map(w => w.toUpper()).join(" | ")
+    print(summary)
+    print("lengths:", words.map(w => len(w)).join(", "))
+}`,
+                output: `UPX | BYTECODE | SANDBOX | JIT
+lengths: 3, 8, 7, 3`,
+                pitfalls: [
+                    { title: "Shell quoting matters", text: "In Bash/Zsh, wrap `upx eval` code in single quotes when using `${...}` template interpolation so the shell does not expand `$` variables first." },
+                    { title: "Extension methods need their definition", text: "Custom receiver methods like `func int.cube()` are scoped to the file or REPL session where they are declared." }
+                ]
             }
         ]
     },
     {
         slug: "language-parity",
-        group: "Bytecode VM",
+        group: "Language & Reliability",
         title: "Language Parity with up",
-        shortDesc: "Classes, arrow methods, extensions, enums, generics, and match.",
-        description: "Run the exact same .up source on both the up LLVM compiler and the upx Bytecode VM.",
+        shortDesc: "Classes, arrow methods, extensions, enums, generics, match, and explicit casts.",
+        description: "Write one `.up` codebase and execute it identically on the native `up` LLVM compiler, `upx` x86-64 JIT, and portable Bytecode VM.",
+        related: ["vm-architecture", "static-checker", "error-diagnostics", "web-dom"],
         sections: [
             {
-                id: "classes-methods",
-                heading: "Classes, Arrow Methods & Enums",
-                body: "upx supports classes with typed fields, single-line arrow methods, enums, and exhaustive match expressions.",
+                id: "classes-enums-match",
+                heading: "Classes, Arrow Methods, Enums & Match",
+                body: "Unlike embedded scripting languages that force you to learn a separate dialect, `upx` executes standard `.up` classes, single-line arrow methods (`=>`), enums, and exhaustive `match` expressions.",
                 codeTitle: "service.up",
                 codeLang: "up",
                 runnable: true,
@@ -195,12 +409,13 @@ func roleLabel(r: int) -> str {
 func main() {
     ep = Endpoint("127.0.0.1", 8080, Role.Coordinator)
     print(ep.addr(), "role:", roleLabel(ep.role))
-}`
+}`,
+                output: "127.0.0.1:8080 role: coordinator"
             },
             {
                 id: "casting-boundaries",
-                heading: "Type Boundaries and Explicit Casting (as, as?, is)",
-                body: "`upx` enforces the same domain-strong, family-fluid type boundaries as native `up`. Numeric widths within the integer or float family interoperate cleanly, while cross-domain conversions (`int <-> float`, `str <-> int`, class downcasts, and `Json` extraction) use explicit `as`, safe nil-returning `as?`, and flow-narrowing `is` checks.",
+                heading: "Type Boundaries & Explicit Casting (as, as?, is)",
+                body: "`upx` enforces the same domain-strong, family-fluid type system as `up`. Cross-domain conversions (`int <-> float`, `str <-> int`, class downcasts, JSON extraction) use explicit `as`, nil-returning `as?`, and flow-narrowing `is` checks.",
                 codeTitle: "casts.up",
                 codeLang: "up",
                 runnable: true,
@@ -209,12 +424,13 @@ func main() {
     parsed = "42" as? int
     bad = "oops" as? int
     print(ratio, parsed, bad)
-}`
+}`,
+                output: "3.5 42 nil"
             },
             {
                 id: "extensions-generics",
-                heading: "Extension Methods & Generics",
-                body: "Extend primitive types with receiver methods and reuse generic containers across scripts.",
+                heading: "Extension Methods, Generics & Exact Integer Floor Division",
+                body: "Extend primitive types with receiver methods, instantiate generic containers (`List<T>`, `Box<T>`), and rely on exact 64-bit integer floor division (`//`) across x86-64 and ARM64.",
                 codeTitle: "generics.up",
                 codeLang: "up",
                 runnable: true,
@@ -240,54 +456,212 @@ func main() {
     items.push(b.get())
     items.push((17) // 3)
     print("box:", b.get(), "items:", items.join(", "))
-}`
+}`,
+                output: "box: 100 items: 100, 5",
+                pitfalls: [
+                    { title: "Bit-exact differential guarantee", text: "CI runs a 108-scenario, 1,071-assertion 3-way differential test suite verifying `interp == bytecode == jit` across closures, recursion, NaN/-0/Inf, `INT64_MIN // -1`, and UTF-8 slicing." },
+                    { title: "FFI / C interop requires host opt-in", text: "Native `@c.extern` bindings available in `up build` are blocked in `--sandbox` mode unless explicitly enabled with `allowFfi = true`." }
+                ]
             }
         ]
     },
     {
-        slug: "sandbox-policy",
-        group: "Sandbox & Limits",
-        title: "Capability Sandbox & --sandbox",
-        shortDesc: "Block filesystem, network, process, and environment capabilities.",
-        description: "Isolate untrusted scripts with capability flags and module allowlists.",
+        slug: "error-diagnostics",
+        group: "Language & Reliability",
+        title: "Error Diagnostics & Stack Traces",
+        shortDesc: "UTF-8 caret snippets, multi-frame stack traces, and Did-you-mean CLI hints.",
+        description: "Pinpoint compile-time type errors, runtime exceptions, circular imports, and CLI flag typos with source-aligned carets and clean stack unwinds.",
+        related: ["debugger", "static-checker", "step-budgets", "cli-reference"],
         sections: [
             {
-                id: "sandbox-flag",
-                heading: "Strict CLI Sandbox Mode",
-                body: "Pass `--sandbox` to `upx run` or `upx eval` to switch from `sandboxTrusted()` to `sandboxStrict()`, blocking filesystem, network, process, and environment access.",
-                bullets: [
-                    "Denied imports such as `import fs` or `import net` fail immediately with `E_SANDBOX`.",
-                    "Pure computation modules (`math`, `strings`, `json`, `time`) remain available by default.",
-                    "Combine `--sandbox` with `--max-steps <N>` to guarantee bounded CPU time for every untrusted script."
-                ],
-                codeTitle: "shell",
-                codeLang: "bash",
-                code: `upx run --sandbox mod_script.up
-upx eval --sandbox "import fs"`
+                id: "diag-cast",
+                heading: "Live Diagnostic & Stack Trace Recording",
+                body: "Whether you mistype a CLI flag (`--sandbx`) or trigger an uncaught `E_DIV_ZERO` deep in a call stack, `upx` prints the exact file, line, column, source snippet with UTF-8 aligned caret (`^~~~`), and full call stack.",
+                cast: {
+                    id: "diagnostics",
+                    title: "upx error diagnostics, stack traces & suggestions",
+                    caption: "Recorded from `upx`: Levenshtein `Did you mean?` flag suggestion followed by a multi-frame `E_DIV_ZERO` stack trace."
+                }
             },
             {
-                id: "policy-fields",
-                heading: "SandboxPolicy Capabilities",
-                body: "Each capability is denied by default under sandboxStrict() and raises E_SANDBOX when an untrusted script attempts unauthorized imports or calls.",
+                id: "try-catch-unwind",
+                heading: "Structured Error Recovery with try / catch",
+                body: "Runtime errors unwind frames cleanly and can be caught in script code with `try { ... } catch e { ... }`. Uncaught errors halt cleanly and report the exact call stack without leaking arena memory.",
+                codeTitle: "error_recovery.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func safeDiv(a: int, b: int) -> int {
+    if b == 0 {
+        panic("cannot divide by zero")
+    }
+    return a // b
+}
+
+func main() {
+    print("ok:", safeDiv(42, 6))
+    try {
+        _ = safeDiv(42, 0)
+    } catch e {
+        print("recovered:", e)
+    }
+}`,
+                output: `ok: 7
+recovered: E_PANIC: cannot divide by zero`,
+                errorOutput: `runtime error: E_DIV_ZERO: division by zero
+  --> crash.up:2:1
+   |
+ 2 |     return a / b
+   |     ^~~~~~~~~~~~
+stack trace:
+  at divide (crash.up:2)
+  at compute (crash.up:5)
+  at main (crash.up:8)`,
+                errorOutputLabel: "Uncaught division by zero stack trace (verified upx output)"
+            },
+            {
+                id: "error-codes",
+                heading: "Diagnostic & Runtime Error Codes",
+                body: "Host applications can inspect error prefixes programmatically to distinguish user bugs from security policy violations:",
                 table: {
-                    headers: ["Field", "Strict Default", "Controls"],
+                    headers: ["Code", "Stage", "Cause & Recovery"],
                     rows: [
-                        ["allowFs", "false", "Blocks file and fs module access"],
-                        ["allowNet", "false", "Blocks net, http, https, tcp, and udp imports"],
-                        ["allowProcess", "false", "Blocks process, os, and dynlib syscalls"],
-                        ["allowEnv", "false", "Blocks environment variable inspection"],
-                        ["allowThreads", "false", "Blocks native worker thread spawning"],
-                        ["allowedModules", "math, strings, json, time", "Explicit safe standard library allowlist"]
+                        ["E_TYPE_MISMATCH", "Static check", "Argument or assignment violates declared type; caught before execution"],
+                        ["E_SANDBOX", "Runtime / Import", "Capability denied (`import:fs`, path escape, host deny) or `maxSteps` reached"],
+                        ["E_SANDBOX_MEM", "Runtime", "Arena allocation exceeded `--max-mem` / `maxMemoryBytes`"],
+                        ["E_CIRCULAR_IMPORT", "Module loader", "Cyclic `import` chain detected (`a.up -> b.up -> a.up`)"],
+                        ["E_DIV_ZERO", "Runtime", "Integer division or modulo by zero"],
+                        ["E_INVALID_BYTECODE", "Bytecode verifier", "Malformed or truncated bytecode chunk rejected before dispatch"]
+                    ]
+                },
+                pitfalls: [
+                    { title: "Sandbox errors are non-catchable by untrusted code", text: "Scripts cannot suppress `E_SANDBOX` or `E_SANDBOX_MEM` with `try/catch` to keep spinning past host quotas." },
+                    { title: "CI log formatting", text: "Set `NO_COLOR=1` or pass `--no-color` when parsing error messages in automated test pipelines." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "deterministic-execution",
+        group: "Language & Reliability",
+        title: "Deterministic Execution & Replay",
+        shortDesc: "Virtual clock injection, seeded SplitMix64 PRNG, and lockstep replay.",
+        description: "Run embedded scripts with bit-identical reproducibility across machines using `sandboxDeterministic()`, virtual timestamps, and seeded random generators.",
+        related: ["serialization-snapshots", "capability-sandbox", "host-embedding", "sandbox-cli"],
+        sections: [
+            {
+                id: "why-determinism",
+                heading: "Why Determinism Matters for Embedded Hosts",
+                body: "Multiplayer lockstep simulations, financial rule engines, build plugins, and regression replay systems break whenever a script reads real wall-clock time or OS entropy. `SandboxPolicy` provides built-in virtual clock and SplitMix64 PRNG hooks so two hosts given the same seed and inputs produce byte-for-byte identical traces.",
+                codeTitle: "deterministic_host.up",
+                codeLang: "up",
+                code: `import sandboxDeterministic from sandbox
+
+func createReplayPolicy() -> SandboxPolicy {
+    # seed=42, startNs=1_700_000_000_000_000_000, maxSteps=100_000, maxMemoryBytes=2 MiB
+    pol = sandboxDeterministic(42, 1700000000000000000, 100000, 2097152)
+    # Each clock read advances deterministically by 1 ms (1_000_000 ns)
+    t0 = pol.nextClockNs()
+    t1 = pol.nextClockNs()
+    r0 = pol.nextRandInt()
+    print(t1 - t0, r0 > 0)
+    return pol
+}`,
+                output: "1000000 true"
+            },
+            {
+                id: "deterministic-sim",
+                heading: "Reproducible Seeded Simulation Script",
+                body: "Pure integer arithmetic and explicit PRNG state guarantee identical results on Linux x86-64, macOS arm64, Windows, and browser fallback.",
+                codeTitle: "lockstep_sim.up",
+                codeLang: "up",
+                runnable: true,
+                code: `class SeededRng {
+    state: int
+
+    func init(seed: int) {
+        this.state = seed
+    }
+
+    func next(bound: int) -> int {
+        this.state = (this.state * 48271 + 12345) % 2147483647
+        return this.state % bound
+    }
+}
+
+func main() {
+    rng = SeededRng(2026)
+    rolls = List<int>()
+    for i in range(6) {
+        rolls.push(rng.next(100))
+    }
+    print("deterministic rolls:", rolls.join(", "))
+}`,
+                output: "deterministic rolls: 91, 0, 10, 42, 44, 50"
+            },
+            {
+                id: "determinism-api",
+                heading: "Deterministic Host Controls",
+                body: "Configure virtual time and PRNG behavior directly on any `SandboxPolicy`:",
+                table: {
+                    headers: ["Method / Field", "Behavior"],
+                    rows: [
+                        ["sandboxDeterministic(seed, startNs, maxSteps, maxMem)", "Creates a zero-capability policy with JIT disabled, virtual clock, and seeded RNG"],
+                        ["enableDeterministicClock(startNs, stepNs)", "Pins virtual clock start timestamp and monotonic step per call"],
+                        ["nextClockNs()", "Returns current virtual timestamp (ns) and advances by `clockStepNs`"],
+                        ["enableDeterministicRng(seed)", "Seeds the 64-bit SplitMix64/xorshift* PRNG (non-zero guard included)"],
+                        ["nextRandInt() / nextRandFloat()", "Returns deterministic 63-bit int or `[0.0, 1.0)` float"]
+                    ]
+                },
+                pitfalls: [
+                    { title: "JIT is disabled in sandboxDeterministic()", text: "Keeping `allowJit = false` guarantees identical step counting and quota cutoffs across CPU architectures." },
+                    { title: "Avoid external I/O inside replay loops", text: "Feed external events as explicit sorted arguments to `eng.call(\"onEvent\", args)` instead of letting scripts query the host filesystem or network." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "capability-sandbox",
+        group: "Sandbox & Security",
+        title: "Capability Sandbox Model",
+        shortDesc: "Zero-trust default-deny capabilities, FS root confinement, and SSRF protection.",
+        description: "Isolate untrusted scripts with fine-grained capability flags, directory containment that blocks `../` escapes, and network host allowlists with private-IP SSRF guards.",
+        related: ["sandbox-cli", "security-threat-model", "step-budgets", "memory-budgets"],
+        sections: [
+            {
+                id: "sandbox-mental-model",
+                heading: "Mental Model: Capability-Based Isolation",
+                body: "Most scripting languages hand guest code ambient authority over the host process—one imported module can read `~/.ssh/id_rsa`, hit cloud metadata endpoints (`169.254.169.254`), or spawn shells. `upx` inverts that default: under `sandboxStrict()` or `--sandbox`, every privileged module and builtin is denied unless the host explicitly grants a scoped capability.",
+                demo: {
+                    dark: "/assets/sandbox_layers_dark.svg",
+                    light: "/assets/sandbox_layers_light.svg",
+                    alt: "upx four-layer defense-in-depth capability sandbox diagram",
+                    caption: "Four independent enforcement layers: import gate, path/host scoping, resource quotas, and explicit host ABI."
+                }
+            },
+            {
+                id: "capability-matrix",
+                heading: "SandboxPolicy Capability Surface",
+                body: "Every field defaults to `false` under `sandboxStrict()` and raises `E_SANDBOX` immediately on violation.",
+                table: {
+                    headers: ["Field / Method", "Strict Default", "Controls"],
+                    rows: [
+                        ["allowFs / allowFsWrite", "false / false", "Controls `fs`/`file` imports and separates read-only vs write access"],
+                        ["allowFsRoot(dir)", "empty (none)", "Confines file access inside normalized root; blocks `../`, `\\`, and NUL bytes"],
+                        ["allowNet / allowNetHost(pat)", "false / empty", "Exact host or `*.domain` wildcard allowlist; pairs with `sandboxIsPrivateHost`"],
+                        ["allowProcess / allowFfi", "false / false", "Blocks `os`, `process`, `syscall`, `c`, `ffi`, `dynlib`, `exec`, `dlopen`"],
+                        ["allowEnv / allowThreads", "false / false", "Blocks `env` secrets and native worker thread spawning"],
+                        ["allowedModules", "math, strings, json, time, crypto", "Pure standard library allowlist permitted without host privileges"]
                     ]
                 }
             },
             {
-                id: "sandbox-safe",
-                heading: "Pure Computation Under Sandbox",
-                body: "Pure arithmetic, classes, closures, and collections execute at full speed with zero host permissions.",
+                id: "sandbox-live-compare",
+                heading: "Try It Live: Safe Computation vs Capability Denial",
+                body: "Pure computation executes at full speed with zero permissions. Toggle `--sandbox` on the second snippet to watch `E_SANDBOX` block an unauthorized `import fs`.",
                 codeTitle: "safe_mod.up",
                 codeLang: "up",
                 runnable: true,
+                sandboxControls: true,
                 code: `func scoreWave(wave: int, base: int) -> int {
     total = base
     for i in range(1, wave + 1) {
@@ -298,45 +672,117 @@ upx eval --sandbox "import fs"`
 
 func main() {
     print("wave 5 score:", scoreWave(5, 100))
-}`
+}`,
+                output: "wave 5 score: 211",
+                secondaryCode: {
+                    title: "blocked_fs.up",
+                    lang: "up",
+                    runnable: true,
+                    sandboxControls: true,
+                    defaultSandbox: true,
+                    expectedTrap: "E_SANDBOX",
+                    code: `import fs
+
+func main() {
+    print(fs.read("/etc/hosts"))
+}`,
+                    output: `runtime error: E_SANDBOX: capability 'import:fs' is blocked by SandboxPolicy
+  --> blocked_fs.up:1:1
+   |
+ 1 | import fs
+   | ^~~~~~~~~`,
+                    outputKind: "sandbox",
+                    outputLabel: "Verified upx --sandbox denial"
+                },
+                pitfalls: [
+                    { title: "Prefix confusion is prevented", text: "`allowFsRoot(\"/data\")` allows `/data/file.txt` but rejects `/data_secret/file.txt` and `/data/../etc/passwd`." },
+                    { title: "Private IP SSRF defense", text: "Use `sandboxIsPrivateHost(host)` in custom network host callbacks to reject `127.0.0.0/8`, `10.0.0.0/8`, `169.254.169.254`, `172.16-31.x.x`, `192.168.x.x`, and `::1`." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "sandbox-cli",
+        group: "Sandbox & Security",
+        title: "--sandbox CLI Flags & Profiles",
+        shortDesc: "CLI sandbox switches and the five built-in SandboxPolicy constructors.",
+        description: "Combine `--sandbox`, `--max-steps`, `--max-mem`, and `--max-time` on the CLI, or pick one of five ready-made `SandboxPolicy` profiles when embedding.",
+        related: ["capability-sandbox", "step-budgets", "memory-budgets", "cli-reference"],
+        sections: [
+            {
+                id: "sandbox-cli-cast",
+                heading: "Recorded Sandbox & Quota Enforcement",
+                body: "Watch `upx` stop unauthorized `import fs`, an infinite `while true` loop at 200 steps, and a list allocation bomb at 4,096 bytes—all cleanly without crashing the host.",
+                cast: {
+                    id: "sandbox",
+                    title: "upx --sandbox, --max-steps, and --max-mem",
+                    caption: "Real `upx` stderr output for `E_SANDBOX` (capability), `E_SANDBOX` (step budget), and `E_SANDBOX_MEM` (heap cap)."
+                }
+            },
+            {
+                id: "policy-profiles",
+                heading: "Five Built-In Policy Profiles",
+                body: "Rather than assembling 15 boolean flags by hand, start from one of the five audited constructors in `src/sandbox.up`:",
+                table: {
+                    headers: ["Constructor", "FS / Net / FFI", "Default Quotas", "Recommended Use"],
+                    rows: [
+                        ["sandboxStrict()", "All denied", "500k steps, depth 128, 32k objs", "Untrusted game mods & CLI `--sandbox`"],
+                        ["sandboxExtension(mem, ms, steps)", "All denied, JIT off", "Custom mem, wall-time, steps, 4k objs", "IDE extensions (UpStudio) & multi-tenant webhooks"],
+                        ["sandboxDeterministic(seed, ns, steps, mem)", "All denied, JIT off", "Seeded RNG + virtual clock + mem/steps", "Lockstep replays & reproducible build scripts"],
+                        ["sandboxPluginHost(fsRoot, netHosts, ...)", "Read-only FS root + host allowlist", "Custom steps, mem, wall-time, 16k objs", "Scoped data connectors & plugin hosts"],
+                        ["sandboxTrusted()", "Full host access", "Unlimited steps/objs, depth 512", "Local trusted CLI scripts (`upx run`)"]
+                    ]
+                }
+            },
+            {
+                id: "cli-profile-snippet",
+                heading: "CLI Enforcement Combinations",
+                body: "Pair `--sandbox` with explicit resource flags whenever invoking `upx` from CI, cron, or serverless handlers:",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `# Strict zero-capability plugin run
+upx run --sandbox --max-steps 50000 --max-mem 2097152 --max-time 250 plugin.up
+
+# Safe inline expression evaluation
+upx eval --sandbox --max-steps 5000 "range(1, 11).reduce(0, (a, b) => a + b)"`,
+                output: "55",
+                pitfalls: [
+                    { title: "CLI flags override strict defaults", text: "Passing `--max-steps 200` lowers the strict default of `500000` to `200`; omitting `--max-steps` with `--sandbox` still enforces the `500000` ceiling." },
+                    { title: "Do not pass trusted policies to user input", text: "Always explicitly pass `--sandbox` in wrapper scripts (such as `website/api/run.js`) so callers cannot inherit ambient credentials." }
+                ]
             }
         ]
     },
     {
         slug: "step-budgets",
-        group: "Sandbox & Limits",
-        title: "Step & Memory Budgets",
-        shortDesc: "Deterministic instruction step limits, call depth, and object caps.",
-        description: "Prevent infinite loops, stack overflows, and runaway allocations in untrusted scripts.",
+        group: "Sandbox & Security",
+        title: "Step Budgets & Infinite Loop Defense",
+        shortDesc: "Deterministic instruction fuel (--max-steps), call depth, and wall-clock timeouts.",
+        description: "Stop runaway loops and unbounded recursion deterministically with `maxSteps`, `maxCallDepth`, and `maxTimeMs`.",
+        related: ["memory-budgets", "sandbox-cli", "security-threat-model", "execution-model"],
         sections: [
             {
-                id: "max-steps-cli",
-                heading: "Limiting Execution Steps",
-                body: "Use --max-steps to cap the total bytecode steps a script can execute before the VM halts cleanly.",
-                codeTitle: "shell",
-                codeLang: "bash",
-                code: "upx run --sandbox --max-steps 50000 plugin.up"
-            },
-            {
-                id: "budget-defaults",
-                heading: "Resource Ceiling Defaults",
-                body: "SandboxPolicy enforces three orthogonal runtime ceilings across every call frame.",
+                id: "why-fuel",
+                heading: "Why Instruction Fuel Beats Wall-Clock Timeouts Alone",
+                body: "Wall-clock timeouts (`--max-time`) depend on CPU load and noisy neighbors: the same script may succeed on an idle laptop and time out on a busy CI runner. Instruction fuel (`--max-steps`) counts deterministic VM work units so a plugin halts at the exact same instruction on every machine. Combine both for production resilience.",
                 table: {
-                    headers: ["Budget", "sandboxStrict()", "sandboxTrusted()", "Purpose"],
+                    headers: ["Ceiling", "CLI Flag", "sandboxStrict()", "Protects Against"],
                     rows: [
-                        ["maxSteps", "500,000", "0 (unlimited)", "Hard instruction fuel cap per execution"],
-                        ["maxCallDepth", "128", "512", "Prevents unbounded recursion stack overflow"],
-                        ["maxObjects", "32,768", "0 (unlimited)", "Caps arena list and object allocations"]
+                        ["maxSteps", "--max-steps N", "500,000", "Infinite `while true` loops and CPU exhaustion"],
+                        ["maxCallDepth", "(policy field)", "128 frames", "Stack overflow from runaway recursion"],
+                        ["maxTimeMs", "--max-time MS", "0 (host opt-in)", "Slow host callbacks or heavy regex/string ops"]
                     ]
                 }
             },
             {
-                id: "bounded-loop",
-                heading: "Bounded Computation Example",
-                body: "Each loop iteration and call consumes deterministic fuel, letting host apps guarantee frame-time budgets.",
+                id: "bounded-vs-trap",
+                heading: "Try It Live: Bounded Compute vs Infinite Loop Cutoff",
+                body: "Run `fib(12)` within budget, then run the infinite loop capped at `200` steps to watch the VM halt cleanly with `E_STEP_LIMIT` / `E_SANDBOX`.",
                 codeTitle: "budget.up",
                 codeLang: "up",
                 runnable: true,
+                sandboxControls: true,
+                defaultMaxSteps: 50000,
                 code: `func fib(n: int) -> int {
     if n <= 1 { return n }
     return fib(n - 1) + fib(n - 2)
@@ -344,58 +790,225 @@ func main() {
 
 func main() {
     print("fib(12) =", fib(12))
-}`
+}`,
+                output: "fib(12) = 144",
+                secondaryCode: {
+                    title: "spin_trap.up",
+                    lang: "up",
+                    runnable: true,
+                    sandboxControls: true,
+                    defaultSandbox: true,
+                    defaultMaxSteps: 200,
+                    expectedTrap: "E_STEP_LIMIT",
+                    code: `func main() {
+    i = 0
+    while true {
+        i += 1
+    }
+    print(i)
+}`,
+                    output: `runtime error: E_SANDBOX: step budget exceeded (200)
+  --> spin_trap.up:4:1
+   |
+ 4 |         i += 1
+   |         ^~~~~~
+stack trace:
+  at main (spin_trap.up:4)`,
+                    outputKind: "sandbox",
+                    outputLabel: "Verified upx --sandbox --max-steps 200 cutoff"
+                },
+                pitfalls: [
+                    { title: "Per-frame budget resets in UpEngine", text: "`UpEngine.call(fnName, args)` resets the step counter before each hook invocation so a 60 FPS game loop can enforce 50,000 steps per frame rather than per lifetime." },
+                    { title: "Tight budgets and recursion", text: "Try lowering `--max-steps` on `fib(12)` above from `50,000` to `200`—even a terminating recursive function will trip the fuel limit if its call tree exceeds the budget." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "memory-budgets",
+        group: "Sandbox & Security",
+        title: "Memory Budgets & Allocation Caps",
+        shortDesc: "Enforce --max-mem heap byte ceilings and maxObjects arena caps.",
+        description: "Defend your host process from exponential allocation bombs and runaway collections using deterministic arena accounting (`maxMemoryBytes` and `maxObjects`).",
+        related: ["step-budgets", "performance-tuning", "security-threat-model", "sandbox-cli"],
+        sections: [
+            {
+                id: "arena-accounting",
+                heading: "Zero-GC Arena Accounting",
+                body: "Because `upx` tracks every list, map, object, and string allocation inside its runtime arena, memory caps are enforced synchronously at the exact allocation that crosses the threshold—not seconds later when a background GC finally wakes up. Baseline cold RSS is just `1.95 MB`, leaving generous headroom for multi-tenant isolation.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `upx run --sandbox --max-mem 4096 alloc_bomb.up`,
+                output: `runtime error: E_SANDBOX_MEM: memory budget exceeded (4096 bytes)
+  --> alloc_bomb.up:4:1
+   |
+ 4 |         xs.push(i)
+   |         ^~~~~~~~~~
+stack trace:
+  at main (alloc_bomb.up:4)`,
+                outputKind: "sandbox",
+                outputLabel: "Verified upx --max-mem 4096 cutoff"
+            },
+            {
+                id: "mem-quotas-table",
+                heading: "Memory Ceiling Knobs",
+                body: "Combine byte caps and object counts to prevent both few-huge-strings attacks and many-tiny-objects attacks:",
+                table: {
+                    headers: ["Limit", "CLI / Policy", "Typical Value", "Prevents"],
+                    rows: [
+                        ["maxMemoryBytes", "--max-mem B", "1 MiB – 16 MiB", "Exponential string doubling (`s = s + s`) and huge list growth"],
+                        ["maxObjects", "pol.maxObjects", "4,096 – 32,768", "Object/map flooding with tiny allocations"],
+                        ["Peak Process RSS", "1.95 MB baseline", "No GC reserve", "Memory bloat when hosting dozens of concurrent VM instances"]
+                    ]
+                }
+            },
+            {
+                id: "mem-friendly-script",
+                heading: "Bounded Streaming Aggregation Pattern",
+                body: "Prefer streaming accumulators over materializing large intermediate lists inside tight memory budgets.",
+                codeTitle: "streaming_stats.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func main() {
+    count = 0
+    sum = 0
+    hi = 0
+    for i in range(1, 501) {
+        val = (i * 37) % 100
+        count += 1
+        sum += val
+        if val > hi { hi = val }
+    }
+    print("count:", count, "avg:", sum // count, "max:", hi)
+}`,
+                output: "count: 500 avg: 49 max: 99",
+                pitfalls: [
+                    { title: "String doubling DoS", text: "A 25-iteration loop of `s = s + s` turns 1 byte into 32 MiB in only 25 steps—always pair `--max-steps` with `--max-mem`." },
+                    { title: "Host allocations are outside the VM arena", text: "If a registered host function allocates large native buffers on behalf of a script, validate requested sizes on the host side before allocating." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "security-threat-model",
+        group: "Sandbox & Security",
+        title: "Security Threat Model",
+        shortDesc: "What upx --sandbox guarantees vs when to pair with OS isolation.",
+        description: "A transparent threat matrix covering what `upx`'s in-process capability sandbox blocks and how to layer OS isolation for hostile multi-tenant workloads.",
+        related: ["capability-sandbox", "sandbox-cli", "step-budgets", "host-embedding"],
+        sections: [
+            {
+                id: "threat-matrix",
+                heading: "In-Process Sandbox Guarantees",
+                body: "`upx` is continuously tested by adversarial security and fuzzing suites (`tests/sandbox_security_test.up`, `tests/fuzz_parser_vm_test.up`) covering malformed tokens, corrupted bytecode, and DoS payloads.",
+                table: {
+                    headers: ["Threat Vector", "upx Mitigation", "Status"],
+                    rows: [
+                        ["Unauthorized FS / Net / Process / FFI", "`canImport()` & `canCallBuiltin()` default-deny (`E_SANDBOX`)", "Blocked in-process"],
+                        ["Path traversal (`../`, `\\`, NUL byte)", "`sandboxHasTraversal()` + `sandboxNormalizePath()` containment", "Blocked in-process"],
+                        ["Cloud metadata & loopback SSRF", "`allowNetHost()` + `sandboxIsPrivateHost()` (`169.254.169.254`, `127/8`)", "Blocked in-process"],
+                        ["Infinite loop / CPU spin", "Deterministic `maxSteps` + `maxTimeMs` wall-clock timeout", "Blocked in-process"],
+                        ["Memory bomb / Stack overflow", "`maxMemoryBytes` (`E_SANDBOX_MEM`), `maxObjects`, `maxCallDepth`", "Blocked in-process"],
+                        ["Malformed source or bytecode fuzzing", "Parser recovery + `bcValidateChunk()` pre-dispatch verifier", "Safe error, 0 crashes"],
+                        ["CPU microarchitectural side channels", "Requires OS process/VM isolation (Spectre/Meltdown class)", "Pair with OS boundary"]
+                    ]
+                }
+            },
+            {
+                id: "defense-in-depth",
+                heading: "Production Multi-Tenant Checklist",
+                body: "For trusted local automation, `upx run` suffices. For user-authored game mods or IDE plugins, `UpEngine` with `sandboxExtension()` provides strong in-process isolation. For anonymous internet code execution (such as `upx.uplang.dev/api/run`), layer OS controls around `upx`:",
+                bullets: [
+                    "**Run `upx --sandbox --max-steps N --max-mem B --max-time MS`** inside a minimal container or ephemeral worker.",
+                    "**Strip environment secrets**: pass a minimal `env` (`PATH=/usr/bin:/bin`, `HOME=/tmp`) so even host helpers never see API keys.",
+                    "**Apply OS `seccomp-bpf` + cgroups v2 + read-only rootfs**: guarantees kernel-level containment if running hostile third-party code at scale.",
+                    "**Audit every `registerHostFn`**: your sandbox is only as narrow as the host callbacks you expose."
+                ]
+            },
+            {
+                id: "guard-sim",
+                heading: "Validating Untrusted Script Inputs",
+                body: "Even inside a sandbox, scripts and host bridges should validate path prefixes and bounds explicitly:",
+                codeTitle: "path_guard_demo.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func isSafeRelPath(p: str) -> bool {
+    if len(p) == 0 || p.startsWith("/") { return false }
+    if p.contains("..") || p.contains("\\\\") { return false }
+    return true
+}
+
+func main() {
+    samples = ["sprites/hero.png", "../secrets.env", "/etc/passwd", "maps/lvl1.json"]
+    for i in range(len(samples)) {
+        s = samples[i]
+        print(s, "->", isSafeRelPath(s))
+    }
+}`,
+                output: `sprites/hero.png -> true
+../secrets.env -> false
+/etc/passwd -> false
+maps/lvl1.json -> true`,
+                pitfalls: [
+                    { title: "Symlinks require OS-level resolution", text: "Lexical path normalization blocks `../` escapes, but if you grant `allowFsRoot` on a host directory containing symlinks pointing outside the root, resolve `realpath` on the host side as well." }
+                ]
             }
         ]
     },
     {
         slug: "host-embedding",
-        group: "Embedding & Tooling",
-        title: "Embedding UpEngine in Host Apps",
+        group: "Embedding & Performance",
+        title: "Embedding Guide (UpEngine)",
         shortDesc: "Parse once and invoke per-frame hooks with UpEngine and SandboxPolicy.",
-        description: "Embed the upx Bytecode VM inside game engines, editors, and plugin hosts written in up.",
+        description: "Embed the `upx` Bytecode VM directly inside game engines, editors, rule engines, and plugin hosts with zero per-frame re-parsing.",
+        related: ["host-bindings", "capability-sandbox", "serialization-snapshots", "deterministic-execution"],
         sections: [
             {
-                id: "up-engine",
-                heading: "Zero-Reparse Host Loop",
-                body: "Instantiate UpEngine once with a SandboxPolicy, run initialization, and call per-frame hooks without re-parsing source.",
-                codeTitle: "embed.up",
+                id: "zero-reparse-loop",
+                heading: "Zero-Reparse Host Tick Loop",
+                body: "Instantiate `UpEngine` once with your `SandboxPolicy`, run top-level initialization once with `eng.run()`, and invoke per-frame hooks (`onTick`, `onEvent`) repeatedly with `eng.call()`. Each call resets the step budget cleanly while retaining script state.",
+                codeTitle: "embed_host.up",
                 codeLang: "up",
-                code: `import UpEngine from interp
+                code: `import UpEngine, vInt from interp
 import sandboxStrict from sandbox
 
 func runGameLoop() {
     pol = sandboxStrict()
     pol.maxSteps = 50000
+    pol.maxMemoryBytes = 2097152
+
     eng = UpEngine("""
 func onTick(dt: int) -> int {
     return dt * 2
 }
 """, "ai.up", pol)
+
     _ = eng.run()
     for frame in range(60) {
         _ = eng.call("onTick", [vInt(frame)])
     }
-}`
+}`,
+                output: "# Executes 60 isolated frame ticks without re-parsing ai.up"
             },
             {
-                id: "host-api",
+                id: "up-engine-api",
                 heading: "UpEngine API Surface",
-                body: "Host applications interact with scripts through four focused entry points in src/interp.up.",
+                body: "Host applications drive embedded scripts through five focused entry points in `src/interp.up`:",
                 table: {
                     headers: ["Method", "Description"],
                     rows: [
                         ["UpEngine(src, file, policy)", "Parse, static-check, and initialize an isolated VM instance"],
-                        ["registerHostFn(name, hostId)", "Expose an explicit native host callback to script code"],
-                        ["run()", "Execute top-level script definitions and verify check diagnostics"],
-                        ["call(fnName, args)", "Reset per-call step counter and invoke a named script function"]
+                        ["registerHostFn(name, hostId)", "Expose an explicit native host callback to guest code"],
+                        ["run()", "Evaluate top-level definitions and surface check/runtime diagnostics"],
+                        ["call(fnName, args)", "Reset per-call step counter and invoke a named script function"],
+                        ["vm.profileReport()", "Return formatted CPU sampling report when `vm.profEnabled = true`"]
                     ]
                 }
             },
             {
-                id: "tick-sim",
-                heading: "Simulated Frame Tick Script",
-                body: "Run a stateful entity script that mirrors a host-driven 6 frame game loop.",
+                id: "entity-tick-sim",
+                heading: "Stateful Entity Script Simulation",
+                body: "Run a stateful entity class mirroring five host-driven ticks:",
                 codeTitle: "entity.up",
                 codeLang: "up",
                 runnable: true,
@@ -422,39 +1035,277 @@ func main() {
         _ = e.step(1)
     }
     print("after 5 frames:", e.summary())
-}`
+}`,
+                output: "after 5 frames: x=30 vx=6",
+                pitfalls: [
+                    { title: "One UpEngine per untrusted tenant", text: "Never reuse the same `UpEngine` instance across unrelated users; create one engine per plugin/session so global variables cannot leak across tenants." },
+                    { title: "Check eng.vm.hasError after run() and call()", text: "Inspect error flags after every invocation and quarantine plugins that repeatedly exhaust their frame budget." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "host-bindings",
+        group: "Embedding & Performance",
+        title: "Host Function Bindings (up / C / Go / Rust)",
+        shortDesc: "Register native callbacks and bridge upx from C ABI, Go (cgo), and Rust.",
+        description: "Expose narrow, type-safe host APIs to guest scripts via `registerHostFn` in `up`, or export a thin C ABI wrapper callable from C, Go, and Rust hosts.",
+        related: ["host-embedding", "capability-sandbox", "security-threat-model", "static-checker"],
+        sections: [
+            {
+                id: "up-host-fn",
+                heading: "Registering Host Callbacks in up",
+                body: "Guest scripts have zero ambient access to your host application. Every capability—like logging telemetry, reading an ECS component, or querying a cache—must be registered explicitly by name.",
+                codeTitle: "host_register.up",
+                codeLang: "up",
+                code: `import UpEngine, UsVal, vInt, vStr from interp
+import sandboxStrict from sandbox
+
+func hostDispatch(hostId: int, args: List<UsVal>) -> UsVal {
+    if hostId == 1 {
+        # host_damage(base, armor) -> clamped damage
+        base = args[0].iv
+        armor = args[1].iv
+        dmg = base - armor
+        if dmg < 1 { dmg = 1 }
+        return vInt(dmg)
+    }
+    return vStr("unknown hostId")
+}`,
+                output: "# Guest scripts invoke registered host functions via narrow IDs"
+            },
+            {
+                id: "c-go-rust-bridge",
+                heading: "Bridging from C, Go (cgo), and Rust",
+                body: "Because `up build --shared` compiles `.up` modules with `@c.export` directly into a standard C ABI shared library (`libupx_host.so` / `.dylib` / `.dll`), any systems language can embed `upx` with zero runtime overhead.",
+                codeTitle: "c_go_rust_abi.c",
+                codeLang: "c",
+                code: `// 1. C header exported by your up host shim (@c.export)
+int upx_eval_sandboxed(const char* src, int max_steps, char* out_buf, int out_cap);
+
+// 2. Rust FFI declaration
+// extern "C" {
+//     fn upx_eval_sandboxed(src: *const c_char, max_steps: i32, out_buf: *mut c_char, out_cap: i32) -> i32;
+// }
+
+// 3. Go cgo call
+// rc := C.upx_eval_sandboxed(cSrc, C.int(50000), (*C.char)(&buf[0]), C.int(len(buf)))`,
+                output: "# Standard C ABI: single shared library, zero IPC serialization overhead"
+            },
+            {
+                id: "host-bridge-sim",
+                heading: "Typed Host Bridge Dispatch Example",
+                body: "Test a capability-scoped host calculation script live before wiring it to a native host callback:",
+                codeTitle: "host_damage.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func hostDamage(base: int, armor: int) -> int {
+    dmg = base - armor
+    if dmg < 1 { return 1 }
+    return dmg
+}
+
+func main() {
+    hits = [hostDamage(25, 10), hostDamage(8, 20), hostDamage(40, 5)]
+    print("applied damage:", hits.join(", "))
+}`,
+                output: "applied damage: 15, 1, 35",
+                pitfalls: [
+                    { title: "Declare host functions in .up.d.type", text: "Provide a `.up.d.type` declaration file for your host callbacks so `upx check` catches arity and type errors before deployment." },
+                    { title: "Always bound output buffers across C ABI", text: "Check `out_cap` before copying script stdout/error strings back to Go or Rust callers." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "serialization-snapshots",
+        group: "Embedding & Performance",
+        title: "Serialization & Snapshots",
+        shortDesc: "JSON state checkpoints, deterministic restore, and bytecode chunk reuse.",
+        description: "Persist script state across restarts or migrate sandboxes between workers using `json` checkpoints, deterministic replay logs, and pre-compiled bytecode.",
+        related: ["deterministic-execution", "host-embedding", "execution-model", "performance-tuning"],
+        sections: [
+            {
+                id: "json-checkpoint",
+                heading: "Portable JSON State Checkpoints",
+                body: "The built-in `json` module is allowed by default in `sandboxStrict()`. Serialize domain state into compact JSON via `json.object()`, `json.array()`, and `json.stringify()`, then hydrate a fresh `UpEngine` instance with `json.parse()`.",
+                codeTitle: "snapshot.up",
+                codeLang: "up",
+                runnable: true,
+                sandboxControls: true,
+                code: `import json
+
+func main() {
+    state = json.object()
+    state["version"] = 1
+    state["hp"] = 85
+    state["wave"] = 4
+    tags = json.array()
+    tags.push("shield")
+    tags.push("haste")
+    state.set("tags", tags)
+
+    snap = json.stringify(state)
+    restored = json.parse(snap)
+    print("snapshot:", snap)
+    print("restored:", restored["hp"] as int, restored["wave"] as int)
+}`,
+                output: `snapshot: {"version":1,"hp":85,"wave":4,"tags":["shield","haste"]}
+restored: 85 4`
+            },
+            {
+                id: "snapshot-strategies",
+                heading: "Comparing Persistence Strategies",
+                body: "Choose the checkpoint strategy that fits your host latency and portability needs:",
+                table: {
+                    headers: ["Strategy", "Portability", "Latency", "Best For"],
+                    rows: [
+                        ["JSON State Snapshot", "Cross-arch & human-readable", "< 0.1 ms", "Game saves, workflow checkpoints, worker migration"],
+                        ["Pre-compiled BcChunk", "Same upx version in-memory", "0 ms parse", "Hot plugin pools invoking the same script 1000s of times"],
+                        ["Deterministic Input Log", "Cross-arch & tiny payload", "Replay-bound", "Lockstep multiplayer, audit trails, bug reproduction"]
+                    ]
+                },
+                pitfalls: [
+                    { title: "Closures and host handles are not JSON-serializable", text: "Keep serializable data in plain JSON-friendly structures and re-bind host callbacks during hydration." },
+                    { title: "Always version your snapshot schema", text: "Include a `\"version\"` field so new script releases can migrate older saved states gracefully." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "performance-tuning",
+        group: "Embedding & Performance",
+        title: "Performance Tuning",
+        shortDesc: "Measured JIT benchmarks, --stats profiling, and writing JIT-friendly loops.",
+        description: "Achieve near-native x86-64 JIT throughput—beating LuaJIT, Bun, Deno, and Node.js—while keeping cold startup at 1.30 ms and peak RSS at 1.95 MB.",
+        related: ["execution-model", "vm-architecture", "tracing", "memory-budgets"],
+        sections: [
+            {
+                id: "measured-benchmarks",
+                heading: "Measured Cross-Runtime Benchmarks",
+                body: "Explore verified measurements from `benchmarks/results.json` across recursive compute, 2M data pipelines, 10M integer modulo, 5M AVX floating-point loops, 1M `List<int>` sieve, cold startup, and peak RSS:",
+                showBenchmarkChart: true
+            },
+            {
+                id: "jit-friendly-code",
+                heading: "Writing JIT-Friendly Hot Loops",
+                body: "The `upx` x86-64 JIT applies hoisted `List<int>` base/length registers, pre-loop bounds-check elimination (BCE), AVX 3-operand float codegen, and 64-bit magic-multiplier strength reduction for constant integer division/modulo.",
+                bullets: [
+                    "**Keep loop variables monomorphic**: stick to `int` or `float` inside inner loops so `jitInspect` compiles the entire loop natively without deopting.",
+                    "**Use `List<int>` for dense numeric arrays**: enables inline `rep stosq` fill and hoisted base/length pointers.",
+                    "**Measure with `--stats` and `vm.profileReport()`**: confirm `engine=jit` is active before micro-optimizing.",
+                    "**Reuse `UpEngine` across ticks**: parse and compile once at load time instead of per request."
+                ],
+                codeTitle: "prime_count.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func countPrimes(limit: int) -> int {
+    flags = listFill(limit + 1, 1)
+    flags[0] = 0
+    flags[1] = 0
+    p = 2
+    while p * p <= limit {
+        if flags[p] == 1 {
+            m = p * p
+            while m <= limit {
+                flags[m] = 0
+                m += p
+            }
+        }
+        p += 1
+    }
+    count = 0
+    for i in range(2, limit + 1) {
+        count += flags[i]
+    }
+    return count
+}
+
+func main() {
+    print("primes <= 1000:", countPrimes(1000))
+}`,
+                output: "primes <= 1000: 168",
+                pitfalls: [
+                    { title: "Check engine=jit in --stats", text: "If `--stats` prints `engine=interp` or `engine=fast-vm` on Linux x86-64, inspect whether `--no-jit` or a polymorphic construct triggered safe deoptimization." },
+                    { title: "Avoid string concatenation in O(N) loops", text: "Use `StrBuf()` or `List<str>.join()` instead of repeated `s = s + chunk` to avoid quadratic copies." }
+                ]
             }
         ]
     },
     {
         slug: "static-checker",
-        group: "Embedding & Tooling",
-        title: "Static Checker",
-        shortDesc: "Validate .up types with upx check without invoking LLVM.",
-        description: "Verify script type safety across single files or directory trees with `upx check`.",
+        group: "Tooling & Reference",
+        title: "Static Checker (upx check)",
+        shortDesc: "Validate .up types and .up.d.type contracts in milliseconds without LLVM.",
+        description: "Verify script type safety across single files or directory trees with `upx check` before executing or shipping plugins.",
+        related: ["test-runner", "language-parity", "error-diagnostics", "cli-reference"],
         sections: [
             {
-                id: "static-check",
+                id: "check-cli",
                 heading: "Checking Files & Directories",
-                body: "upx check parses and type-checks single files or entire directory trees, reporting formatted diagnostics on errors.",
+                body: "`upx check` runs the shared frontend lexer, parser, and type checker without executing code or invoking LLVM. It validates function signatures, explicit casts (`as`/`as?`), and `.up.d.type` host declarations.",
                 codeTitle: "shell",
                 codeLang: "bash",
-                code: `upx check src/
-upx check scripts/ai.up`
+                code: `upx check scripts/ai.up
+upx check src/`,
+                output: "upx check: scripts/ai.up OK",
+                errorOutput: `error[E_TYPE_MISMATCH]: argument 1 of 'add' expects int, got str
+  --> bad.up:3:14
+   |
+ 3 |     print(add("two", 3))
+   |              ^
+help: convert the expression to the expected type or update the type annotation`,
+                errorOutputLabel: "Verified upx check type mismatch diagnostic"
+            },
+            {
+                id: "typed-example",
+                heading: "Statically Verified Script Example",
+                body: "Strong signatures make script APIs self-documenting and catch host contract drift in CI:",
+                codeTitle: "typed_calc.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func clampPercent(value: int) -> int {
+    if value < 0 { return 0 }
+    if value > 100 { return 100 }
+    return value
+}
+
+func main() {
+    readings = [-12, 42, 135]
+    clamped = readings.map(v => clampPercent(v))
+    print("clamped:", clamped.join(", "))
+}`,
+                output: "clamped: 0, 42, 100",
+                pitfalls: [
+                    { title: "Run upx check in pre-commit or CI", text: "Checking a directory takes milliseconds and prevents syntax or type errors from reaching plugin users at runtime." }
+                ]
             }
         ]
     },
     {
         slug: "test-runner",
-        group: "Embedding & Tooling",
-        title: "Test Runner",
-        shortDesc: "Run inline test blocks inside the VM with upx test.",
-        description: "Discover and run inline `test` blocks directly on the `upx` VM without invoking LLVM.",
+        group: "Tooling & Reference",
+        title: "Test Runner (upx test)",
+        shortDesc: "Discover and run inline test blocks directly on the VM with upx test.",
+        description: "Write `test \"...\"` blocks alongside script logic and execute them instantly on the `upx` VM without compiling ahead of time.",
+        related: ["static-checker", "debugger", "language-parity", "cli-reference"],
         sections: [
             {
+                id: "test-cli",
+                heading: "Running Inline Test Suites",
+                body: "`upx test` discovers `*_test.up` files in a directory or runs explicit test files, reporting per-test `PASS`/`FAIL` lines and returning a non-zero exit code on any failed assertion.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `upx test math_test.up
+upx test tests/`,
+                output: `PASS cube receiver (math_test.up)
+PASS floor average (math_test.up)
+upx test: 2 passed, 0 failed`
+            },
+            {
                 id: "test-blocks",
-                heading: "Running Inline Test Blocks",
-                body: "upx test discovers *_test.up files or runs an explicit test file, executing every test block inside the VM.",
+                heading: "Writing Runnable Test Assertions",
+                body: "Standard assertion helpers (`assertEq`, `assertNe`, `assertTrue`, `assertFalse`, `assertLt`, `assertGt`) work identically in `up test` and `upx test`.",
                 codeTitle: "math_test.up",
                 codeLang: "up",
                 runnable: true,
@@ -480,32 +1331,202 @@ func main() {
     assertTrue(floorAvg(10, 20) == 15)
     print("PASS floor average")
     print("upx test: 2 passed, 0 failed")
-}`
+}`,
+                output: `PASS cube receiver
+PASS floor average
+upx test: 2 passed, 0 failed`,
+                pitfalls: [
+                    { title: "Keep tests deterministic", text: "Avoid relying on wall-clock timestamps or external network endpoints inside unit tests so `upx test` stays fast and reliable offline." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "debugger",
+        group: "Tooling & Reference",
+        title: "Interactive Debugger (upx debug)",
+        shortDesc: "Step through .up scripts with breakpoints, watchpoints, and live eval (udb --vm).",
+        description: "Debug `.up` scripts immediately with `upx debug` (`udb --vm`)—supporting line and function breakpoints, conditional stops, watchpoints, live expression evaluation, and scripted `--batch` runs.",
+        related: ["tracing", "error-diagnostics", "evaluating-expressions", "cli-reference"],
+        sections: [
+            {
+                id: "debug-recording",
+                heading: "Recorded upx debug Session",
+                body: "Watch a real `upx debug --trace --batch` run pause on `sumFloor`, inspect the backtrace (`bt`) and locals (`lv`), print the live call tree (`trace tree`), dump VM state (`jcmd vm`), and continue (`c`).",
+                cast: {
+                    id: "debug",
+                    title: "upx debug --trace (udb --vm) session",
+                    caption: "Real output captured from `upx debug --trace --no-stop-entry -b sumFloor --batch ...`."
+                }
+            },
+            {
+                id: "debug-cli-usage",
+                heading: "Interactive & Batch Debugging",
+                body: "Use interactive mode locally or `--batch` in CI bug reports to capture deterministic stack frames and arena deltas without human input.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `# Interactive session with live function tracing
+upx debug --trace app.up
+
+# Non-interactive batch session for CI diagnostics
+upx debug --trace --no-stop-entry -b sumFloor \\
+  --batch "bt; n; lv; trace tree; mem stats; jcmd vm; c" calc.up`,
+                output: `[Breakpoint 1 (hits=1)] sumFloor() at calc.up:2  [vm: 0 lists (+0), 11 objs (+0), 5 envs]
+ ->    2 |     acc = 0
+udb(vm)> bt
+  #0 sumFloor() at calc.up:2
+  #1 main() at calc.up:9
+udb(vm)> lv
+  n: int = 5
+udb(vm)> c
+sum = 22`
+            },
+            {
+                id: "debug-target-script",
+                heading: "Sample Debug Target Script",
+                body: "Run the exact script inspected in the recording above:",
+                codeTitle: "calc_debug.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func sumFloor(n: int) -> int {
+    acc = 0
+    for i in range(n) {
+        acc += (i * 7) // 3
+    }
+    return acc
+}
+
+func main() {
+    print("sum =", sumFloor(5))
+}`,
+                output: "sum = 22",
+                pitfalls: [
+                    { title: "Debugger uses the tree-walk tier", text: "Because `upx debug` hooks every line and lexical frame, wall-clock timings inside the debugger are slower than `upx run`. Benchmark with `upx run --stats` instead." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "tracing",
+        group: "Tooling & Reference",
+        title: "Tracing, Profiling & jcmd",
+        shortDesc: "Perfetto call-tree traces, sampling CPU profiler, and VM arena memory stats.",
+        description: "Capture nanosecond VM call spans, export Chrome Trace / Perfetto JSON, run the built-in CPU profiler, and inspect arena allocations and process RSS with `jcmd`.",
+        related: ["debugger", "performance-tuning", "memory-budgets", "cli-reference"],
+        sections: [
+            {
+                id: "trace-command-table",
+                heading: "Debugger, Trace, Profiler & jcmd Commands",
+                body: "Every command at the `udb(vm)>` prompt mirrors native `udb`, while `p <expr>` evaluates arbitrary `.up` expressions against the active lexical scope.",
+                table: {
+                    headers: ["Category", "Commands", "Behavior"],
+                    rows: [
+                        ["Breakpoints", "b <line|file:line|func> [if <cond>], bl, bd <id>, clear", "Pause on lines, function entry, or truthy conditions"],
+                        ["Stepping", "r, c, n (over), s (into), fin (out), u <line>", "Control execution depth and line progression"],
+                        ["Inspection", "l [line], bt, lv, p <expr>, w <var>, wl, wd <id>", "Inspect source lines, stack frames, locals, expressions, watchpoints"],
+                        ["Memory", "mem [stats|scopes|leaks|mark], ms, ml", "Inspect arena lists, objects, envs, per-step deltas, and RSS"],
+                        ["Tracing & Profiler", "trace [on|off|reset|tree|events N|export out.json], profile", "Capture nanosecond spans, export Perfetto JSON, view CPU hotspots"],
+                        ["jcmd", "jcmd [vm|mem|stack]", "Dump VM step counts, RSS, call depth, and active stack summary"]
+                    ]
+                }
+            },
+            {
+                id: "trace-real-output",
+                heading: "Inspecting Arena Memory & jcmd Output",
+                body: "Running `trace tree`, `mem stats`, and `jcmd vm` gives immediate visibility into per-step object and environment allocations:",
+                codeTitle: "udb-vm-session",
+                codeLang: "bash",
+                code: `udb(vm)> trace tree
+udb(vm)> mem stats
+udb(vm)> jcmd vm`,
+                output: `Live VM Call-Tree Trace (events=2):
+  main()  calls=1  incl=0.063ms  self=0.063ms
+  sumFloor()  calls=1  incl=0.000ms  self=0.000ms
+Memory stats (upx VM arena):
+  lists        : 0 (step +0, baseline +0)
+  objects      : 11 (step +0, baseline +0)
+  scopes/envs  : 7 (step +2, baseline +4)
+  arena total  : 18 (step +2, baseline +4)
+  vm steps     : 16
+  process RSS  : 4472 KiB
+jcmd VM.info (upx VM):
+  steps        : 16
+  process RSS  : 4536 KiB
+  call depth   : 2, arena envs: 7`
+            },
+            {
+                id: "traced-workload",
+                heading: "Multi-Function Call Tree Workload",
+                body: "Run a multi-stage calculation suitable for `trace export trace.json` inspection in Perfetto UI:",
+                codeTitle: "trace_workload.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func normalize(x: int) -> int => (x * 13 + 7) % 100
+
+func batchScore(n: int) -> int {
+    acc = 0
+    for i in range(1, n + 1) {
+        acc += normalize(i)
+    }
+    return acc
+}
+
+func main() {
+    print("batch score(20) =", batchScore(20))
+}`,
+                output: "batch score(20) = 970",
+                pitfalls: [
+                    { title: "Reset trace buffers between frames", text: "Use `trace reset` before recording a single hot frame so initialization spans do not skew your Perfetto flame graph." }
+                ]
             }
         ]
     },
     {
         slug: "web-dom",
-        group: "Embedding & Tooling",
+        group: "Tooling & Reference",
         title: "DOM Scripting (.up)",
-        shortDesc: "Pure .up DOM manipulation transpiled to ES2022 with uptrans.",
-        description: "Pair isomorphic `.up` modules with `uptrans emit-js` to target browser DOM APIs directly with zero framework overhead.",
+        shortDesc: "Share pure .up logic with browser ES2022 DOM scripts via uptrans.",
+        description: "Test pure `.up` business logic under `upx --sandbox`, then compile isomorphic `.up` modules to ES2022 browser JavaScript using companion `uptrans emit-js`.",
+        related: ["frontend-upx", "language-parity", "test-runner", "cli-reference"],
         sections: [
             {
                 id: "uptrans-callout",
-                heading: "How upx and uptrans Work Together for Web",
+                heading: "How upx and uptrans Complement Each Other",
                 callout: {
                     title: "Powered by uptrans (Companion Web Transpiler & Bundler)",
-                    body: "`upx` itself is strictly the native JIT, Bytecode VM, and sandbox runtime. The web examples below compile the exact same `.up` and `.upx` syntax into ES2022 browser JavaScript and production bundles using the companion [uptrans](https://uptrans.uplang.dev) tool (`uptrans emit-js` and `uptrans web bundle`).",
+                    body: "`upx` is strictly the native JIT, Bytecode VM, and sandbox runtime. To compile `.up` and `.upx` into ES2022 browser JavaScript and production web bundles, use the companion [uptrans](https://uptrans.uplang.dev) tool (`uptrans emit-js` and `uptrans web bundle`).",
                     href: "https://uptrans.uplang.dev",
                     linkLabel: "Open uptrans"
                 },
-                body: "Because `upx` and `uptrans` share the same static parser, type checker, and `.up.d.type` declaration layer, domain logic you test under `upx --sandbox` runs unchanged in browser bundles emitted by `uptrans`."
+                body: "Because `upx` and `uptrans` share the same syntax and static type layer, pure domain logic verified with `upx test` runs unchanged in browser bundles emitted by `uptrans`."
+            },
+            {
+                id: "pure-shared-logic",
+                heading: "Testable Shared Domain Logic (Runs on upx & Browser)",
+                body: "Keep formatting and state transitions in pure `.up` functions so they run natively under `upx test --sandbox`:",
+                codeTitle: "shared_counter.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func formatCount(n: int) -> str => \`Clicks: \${n}\`
+
+func nextCount(cur: int, delta: int, cap: int) -> int {
+    v = cur + delta
+    if v < 0 { return 0 }
+    if v > cap { return cap }
+    return v
+}
+
+func main() {
+    c = nextCount(0, 3, 10)
+    c = nextCount(c, 12, 10)
+    print(formatCount(c))
+}`,
+                output: "Clicks: 10"
             },
             {
                 id: "pure-dom-js-replacement",
-                heading: "Pure .up DOM Manipulation (Zero-Framework JS Replacement)",
-                body: "Write strongly typed browser scripts in pure `.up` with direct DOM calls (`document.getElementById`, `addEventListener`, `textContent`) and transpile cleanly to readable ES2022 JavaScript with `uptrans emit-js dom_counter.up -o dist/dom_counter.js --sourcemap`.",
+                heading: "Browser DOM Mounting (Transpiled via uptrans emit-js)",
+                body: "Wire your pure `.up` helpers to browser DOM APIs and transpile cleanly with `uptrans emit-js dom_counter.up -o dist/dom_counter.js --sourcemap`:",
                 codeTitle: "dom_counter.up",
                 codeLang: "up",
                 code: `const STEP: int = 1
@@ -541,21 +1562,26 @@ func mountCounter() {
     render()
 }
 
-document.addEventListener("DOMContentLoaded", mountCounter)`
+document.addEventListener("DOMContentLoaded", mountCounter)`,
+                output: "# Emits clean ES2022 JS + Source Map v3 via uptrans emit-js",
+                pitfalls: [
+                    { title: "Separate DOM wiring from pure logic", text: "`document` and `window` exist in browsers, not in the `upx` VM—keep pure functions in separate files so `upx test` can validate them headlessly." }
+                ]
             }
         ]
     },
     {
         slug: "frontend-upx",
-        group: "Embedding & Tooling",
+        group: "Tooling & Reference",
         title: "React 19 & .upx Bundling",
         shortDesc: "Typed .upx JSX components bundled natively via uptrans web bundle.",
-        description: "Build typed React 19 UIs in `.upx` and emit minified browser bundles with `uptrans web bundle`.",
+        description: "Build typed React 19 UIs in `.upx` (like this website itself) and emit minified production bundles with `uptrans web bundle`.",
+        related: ["web-dom", "language-parity", "cli-reference"],
         sections: [
             {
                 id: "upx-react-component",
                 heading: ".upx React 19 Component (JSX + Native Web Bundler)",
-                body: "Use `.upx` when building component trees with React hooks and JSX. Bundle directly into minified production assets with `uptrans web bundle src/CounterApp.upx -o dist --minify --sourcemap --html index.html`.",
+                body: "Use `.upx` for React 19 component trees with hooks and JSX. Bundle directly into minified production assets with zero Webpack, Vite, or esbuild dependencies.",
                 codeTitle: "CounterApp.upx",
                 codeLang: "up",
                 code: `import { useState } from 'react'
@@ -582,96 +1608,116 @@ export func CounterApp({ limit }) {
             <button type="button" onClick={() => setCount(0)}>Reset</button>
         </div>
     </section>
-}`
+}`,
+                output: "# Bundled via: uptrans web bundle src/CounterApp.upx -o dist --minify --sourcemap"
+            },
+            {
+                id: "clamp-state-test",
+                heading: "Unit-Testing Component Helpers on upx",
+                body: "Verify state reducers like `clampCount` directly on the `upx` VM before bundling:",
+                codeTitle: "clamp_state.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func clampCount(v: int, maxVal: int) -> int {
+    if v < 0 { return 0 }
+    if v > maxVal { return maxVal }
+    return v
+}
+
+func main() {
+    print(clampCount(-3, 10), clampCount(7, 10), clampCount(25, 10))
+}`,
+                output: "0 7 10"
             },
             {
                 id: "web-cli-commands",
                 heading: "Transpile and Bundle Commands",
-                body: "Run either single-file ES2022 transpilation for vanilla DOM scripts or full React bundling with zero esbuild, Webpack, or Vite dependencies.",
+                body: "Run single-file ES2022 transpilation or full React 19 + CSS + HTML bundling with `uptrans`:",
                 codeTitle: "shell",
                 codeLang: "bash",
                 code: `# 1. Transpile pure .up DOM script to ES2022 + Source Map v3
 uptrans emit-js src/dom_counter.up -o dist/dom_counter.js --sourcemap
 
-# 2. Bundle a .upx React 19 application with CSS and HTML template
-uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html --public-dir public`
-            }
-        ]
-    },
-    {
-        slug: "debugger",
-        group: "Embedding & Tooling",
-        title: "Interactive Debugger",
-        shortDesc: "Debug .up scripts with upx debug (udb --vm) and live expression eval.",
-        description: "Step through `.up` code immediately with breakpoints, conditional stops, watchpoints, and live lexical expression evaluation.",
-        sections: [
-            {
-                id: "upx-debug-start",
-                heading: "Launching the VM Debugger (upx debug / udb --vm)",
-                body: "Use `upx debug` (or `udb --vm` from the `up` toolchain) to step through `.up` code immediately with breakpoints, conditional stops, watchpoints, and sandbox enforcement.",
-                codeTitle: "shell",
-                codeLang: "bash",
-                code: `# Interactive session with live function tracing enabled
-upx debug --trace app.up
-
-# Scripted batch session for bug reports or CI
-upx debug --trace --no-stop-entry -b compute \\
-  --batch "bt; lv; p acc + i; fin; trace tree; jcmd vm; mem scopes; c" app.up`
-            }
-        ]
-    },
-    {
-        slug: "tracing",
-        group: "Embedding & Tooling",
-        title: "Tracing & Diagnostics",
-        shortDesc: "Perfetto call-tree traces, VM arena memory stats, and jcmd.",
-        description: "Capture nanosecond VM call spans, export Chrome Trace / Perfetto JSON, and inspect arena memory and runtime state with `jcmd`.",
-        sections: [
-            {
-                id: "upx-debug-commands",
-                heading: "Interactive Commands, Tracing, and jcmd Diagnostics",
-                body: "Every command at the `udb(vm)>` prompt mirrors native `udb`, while `p <expr>` evaluates full `up` expressions directly against the live lexical environment.",
-                table: {
-                    headers: ["Category", "Commands", "Behavior"],
-                    rows: [
-                        ["Breakpoints", "b <line|file:line|func> [if <cond>], bl, bd <id>, clear", "Pause on lines, function entry, or truthy live conditions"],
-                        ["Stepping", "r, c, n (step over), s (step into), fin (step out), u <line>", "Control execution depth and line progression"],
-                        ["Inspection", "l [line], bt, lv, p <expr>, w <var>, wl, wd <id>", "Inspect source context, VM stack, locals, arbitrary expressions, and watchpoints"],
-                        ["Memory", "mem [stats|scopes|leaks|mark], ms, ml", "Inspect VM arena lists, objects, envs, per-step deltas, and RSS"],
-                        ["Tracing & jcmd", "trace [on|off|reset|tree|events [N]|export <file.json>], jcmd [vm|mem|stack]", "Capture nanosecond VM call spans, export Perfetto JSON, and dump runtime state"]
-                    ]
-                }
+# 2. Bundle a .upx React 19 app with CSS and HTML template
+uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html --public-dir public`,
+                output: "# Emits hashed JS/CSS assets + sourcemaps into dist/",
+                pitfalls: [
+                    { title: "Do not pass .upx JSX files to upx run", text: "`upx` executes pure `.up` scripts; use `uptrans web bundle` or `uptrans emit-js` for `.upx` JSX components." }
+                ]
             }
         ]
     },
     {
         slug: "cli-reference",
-        group: "Embedding & Tooling",
-        title: "CLI Command Reference",
-        shortDesc: "All subcommands and flags built into the standalone upx binary.",
-        description: "Complete reference for `upx` REPL, `upx run`, `upx debug`, `upx eval`, `upx check`, `upx test`, and `upx version`.",
+        group: "Tooling & Reference",
+        title: "CLI Reference",
+        shortDesc: "Complete reference for all upx subcommands, sandbox flags, and env vars.",
+        description: "Every subcommand, sandbox quota flag, diagnostic option, and environment variable built into the standalone `upx` binary.",
+        related: ["quick-start", "running-scripts", "sandbox-cli", "error-diagnostics"],
         sections: [
             {
                 id: "commands",
                 heading: "Subcommands",
-                body: "Every subcommand is packaged in the single standalone `upx` executable.",
+                body: "All subcommands ship inside the single standalone `upx` executable (~1.95 MB cold RSS).",
                 table: {
                     headers: ["Command", "Description"],
                     rows: [
-                        ["upx / upx repl [--sandbox]", "Launch the interactive JIT + Bytecode VM REPL (type `exit()` to quit)"],
-                        ["upx run [--sandbox] [--max-steps N] [--no-jit] <file.up>", "Type-check and execute a `.up` file on the native JIT or portable Bytecode VM"],
-                        ["upx debug [--trace] [-b spec] [--batch cmds] [--sandbox] <file.up>", "Interactive VM debugger (`udb --vm`) with breakpoints, stepping, live eval, tracing, and `jcmd`"],
-                        ["upx eval [--sandbox] [--no-jit] \"<code>\"", "Evaluate an inline `.up` snippet directly"],
-                        ["upx check <file.up|dir>", "Run strict static type checking on a file or directory"],
-                        ["upx test [paths...]", "Execute `test` blocks in `.up` test files"],
-                        ["upx version", "Print the installed `upx` version string"]
+                        ["upx / upx repl [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] [--no-color]", "Launch the interactive JIT + Bytecode VM REPL with history and `:complete`"],
+                        ["upx run [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] [--stats] [--no-color] <file.up>", "Type-check and execute a `.up` file on the native JIT or portable Bytecode VM"],
+                        ["upx debug [-b spec] [--batch cmds] [--no-stop-entry] [--trace] [--sandbox] [--no-color] <file.up>", "Interactive VM debugger (`udb --vm`) with breakpoints, tracing, and `jcmd`"],
+                        ["upx eval [--sandbox] [--max-steps N] [--max-mem B] [--max-time MS] [--no-jit] [--stats] [--no-color] \"<code>\"", "Evaluate an inline `.up` snippet directly"],
+                        ["upx check [--no-color] <file.up|dir>", "Run strict static type and `.up.d.type` checks without executing"],
+                        ["upx test [paths...]", "Discover and run `test \"...\"` blocks in `.up` files"],
+                        ["upx upgrade [ver] [--check|--pin|--list|--dry-run|--json]", "Upgrade or switch installed `upx` versions"],
+                        ["upx pin [ver|--toml|--global|--unset]", "Pin `upx` version per project or globally"],
+                        ["upx env [--export|--shell S|--list|--which|--shim|--json]", "Inspect or export per-environment toolchain config"],
+                        ["upx version", "Print the installed `upx` version and engine banner"]
                     ]
                 }
             },
             {
+                id: "env-vars",
+                heading: "Global Flags & Environment Variables",
+                body: "Control ANSI colors, typo suggestions, and history persistence consistently across shells and CI:",
+                table: {
+                    headers: ["Flag / Variable", "Behavior"],
+                    rows: [
+                        ["--no-color / NO_COLOR=1", "Disable ANSI color escape sequences in diagnostics and `--stats`"],
+                        ["TERM=dumb", "Automatically disables ANSI color output"],
+                        ["UPX_HISTORY", "Override the default REPL history file path"]
+                    ]
+                },
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `upx version
+upx rnu app.up`,
+                output: "upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)",
+                errorOutput: `upx: unknown command 'rnu'
+  Did you mean 'run'?`,
+                errorOutputLabel: "Verified typo suggestion on unknown command"
+            },
+            {
+                id: "cli-smoke",
+                heading: "Quick CLI Smoke Verification",
+                body: "Verify your local `upx` binary or test inline right here:",
+                codeTitle: "smoke.up",
+                codeLang: "up",
+                runnable: true,
+                code: `func main() {
+    items = [1, 2, 3, 4, 5]
+    total = items.reduce(0, (acc, x) => acc + x * x)
+    print("upx ready: sum of squares =", total)
+}`,
+                output: "upx ready: sum of squares = 55",
+                pitfalls: [
+                    { title: "Place flags before the script path", text: "Pass `--sandbox`, `--max-steps`, and `--stats` before `<file.up>` so arguments after the filename can be forwarded cleanly." },
+                    { title: "Pin versions in CI", text: "Use `upx pin` or `upkg.toml` to keep team laptops and CI runners on the exact same `upx` release." }
+                ]
+            },
+            {
                 id: "companion-tools",
-                heading: "Companion Tools",
-                body: "Need native ahead-of-time LLVM builds? Use [up](https://uplang.dev). Need JavaScript transpilation, `.upx` JSX compilation, or web bundling? Use [uptrans](https://uptrans.uplang.dev).",
+                heading: "Companion Toolchain",
+                body: "Need ahead-of-time native LLVM builds? Use [up](https://uplang.dev). Need ES2022 JS transpilation, `.upx` JSX compilation, or web bundling? Use [uptrans](https://uptrans.uplang.dev).",
                 externalLink: {
                     label: "Open uptrans",
                     href: "https://uptrans.uplang.dev"
@@ -682,6 +1728,9 @@ upx debug --trace --no-stop-entry -b compute \\
 ]
 
 const UPX_DOC_ALIASES = {
+    "overview": "vm-architecture",
+    "run-eval": "running-scripts",
+    "sandbox-policy": "capability-sandbox",
     "check-test": "static-checker",
     "web-with-uptrans": "web-dom",
     "debugging-tracing": "debugger"

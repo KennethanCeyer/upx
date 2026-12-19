@@ -115,15 +115,15 @@ const FAQ_ITEMS = [
         id: "upx-vs-up",
         title: "When should I use `upx` instead of the `up` compiler?",
         body: "Use [up](https://uplang.dev) when shipping standalone LLVM `-O3` binaries. Use `upx` when you want direct script execution, persistent `UpEngine` plugin hooks (113.6 ns/tick), or sandboxed untrusted code with strict `--max-steps` budgets.",
-        docHref: "/docs/overview",
-        docLabel: "Show more in Overview"
+        docHref: "/docs/vm-architecture",
+        docLabel: "Show more in VM Architecture"
     },
     {
         id: "upx-cpu-fallback",
         title: "Does `upx` require an x86-64 CPU for JIT execution?",
         body: "No. On Linux `x86_64`, `upx` compiles hot loops and functions to machine code (selecting AVX or SSE2 automatically via `cpuid`). On ARM64, Apple Silicon, RISC-V, Windows, macOS, or when `--no-jit` / `UPX_NO_JIT=1` is set, `upx` falls back automatically to its portable Bytecode VM with identical output and sandbox checks.",
-        docHref: "/docs/run-eval",
-        docLabel: "Show more in Run & Eval"
+        docHref: "/docs/execution-model",
+        docLabel: "Show more in Execution Model"
     },
     {
         id: "upx-vs-uptrans",
@@ -143,8 +143,8 @@ const FAQ_ITEMS = [
         id: "upx-sandbox-safety",
         title: "What does `--sandbox` restrict at runtime?",
         body: "Enabling `--sandbox` denies filesystem reads and writes, network sockets, subprocess execution, and environment variable lookups while enforcing instruction step budgets (`--max-steps`), call-stack ceilings, and division/bounds traps in both JIT and Bytecode VM modes.",
-        docHref: "/docs/sandbox-policy",
-        docLabel: "Show more in SandboxPolicy"
+        docHref: "/docs/capability-sandbox",
+        docLabel: "Show more in Capability Sandbox"
     }
 ]
 

@@ -81,6 +81,12 @@ func buildIndex() {
             if sec.bullets {
                 blob = blob + " " + sec.bullets.join(" ")
             }
+            if sec.pitfalls {
+                for (let k = 0; k < sec.pitfalls.length; k = k + 1) {
+                    const pf = sec.pitfalls[k]
+                    blob = blob + " " + (typeof pf === "string" ? pf : (pf.title + " " + pf.text))
+                }
+            }
             if sec.steps {
                 for (let k = 0; k < sec.steps.length; k = k + 1) {
                     blob = blob + " " + sec.steps[k].title + " " + sec.steps[k].text

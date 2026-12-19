@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
 import { HeadingAnchor, scrollToCurrentHash, scrollToElementById } from 'wrapup'
 import { UPX_DOC_CHAPTERS, UPX_DOC_GROUPS, findUpxDocChapter } from '../data/docs.upx'
+import { UPX_DOCS_CASTS } from '../data/casts.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
+import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
+import { UpxBenchmarkChart } from '../components/UpxBenchmarkChart.upx'
 
 func renderInline(text) {
     if !text { return null }
@@ -97,7 +100,9 @@ export func DocsPage({ slug, navigate, openPlaygroundWith, theme }) {
     const filtered = UPX_DOC_CHAPTERS.filter((ch) => {
         if q === "" { return true }
         if ch.title.toLowerCase().indexOf(q) >= 0 { return true }
+        if (ch.shortDesc || "").toLowerCase().indexOf(q) >= 0 { return true }
         if ch.description.toLowerCase().indexOf(q) >= 0 { return true }
+        if ch.group.toLowerCase().indexOf(q) >= 0 { return true }
         for (let i = 0; i < ch.sections.length; i = i + 1) {
             if ch.sections[i].heading.toLowerCase().indexOf(q) >= 0 { return true }
         }
@@ -113,6 +118,16 @@ export func DocsPage({ slug, navigate, openPlaygroundWith, theme }) {
     }
     const prevCh = curIdx > 0 ? UPX_DOC_CHAPTERS[curIdx - 1] : null
     const nextCh = curIdx + 1 < UPX_DOC_CHAPTERS.length ? UPX_DOC_CHAPTERS[curIdx + 1] : null
+
+    const relatedChapters = []
+    if chapter.related && chapter.related.length > 0 {
+        for (let i = 0; i < chapter.related.length; i = i + 1) {
+            const rel = findUpxDocChapter(chapter.related[i])
+            if rel && rel.slug !== chapter.slug {
+                relatedChapters.push(rel)
+            }
+        }
+    }
 
     const goDoc = (targetSlug) => {
         setMobileChaptersOpen(false)
@@ -135,13 +150,24 @@ export func DocsPage({ slug, navigate, openPlaygroundWith, theme }) {
                     <span>{chapter.title}</span>
                 </span>
                 <span className="docs-mobile-toggle-right">
-                    <span>Chapters</span>
+                    <span>Chapters ({UPX_DOC_CHAPTERS.length})</span>
                     <i className={mobileChaptersOpen ? "ri-arrow-up-s-line" : "ri-arrow-down-s-line"} aria-hidden="true" />
                 </span>
             </button>
             {mobileChaptersOpen && <div className="docs-mobile-drawer">
+                <div className="docs-search-box">
+                    <i className="ri-search-line" aria-hidden="true" />
+                    <input
+                        type="search"
+                        className="docs-search-input"
+                        placeholder="Filter 24 chapters..."
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        aria-label="Filter upx documentation chapters"
+                    />
+                </div>
                 {UPX_DOC_GROUPS.map((grp) => {
-                    const items = UPX_DOC_CHAPTERS.filter((c) => c.group === grp)
+                    const items = filtered.filter((c) => c.group === grp)
                     if items.length === 0 { return null }
                     return <div key={grp} className="docs-group">
                         <p className="docs-group-label">{grp}</p>
@@ -149,6 +175,7 @@ export func DocsPage({ slug, navigate, openPlaygroundWith, theme }) {
                             key={item.slug}
                             type="button"
                             className={item.slug === chapter.slug ? "docs-nav-btn is-active" : "docs-nav-btn"}
+                            aria-current={item.slug === chapter.slug ? "page" : undefined}
                             onClick={() => goDoc(item.slug)}
                         >
                             {item.title}
@@ -180,6 +207,7 @@ export func DocsPage({ slug, navigate, openPlaygroundWith, theme }) {
                         key={item.slug}
                         type="button"
                         className={item.slug === chapter.slug ? "docs-nav-btn is-active" : "docs-nav-btn"}
+                        aria-current={item.slug === chapter.slug ? "page" : undefined}
                         onClick={() => goDoc(item.slug)}
                     >
                         {item.title}
@@ -193,89 +221,162 @@ export func DocsPage({ slug, navigate, openPlaygroundWith, theme }) {
             <h1>{chapter.title}</h1>
             <p className="docs-lead">{renderInline(chapter.description)}</p>
 
-            {chapter.sections.map((sec) => <section key={sec.id} className="docs-section">
-                <HeadingAnchor id={sec.id} as="h2" title={sec.heading}>{sec.heading}</HeadingAnchor>
-                {sec.callout && <div className="docs-callout" role="note">
-                    <div className="docs-callout-head">
-                        <i className="ri-information-line" aria-hidden="true" />
-                        <strong>{sec.callout.title}</strong>
-                    </div>
-                    <p className="docs-callout-body">{renderInline(sec.callout.body)}</p>
-                    {sec.callout.href && <a
-                        href={sec.callout.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="docs-callout-link"
-                    >
-                        <span>{sec.callout.linkLabel || "Learn more"}</span>
-                        <i className="ri-arrow-right-up-line" aria-hidden="true" />
-                    </a>}
-                </div>}
-                {sec.body && <p>{renderInline(sec.body)}</p>}
-                {sec.paragraphs && sec.paragraphs.map((para, pIdx) => <p key={pIdx}>{renderInline(para)}</p>)}
-
-                {sec.steps && <ol className="docs-steps">
-                    {sec.steps.map((st, sIdx) => <li key={sIdx} className="docs-step-item">
-                        <span className="docs-step-num tnum">{sIdx + 1}</span>
-                        <div className="docs-step-body">
-                            <strong>{st.title}</strong>
-                            <p>{renderInline(st.text)}</p>
+            {chapter.sections.map((sec) => {
+                const castEntry = sec.cast && sec.cast.id ? UPX_DOCS_CASTS[sec.cast.id] : null
+                return <section key={sec.id} className="docs-section">
+                    <HeadingAnchor id={sec.id} as="h2" title={sec.heading}>{sec.heading}</HeadingAnchor>
+                    {sec.callout && <div className="docs-callout" role="note">
+                        <div className="docs-callout-head">
+                            <i className="ri-information-line" aria-hidden="true" />
+                            <strong>{sec.callout.title}</strong>
                         </div>
-                    </li>)}
-                </ol>}
+                        <p className="docs-callout-body">{renderInline(sec.callout.body)}</p>
+                        {sec.callout.href && <a
+                            href={sec.callout.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="docs-callout-link"
+                        >
+                            <span>{sec.callout.linkLabel || "Learn more"}</span>
+                            <i className="ri-arrow-right-up-line" aria-hidden="true" />
+                        </a>}
+                    </div>}
+                    {sec.body && <p>{renderInline(sec.body)}</p>}
+                    {sec.paragraphs && sec.paragraphs.map((para, pIdx) => <p key={pIdx}>{renderInline(para)}</p>)}
 
-                {sec.bullets && <ul className="docs-list">
-                    {sec.bullets.map((b, bIdx) => <li key={bIdx}>{renderInline(b)}</li>)}
-                </ul>}
+                    {sec.steps && <ol className="docs-steps">
+                        {sec.steps.map((st, sIdx) => <li key={sIdx} className="docs-step-item">
+                            <span className="docs-step-num tnum">{sIdx + 1}</span>
+                            <div className="docs-step-body">
+                                <strong>{st.title}</strong>
+                                <p>{renderInline(st.text)}</p>
+                            </div>
+                        </li>)}
+                    </ol>}
 
-                {sec.demo && <figure className="docs-demo">
-                    <div className="docs-demo-frame">
-                        <img src={theme === "dark" ? sec.demo.dark : sec.demo.light} alt={sec.demo.alt} className="docs-demo-img" loading="lazy" />
-                    </div>
-                    {sec.demo.caption && <figcaption className="docs-demo-caption">{renderInline(sec.demo.caption)}</figcaption>}
-                </figure>}
+                    {sec.bullets && <ul className="docs-list">
+                        {sec.bullets.map((b, bIdx) => <li key={bIdx}>{renderInline(b)}</li>)}
+                    </ul>}
 
-                {sec.code && <CodeBlock
-                    title={sec.codeTitle}
-                    lang={sec.codeLang || "up"}
-                    code={sec.code}
-                    runnable={!!sec.runnable}
-                    onOpenPlayground={openPlaygroundWith}
-                />}
+                    {sec.demo && <figure className="docs-demo">
+                        <div className="docs-demo-frame">
+                            <img src={theme === "dark" ? sec.demo.dark : sec.demo.light} alt={sec.demo.alt} className="docs-demo-img" loading="lazy" />
+                        </div>
+                        {sec.demo.caption && <figcaption className="docs-demo-caption">{renderInline(sec.demo.caption)}</figcaption>}
+                    </figure>}
 
-                {sec.note && <div className="docs-note">
-                    <i className="ri-information-line" aria-hidden="true" />
-                    <div>{renderInline(sec.note)}</div>
-                </div>}
+                    {castEntry && <figure className="docs-demo docs-cast-fig">
+                        <div className="cast-player-wrap">
+                            <TermrecCastPlayer
+                                cast={castEntry.cast}
+                                title={sec.cast.title || castEntry.title}
+                                autoplay={false}
+                                loop={false}
+                            />
+                        </div>
+                        {sec.cast.caption && <figcaption className="docs-demo-caption">{renderInline(sec.cast.caption)}</figcaption>}
+                    </figure>}
 
-                {sec.table && <div style={{ overflowX: "auto" }}>
-                    <table className="docs-table">
-                        <thead>
-                            <tr>
-                                {sec.table.headers.map((h) => <th key={h}>{h}</th>)}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {sec.table.rows.map((r, rIdx) => <tr key={rIdx}>
-                                {r.map((cell, cIdx) => <td key={cIdx}>
-                                    {cIdx === 0 ? <code className="inline-code">{cell}</code> : renderInline(cell)}
-                                </td>)}
-                            </tr>)}
-                        </tbody>
-                    </table>
-                </div>}
+                    {sec.showBenchmarkChart && <div className="docs-bench-embed">
+                        <UpxBenchmarkChart />
+                    </div>}
 
-                {sec.externalLink && <p>
-                    <a
-                        href={sec.externalLink.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-link"
+                    {sec.code && <CodeBlock
+                        title={sec.codeTitle}
+                        lang={sec.codeLang || "up"}
+                        code={sec.code}
+                        runnable={!!sec.runnable}
+                        output={sec.output}
+                        outputKind={sec.outputKind}
+                        outputLabel={sec.outputLabel}
+                        errorOutput={sec.errorOutput}
+                        errorOutputLabel={sec.errorOutputLabel}
+                        defaultSandbox={sec.defaultSandbox}
+                        defaultMaxSteps={sec.defaultMaxSteps}
+                        sandboxControls={!!sec.sandboxControls}
+                        onOpenPlayground={openPlaygroundWith}
+                    />}
+
+                    {sec.secondaryCode && <CodeBlock
+                        title={sec.secondaryCode.title}
+                        lang={sec.secondaryCode.lang || "up"}
+                        code={sec.secondaryCode.code}
+                        runnable={!!sec.secondaryCode.runnable}
+                        output={sec.secondaryCode.output}
+                        outputKind={sec.secondaryCode.outputKind}
+                        outputLabel={sec.secondaryCode.outputLabel}
+                        errorOutput={sec.secondaryCode.errorOutput}
+                        errorOutputLabel={sec.secondaryCode.errorOutputLabel}
+                        defaultSandbox={sec.secondaryCode.defaultSandbox}
+                        defaultMaxSteps={sec.secondaryCode.defaultMaxSteps}
+                        sandboxControls={!!sec.secondaryCode.sandboxControls}
+                        onOpenPlayground={openPlaygroundWith}
+                    />}
+
+                    {sec.table && <div className="docs-table-wrap">
+                        <table className="docs-table">
+                            <thead>
+                                <tr>
+                                    {sec.table.headers.map((h) => <th key={h}>{h}</th>)}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {sec.table.rows.map((r, rIdx) => <tr key={rIdx}>
+                                    {r.map((cell, cIdx) => <td key={cIdx}>
+                                        {cIdx === 0 ? <code className="inline-code">{cell}</code> : renderInline(cell)}
+                                    </td>)}
+                                </tr>)}
+                            </tbody>
+                        </table>
+                    </div>}
+
+                    {sec.pitfalls && sec.pitfalls.length > 0 && <div className="docs-pitfalls" role="note" aria-label="Pitfalls and guardrails">
+                        <div className="docs-pitfalls-head">
+                            <i className="ri-alert-line" aria-hidden="true" />
+                            <strong>Pitfalls & Guardrails</strong>
+                        </div>
+                        <ul className="docs-pitfalls-list">
+                            {sec.pitfalls.map((pf, idx) => <li key={idx}>
+                                {typeof pf === "string"
+                                    ? renderInline(pf)
+                                    : <><strong>{pf.title}: </strong>{renderInline(pf.text)}</>}
+                            </li>)}
+                        </ul>
+                    </div>}
+
+                    {sec.note && <div className="docs-note">
+                        <i className="ri-information-line" aria-hidden="true" />
+                        <div>{renderInline(sec.note)}</div>
+                    </div>}
+
+                    {sec.externalLink && <p>
+                        <a
+                            href={sec.externalLink.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-link"
+                        >
+                            {sec.externalLink.label}
+                        </a>
+                    </p>}
+                </section>
+            })}
+
+            {relatedChapters.length > 0 && <section className="docs-related" aria-label="Related documentation">
+                <h2 className="docs-related-heading">Related Guides</h2>
+                <div className="docs-related-grid">
+                    {relatedChapters.map((rel) => <button
+                        key={rel.slug}
+                        type="button"
+                        className="docs-related-card"
+                        onClick={() => goDoc(rel.slug)}
                     >
-                        {sec.externalLink.label}
-                    </a>
-                </p>}
-            </section>)}
+                        <span className="docs-related-group">{rel.group}</span>
+                        <span className="docs-related-title">{rel.title}</span>
+                        <span className="docs-related-desc">{rel.shortDesc}</span>
+                    </button>)}
+                </div>
+            </section>}
 
             <div className="docs-contrib-bar">
                 <a

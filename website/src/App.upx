@@ -9,7 +9,7 @@ import { ReferencePage } from './pages/ReferencePage.upx'
 import { BenchmarksPage } from './pages/BenchmarksPage.upx'
 import { PlaygroundPage } from './pages/PlaygroundPage.upx'
 import { InstallPage } from './pages/InstallPage.upx'
-import { UPX_DOC_CHAPTERS } from './data/docs.upx'
+import { UPX_DOC_CHAPTERS, findUpxDocChapter } from './data/docs.upx'
 import { UPX_REF_MODULES } from './data/reference.upx'
 
 func normalizePath(p) {
@@ -58,12 +58,11 @@ export func getRouteMeta(route) {
     }
     if p === "/docs" || p.startsWith("/docs/") {
         const slug = p === "/docs" ? "quick-start" : p.slice(6)
-        for (let i = 0; i < UPX_DOC_CHAPTERS.length; i = i + 1) {
-            if UPX_DOC_CHAPTERS[i].slug === slug {
-                return {
-                    title: UPX_DOC_CHAPTERS[i].title + " | upx Docs",
-                    description: UPX_DOC_CHAPTERS[i].description
-                }
+        const ch = findUpxDocChapter(slug)
+        if ch {
+            return {
+                title: ch.title + " | upx Docs",
+                description: ch.description
             }
         }
         return {

@@ -52,8 +52,20 @@ function collectSnippets() {
         list.push({
           id: `docs/${ch.slug}#${sec.id}`,
           code: sec.code,
-          sandbox: true,
-          maxSteps: 50000,
+          sandbox: sec.defaultSandbox !== false,
+          maxSteps: sec.defaultMaxSteps || 50000,
+          expectedTrap: sec.expectedTrap || null,
+          expectedOutput: sec.output || null,
+        });
+      }
+      if (sec.secondaryCode && sec.secondaryCode.code && sec.secondaryCode.runnable) {
+        list.push({
+          id: `docs/${ch.slug}#${sec.id}:secondary`,
+          code: sec.secondaryCode.code,
+          sandbox: sec.secondaryCode.defaultSandbox !== false,
+          maxSteps: sec.secondaryCode.defaultMaxSteps || 50000,
+          expectedTrap: sec.secondaryCode.expectedTrap || null,
+          expectedOutput: sec.secondaryCode.output || null,
         });
       }
     }
@@ -168,7 +180,7 @@ console.log(`[verify-snippets] checking ${snippets.length} runnable snippet(s)..
 let failures = 0;
 
 for (const s of snippets) {
-  const expectedTrap = EXPECTED_TRAPS[s.id] || null;
+  const expectedTrap = s.expectedTrap || EXPECTED_TRAPS[s.id] || null;
   const errs = [];
 
   const webRes = runUpInBrowser(s.code, {
@@ -178,6 +190,10 @@ for (const s of snippets) {
   });
   const webErr = checkResult("browser", s.id, webRes, expectedTrap);
   if (webErr) errs.push(webErr);
+
+  if (!expectedTrap && s.expectedOutput && webRes.ok && webRes.output.trim() !== s.expectedOutput.trim()) {
+    errs.push(`browser vs documented output mismatch: ${JSON.stringify(webRes.output.trim())} vs ${JSON.stringify(s.expectedOutput.trim())}`);
+  }
 
   let natOut = null;
   if (upxBin) {
@@ -194,6 +210,9 @@ for (const s of snippets) {
     }
     if (!expectedTrap && jitRes.ok && webRes.ok && jitRes.output !== webRes.output.trim()) {
       errs.push(`browser vs native output mismatch: ${JSON.stringify(webRes.output.trim())} vs ${JSON.stringify(jitRes.output)}`);
+    }
+    if (!expectedTrap && s.expectedOutput && jitRes.ok && jitRes.output !== s.expectedOutput.trim()) {
+      errs.push(`native vs documented output mismatch: ${JSON.stringify(jitRes.output)} vs ${JSON.stringify(s.expectedOutput.trim())}`);
     }
     natOut = jitRes.output;
   }
