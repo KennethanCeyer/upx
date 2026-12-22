@@ -10,10 +10,42 @@ export func InstallPage({ navigate }) {
         <div className="container" style={{ maxWidth: "820px" }}>
             <h1 className="section-title">Install upx</h1>
             <p className="section-lead">
-                Install the SHA-256 verified prebuilt release in one command, or download a standalone binary from GitHub Releases.
+                Install the SHA-256 verified prebuilt release in one command, get the Windows package from the Microsoft Store, or download a native installer from GitHub Releases.
             </p>
 
-            <h2 className="sub-heading">One-Line Install (Recommended)</h2>
+            <h2 className="sub-heading">Microsoft Store & Native Installers</h2>
+            <p style={{ color: "var(--text-secondary)", marginTop: "8px", marginBottom: "16px" }}>
+                On Windows 10/11, install <code className="inline-code">upx</code> directly from the Microsoft Store for managed MSIX updates, or download <code className="inline-code">.dmg</code>, <code className="inline-code">.msi</code>, <code className="inline-code">.deb</code>, and archive packages from GitHub Releases.
+            </p>
+            <div className="btn-row" style={{ marginBottom: "28px" }}>
+                <a
+                    href="https://apps.microsoft.com/detail/9N3MP479238L"
+                    className="btn-primary"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    <i className="ri-windows-line" aria-hidden="true" />
+                    <span>Get from Microsoft Store</span>
+                </a>
+                <a
+                    href="ms-windows-store://pdp/?ProductId=9N3MP479238L"
+                    className="btn-secondary"
+                >
+                    <i className="ri-external-link-line" aria-hidden="true" />
+                    <span>Open in Store App</span>
+                </a>
+                <a
+                    href="https://github.com/KennethanCeyer/upx/releases"
+                    className="btn-secondary"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    <i className="ri-download-line" aria-hidden="true" />
+                    <span>GitHub Releases</span>
+                </a>
+            </div>
+
+            <h2 className="sub-heading">One-Line Install (macOS & Linux)</h2>
             <CodeBlock
                 title="shell"
                 lang="bash"

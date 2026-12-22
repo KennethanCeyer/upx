@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/KennethanCeyer/upx/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KennethanCeyer/upx/ci.yml?branch=main&style=flat&label=CI&labelColor=222222" alt="CI" /></a>
   <a href="https://github.com/KennethanCeyer/upx/releases"><img src="https://img.shields.io/github/v/release/KennethanCeyer/upx?style=flat&label=release&labelColor=222222&color=555555" alt="Release" /></a>
+  <a href="https://apps.microsoft.com/detail/9N3MP479238L"><img src="https://img.shields.io/badge/Microsoft_Store-available-555555?style=flat&labelColor=222222" alt="Microsoft Store" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KennethanCeyer/upx?style=flat&label=license&labelColor=222222&color=555555" alt="License" /></a>
   <a href="https://upx.uplang.dev"><img src="https://img.shields.io/badge/docs-upx.uplang.dev-555555?style=flat&labelColor=222222" alt="Docs" /></a>
 </p>
@@ -25,7 +26,7 @@
 
 ## Install
 
-Download an installer (`.dmg` for macOS, `.msi` for Windows, `.deb` for Linux) or archive (`.tar.gz`, `.zip`) from [GitHub Releases](https://github.com/KennethanCeyer/upx/releases), or install the latest release directly (SHA-256 verified, with automatic source fallback if no archive matches your platform):
+Install on Windows from the [Microsoft Store](https://apps.microsoft.com/detail/9N3MP479238L) (`ms-windows-store://pdp/?ProductId=9N3MP479238L`), download an installer (`.dmg` for macOS, `.msi` for Windows, `.deb` for Linux) or archive (`.tar.gz`, `.zip`) from [GitHub Releases](https://github.com/KennethanCeyer/upx/releases), or install the latest release directly (SHA-256 verified, with automatic source fallback if no archive matches your platform):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | sh
