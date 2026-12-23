@@ -261,6 +261,19 @@ func usParseControlStmt(p: UsParser, t: Tok) -> int {
 func usParseStmt(p: UsParser) -> int {
     p.skipSemi()
     t = p.cur()
+    if p.depth > 256 {
+        p.addErr("E_NESTING_LIMIT", "statement nesting depth exceeds limit (256)", "flatten deeply nested statements", t)
+        if p.curTok.kind != TokKind.EOF { p.adv() }
+        return p.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
+    }
+    p.depth += 1
+    res = usParseStmtInner(p, t)
+    p.depth -= 1
+    return res
+}
+
+## Inner statement dispatcher invoked under the parser nesting depth guard.
+func usParseStmtInner(p: UsParser, t: Tok) -> int {
     if t.kind == TokKind.Ident { return usParseIdentStmt(p, t) }
     ctrl = usParseControlStmt(p, t)
     if ctrl >= 0 { return ctrl }
@@ -276,6 +289,13 @@ func usParseStmt(p: UsParser) -> int {
     if t.kind == TokKind.KwClass || t.kind == TokKind.KwAbstract { return p.parseClass(false) }
     if t.kind == TokKind.KwFunc || t.kind == UsTok.KwFunction || t.kind == TokKind.KwSide || (t.kind == UsTok.KwAsync && (p.peekKind() == TokKind.KwFunc || p.peekKind() == UsTok.KwFunction)) {
         return p.parseFuncDecl("", false)
+    }
+    if t.kind == TokKind.At {
+        _ = p.parseAnnotations()
+        if p.curTok.kind != TokKind.EOF && p.curTok.kind != TokKind.RBrace {
+            return p.parseStmt()
+        }
+        return p.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
     }
     if t.kind == TokKind.KwPass { p.adv(); return p.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t) }
     if t.kind == UsTok.KwDebugger { p.adv(); return p.addNode(NodeKind.PassStmt, "debugger", "", 0, -1, -1, -1, t) }
@@ -339,6 +359,13 @@ func usParseMatchStmt(p: UsParser) -> int {
         if at.kind == TokKind.Ident && at.val == "_" {
             p.adv()
             isWild = 1
+        } else if at.kind == TokKind.KwIs {
+            p.adv()
+            p.nodes[arm].s2 = p.parseTypeExpr()
+        } else if usIsIdentLike(at.kind) && p.peekKind() == TokKind.Colon {
+            p.nodes[arm].s1 = p.adv().val
+            p.adv()
+            p.nodes[arm].s2 = p.parseTypeExpr()
         } else {
             while true {
                 pat = p.parseCondExpr()
@@ -356,12 +383,20 @@ func usParseMatchStmt(p: UsParser) -> int {
         if p.curTok.kind == TokKind.LBrace {
             p.nodes[arm].a = p.parseBlock(0)
         } else {
-            st = p.parseStmt()
+            ak = p.curTok.kind
+            st = -1
+            if ak == TokKind.KwReturn || ak == TokKind.KwBreak || ak == TokKind.KwContinue || ak == TokKind.KwThrow || ak == TokKind.KwIf || ak == TokKind.KwFor || ak == TokKind.KwWhile || ak == TokKind.KwMatch || ak == TokKind.KwTry || ak == TokKind.KwOut || ak == TokKind.KwWith || ak == TokKind.KwAssert || ak == TokKind.KwConst || ak == UsTok.KwSwitch || ak == UsTok.KwDo || ak == UsTok.KwLet || ak == UsTok.KwVar {
+                st = p.parseStmt()
+            } else {
+                armT = p.cur()
+                st = usWrapExprStmt(p, p.parseAssignExpr(), armT)
+            }
             blk = p.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, at)
             p.pushKid(blk, st)
             p.nodes[arm].a = blk
         }
         p.pushKid(mid, arm)
+        if p.curTok.kind == TokKind.Comma { p.adv() }
         p.skipSemi()
     }
     p.expect(TokKind.RBrace)
@@ -464,7 +499,14 @@ func usParseIfStmt(p: UsParser) -> int {
     if p.curTok.kind == TokKind.KwElse {
         p.adv()
         if p.curTok.kind == TokKind.KwIf {
-            elseB = p.parseIfStmt()
+            if p.depth > 256 {
+                p.addErr("E_NESTING_LIMIT", "else-if nesting depth exceeds limit (256)", "use match or flatten else-if chain", p.curTok)
+                elseB = p.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
+            } else {
+                p.depth += 1
+                elseB = p.parseIfStmt()
+                p.depth -= 1
+            }
         } else if p.curTok.kind == TokKind.FatArrow {
             p.adv()
             st2 = p.parseStmt()
@@ -570,14 +612,21 @@ func usParseForStmt(p: UsParser) -> int {
         a1 = p.parseAssignExpr()
         startE = -1
         endE = a1
+        stepE = -1
         if p.curTok.kind == TokKind.Comma {
             p.adv()
             startE = a1
             endE = p.parseAssignExpr()
+            if p.curTok.kind == TokKind.Comma {
+                p.adv()
+                stepE = p.parseAssignExpr()
+            }
         }
         p.expect(TokKind.RParen)
         body = p.parseSubStmt()
-        return p.addNode(NodeKind.ForStmt, vname, "", 0, startE, endE, body, t)
+        fid = p.addNode(NodeKind.ForStmt, vname, "", 0, startE, endE, body, t)
+        if stepE >= 0 { p.pushKid(fid, stepE) }
+        return fid
     }
     prevCondF = p.inCondHeader
     p.inCondHeader = true

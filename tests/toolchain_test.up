@@ -169,7 +169,7 @@ test "upx toolchain: end-to-end upgrade, multi-version store, pin, env, and shim
     osName = upxTcDetectOs()
     archName = upxTcDetectArch(osName)
     binName = upxTcBinName(osName)
-    archiveName = "upx-v0.2.0-" + osName + "-" + archName + ".tar.gz"
+    archiveName = "upx-v0.3.0-" + osName + "-" + archName + ".tar.gz"
     rawName = "upx-" + osName + "-" + archName
     if osName == "windows" { rawName = rawName + ".exe" }
 
@@ -193,7 +193,7 @@ test "upx toolchain: end-to-end upgrade, multi-version store, pin, env, and shim
     assertEq(upxTcParseSha256Sums(file.readAll(sumsPath), "other.tar.gz"), "1234")
     assertEq(upxTcParseSha256Sums(file.readAll(sumsPath), "nope"), "")
 
-    mockJson = "[{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://example.com/v0.2.0\",\"assets\":[{\"name\":\"" + archiveName + "\",\"browser_download_url\":\"file://" + archivePath + "\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"file://" + sumsPath + "\"}]},{\"tag_name\":\"v0.1.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"" + rawName + "\",\"browser_download_url\":\"file://" + rawBinPath + "\"}]}]"
+    mockJson = "[{\"tag_name\":\"v0.3.0\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://example.com/v0.3.0\",\"assets\":[{\"name\":\"" + archiveName + "\",\"browser_download_url\":\"file://" + archivePath + "\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"file://" + sumsPath + "\"}]},{\"tag_name\":\"v0.1.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"" + rawName + "\",\"browser_download_url\":\"file://" + rawBinPath + "\"}]}]"
 
     _ = os.setEnv("UPX_HOME", upxHome)
     _ = os.setEnv("UPX_INSTALL_DIR", installDir)
@@ -218,22 +218,22 @@ test "upx toolchain: end-to-end upgrade, multi-version store, pin, env, and shim
     assertEq(upxRunCli(["upx", "upgrade", "--dry-run", "--json"]), 0)
     assertEq(upxRunCli(["upx", "upgrade", "--list"]), 0)
 
-    # Install v0.2.0 from tar.gz + verify SHA256
+    # Install v0.3.0 from tar.gz + verify SHA256
     assertEq(upxRunCli(["upx", "upgrade"]), 0)
-    assert(file.exists(upxTcVersionBinPath("0.2.0", osName)))
+    assert(file.exists(upxTcVersionBinPath("0.3.0", osName)))
     assert(file.exists(path.join(installDir, binName)))
-    assertEq(upxTcReadGlobalDefault(), "0.2.0")
+    assertEq(upxTcReadGlobalDefault(), "0.3.0")
 
     # Install v0.1.0 side-by-side from raw binary with --no-default
     assertEq(upxRunCli(["upx", "upgrade", "0.1.0", "--no-default", "--json"]), 0)
     assert(file.exists(upxTcVersionBinPath("0.1.0", osName)))
-    assertEq(upxTcReadGlobalDefault(), "0.2.0")
+    assertEq(upxTcReadGlobalDefault(), "0.3.0")
 
     # Fast local switch between already-installed versions!
     assertEq(upxRunCli(["upx", "upgrade", "0.1.0"]), 0)
     assertEq(upxTcReadGlobalDefault(), "0.1.0")
-    assertEq(upxRunCli(["upx", "upgrade", "0.2.0", "--json"]), 0)
-    assertEq(upxTcReadGlobalDefault(), "0.2.0")
+    assertEq(upxRunCli(["upx", "upgrade", "0.3.0", "--json"]), 0)
+    assertEq(upxTcReadGlobalDefault(), "0.3.0")
 
     # List, env inspect, export, which, json, shim
     installed = upxTcListInstalled()
@@ -251,7 +251,7 @@ test "upx toolchain: end-to-end upgrade, multi-version store, pin, env, and shim
     assertEq(upxRunCli(["upx", "pin"]), 0)
     assertEq(upxRunCli(["upx", "pin", "--json"]), 0)
     assertEq(upxRunCli(["upx", "pin", "--global", "0.1.0"]), 0)
-    assertEq(upxRunCli(["upx", "pin", "--global", "0.2.0", "--json"]), 0)
+    assertEq(upxRunCli(["upx", "pin", "--global", "0.3.0", "--json"]), 0)
     assertEq(upxRunCli(["upx", "pin", "--global", "--unset"]), 0)
     assertEq(upxRunCli(["upx", "pin", "--global", "--unset", "--json"]), 0)
 

@@ -23,6 +23,7 @@ const R15 = 15  # pinned: remaining step budget (sandbox) or call depth budget (
 
 
 # Conditional jump opcode second bytes (0F 8x)
+const JCC_O = 0x80
 const JCC_B = 0x82
 const JCC_AE = 0x83
 const JCC_E = 0x84
@@ -170,7 +171,15 @@ class JitAsm {
 
     ## Updates state to patch rel32.
     func patchRel32(dispOff: int, targetOff: int) -> nil {
+        if this.overflow || dispOff < 0 || dispOff + 4 > this.cap {
+            this.overflow = true
+            return
+        }
         rel = targetOff - (dispOff + 4)
+        if rel < -2147483648 || rel > 2147483647 {
+            this.overflow = true
+            return
+        }
         this.buf.writeI32(dispOff, rel)
     }
 
@@ -343,14 +352,16 @@ class JitAsm {
             this.i32(imm)
             return
         }
-        this.movAbs(RCX, imm)
+        scratch = RCX
+        if dst == RCX { scratch = R11 }
+        this.movAbs(scratch, imm)
         op = 0x01
         if ext == 1 { op = 0x09 }
         else if ext == 4 { op = 0x21 }
         else if ext == 5 { op = 0x29 }
         else if ext == 6 { op = 0x31 }
         else if ext == 7 { op = 0x39 }
-        this.aluRR(op, dst, RCX)
+        this.aluRR(op, dst, scratch)
     }
 
     ## Updates state to add rr.
@@ -640,15 +651,18 @@ class JitAsm {
         this.modrm(3, 7, dst)
     }
 
-    ## Updates state to setcc r.
+    ## Updates state to setcc r (writes directly to dst's low byte without clobbering RAX or RFLAGS).
     func setccR(setOp: int, dst: int) -> nil {
+        if dst >= 4 {
+            this.rex(0, 0, 0, dst)
+        }
         this.b1(0x0F)
         this.b1(setOp)
-        this.b1(0xC0)
-        this.rex(1, dst, 0, RAX)
+        this.modrm(3, 0, dst)
+        this.rex(1, dst, 0, dst)
         this.b1(0x0F)
         this.b1(0xB6)
-        this.modrm(3, dst, RAX)
+        this.modrm(3, dst, dst)
     }
 
     ## Performs jmp rel32 on JitAsm and returns int.

@@ -214,6 +214,10 @@ class StudioExtensionBridge {
             ext.compileError = "E_EXT_MANIFEST: extension id and name are required"
             return ext
         }
+        if id.contains(":") || id.contains("/") || id.contains("\\") || id.contains("..") {
+            ext.compileError = "E_EXT_MANIFEST: extension id must not contain ':', '/', '\\', or '..'"
+            return ext
+        }
         for hi in range(len(hooks)) {
             if !isValidStudioHook(hooks[hi]) {
                 ext.compileError = "E_HOOK_UNKNOWN: unsupported hook '" + hooks[hi] + "'"
@@ -286,6 +290,11 @@ class StudioExtensionBridge {
     ## Updates state to register from dir.
     func registerFromDir(extDir: str) -> StudioExtension {
         mfPath = path.join(extDir, "extension.json")
+        if file.isSymlink(mfPath) || file.isDir(mfPath) {
+            bad = StudioExtension("", "", "", mfPath)
+            bad.compileError = "E_SANDBOX: extension.json must be a regular non-symlink file: " + mfPath
+            return bad
+        }
         if !file.exists(mfPath) {
             bad = StudioExtension("", "", "", mfPath)
             bad.compileError = "E_EXT_MANIFEST: missing extension.json in " + extDir
@@ -300,7 +309,30 @@ class StudioExtensionBridge {
         }
         entry = obj.get("entry").asStr().trim()
         if entry == "" { entry = "main.up" }
+        if path.isAbs(entry) || entry.contains("..") || entry.contains("\\") {
+            bad = StudioExtension("", "", "", entry)
+            bad.compileError = "E_SANDBOX: extension entry path traversal rejected: " + entry
+            return bad
+        }
+        # Reject any symlink component inside extDir along the relative entry path
+        eParts = entry.split("/")
+        curP = extDir
+        for ei in range(len(eParts)) {
+            ep = eParts[ei]
+            if ep == "" || ep == "." { continue }
+            curP = path.join(curP, ep)
+            if file.isSymlink(curP) {
+                bad = StudioExtension("", "", "", curP)
+                bad.compileError = "E_SANDBOX: extension entry must not traverse symlink: " + curP
+                return bad
+            }
+        }
         entryPath = path.join(extDir, entry)
+        if file.isDir(entryPath) || file.isSymlink(entryPath) {
+            bad = StudioExtension("", "", "", entryPath)
+            bad.compileError = "E_SANDBOX: extension entry must be a regular non-symlink file: " + entryPath
+            return bad
+        }
         if !file.exists(entryPath) {
             bad = StudioExtension("", "", "", entryPath)
             bad.compileError = "E_EXT_ENTRY: missing entry script " + entryPath
@@ -361,7 +393,9 @@ class StudioExtensionBridge {
         for ki in range(len(this.kvKeys)) {
             kk = this.kvKeys[ki]
             if kk.startsWith(prefix) {
-                ctx.kvStore[kk] = this.kvStore[kk]
+                kv = this.kvStore[kk]
+                ctx.kvStore[kk] = kv
+                ctx.stateBytesUsed += len(kk) + len(kv)
             }
         }
         return ctx

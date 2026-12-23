@@ -2,7 +2,7 @@
 # (loads/moves, arithmetic, div/mod/bitwise, comparisons/branches, calls/conversions, lists).
 
 import BcOp, BcChunk from bytecode
-import RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, JCC_B, JCC_AE, JCC_E, JCC_NE, JCC_BE, JCC_A, JCC_S, JCC_P, JCC_L, JCC_GE, JCC_LE, JCC_G, SET_B, SET_AE, SET_E, SET_NE, SET_BE, SET_A, SET_P, SET_NP, SET_L, SET_GE, SET_LE, SET_G, JitMagic, jitMagicSigned64, JitAsm from jit_asm_x64
+import RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, JCC_O, JCC_B, JCC_AE, JCC_E, JCC_NE, JCC_BE, JCC_A, JCC_S, JCC_P, JCC_L, JCC_GE, JCC_LE, JCC_G, SET_B, SET_AE, SET_E, SET_NE, SET_BE, SET_A, SET_P, SET_NP, SET_L, SET_GE, SET_LE, SET_G, JitMagic, jitMagicSigned64, JitAsm from jit_asm_x64
 import JT_UNK, JT_INT, JT_FLT, JT_STR, JT_BOOL, JT_NIL, JT_LIST_I, JT_LIST_F, JT_LIST_UNK, JT_CONFLICT, JitFuncInfo, jitIsCmpOp, jitBranchTarget from jit_cfg
 import JitCompiler from jit
 import JitEmitState from jit_emit_x64
@@ -54,7 +54,11 @@ func jitX64EmitLoadAndStep(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
 
     if op == BcOp.LoadStr || op == BcOp.LoadBool {
         d = jc.dstGpr(st.fn, a, RAX)
-        jc.asm.movRI(d, b)
+        imm = b
+        if op == BcOp.LoadBool {
+            if b != 0 { imm = 1 } else { imm = 0 }
+        }
+        jc.asm.movRI(d, imm)
         jc.finishGpr(st.fn, a, d)
         st.cValid[a] = 0; st.fcReg[a] = -1
         st.pc += 1
@@ -137,6 +141,7 @@ func jitX64EmitLoadAndStep(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
     if op == BcOp.ForStep {
         ga = jc.loadGpr(st.fn, a, RAX)
         jc.asm.incR(ga)
+        jOv = jc.asm.jccRel32(JCC_O)
         jc.finishGpr(st.fn, a, ga)
         gb = jc.loadGpr(st.fn, b, RCX)
         jc.asm.cmpRR(ga, gb)
@@ -151,6 +156,7 @@ func jitX64EmitLoadAndStep(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
             st.brOffs.push(jc.asm.jccRel32(JCC_L))
             st.brTargets.push(c)
         }
+        jc.asm.patchRel32(jOv, jc.asm.pos)
         st.cValid[a] = 0; st.fcReg[a] = -1
         st.pc += 1
         return true
@@ -181,6 +187,8 @@ func jitX64EmitAdd(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c
                 jc.asm.movRR(RDI, R14)
                 jc.asm.movRI(RSI, tb)
                 jc.asm.callM(R14, 56)
+                jc.asm.testRR(RAX, RAX)
+                jc.trapMemPatches.push(jc.asm.jccRel32(JCC_S))
                 jc.asm.movRR(RSI, RAX)
             }
             if tc == JT_STR {
@@ -204,12 +212,16 @@ func jitX64EmitAdd(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c
                 jc.asm.callM(R14, 56)
                 jc.asm.addRI(RSP, 8)
                 jc.asm.pop(RSI)
+                jc.asm.testRR(RAX, RAX)
+                jc.trapMemPatches.push(jc.asm.jccRel32(JCC_S))
                 jc.asm.movRR(RDX, RAX)
                 jc.asm.movRR(RDI, R14)
                 jc.asm.callM(R14, 64)
             }
+            jc.asm.testRR(RAX, RAX)
+            jc.trapMemPatches.push(jc.asm.jccRel32(JCC_S))
             jc.storeGpr(st.fn, a, RAX)
-            for ci in range(st.fn.frame) { st.fcReg[ci] = -1 }
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
             if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
         } else if ta == JT_FLT {
             xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
@@ -231,7 +243,11 @@ func jitX64EmitAdd(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: int, c
                 jc.storeFlt(st.fn, a, 14)
             }
         } else {
-            if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
+            if st.cValid[b] == 1 && st.cValid[c] == 1 {
+                d = jc.dstGpr(st.fn, a, RAX)
+                jc.asm.movRI(d, st.cVal[b] + st.cVal[c])
+                jc.finishGpr(st.fn, a, d)
+            } else if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
                 gb = jc.loadGpr(st.fn, b, RAX)
                 d = jc.dstGpr(st.fn, a, RAX)
                 if d == gb { jc.asm.addRI(d, st.cVal[c]) }
@@ -289,7 +305,11 @@ func jitX64EmitSubMulDiv(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: 
                 jc.storeFlt(st.fn, a, 14)
             }
         } else {
-            if st.cValid[c] == 1 && st.cVal[c] >= -2147483647 && st.cVal[c] <= 2147483647 {
+            if st.cValid[b] == 1 && st.cValid[c] == 1 {
+                d = jc.dstGpr(st.fn, a, RAX)
+                jc.asm.movRI(d, st.cVal[b] - st.cVal[c])
+                jc.finishGpr(st.fn, a, d)
+            } else if st.cValid[c] == 1 && st.cVal[c] >= -2147483647 && st.cVal[c] <= 2147483647 {
                 gb = jc.loadGpr(st.fn, b, RAX)
                 d = jc.dstGpr(st.fn, a, RAX)
                 if d == gb { jc.asm.subRI(d, st.cVal[c]) }
@@ -337,7 +357,9 @@ func jitX64EmitSubMulDiv(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: 
             }
         } else {
             d = jc.dstGpr(st.fn, a, RAX)
-            if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
+            if st.cValid[b] == 1 && st.cValid[c] == 1 {
+                jc.asm.movRI(d, st.cVal[b] * st.cVal[c])
+            } else if st.cValid[c] == 1 && st.cVal[c] >= -2147483648 && st.cVal[c] <= 2147483647 {
                 gb = jc.loadGpr(st.fn, b, RAX)
                 jc.emitConstMul(d, gb, st.cVal[c])
             } else if st.cValid[b] == 1 && st.cVal[b] >= -2147483648 && st.cVal[b] <= 2147483647 {
@@ -401,7 +423,7 @@ func jitX64EmitModUnaryBits(jc: JitCompiler, st: JitEmitState, op: int, a: int, 
         mode = 0
         if op == BcOp.FloorDiv { mode = 1 }
         d = jc.dstGpr(st.fn, a, RAX)
-        if st.cValid[c] == 1 && st.cVal[c] >= 2 {
+        if st.cValid[c] == 1 && st.cVal[c] >= 2 && st.cVal[c] <= 2147483647 {
             gb = jc.loadGpr(st.fn, b, RCX)
             jc.emitConstDivMod(st.fn, d, gb, st.cVal[c], mode)
             jc.finishGpr(st.fn, a, d)
@@ -500,12 +522,18 @@ func jitX64EmitModUnaryBits(jc: JitCompiler, st: JitEmitState, op: int, a: int, 
             d = jc.dstGpr(st.fn, a, RAX)
             jc.asm.setccR(SET_E, d)
             jc.finishGpr(st.fn, a, d)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
         } else if tb == JT_FLT {
             xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
             jc.asm.xorpdXX(15, 15)
             jc.asm.ucomisdXX(xb, 15)
+            # NaN sets ZF=1, PF=1 -> truthy (!NaN == false), exact 0.0 sets ZF=1, PF=0 -> falsy (!0.0 == true)
+            jc.asm.setccR(SET_E, RAX)
+            jc.asm.setccR(SET_NP, RCX)
+            jc.asm.andRR(RAX, RCX)
             d = jc.dstGpr(st.fn, a, RAX)
-            jc.asm.setccR(SET_E, d)
+            if d != RAX { jc.asm.movRR(d, RAX) }
             jc.finishGpr(st.fn, a, d)
         } else {
             gb = jc.loadGpr(st.fn, b, RAX)
@@ -575,7 +603,7 @@ func jitX64EmitCmpBranches(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
     if op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne {
         tb = jc.pcBTy[st.pc]
         tc = jc.pcCTy[st.pc]
-        canFuse = st.fn.hasLiveness && (st.pc + 1 < st.fn.endPc) && (st.isTarget[st.relPc + 1] == 0) && (jc.ch.ops[st.pc + 1] == BcOp.JmpFalse) && (jc.ch.ra[st.pc + 1] == a) && (((st.fn.liveOut[st.relPc + 1] >> a) & 1) == 0)
+        canFuse = st.fn.hasLiveness && (st.pc + 1 < st.fn.endPc) && (st.isTarget[st.relPc + 1] == 0) && (jc.ch.ops[st.pc + 1] == BcOp.JmpFalse) && (jc.ch.ra[st.pc + 1] == a) && (((st.fn.liveOut[st.relPc + 1] >> a) & 1) == 0) && !(jc.hasSteps && jc.ch.rb[st.pc + 1] <= st.pc)
         if tb == JT_STR || tc == JT_STR {
             gb = jc.loadGpr(st.fn, b, RAX)
             gc = jc.loadGpr(st.fn, c, RCX)
@@ -583,8 +611,11 @@ func jitX64EmitCmpBranches(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
             jc.asm.movRR(RSI, gb)
             jc.asm.movRR(RDX, gc)
             jc.asm.callM(R14, 80)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
             if canFuse {
-                jc.asm.testRR(RAX, RAX)
+                jc.asm.movRR(RDX, RAX)
+                if jc.needFconstReloadAfter(st.fn, st.pc + 1) { jc.emitReloadFconsts(st.fn) }
+                jc.asm.testRR(RDX, RDX)
                 jcc = JCC_E
                 if op == BcOp.Ne { jcc = JCC_NE }
                 st.brOffs.push(jc.asm.jccRel32(jcc))
@@ -597,6 +628,7 @@ func jitX64EmitCmpBranches(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
                 jc.asm.aluRI(6, RAX, 1)
             }
             jc.storeGpr(st.fn, a, RAX)
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
             st.cValid[a] = 0; st.fcReg[a] = -1
             st.pc += 1
             return true
@@ -695,7 +727,7 @@ func jitX64EmitCmpBranches(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
     }
 
     if op == BcOp.Jmp {
-        if a < st.pc && jc.hasSteps {
+        if a <= st.pc && jc.hasSteps {
             jc.asm.decR(R15)
             jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
         }
@@ -706,21 +738,30 @@ func jitX64EmitCmpBranches(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
     }
 
     if op == BcOp.JmpFalse {
+        if b <= st.pc && jc.hasSteps {
+            jc.asm.decR(R15)
+            jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
+        }
         ta = jc.pcBTy[st.pc]
         if ta == JT_STR {
             ga = jc.loadGpr(st.fn, a, RAX)
             jc.asm.movRR(RDI, R14)
             jc.asm.movRR(RSI, ga)
             jc.asm.callM(R14, 104)
-            jc.asm.testRR(RAX, RAX)
+            jc.asm.movRR(RDX, RAX)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+            jc.asm.testRR(RDX, RDX)
             st.brOffs.push(jc.asm.jccRel32(JCC_E))
             st.brTargets.push(b)
         } else if ta == JT_FLT {
             xa = jc.loadFlt(st.fn, a, ta, 14, st.fcReg)
             jc.asm.xorpdXX(15, 15)
             jc.asm.ucomisdXX(xa, 15)
+            jIsNan = jc.asm.jccRel32(JCC_P)
             st.brOffs.push(jc.asm.jccRel32(JCC_E))
             st.brTargets.push(b)
+            jc.asm.patchRel32(jIsNan, jc.asm.pos)
         } else {
             ga = jc.loadGpr(st.fn, a, RAX)
             jc.asm.testRR(ga, ga)
@@ -742,26 +783,47 @@ func jitX64EmitCallRetPrint(jc: JitCompiler, st: JitEmitState, op: int, a: int, 
         intIdx = 0
         fltIdx = 0
         cOff = jc.pcCallOff[st.pc]
+        # Stage outgoing arguments via stack to prevent XMM/GPR parallel-move clobbers (e.g. f(b, a))
+        intArgs = List<int>()
+        fltArgs = List<int>()
         for ai in range(callee.arity) {
             srcV = c + ai
             srcTy = jc.callArgTys[cOff + ai]
             if callee.paramTy[ai] == JT_FLT {
                 sx = jc.loadFlt(st.fn, srcV, srcTy, 14, st.fcReg)
-                jc.asm.movsdXX(fltIdx, sx)
+                jc.asm.movqRX(RAX, sx)
+                jc.asm.push(RAX)
+                fltArgs.push(fltIdx)
                 fltIdx += 1
             } else {
                 sg = jc.loadGpr(st.fn, srcV, RAX)
-                jc.asm.movRR(argGprs[intIdx], sg)
+                jc.asm.push(sg)
+                intArgs.push(intIdx)
                 intIdx += 1
             }
+        }
+        # Pop in exact reverse push order into target ABI registers
+        pOrd = callee.arity - 1
+        fiPop = fltIdx - 1
+        iiPop = intIdx - 1
+        while pOrd >= 0 {
+            if callee.paramTy[pOrd] == JT_FLT {
+                jc.asm.pop(RAX)
+                jc.asm.movqXR(fiPop, RAX)
+                fiPop -= 1
+            } else {
+                jc.asm.pop(argGprs[iiPop])
+                iiPop -= 1
+            }
+            pOrd -= 1
         }
         if jc.hasSteps {
             jc.asm.decR(R15)
             jc.trapStepPatches.push(jc.asm.jccRel32(JCC_LE))
             jc.asm.incM(R14, 8)
             jc.asm.movRM(RAX, R14, 8)
-            jc.asm.movRM(RCX, R14, 16)
-            jc.asm.cmpRR(RAX, RCX)
+            jc.asm.movRM(R11, R14, 16)
+            jc.asm.cmpRR(RAX, R11)
             jc.trapDepthPatches.push(jc.asm.jccRel32(JCC_G))
         }
         jc.callPatchesOff.push(jc.asm.callRel32())
@@ -822,9 +884,13 @@ func jitX64EmitCallRetPrint(jc: JitCompiler, st: JitEmitState, op: int, a: int, 
             jc.asm.movRR(RDI, R14)
             jc.asm.movRI(RSI, vt)
             jc.asm.callM(R14, 40)
+            jc.asm.testRR(RAX, RAX)
+            jc.trapMemPatches.push(jc.asm.jccRel32(JCC_S))
         }
         jc.asm.movRR(RDI, R14)
         jc.asm.callM(R14, 48)
+        jc.asm.testRR(RAX, RAX)
+        jc.trapMemPatches.push(jc.asm.jccRel32(JCC_S))
         if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
         st.pc += 1
         return true
@@ -852,6 +918,8 @@ func jitX64EmitConvAndLen(jc: JitCompiler, st: JitEmitState, op: int, a: int, b:
             jc.asm.movRR(RDI, R14)
             jc.asm.movRI(RSI, tb)
             jc.asm.callM(R14, 56)
+            jc.asm.testRR(RAX, RAX)
+            jc.trapMemPatches.push(jc.asm.jccRel32(JCC_S))
             jc.storeGpr(st.fn, a, RAX)
             for ci in range(st.fn.frame) { st.fcReg[ci] = -1 }
             if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
@@ -866,7 +934,32 @@ func jitX64EmitConvAndLen(jc: JitCompiler, st: JitEmitState, op: int, a: int, b:
         if tb == JT_FLT {
             xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
             d = jc.dstGpr(st.fn, a, RAX)
+            # Match bcSafeFloatToInt / interpSafeFloatToInt: NaN/±Inf -> 0, saturate finite |x| >= 2^63
+            jc.asm.movqRX(RAX, xb)
+            jc.asm.movAbs(RDX, 9223372036854775807)
+            jc.asm.movRR(RCX, RAX)
+            jc.asm.andRR(RCX, RDX)
+            jc.asm.movAbs(RDX, 4890909195324358656)
+            jc.asm.cmpRR(RCX, RDX)
+            jInRange = jc.asm.jccRel32(JCC_B)
+            jc.asm.movAbs(RDX, 9218868437227405312)
+            jc.asm.cmpRR(RCX, RDX)
+            jNonFinite = jc.asm.jccRel32(JCC_AE)
+            jc.asm.testRR(RAX, RAX)
+            jNegSat = jc.asm.jccRel32(JCC_S)
+            jc.asm.movAbs(d, 9223372036854775807)
+            jDone1 = jc.asm.jmpRel32()
+            jc.asm.patchRel32(jNegSat, jc.asm.pos)
+            jc.asm.movAbs(d, -9223372036854775807 - 1)
+            jDone2 = jc.asm.jmpRel32()
+            jc.asm.patchRel32(jNonFinite, jc.asm.pos)
+            jc.asm.xorRR(d, d)
+            jDone3 = jc.asm.jmpRel32()
+            jc.asm.patchRel32(jInRange, jc.asm.pos)
             jc.asm.cvttsd2siRX(d, xb)
+            jc.asm.patchRel32(jDone1, jc.asm.pos)
+            jc.asm.patchRel32(jDone2, jc.asm.pos)
+            jc.asm.patchRel32(jDone3, jc.asm.pos)
             jc.finishGpr(st.fn, a, d)
         } else if tb == JT_STR {
             gb = jc.loadGpr(st.fn, b, RAX)
@@ -874,6 +967,12 @@ func jitX64EmitConvAndLen(jc: JitCompiler, st: JitEmitState, op: int, a: int, b:
             jc.asm.movRR(RSI, gb)
             jc.asm.callM(R14, 88)
             jc.storeGpr(st.fn, a, RAX)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        } else if tb == JT_LIST_I || tb == JT_LIST_F || tb == JT_LIST_UNK || tb == JT_NIL {
+            d = jc.dstGpr(st.fn, a, RAX)
+            jc.asm.movRI(d, 0)
+            jc.finishGpr(st.fn, a, d)
         } else {
             gb = jc.loadGpr(st.fn, b, RAX)
             jc.storeGpr(st.fn, a, gb)
@@ -895,6 +994,16 @@ func jitX64EmitConvAndLen(jc: JitCompiler, st: JitEmitState, op: int, a: int, b:
             jc.asm.callM(R14, 128)
             jc.asm.movsdXM(14, R14, 120)
             jc.storeFlt(st.fn, a, 14)
+            for ci in range(st.fn.frame) { st.fcReg[ci] = -1; st.fcNonZero[ci] = 0 }
+            if jc.needFconstReloadAfter(st.fn, st.pc) { jc.emitReloadFconsts(st.fn) }
+        } else if tb == JT_LIST_I || tb == JT_LIST_F || tb == JT_LIST_UNK || tb == JT_NIL {
+            dx = st.fn.vlocFlt[a]
+            if dx >= 0 {
+                jc.asm.xorpdXX(dx, dx)
+            } else {
+                jc.asm.xorpdXX(14, 14)
+                jc.storeFlt(st.fn, a, 14)
+            }
         } else {
             gb = jc.loadGpr(st.fn, b, RAX)
             dx = st.fn.vlocFlt[a]
@@ -944,6 +1053,8 @@ func jitX64EmitListAllocPush(jc: JitCompiler, st: JitEmitState, op: int, a: int,
         jc.asm.movRR(RDI, R14)
         jc.asm.movRI(RSI, 16)
         jc.asm.callM(R14, 136)  # cbListNew
+        jc.asm.testRR(RAX, RAX)
+        jc.trapMemPatches.push(jc.asm.jccRel32(JCC_E))
         jc.storeGpr(st.fn, a, RAX)
         if st.fn.hoistListVreg == a && st.fn.hoistListPtrReg >= 0 {
             jc.asm.movRM(st.fn.hoistListPtrReg, RAX, 0)
@@ -973,6 +1084,8 @@ func jitX64EmitListAllocPush(jc: JitCompiler, st: JitEmitState, op: int, a: int,
             jc.asm.movRR(RSI, gn)
             jc.asm.movRR(RDI, R14)
             jc.asm.callM(R14, 152)  # cbListFillI (calloc zero-fill fast path)
+            jc.asm.testRR(RAX, RAX)
+            jc.trapMemPatches.push(jc.asm.jccRel32(JCC_E))
             jc.storeGpr(st.fn, a, RAX)
             if st.fn.hoistListVreg == a && st.fn.hoistListPtrReg >= 0 {
                 jc.asm.movRM(st.fn.hoistListPtrReg, RAX, 0)
@@ -993,9 +1106,9 @@ func jitX64EmitListAllocPush(jc: JitCompiler, st: JitEmitState, op: int, a: int,
             jc.asm.pop(RDX)
             jc.asm.pop(RCX)
         }
-        # Inline hardware rep stosq fill: RAX=hdr, RCX=cnt, RDX=raw64 val
+        # Trap cleanly on NULL allocation failure (never dereference NULL or write OOB!)
         jc.asm.testRR(RAX, RAX)
-        jSkip1 = jc.asm.jccRel32(JCC_E)
+        jc.trapMemPatches.push(jc.asm.jccRel32(JCC_E))
         jc.asm.testRR(RCX, RCX)
         jSkip2 = jc.asm.jccRel32(JCC_LE)
         jc.asm.movRM(RDI, RAX, 0)
@@ -1003,7 +1116,6 @@ func jitX64EmitListAllocPush(jc: JitCompiler, st: JitEmitState, op: int, a: int,
         jc.asm.movRR(RAX, RDX)
         jc.asm.repStosq()
         jc.asm.movRR(RAX, RSI)
-        jc.asm.patchRel32(jSkip1, jc.asm.pos)
         jc.asm.patchRel32(jSkip2, jc.asm.pos)
         jc.storeGpr(st.fn, a, RAX)
         if st.fn.hoistListVreg == a && st.fn.hoistListPtrReg >= 0 {
@@ -1026,6 +1138,8 @@ func jitX64EmitListAllocPush(jc: JitCompiler, st: JitEmitState, op: int, a: int,
         jc.asm.movRR(RDI, R14)
         jc.asm.movRR(RSI, gLst)
         jc.asm.callM(R14, 144)  # cbListGrow
+        jc.asm.testRR(RAX, RAX)
+        jc.trapMemPatches.push(jc.asm.jccRel32(JCC_E))
         jc.emitReloadFconsts(st.fn)
         jc.asm.patchRel32(jFast, jc.asm.pos)
         # Note: on slow path, callee-saved regs survived; reload gLst if spilled

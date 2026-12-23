@@ -25,7 +25,7 @@ module "game_math" {
     assertEq(reg.lookupMember("Vec2", "x"), "float")
     assertEq(reg.lookupMember("Axis", "X"), "Axis")
     assertTrue(reg.lookupGlobal("console") >= 0)
-    assertEq(reg.lookupMember("Math", "floor"), "(float) -> int")
+    assertEq(reg.lookupMember("Math", "floor"), "(number) -> number")
 }
 
 test "strict static type checker rejects dynamic any and enforces static types" {

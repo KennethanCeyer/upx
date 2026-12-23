@@ -1,0 +1,346 @@
+# Aggressive Engine Resilience & Error-Path Matrix for `upx`
+# Stress-tests remaining error/edge/boundary paths across UsInterp, BcVM, FastVM, JIT,
+# UsParser, UsTypeChecker, CLI/REPL, and v0.5.0 stdlib modules under strict & trusted sandboxes.
+
+import file
+import time
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import usParseSource, usParseSourceWithOpts from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import UsInterp from interp
+import BcChunk, BcOp, bcCompileProgram, bcRun, bcRunResult from bytecode
+import jitRunDirect, jitRunWithDeoptFallback from jit
+import jitIsX64Linux from jit_runtime
+import fastCompileUp, fastRunVm from upx_fast
+import upxRunCli, upxReplHandleLine, upxFormatStats, upxFormatRuntimeError, upxPrintDiags from cli
+
+## Helper to run code in UsInterp with the given SandboxPolicy.
+func engRunVm(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
+    vm = UsInterp(src, fname, pol)
+    vm.runProgram()
+    return vm
+}
+
+test "adversarial engine 1: Array[T|N] bounds/types, Bytes/ByteBuf OOB & compound, range step 0, typed match" {
+    # 1. Array[T|N] for float, str, bool padding + >16M cap rejection
+    vmArr = engRunVm("""
+func main() {
+    af: Array[float|3] = [1.5]
+    as1: Array[str|3] = ["x"]
+    ab: Array[bool|3] = [true]
+    print(len(af), af[1], len(as1), as1[2] == "", len(ab), ab[2])
+}
+""", "arr_pad.up", sandboxTrusted())
+    assertFalse(vmArr.hasError)
+    assertEq(vmArr.outputs[0], "3 0 3 true 3 false")
+
+    vmArrBig = engRunVm("""
+func main() {
+    huge: Array[int|20000000] = [1]
+    print(len(huge))
+}
+""", "arr_huge.up", sandboxTrusted())
+    assertTrue(vmArrBig.hasError)
+    assertTrue(vmArrBig.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 2. Bytes & ByteBuf OOB index assignment, compound index assign, and nested Json assignment
+    vmBOob = engRunVm("func main() { b = bytes.alloc(4); b[9] = 1 }\n", "b_oob.up", sandboxTrusted())
+    assertTrue(vmBOob.hasError)
+    assertTrue(vmBOob.errMsg.contains("E_BOUNDS"))
+
+    vmBbOob = engRunVm("func main() { bb = bytes.buf(4); bb.push(1); bb[9] = 2 }\n", "bb_oob.up", sandboxTrusted())
+    assertTrue(vmBbOob.hasError)
+    assertTrue(vmBbOob.errMsg.contains("E_BOUNDS"))
+
+    vmBbComp = engRunVm("""
+func main() {
+    bb = bytes.buf(4)
+    bb.push(10)
+    bb[0] += 5
+    j1 = json.object()
+    j2 = json.object()
+    j2.setInt("k", 7)
+    j1["nested"] = j2
+    print(bb.get(0), j1.get("nested").get("k").asInt())
+}
+""", "bb_comp_json.up", sandboxTrusted())
+    assertFalse(vmBbComp.hasError)
+    assertEq(vmBbComp.outputs[0], "15 7")
+
+    # 3. range() step == 0 must raise E_RANGE_STEP
+    vmRng0 = engRunVm("""
+func main() {
+    for i in range(0, 10, 0) { print(i) }
+}
+""", "rng_step0.up", sandboxTrusted())
+    assertTrue(vmRng0.hasError)
+    assertTrue(vmRng0.errMsg.contains("E_RANGE_STEP"))
+
+    # 4. Typed match arms (`x: int => ...`), labeled loop, and `out` cleanup expression
+    vmMatch = engRunVm("""
+func classify(v) -> str {
+    match v {
+        n: int => return "int:" + str(n)
+        s: str => return "str:" + s
+        _ => return "other"
+    }
+}
+func main() {
+    log = []
+    func runWithOut() -> int {
+        out { log.push("cleaned") }
+        return 7
+    }
+    r = runWithOut()
+    outer: for i in range(3) {
+        if i == 1 { break }
+    }
+    print(classify(42), classify("hi"), classify(true), r, len(log))
+}
+""", "match_out_lbl.up", sandboxTrusted())
+    assertFalse(vmMatch.hasError)
+    assertEq(vmMatch.outputs[0], "int:42 str:hi other 7 1")
+}
+
+test "adversarial engine 2: FastVM & BcVM type/arithmetic/list/mod/OOM/timeout traps + JIT non-zero/float listFill" {
+    # 1. FastVM typed params, comments, float mod, float/int list formatting, unsupported fallback
+    fastSrc = """# FastVM comment line
+func helper(a: int, b: float, c: str, d: bool, xs: List<int>, fs: List<float>) -> nil {
+    m = b % 2.0
+    print(a, m, c, d, xs, fs)
+}
+func main() {
+    xs = listFill(3, 7)
+    fs = listFill(2, 1.5)
+    helper(5, 5.5, "ok", true, xs, fs)
+}
+"""
+    fp = fastCompileUp(fastSrc)
+    if fp.ok {
+        outsF = List<str>()
+        errF = fastRunVm(fp, sandboxTrusted(), outsF)
+        assertEq(errF, "")
+        assertEq(outsF[0], "5 1.5 ok true [7, 7, 7] [1.5, 1.5]")
+    }
+
+    # Unsupported List<str> cleanly falls back (fp.ok == false) without crashing
+    fpUnsup = fastCompileUp("func f(xs: List<str>) -> nil { print(len(xs)) }\nfunc main() { f([\"a\"]) }\n")
+    assertFalse(fpUnsup.ok)
+
+    # FastVM division/modulo/floor-div type errors and div-by-zero
+    fastErrs = [
+        "func main() { x = \"a\"; print(x / 2) }\n",
+        "func main() { x = \"a\"; print(x // 2) }\n",
+        "func main() { x = \"a\"; print(x - 2) }\n",
+        "func main() { print(10 / 0) }\n",
+        "func main() { print(10 % 0) }\n",
+        "func main() { print(10.0 / 0.0) }\n",
+        "func main() { print(10.0 % 0.0) }\n",
+    ]
+    for fi in range(len(fastErrs)) {
+        fpe = fastCompileUp(fastErrs[fi])
+        if fpe.ok {
+            oe = List<str>()
+            ee = fastRunVm(fpe, sandboxTrusted(), oe)
+            assertTrue(ee.contains("E_TYPE") || ee.contains("E_DIV_ZERO"))
+        }
+    }
+
+    # 2. BcVM type errors across Add, Sub, Div, FloorDiv, AddImm, SubImm + tickWork step budget on huge list equality
+    bcErrs = [
+        "func main() { x = nil; y = 1; print(x + y) }\n",
+        "func main() { x = nil; y = 1; print(x - y) }\n",
+        "func main() { x = \"a\"; y = 2; print(x / y) }\n",
+        "func main() { x = \"a\"; y = 2; print(x // y) }\n",
+        "func main() { x = nil; x += 1; print(x) }\n",
+        "func main() { x = nil; x -= 1; print(x) }\n",
+    ]
+    for bi in range(len(bcErrs)) {
+        pb = usParseSource(bcErrs[bi], "bc_type_" + str(bi) + ".up")
+        bcb = bcCompileProgram(pb, "bc_type_" + str(bi) + ".up")
+        if bcb.ok {
+            ob = List<str>()
+            eb = bcRun(bcb, sandboxTrusted(), ob)
+            assertTrue(eb.contains("E_TYPE"))
+        }
+    }
+
+    # BcVM tickWork step budget during large list comparison (ticks every 256 elements) + cross-type int/float list eq
+    polStep = sandboxStrict()
+    polStep.maxSteps = 5
+    pEq = usParseSource("func main() { a = listFill(5000, 1); b = listFill(5000, 1); print(a == b) }\n", "bc_eq_step.up")
+    bcEq = bcCompileProgram(pEq, "bc_eq_step.up")
+    outsEq = List<str>()
+    errEq = bcRun(bcEq, polStep, outsEq)
+    assertTrue(errEq.contains("E_SANDBOX"))
+
+    pMixEq = usParseSource("func main() { a = listFill(4, 1); b = listFill(4, 1.0); print(a == b, b == a, b == b, a.contains(1), b.contains(1.0)) }\n", "bc_mix_eq.up")
+    bcMixEq = bcCompileProgram(pMixEq, "bc_mix_eq.up")
+    outsMixEq = List<str>()
+    assertEq(bcRun(bcMixEq, sandboxTrusted(), outsMixEq), "")
+    assertEq(outsMixEq[0], "true true true true true")
+
+    # 3. JIT non-zero fillListI, fillListF, and printing List<float> (covers jit_runtime.up lines 242-267 & 320-336!)
+    jitListSrc = """
+func main() {
+    a = listFill(5, 9)
+    b = listFill(4, 2.5)
+    print(a, b)
+}
+"""
+    pJl = usParseSource(jitListSrc, "jit_fill_nz.up")
+    bcJl = bcCompileProgram(pJl, "jit_fill_nz.up")
+    outsBjl = List<str>()
+    assertEq(bcRun(bcJl, sandboxTrusted(), outsBjl), "")
+    assertEq(outsBjl[0], "[9, 9, 9, 9, 9] [2.5, 2.5, 2.5, 2.5]")
+    if jitIsX64Linux() {
+        outsJjl = List<str>()
+        jr = jitRunDirect(bcJl, sandboxTrusted(), outsJjl)
+        if jr.supported {
+            assertEq(jr.err, "")
+            assertEq(outsJjl[0], "[9, 9, 9, 9, 9] [2.5, 2.5, 2.5, 2.5]")
+        }
+    }
+}
+
+test "adversarial engine 3: stdlib impure failures (compress, encoding, toml/yaml/csv, regex, io, set, pipe, process)" {
+    # 1. Corrupt compress/encoding/toml/yaml/csv/regex inputs must raise clean errors (never crash!)
+    vmStd = engRunVm("""
+func main() {
+    errs = 0
+    try { _ = compress.gzipDecompress(bytes.fromStr("not-gzip-data")) } catch e { errs += 1 }
+    try { _ = compress.zlibDecompress(bytes.fromStr("not-zlib-data")) } catch e { errs += 1 }
+    try { _ = encoding.base64DecodeBytes("!!!invalid!!!") } catch e { errs += 1 }
+    try { _ = encoding.hexDecodeBytes("zzzz") } catch e { errs += 1 }
+    try { _ = regex.compile("[unclosed") } catch e { errs += 1 }
+    try { _ = toml.parse("===[[[bad") } catch e { errs += 1 }
+    try { _ = crypto.hexDec("zzzz") } catch e { errs += 1 }
+    # Set full operations + frozen mutation rejection
+    s1 = Set<int>(); s1.add(1); s1.add(2)
+    s2 = Set<int>(); s2.add(2); s2.add(3)
+    su = s1.union(s2)
+    si = s1.intersect(s2)
+    sd = s1.diff(s2)
+    sc = s1.clone()
+    sc.delete(1)
+    sc.clear()
+    freeze s1
+    try { s1.add(9) } catch e { errs += 1 }
+    try { s1.delete(1) } catch e { errs += 1 }
+    try { s1.clear() } catch e { errs += 1 }
+    # Pipe closed-send error
+    p = Pipe()
+    p.send(10)
+    v = p.recv()
+    p.close()
+    try { p.send(20) } catch e { errs += 1 }
+    print(errs >= 7, su.len(), si.len(), sd.len(), sc.isEmpty(), v)
+}
+""", "stdlib_impure.up", sandboxTrusted())
+    assertFalse(vmStd.hasError)
+    assertEq(vmStd.outputs[0], "true 3 1 1 true 10")
+
+    # 2. Sandboxed io.eprint / eprintln / flush and blocked io.readLine / readAll
+    vmIoOk = engRunVm("""
+func main() {
+    io.eprint("e1")
+    io.eprintln("e2")
+    io.flush()
+}
+""", "io_sbx.up", sandboxStrict())
+    assertFalse(vmIoOk.hasError)
+    assertEq(len(vmIoOk.outputs), 2)
+
+    vmIoBlk = engRunVm("func main() { _ = io.readAll() }\n", "io_blk.up", sandboxStrict())
+    assertTrue(vmIoBlk.hasError)
+    assertTrue(vmIoBlk.errMsg.startsWith("E_SANDBOX"))
+
+    # 3. Bytes OOB reads & writes across all endianness widths
+    vmBytesOob = engRunVm("""
+func main() {
+    b = bytes.alloc(2)
+    caught = 0
+    try { _ = b.readU32Le(0) } catch e { caught += 1 }
+    try { _ = b.writeI64Be(0, 1) } catch e { caught += 1 }
+    try { _ = b.readF64Le(0) } catch e { caught += 1 }
+    try { _ = b.copyFrom(0, bytes.alloc(4), 0, 4) } catch e { caught += 1 }
+    try { _ = b.get(-1) } catch e { caught += 1 }
+    try { _ = b.set(5, 1) } catch e { caught += 1 }
+    print(caught)
+}
+""", "bytes_oob_matrix.up", sandboxTrusted())
+    assertFalse(vmBytesOob.hasError)
+    assertEq(vmBytesOob.outputs[0], "6")
+
+    # 4. ChildProcess negative/oversized read clamping + WithStmt auto-close
+    vmProc = engRunVm("""
+func main() {
+    with process.spawn(["/bin/echo", "hello_pipe"], "") as ch {
+        out = ch.read(64)
+        err = ch.readStderr(-5)
+        rc = ch.wait()
+        print(out.trim(), len(err), rc)
+    }
+}
+""", "proc_with.up", sandboxTrusted())
+    assertFalse(vmProc.hasError)
+    assertEq(vmProc.outputs[0], "hello_pipe 0 0")
+}
+
+test "adversarial engine 4: CLI error paths, stats formatting, colored diagnostics, and parser edge constructs" {
+    # 1. CLI unknown flags on eval/check + stats output + colored runtime error formatting
+    assertEq(upxRunCli(["upx", "eval", "--bogus-flag", "1+1"]), 1)
+    assertEq(upxRunCli(["upx", "check", "--bogus-flag", "missing.up"]), 1)
+
+    tmpFile = "/tmp/upx_cli_stats_" + str(time.nowUs()) + ".up"
+    _ = file.writeAll(tmpFile, "func main() {\n  s = 0\n  for i in range(100) { s += i }\n  print(s)\n}\n")
+    assertEq(upxRunCli(["upx", "run", "--stats", "--no-color", tmpFile]), 0)
+    assertEq(upxRunCli(["upx", "run", "--stats", "--no-jit", "--no-color", tmpFile]), 0)
+    _ = file.remove(tmpFile)
+
+    # REPL error paths (:type syntax/type error, :print runtime error)
+    rDecls = List<str>()
+    rStmts = List<str>()
+    rPol = sandboxStrict()
+    assertTrue(upxReplHandleLine(":type func ( {", rDecls, rStmts, rPol))
+    assertTrue(upxReplHandleLine(":type 1 + \"bad\"", rDecls, rStmts, rPol))
+    assertTrue(upxReplHandleLine(":print 1 / 0", rDecls, rStmts, rPol))
+
+    # Colored diagnostics & runtime error formatting paths
+    sFmt = upxFormatStats("jit", 1234567, 0, 42, true)
+    assertTrue(sFmt.contains("jit"))
+    errFmt = upxFormatRuntimeError("E_DIV_ZERO: division by zero", "a.up", "x = 1 / 0\n", 1, 5, ["main:1"], true)
+    assertTrue(errFmt.contains("E_DIV_ZERO"))
+    pBad = usParseSource("func ( {\n", "bad_color.up")
+    srcs = Map<str, str>(); srcs["bad_color.up"] = "func ( {\n"
+    upxPrintDiags(pBad.diags, srcs, true)
+
+    # 2. Parser expression/statement edge constructs: typed arrows, yield, do-while, switch, bitwise/shift/cast
+    edgeSrc = """
+func* gen(n: int) {
+    yield n
+    yield* [1, 2]
+}
+const fn1 = (x: int): int => { return x + 1 }
+const fn2 = <T>(x: T) => x
+const fn3 = (a: int, b: int) -> int => a + b
+func main() {
+    x = 10 as? int
+    y = 0
+    do { y += 1 } while (y < 3)
+    switch (y) {
+        case 1: y = 10; break
+        case 3: y = 30; break
+        default: y = 0
+    }
+    print(fn1(2), fn3(3, 4), y, x)
+}
+main()
+"""
+    pEdge = usParseSource(edgeSrc, "edge_syntax.upx")
+    assertEq(len(pEdge.errs), 0)
+    vmEdge = engRunVm(edgeSrc, "edge_syntax.upx", sandboxTrusted())
+    assertFalse(vmEdge.hasError)
+    assertEq(vmEdge.outputs[0], "3 7 30 10")
+}

@@ -1,0 +1,301 @@
+# Aggressive Type System, Boxing/Unboxing, Inheritance, Casting, Frozen, and JIT Parity Tests for `upx`.
+# Covers:
+# 1. JIT JT_NIL type-merge safety (nil + List / nil + float never SIGSEGV or leak uninitialized XMM)
+# 2. JIT multi-arg float & int argument swap calls (`f(b, a)` / `f(c, a, b)`) with zero XMM/GPR clobber
+# 3. JIT `BcOp.Not` on float `0.0`, `-0.0`, `1.5`, `NaN`, `Inf` after string-call XMM clobber
+# 4. 20-level deep class inheritance `is`/`as`/`as?`, plain `{}` `is Map`, Json unboxing, and frozen immutability
+# 5. Cross-engine `bool + int` parity and strict static type rejection matrix
+
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import bcCompileProgram, bcRunResult from bytecode
+import jitRunWithDeoptFallback from jit
+import UsInterp from interp
+
+## Verifies identical stdout across Interpreter, Bytecode VM, and JIT (with deopt fallback).
+func upxAssert3Way(src: str, expected: str) -> nil {
+    polI = sandboxTrusted()
+    polI.allowJit = false
+    vm = UsInterp(src, "t3.up", polI)
+    vm.disableFastPath = true
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs.join("|"), expected)
+
+    p = usParseSource(src, "t3.up")
+    assertEq(len(p.errs), 0)
+    bc = bcCompileProgram(p, "t3.up")
+    assertTrue(bc.ok)
+    outB = List<str>()
+    resB = bcRunResult(bc, sandboxTrusted(), outB)
+    assertTrue(resB.ok)
+    assertEq(outB.join("|"), expected)
+
+    outJ = List<str>()
+    resJ = jitRunWithDeoptFallback(bc, sandboxTrusted(), outJ)
+    assertTrue(resJ.supported)
+    assertEq(resJ.err, "")
+    assertEq(outJ.join("|"), expected)
+}
+
+test "adversarial upx JIT parity: JT_NIL merges, multi-arg XMM/GPR swaps, float Not + NaN, and bool AddImm" {
+    # 1. nil merged with List or float must safely fall back to Bytecode VM (never NULL deref or garbage XMM!)
+    nilListSrc = """x = nil
+if false { x = listFill(4, 9) }
+print(x == nil, x ?? 77)
+"""
+    upxAssert3Way(nilListSrc, "true 77")
+
+    nilFltSrc = """x = nil
+if false { x = 3.5 }
+print(x == nil, x ?? 2.5)
+"""
+    upxAssert3Way(nilFltSrc, "true 2.5")
+
+    # 2. Multi-arg float & int argument swaps (`f(b, a)`, `f(c, a, b)`) must NOT clobber XMM0/XMM1 or GPRs!
+    swapFltSrc = """func sub2(a: float, b: float) -> float { return a - b }
+func rot3(a: float, b: float, c: float) -> float { return a * 100.0 + b * 10.0 + c }
+func driver(x: float, y: float, z: float) -> float {
+    r1 = sub2(y, x)
+    r2 = rot3(z, x, y)
+    r3 = rot3(y, z, x)
+    return r1 + r2 + r3
+}
+print(driver(1.0, 2.0, 3.0), driver(4.5, 1.5, 2.5))
+"""
+    upxAssert3Way(swapFltSrc, "544 473")
+
+    swapIntSrc = """func order4(a: int, b: int, c: int, d: int) -> int { return a * 1000 + b * 100 + c * 10 + d }
+func idrv(a: int, b: int, c: int, d: int) -> int {
+    return order4(d, c, b, a) + order4(b, d, a, c)
+}
+print(idrv(1, 2, 3, 4))
+"""
+    upxAssert3Way(swapIntSrc, "6734")
+
+    # 3. Float !0.0, !-0.0, !1.5, !NaN, !Inf right after string !"" (verifies setccR & fcReg reload!)
+    notFltSrc = """z = 0.0
+nz = -z
+nan = (1e308 * 10.0) - (1e308 * 10.0)
+inf = 1e308 * 10.0
+print(!"", !"abc", !z, !nz, !1.5, !nan, !inf)
+"""
+    upxAssert3Way(notFltSrc, "true false true true false false false")
+
+    # 4. bool + int AddImm parity (`true + 1 == 2`, `false + 5 == 5`)
+    boolAddSrc = """b = true
+c = false
+print(b + 1, c + 5)
+"""
+    pBa = usParseSource(boolAddSrc, "bool_add.up")
+    bcBa = bcCompileProgram(pBa, "bool_add.up")
+    assertTrue(bcBa.ok)
+    outB = List<str>()
+    assertTrue(bcRunResult(bcBa, sandboxTrusted(), outB).ok)
+    assertEq(outB[0], "2 5")
+    outJ = List<str>()
+    resJ = jitRunWithDeoptFallback(bcBa, sandboxTrusted(), outJ)
+    assertTrue(resJ.supported)
+    assertEq(resJ.err, "")
+    assertEq(outJ[0], "2 5")
+}
+
+test "adversarial upx inheritance, boxing/unboxing, frozen immutability, and strict static rejection" {
+    # 1. 20-level deep inheritance hierarchy `is` / `as` / `as?` (exceeds old 16-level cap!)
+    sbCls = StrBuf()
+    sbCls.append("class H0 { v: int; func init(v: int) { this.v = v } }\n")
+    for lv in range(1, 21) {
+        sbCls.append("class H" + str(lv) + " : H" + str(lv - 1) + " { func init(v: int) { this.v = v } }\n")
+    }
+    sbCls.append("class HSib : H0 { func init(v: int) { this.v = v } }\n")
+    sbCls.append("""x = H20(99)
+print(x is H0, x is H10, x is H20, x is HSib)
+print((x as? H0) != nil, (x as? HSib) == nil)
+m = { a: 1 }
+print(m is Map)
+""")
+    vmH = UsInterp(sbCls.str(), "deep_hier.up", sandboxTrusted())
+    vmH.disableFastPath = true
+    vmH.runProgram()
+    assertFalse(vmH.hasError)
+    assertEq(vmH.outputs.join("|"), "true true true false|true true|true")
+
+    # 2. Frozen immutability MUST block AssignExpr `(obj.x = 1)`, `(arr[0] = 1)`, `(m["k"] = 1)` AND `Map.set/delete/clear`!
+    frozenCases = [
+        "xs = [1, 2, 3]; freeze xs; (xs[0] = 99)",
+        "o = { a: 1 }; freeze o; (o.a = 99)",
+        "o = { a: 1 }; freeze o; (o[\"a\"] = 99)",
+        "m = Map(); m.set(\"k\", 1); freeze m; m.set(\"k\", 2)",
+        "m = Map(); m.set(\"k\", 1); freeze m; m.delete(\"k\")",
+        "m = Map(); m.set(\"k\", 1); freeze m; m.clear()",
+        "xs = [1, 2, 3]; freeze xs; xs.clear()",
+        "xs = [1, 2, 3]; freeze xs; xs.reverse()",
+        "xs = [3, 1, 2]; freeze xs; xs.sort()",
+    ]
+    for fi in range(len(frozenCases)) {
+        vmF = UsInterp(frozenCases[fi], "frz_" + str(fi) + ".up", sandboxTrusted())
+        vmF.disableFastPath = true
+        vmF.runProgram()
+        assertTrue(vmF.hasError)
+        assertTrue(vmF.errMsg.contains("E_FROZEN"))
+    }
+
+    # 3. Json unboxing & nil cast error traps
+    jSrc = """doc = json.parse("{\\"i\\":7,\\"s\\":\\"hi\\",\\"n\\":null}")
+print(doc["i"] is int, doc["s"] is str, doc["n"] is nil)
+print((doc["s"] as? int) == nil, (doc["n"] as? int) == nil)
+caught = 0
+try { _ = doc["s"] as int } catch e { caught += 1 }
+try { _ = nil as int } catch e { caught += 1 }
+print(caught)
+"""
+    vmJ = UsInterp(jSrc, "json_box.up", sandboxTrusted())
+    vmJ.disableFastPath = true
+    vmJ.runProgram()
+    assertFalse(vmJ.hasError)
+    assertEq(vmJ.outputs.join("|"), "true true true|true true|2")
+
+    # 4. Static typechecker rejects `any` (including nested/optional/array/fn forms), invalid casts, and incompatible assignments
+    badStatic = [
+        "let x: any = 1\n",
+        "let x: any? = nil\n",
+        "func g(f: (any) -> int) -> int { return 0 }\n",
+        "let a: Array[any|4] = [1, 2, 3, 4]\n",
+        "let b: List<any?> = []\n",
+        "let x: int = \"bad\"\n",
+        "func f(a: int) -> int { return a }\n_ = f(\"str\")\n",
+    ]
+    for bi in range(len(badStatic)) {
+        ps = usParseSource(badStatic[bi], "bad_st_" + str(bi) + ".up")
+        reg = TypeRegistry()
+        td = usCheckProgram(ps, reg)
+        assertTrue(len(td) > 0)
+    }
+
+    # 5. 20-level deep class hierarchy ALSO passes static usCheckProgram (64-level parity with runtime!)
+    sbStaticH = StrBuf()
+    sbStaticH.append("class S0 { v: int; func init(v: int) { this.v = v }; func get() -> int { return this.v } }\n")
+    for lv in range(1, 21) {
+        sbStaticH.append("class S" + str(lv) + " : S" + str(lv - 1) + " { func init(v: int) { this.v = v } }\n")
+    }
+    sbStaticH.append("func useDeep(x: S20) -> int { y = x as S0; return y.get() + x.v }\n")
+    pDeep = usParseSource(sbStaticH.str(), "deep_st.up")
+    assertEq(len(pDeep.errs), 0)
+    tdDeep = usCheckProgram(pDeep, TypeRegistry())
+    assertEq(len(tdDeep), 0)
+}
+
+test "adversarial upx parity & soundness: big Mod/FloorDiv, spilled float params, str+fconst, super, as/is, aliased freeze" {
+    # 1. JIT Mod/FloorDiv with divisor > INT32_MAX (must NOT elide LoadInt!)
+    bigDivSrc = """func f(x: int) -> int { return x % 3000000000 }
+func g(x: int) -> int { return x // 3000000000 }
+print(f(5000000000), g(5000000000))
+"""
+    upxAssert3Way(bigDivSrc, "2000000000 1")
+
+    # 2. JIT spilled-first-float-param prologue XMM clobber guard
+    spillFltSrc = """func helper(x: float) -> float { return x * 2.0 }
+func calc(a: float, b: float) -> float {
+    t = b + 1.0
+    return helper(t) + a
+}
+print(calc(10.0, 2.0), calc(7.5, 1.5))
+"""
+    upxAssert3Way(spillFltSrc, "16 12.5")
+
+    # 3. JIT hoisted float constants surviving string Eq/Ne, JmpFalse, ToInt, ToFloat host callbacks
+    strFltSrc = """func testStrFlt(s: str) -> float {
+    x = 3.5
+    if s == "ok" { x = x + float("1.5") }
+    if s != "no" { x = x + 0.5 }
+    if s { x = x + 2.5 }
+    return x + float(int("4")) + 3.5
+}
+print(testStrFlt("ok"))
+"""
+    upxAssert3Way(strFltSrc, "15.5")
+
+    # 4. Bool SubImm/Add/Neg, List printing, and `for i in range(0, i)` 3-way parity
+    boolSubSrc = """b = true
+c = false
+print(b - 1, c - 1, b + 1, -b)
+"""
+    pBs = usParseSource(boolSubSrc, "bool_sub.up")
+    bcBs = bcCompileProgram(pBs, "bool_sub.up")
+    assertTrue(bcBs.ok)
+    outBsB = List<str>()
+    assertTrue(bcRunResult(bcBs, sandboxTrusted(), outBsB).ok)
+    assertEq(outBsB[0], "0 -1 2 -1")
+    outBsJ = List<str>()
+    resBsJ = jitRunWithDeoptFallback(bcBs, sandboxTrusted(), outBsJ)
+    assertTrue(resBsJ.supported)
+    assertEq(resBsJ.err, "")
+    assertEq(outBsJ[0], "0 -1 2 -1")
+
+    forShadowSrc = """i = 5
+s = 0
+for i in range(0, i) { s = s + i }
+print(s)
+"""
+    upxAssert3Way(forShadowSrc, "10")
+
+    listPrintSrc = """xs = listFill(3, 7)
+print(xs)
+"""
+    upxAssert3Way(listPrintSrc, "[7, 7, 7]")
+
+    # 5. Safe NaN/Inf/huge float floor-div, int() conversions, and shift masking in Interpreter + VM
+    ubSrc = """nan = (1e308 * 10.0) - (1e308 * 10.0)
+print(int(nan), 1 << 64, 1 << 65, 64 >> 66)
+"""
+    upxAssert3Way(ubSrc, "0 1 2 16")
+
+    # 6. Runtime `as`/`as?`/`is` soundness (42 as Map MUST fail, 1 is number, Json is List/Map)
+    castSoundSrc = """print(1 is number, 1.5 is number, "a" is number)
+print(json.parse("[1,2]") is List, json.parse("{\\"a\\":1}") is Map)
+print((42 as? Map) == nil, (42 as? Set) == nil, (42 as? Bytes) == nil, ("x" as? UnknownType) == nil)
+caught = 0
+try { _ = 42 as Map } catch e { caught += 1 }
+try { _ = 42 as Set } catch e { caught += 1 }
+try { _ = "x" as UnknownType } catch e { caught += 1 }
+print(caught)
+"""
+    vmCs = UsInterp(castSoundSrc, "cast_sound.up", sandboxTrusted())
+    vmCs.disableFastPath = true
+    vmCs.runProgram()
+    assertFalse(vmCs.hasError)
+    assertEq(vmCs.outputs.join("|"), "true true false|true true|true true true true|3")
+
+    # 7. `super.method()` and `super(...)` parent dispatch
+    superSrc = """class Base {
+    v: int
+    func init(v: int) { this.v = v }
+    func speak() -> str { return "base:" + str(this.v) }
+}
+class Child : Base {
+    func init(v: int) { super(v * 2) }
+    func speak() -> str { return super.speak() + "+child" }
+}
+c = Child(21)
+print(c.speak())
+"""
+    vmSup = UsInterp(superSrc, "super_test.up", sandboxTrusted())
+    vmSup.disableFastPath = true
+    vmSup.runProgram()
+    assertFalse(vmSup.hasError)
+    assertEq(vmSup.outputs[0], "base:42+child")
+
+    # 8. Aliased `freeze m` MUST prevent mutation through alias reference
+    aliasFreezeSrc = """m = Map()
+a = m
+freeze m
+a.set("k", 1)
+"""
+    vmAf = UsInterp(aliasFreezeSrc, "alias_frz.up", sandboxTrusted())
+    vmAf.disableFastPath = true
+    vmAf.runProgram()
+    assertTrue(vmAf.hasError)
+    assertTrue(vmAf.errMsg.contains("E_FROZEN"))
+}

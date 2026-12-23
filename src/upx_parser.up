@@ -83,16 +83,22 @@ class UsParserState {
     scanPos: int
     scanLine: int
     scanCol: int
+    scanLastKind: int
+    scanTmplLen: int
+    scanDiagLen: int
     curTok: Tok
     prevTok: Tok
     diagLen: int
     errLen: int
     nodeLen: int
 
-    func init(sp: int, sl: int, sc: int, ct: Tok, pt: Tok, dl: int, el: int, nl: int) {
+    func init(sp: int, sl: int, sc: int, slk: int, stl: int, sdl: int, ct: Tok, pt: Tok, dl: int, el: int, nl: int) {
         this.scanPos = sp
         this.scanLine = sl
         this.scanCol = sc
+        this.scanLastKind = slk
+        this.scanTmplLen = stl
+        this.scanDiagLen = sdl
         this.curTok = ct
         this.prevTok = pt
         this.diagLen = dl
@@ -130,6 +136,10 @@ class UsParser {
     peekScanPos: int
     peekScanLine: int
     peekScanCol: int
+    peekScanLastKind: int
+    peekScanTmplLen: int
+    peekScanTmplTop: bool
+    peekScanHasTmplPush: bool
     noIn: bool
     noAs: bool
     inCondHeader: bool
@@ -164,6 +174,10 @@ class UsParser {
         this.peekScanPos = 0
         this.peekScanLine = 1
         this.peekScanCol = 1
+        this.peekScanLastKind = 0
+        this.peekScanTmplLen = 0
+        this.peekScanTmplTop = false
+        this.peekScanHasTmplPush = false
         this.noIn = false
         this.noAs = false
         this.inCondHeader = false
@@ -201,6 +215,12 @@ class UsParser {
             this.sc.pos = this.peekScanPos
             this.sc.line = this.peekScanLine
             this.sc.col = this.peekScanCol
+            this.sc.lastKind = this.peekScanLastKind
+            if this.peekScanHasTmplPush {
+                this.sc.tripleTmplStack.push(this.peekScanTmplTop)
+            } else {
+                while len(this.sc.tripleTmplStack) > this.peekScanTmplLen { _ = this.sc.tripleTmplStack.pop() }
+            }
             this.hasPeek = false
         } else {
             this.curTok = this.sc.nextTok()
@@ -221,14 +241,18 @@ class UsParser {
 
     ## Performs save on UsParser and returns UsParserState.
     func save() -> UsParserState {
-        return UsParserState(this.sc.pos, this.sc.line, this.sc.col, this.cloneTok(this.curTok), this.cloneTok(this.prevTok), len(this.diags), len(this.errs), len(this.nodes))
+        return UsParserState(this.sc.pos, this.sc.line, this.sc.col, this.sc.lastKind, len(this.sc.tripleTmplStack), len(this.sc.diags), this.cloneTok(this.curTok), this.cloneTok(this.prevTok), len(this.diags), len(this.errs), len(this.nodes))
     }
 
     ## Performs restore on UsParser.
     func restore(st: UsParserState) -> nil {
+        if this.depthExceeded { return }
         this.sc.pos = st.scanPos
         this.sc.line = st.scanLine
         this.sc.col = st.scanCol
+        this.sc.lastKind = st.scanLastKind
+        while len(this.sc.tripleTmplStack) > st.scanTmplLen { _ = this.sc.tripleTmplStack.pop() }
+        while len(this.sc.diags) > st.scanDiagLen { _ = this.sc.diags.pop() }
         this.curTok = this.cloneTok(st.curTok)
         this.prevTok = this.cloneTok(st.prevTok)
         this.hasPeek = false
@@ -243,13 +267,27 @@ class UsParser {
             p0 = this.sc.pos
             l0 = this.sc.line
             c0 = this.sc.col
+            lk0 = this.sc.lastKind
+            tl0 = len(this.sc.tripleTmplStack)
+            dl0 = len(this.sc.diags)
             this.peekTokCache = this.sc.nextTok()
             this.peekScanPos = this.sc.pos
             this.peekScanLine = this.sc.line
             this.peekScanCol = this.sc.col
+            this.peekScanLastKind = this.sc.lastKind
+            this.peekScanTmplLen = len(this.sc.tripleTmplStack)
+            this.peekScanHasTmplPush = len(this.sc.tripleTmplStack) > tl0
+            if this.peekScanHasTmplPush {
+                this.peekScanTmplTop = this.sc.tripleTmplStack[len(this.sc.tripleTmplStack) - 1]
+            } else {
+                this.peekScanTmplTop = false
+            }
             this.sc.pos = p0
             this.sc.line = l0
             this.sc.col = c0
+            this.sc.lastKind = lk0
+            while len(this.sc.tripleTmplStack) > tl0 { _ = this.sc.tripleTmplStack.pop() }
+            while len(this.sc.diags) > dl0 { _ = this.sc.diags.pop() }
             this.hasPeek = true
         }
         return this.peekTokCache
@@ -348,7 +386,7 @@ class UsParser {
             this.curTok = Tok(TokKind.Gt, ">", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
             return true
         }
-        if t.kind == UsTok.UShr {
+        if t.kind == UsTok.UShr || t.kind == TokKind.Ushr {
             this.hasPeek = false
             this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
             this.curTok = Tok(TokKind.Shr, ">>", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
@@ -358,6 +396,18 @@ class UsParser {
             this.hasPeek = false
             this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
             this.curTok = Tok(TokKind.Assign, "=", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
+            return true
+        }
+        if t.kind == TokKind.ShrAssign {
+            this.hasPeek = false
+            this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
+            this.curTok = Tok(TokKind.Ge, ">=", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
+            return true
+        }
+        if t.kind == UsTok.UShrAssign || t.kind == TokKind.UshrAssign {
+            this.hasPeek = false
+            this.prevTok = Tok(TokKind.Gt, ">", t.line, t.col, t.startByte, t.startByte + 1, t.file)
+            this.curTok = Tok(TokKind.ShrAssign, ">>=", t.line, t.col + 1, t.startByte + 1, t.endByte, t.file)
             return true
         }
         return false

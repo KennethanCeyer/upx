@@ -46,12 +46,12 @@ func upxCanonBuiltin(s: str) -> str {
 
 ## Performs normalize type and returns str.
 func usNormalizeType(t: str) -> str {
-    if t == "" || t == "int" || t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" { return t }
+    if t == "" || t == "int" || t == "str" || t == "float" || t == "number" || t == "bool" || t == "nil" || t == "unknown" { return t }
     s = t.trim()
     if s == "" { return "" }
     match s {
         "string" => return "str"
-        "number" => return "float"
+        "number" => return "number"
         "boolean" => return "bool"
         "void", "null", "undefined" => return "nil"
         _ => return s
@@ -61,7 +61,7 @@ func usNormalizeType(t: str) -> str {
 ## Performs is int type and returns bool.
 func usIsIntType(t: str) -> bool {
     if t == "int" { return true }
-    if t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
+    if t == "str" || t == "float" || t == "number" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
     nt = usNormalizeType(t)
     match nt {
         "int", "byte", "int4", "uint4", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "uint" => return true
@@ -72,20 +72,20 @@ func usIsIntType(t: str) -> bool {
 ## Performs is float type and returns bool.
 func usIsFloatType(t: str) -> bool {
     if t == "float" { return true }
-    if t == "int" || t == "str" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
+    if t == "int" || t == "number" || t == "str" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return false }
     nt = usNormalizeType(t)
     return nt == "float" || nt == "float32" || nt == "float64"
 }
 
 ## Performs is numeric type and returns bool.
 func usIsNumericType(t: str) -> bool {
-    if t == "int" || t == "float" { return true }
+    if t == "int" || t == "float" || t == "number" { return true }
     return usIsIntType(t) || usIsFloatType(t)
 }
 
 ## Performs strip opt and returns str.
 func usStripOpt(t: str) -> str {
-    if t == "int" || t == "str" || t == "float" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return t }
+    if t == "int" || t == "str" || t == "float" || t == "number" || t == "bool" || t == "nil" || t == "unknown" || t == "" { return t }
     s = t.trim()
     if s.endsWith("?") {
         return s.readN(0, len(s) - 1).toStr().trim()
@@ -113,6 +113,28 @@ func usListElemType(t: str) -> str {
     return "unknown"
 }
 
+## Splits a type string by top-level union bar `|` ignoring nested `<...>`, `[...]`, `(...)`, `{...}`.
+func usSplitTopUnion(s: str) -> List<str> {
+    out = List<str>()
+    depth = 0
+    start = 0
+    for i in range(len(s)) {
+        b = s.byteAt(i)
+        if b == 40 || b == 60 || b == 91 || b == 123 { depth += 1 }
+        else if b == 41 || b == 62 || b == 93 || b == 125 { if depth > 0 { depth -= 1 } }
+        else if b == 124 && depth == 0 {
+            part = s.readN(start, i - start).toStr().trim()
+            if part != "" { out.push(part) }
+            start = i + 1
+        }
+    }
+    if start <= len(s) {
+        tail = s.readN(start, len(s) - start).toStr().trim()
+        if tail != "" { out.push(tail) }
+    }
+    return out
+}
+
 ## Performs split top level and returns List<str>.
 func usSplitTopLevel(s: str) -> List<str> {
     out = List<str>()
@@ -133,11 +155,25 @@ func usSplitTopLevel(s: str) -> List<str> {
     return out
 }
 
-## Performs type contains any and returns bool.
+## Checks whether a type string contains the `any` keyword at a token boundary.
 func usTypeContainsAny(t: str) -> bool {
-    if t == "any" { return true }
-    if t.startsWith("any ") || t.endsWith(" any") || t.contains("<any>") || t.contains(", any") || t.contains("any,") || t.contains("| any") || t.contains("any |") || t.contains("List<any>") {
-        return true
+    n = len(t)
+    i = 0
+    while i + 3 <= n {
+        if t.byteAt(i) == 97 && t.byteAt(i + 1) == 110 && t.byteAt(i + 2) == 121 {
+            prevOk = i == 0
+            if !prevOk {
+                pb = t.byteAt(i - 1)
+                prevOk = !((pb >= 65 && pb <= 90) || (pb >= 97 && pb <= 122) || (pb >= 48 && pb <= 57) || pb == 95)
+            }
+            nextOk = i + 3 == n
+            if !nextOk {
+                nb = t.byteAt(i + 3)
+                nextOk = !((nb >= 65 && nb <= 90) || (nb >= 97 && nb <= 122) || (nb >= 48 && nb <= 57) || nb == 95)
+            }
+            if prevOk && nextOk { return true }
+        }
+        i += 1
     }
     return false
 }
@@ -147,9 +183,10 @@ class UsTypeChecker {
     p: UsParser
     reg: TypeRegistry
     diags: List<Diag>
-    # Flat zero-allocation lexical scope stack (varNames, varTypes, scopeMarks)
+    # Flat zero-allocation lexical scope stack (varNames, varTypes, varConsts, scopeMarks)
     varNames: List<str>
     varTypes: List<str>
+    varConsts: List<bool>
     scopeMarks: List<int>
     # Unsettled UpFlow<T> tracking via zero-overhead flat stack (name, scopeDepth, declNid/-1)
     flowNames: List<str>
@@ -161,18 +198,25 @@ class UsTypeChecker {
     fnRets: Map<str, str>
     fnParamTypes: Map<str, List<str>>
     fnMinArity: Map<str, int>
+    fnHasRest: Map<str, bool>
+    fnDeclared: Map<str, bool>
     # Receiver methods: "TypeName.methodName" -> retType
     recvMethods: Map<str, str>
     # Classes / interfaces / enums / type aliases
     clsFields: Map<str, str>
     clsMethods: Map<str, str>
     clsParents: Map<str, str>
+    clsIfaces: Map<str, List<str>>
+    ifaces: Map<str, int>
     enums: Map<str, int>
     typeAliases: Map<str, str>
     # Imported symbol -> "modSpec::origName"
     importedSyms: Map<str, str>
     curFnRet: str
     strictNoAny: bool
+    webJsCompat: bool
+    assignDepth: int
+    castDepth: int
 
     func init(p: UsParser, reg: TypeRegistry) {
         this.p = p
@@ -180,6 +224,7 @@ class UsTypeChecker {
         this.diags = List<Diag>()
         this.varNames = List<str>()
         this.varTypes = List<str>()
+        this.varConsts = List<bool>()
         this.scopeMarks = List<int>()
         this.flowNames = List<str>()
         this.flowDepths = List<int>()
@@ -188,15 +233,22 @@ class UsTypeChecker {
         this.fnRets = Map<str, str>()
         this.fnParamTypes = Map<str, List<str>>()
         this.fnMinArity = Map<str, int>()
+        this.fnHasRest = Map<str, bool>()
+        this.fnDeclared = Map<str, bool>()
         this.recvMethods = Map<str, str>()
         this.clsFields = Map<str, str>()
         this.clsMethods = Map<str, str>()
         this.clsParents = Map<str, str>()
+        this.clsIfaces = Map<str, List<str>>()
+        this.ifaces = Map<str, int>()
         this.enums = Map<str, int>()
         this.typeAliases = Map<str, str>()
         this.importedSyms = Map<str, str>()
         this.curFnRet = ""
         this.strictNoAny = true
+        this.webJsCompat = !p.sc.file.endsWith(".up")
+        this.assignDepth = 0
+        this.castDepth = 0
         this.pushScope()
     }
 
@@ -258,24 +310,42 @@ class UsTypeChecker {
             while len(this.varNames) > mark {
                 _ = this.varNames.pop()
                 _ = this.varTypes.pop()
+                _ = this.varConsts.pop()
             }
         }
     }
 
     ## Updates state to bind var.
     func bindVar(name: str, ty: str) -> nil {
+        this.bindVarConst(name, ty, false)
+    }
+
+    ## Binds a variable in the current lexical scope with optional const immutability flag.
+    func bindVarConst(name: str, ty: str, isConst: bool) -> nil {
         nt = usNormalizeType(ty)
         mark = this.scopeMarks[len(this.scopeMarks) - 1]
         i = len(this.varNames) - 1
         while i >= mark {
             if this.varNames[i] == name {
                 this.varTypes[i] = nt
+                if isConst { this.varConsts[i] = true }
                 return
             }
             i -= 1
         }
         this.varNames.push(name)
         this.varTypes.push(nt)
+        this.varConsts.push(isConst)
+    }
+
+    ## Returns whether the innermost binding of name was declared with `const`.
+    func isConstVar(name: str) -> bool {
+        i = len(this.varNames) - 1
+        while i >= 0 {
+            if this.varNames[i] == name { return this.varConsts[i] }
+            i -= 1
+        }
+        return false
     }
 
     ## Returns or computes lookup var.
@@ -394,7 +464,7 @@ class UsTypeChecker {
     func isTypeParam(t: str) -> bool {
         if len(t) == 1 {
             b = t.byteAt(0)
-            if b >= 65 && b <= 90 && !this.clsParents.has(t) && !this.enums.has(t) && !this.typeAliases.has(t) {
+            if b >= 65 && b <= 90 && !this.clsParents.has(t) && !this.ifaces.has(t) && !this.enums.has(t) && !this.typeAliases.has(t) {
                 return true
             }
         }
@@ -403,15 +473,30 @@ class UsTypeChecker {
 
     ## Checks whether assignable.
     func isAssignable(expected: str, actual: str) -> bool {
+        if this.assignDepth > 48 { return false }
+        this.assignDepth += 1
+        res = this.isAssignableInner(expected, actual)
+        this.assignDepth -= 1
+        return res
+    }
+
+    ## Inner depth-guarded assignability check (prevents stack overflow on recursive type aliases).
+    func isAssignableInner(expected: str, actual: str) -> bool {
         e = usNormalizeType(expected)
         a = usNormalizeType(actual)
         if e == "" || a == "" || e == "unknown" || a == "unknown" || e == a { return true }
         if this.isTypeParam(e) || this.isTypeParam(a) { return true }
-        # Strip optionality when checking non-nil -> T? or T? -> T | nil
+        # Strip optionality when checking non-nil -> T? or T? -> T | nil (never allow T? -> non-nullable union!)
+        ePartsTop = usSplitTopUnion(e)
+        aPartsTop = usSplitTopUnion(a)
         if a.endsWith("?") {
-            if e.endsWith("?") || e.contains("|") {
+            if e.endsWith("?") {
                 return this.isAssignable(e, usStripOpt(a))
             }
+            if len(ePartsTop) > 1 {
+                return this.isAssignable(e, usStripOpt(a)) && this.isAssignable(e, "nil")
+            }
+            return false
         }
         if a.contains(" | unknown") {
             return this.isAssignable(e, a.replace(" | unknown", "").trim())
@@ -423,40 +508,64 @@ class UsTypeChecker {
             if a == "nil" { return true }
             if this.isAssignable(usStripOpt(e), a) { return true }
         }
-        # Union target `A | B`
-        if e.contains("|") {
-            parts = e.split("|")
-            for i in range(len(parts)) {
-                part = parts[i].trim()
+        # Union source `A | B` (depth-aware so `Array[T|N]` and `List<A | B>` are never split mid-bracket!)
+        if len(aPartsTop) > 1 && len(ePartsTop) <= 1 {
+            allOk = true
+            for i in range(len(aPartsTop)) {
+                ap = aPartsTop[i]
+                if ap == "" { continue }
+                if (ap.startsWith("\"") || ap.startsWith("'")) && e == "str" { continue }
+                if len(ap) > 0 && ap.byteAt(0) >= 48 && ap.byteAt(0) <= 57 && usIsNumericType(e) { continue }
+                if !this.isAssignable(e, ap) { allOk = false; break }
+            }
+            if allOk { return true }
+        }
+        # Union target `A | B` (depth-aware)
+        if len(ePartsTop) > 1 {
+            for i in range(len(ePartsTop)) {
+                part = ePartsTop[i]
                 if this.isAssignable(part, a) { return true }
                 # Literal union `'light' | 'dark'` accepts `str` or narrowed string-literal union alias
                 if (part.startsWith("\"") || part.startsWith("'")) && a == "str" { return true }
                 if (part.startsWith("\"") || part.startsWith("'")) && this.typeAliases.has(a) && (this.typeAliases[a].contains("\"") || this.typeAliases[a].contains("'")) { return true }
-                # Numeric literal union `0 | 1 | 2` accepts `int`
-                if len(part) > 0 && part.byteAt(0) >= 48 && part.byteAt(0) <= 57 && (a == "int" || a == "float") { return true }
+                # Numeric literal union `0 | 1 | 2` accepts `int`/`float`/`number`
+                if len(part) > 0 && part.byteAt(0) >= 48 && part.byteAt(0) <= 57 && usIsNumericType(a) { return true }
             }
             return false
         }
-        # Same-family integer & float types are fluid; cross-domain int <-> float requires explicit cast
+        # JS/TS `number` interoperates smoothly with `int` and `float`; in JS/TSX (.upx/.tsx/.jsx/.ts/.js) files int <-> float also interop as IEEE-754 number
+        if (e == "number" && usIsNumericType(a)) || (a == "number" && usIsNumericType(e)) { return true }
+        if this.webJsCompat && usIsNumericType(e) && usIsNumericType(a) { return true }
         if usIsIntType(e) && usIsIntType(a) { return true }
         if usIsFloatType(e) && usIsFloatType(a) { return true }
         if (usIsIntType(e) && usIsFloatType(a)) || (usIsFloatType(e) && usIsIntType(a)) { return false }
         if e == "Json" || a == "Json" { return e == a }
         # NodeJS / DOM timer & signal interop types
-        if (e == "NodeJS.Timeout" || e.startsWith("ReturnType<")) && a == "int" { return true }
+        if (e == "NodeJS.Timeout" || e.startsWith("ReturnType<")) && usIsNumericType(a) { return true }
         if e == "NodeJS.Signals" && a == "str" { return true }
         # Function / callback type compatibility
         if (e.contains("->") || e.contains("=>")) && a == "func" { return true }
+        # Resolve type aliases BEFORE class rejection (with cycle guard so `type A = B; type B = A` never SIGSEGVs)
+        if this.typeAliases.has(e) || this.typeAliases.has(a) {
+            er = e; stepsE = 0
+            while this.typeAliases.has(er) && stepsE < 16 {
+                nxtE = this.typeAliases[er]
+                if nxtE == er || nxtE == e { break }
+                er = nxtE; stepsE += 1
+            }
+            ar = a; stepsA = 0
+            while this.typeAliases.has(ar) && stepsA < 16 {
+                nxtA = this.typeAliases[ar]
+                if nxtA == ar || nxtA == a { break }
+                ar = nxtA; stepsA += 1
+            }
+            if er != e || ar != a {
+                return this.isAssignable(er, ar)
+            }
+        }
         # Class inheritance (implicit upcast only; downcast requires explicit `as` / `as?`)
         if this.isSubclass(a, e) { return true }
         if this.clsParents.has(e) || this.clsParents.has(a) { return false }
-        # Type alias resolution
-        if this.typeAliases.has(e) {
-            return this.isAssignable(this.typeAliases[e], a)
-        }
-        if this.typeAliases.has(a) {
-            return this.isAssignable(e, this.typeAliases[a])
-        }
         # List / Array covariance (including fixed-length Array[T|N] cut/pad conversion)
         eIsList = e.startsWith("List<") || e.startsWith("Array<") || e.startsWith("ReadonlyArray<") || e.startsWith("Array[")
         aIsList = a.startsWith("List<") || a.startsWith("Array<") || a.startsWith("Array[")
@@ -471,12 +580,17 @@ class UsTypeChecker {
         if e.startsWith("(") && e.endsWith(")") && !e.contains("->") && aIsList {
             return true
         }
-        # Promise<T> compatibility
-        if e.startsWith("Promise<") && a.startsWith("Promise<") {
-            return true
+        # Promise<T> compatibility requires compatible type argument
+        if e.startsWith("Promise<") && e.endsWith(">") && a.startsWith("Promise<") && a.endsWith(">") {
+            return this.isAssignable(e.readN(8, len(e) - 9).toStr(), a.readN(8, len(a) - 9).toStr())
         }
-        # Structural object literal compatibility with interfaces, records, and object types
+        # Structural object literal compatibility with interfaces, records, and object types (never primitives!)
         if e.startsWith("{") || a.startsWith("{") {
+            otherT = a
+            if a.startsWith("{") { otherT = e }
+            if otherT == "int" || otherT == "float" || otherT == "str" || otherT == "bool" || otherT == "byte" || otherT == "nil" || otherT == "number" {
+                return false
+            }
             return true
         }
         if a == "object" {
@@ -504,23 +618,34 @@ class UsTypeChecker {
         if e.startsWith("Weak<") && e.endsWith(">") && a.startsWith("Weak<") && a.endsWith(">") {
             return this.isAssignable(e.readN(5, len(e) - 6).toStr(), a.readN(5, len(a) - 6).toStr())
         }
-        # Generic type instantiation compatibility (e.g. Box<int> vs Box)
+        # Generic type instantiation compatibility requires matching type arguments
         eLt = e.indexOf("<")
         aLt = a.indexOf("<")
-        if eLt > 0 && aLt > 0 && e.readN(0, eLt).toStr() == a.readN(0, aLt).toStr() {
+        if eLt > 0 && aLt > 0 && e.endsWith(">") && a.endsWith(">") && e.readN(0, eLt).toStr() == a.readN(0, aLt).toStr() {
+            epG = usSplitTopLevel(e.readN(eLt + 1, len(e) - eLt - 2).toStr())
+            apG = usSplitTopLevel(a.readN(aLt + 1, len(a) - aLt - 2).toStr())
+            if len(epG) != len(apG) { return false }
+            for gi in range(len(epG)) {
+                if !this.isAssignable(epG[gi], apG[gi]) { return false }
+            }
             return true
         }
         return false
     }
 
-    ## Checks whether subclass.
+    ## Checks whether subclass or implements interface sup.
     func isSubclass(sub: str, sup: str) -> bool {
         if sub == sup { return true }
-        if !this.clsParents.has(sub) { return false }
-        cur = this.clsParents[sub]
+        cur = sub
         steps = 0
-        while cur != "" && steps < 16 {
+        while cur != "" && steps < 64 {
             if cur == sup { return true }
+            if this.clsIfaces.has(cur) {
+                ifs = this.clsIfaces[cur]
+                for ii in range(len(ifs)) {
+                    if ifs[ii] == sup { return true }
+                }
+            }
             if !this.clsParents.has(cur) { break }
             cur = this.clsParents[cur]
             steps += 1
@@ -530,13 +655,30 @@ class UsTypeChecker {
 
     ## Performs classify cast on UsTypeChecker and returns str.
     func classifyCast(src: str, dst: str) -> str {
+        if this.castDepth > 32 { return "dynamic" }
+        this.castDepth += 1
+        resC = this.classifyCastInner(src, dst)
+        this.castDepth -= 1
+        return resC
+    }
+
+    ## Inner cast classifier invoked under recursion depth guard.
+    func classifyCastInner(src: str, dst: str) -> str {
         s = usNormalizeType(src)
         d = usNormalizeType(dst)
         if s == "" || d == "" || s == "unknown" || d == "unknown" || s == "any" || d == "any" || s == "object" || d == "object" { return "dynamic" }
         sb = usStripOpt(s)
         db = usStripOpt(d)
-        if sb == db || s == "nil" { return "identity" }
-        if sb.contains("|") || db.contains("|") || sb.startsWith("Promise<") || db.startsWith("Promise<") { return "dynamic" }
+        if s == "nil" {
+            if d == "nil" || d.endsWith("?") || (d.contains("|") && !d.startsWith("Array[") && this.isAssignable(d, "nil")) {
+                return "identity"
+            }
+            return "invalid"
+        }
+        if sb == db { return "identity" }
+        sbIsUnion = sb.contains("|") && !sb.startsWith("Array[")
+        dbIsUnion = db.contains("|") && !db.startsWith("Array[")
+        if sbIsUnion || dbIsUnion || sb.startsWith("Promise<") || db.startsWith("Promise<") { return "dynamic" }
         if sb == "Json" {
             if usIsIntType(db) || usIsFloatType(db) || db == "str" || db == "bool" || db == "Json" { return "json" }
             return "invalid"
@@ -546,17 +688,83 @@ class UsTypeChecker {
         if sb == "str" && (usIsNumericType(db) || db == "bool") { return "convert" }
         if usIsNumericType(sb) && db == "bool" { return "convert" }
         if sb == "bool" && usIsNumericType(db) { return "convert" }
-        if this.clsParents.has(sb) && this.clsParents.has(db) {
+        if (this.clsParents.has(sb) || this.ifaces.has(sb)) && (this.clsParents.has(db) || this.ifaces.has(db)) {
             if this.isSubclass(sb, db) { return "upcast" }
             if this.isSubclass(db, sb) { return "downcast" }
             return "invalid"
         }
+        if usIsDomOrWebType(sb) || usIsDomOrWebType(db) { return "dynamic" }
         if (sb.startsWith("List<") || sb.startsWith("Array[")) && (db.startsWith("List<") || db.startsWith("Array[") || db.startsWith("Span<")) {
-            return "container"
+            sElC = usListElemType(sb)
+            dElC = ""
+            if db.startsWith("Span<") && db.endsWith(">") { dElC = db.readN(5, len(db) - 6).toStr().trim() }
+            else { dElC = usListElemType(db) }
+            if sElC == dElC || sElC == "unknown" || dElC == "unknown" || (this.isAssignable(dElC, sElC) && this.isAssignable(sElC, dElC)) {
+                return "container"
+            }
+            if db.startsWith("Span<") && this.isAssignable(dElC, sElC) {
+                return "container"
+            }
+            return "invalid"
         }
-        if this.typeAliases.has(sb) { return this.classifyCast(this.typeAliases[sb], dst) }
-        if this.typeAliases.has(db) { return this.classifyCast(src, this.typeAliases[db]) }
+        if this.typeAliases.has(sb) || this.typeAliases.has(db) {
+            sr = sb; stepsS = 0
+            while this.typeAliases.has(sr) && stepsS < 16 {
+                nxtS = this.typeAliases[sr]
+                if nxtS == sr || nxtS == sb { break }
+                sr = nxtS; stepsS += 1
+            }
+            dr = db; stepsD = 0
+            while this.typeAliases.has(dr) && stepsD < 16 {
+                nxtD = this.typeAliases[dr]
+                if nxtD == dr || nxtD == db { break }
+                dr = nxtD; stepsD += 1
+            }
+            if sr != sb || dr != db {
+                return this.classifyCast(sr, dr)
+            }
+        }
         return "invalid"
+    }
+
+    ## Validates collected type aliases and class hierarchies for cyclic definitions.
+    func checkCycles() -> nil {
+        for i in range(len(this.p.stmts)) {
+            nid = this.p.stmts[i]
+            if nid < 0 || nid >= len(this.p.nodes) { continue }
+            n = this.p.nodes[nid]
+            if n.kind == UsNode.ExportDecl && n.a >= 0 && n.a < len(this.p.nodes) {
+                n = this.p.nodes[n.a]
+            }
+            if n.kind == UsNode.TypeAliasDecl {
+                seen = Map<str, int>()
+                cur = n.s1
+                for _ in range(64) {
+                    if !this.typeAliases.has(cur) { break }
+                    nxt = this.typeAliases[cur]
+                    if nxt == n.s1 || seen.has(nxt) {
+                        this.addErr("E_CYCLIC_TYPE", "cyclic type alias '" + n.s1 + "'", "break the self-referential alias cycle", n)
+                        break
+                    }
+                    seen[cur] = 1
+                    cur = nxt
+                }
+            } else if n.kind == UsNode.UsClassDecl && n.s2 != "" {
+                seenC = Map<str, int>()
+                curC = n.s1
+                for _ in range(64) {
+                    if !this.clsParents.has(curC) { break }
+                    par = this.clsParents[curC]
+                    if par == "" { break }
+                    if par == n.s1 || seenC.has(par) {
+                        this.addErr("E_CYCLIC_INHERITANCE", "cyclic class inheritance involving '" + n.s1 + "'", "ensure class inheritance forms an acyclic hierarchy", n)
+                        break
+                    }
+                    seenC[curC] = 1
+                    curC = par
+                }
+            }
+        }
     }
 
     ## Checks program.
@@ -565,6 +773,7 @@ class UsTypeChecker {
         for i in range(len(this.p.stmts)) {
             this.collectDecl(this.p.stmts[i])
         }
+        this.checkCycles()
         # Pass 2: Type-check all statements and function/class bodies
         for i in range(len(this.p.stmts)) {
             this.checkStmt(this.p.stmts[i])
@@ -651,6 +860,7 @@ class UsTypeChecker {
             return
         }
         if n.kind == UsNode.InterfaceDecl {
+            this.ifaces[n.s1] = 1
             for i in range(len(n.slist)) {
                 ft = n.tlist[i]
                 this.rejectAnyType(ft, n)
@@ -668,6 +878,11 @@ class UsTypeChecker {
         }
         if n.kind == UsNode.UsClassDecl {
             this.clsParents[n.s1] = n.s2
+            if len(n.tlist) > 0 {
+                ifs = List<str>()
+                for ii in range(len(n.tlist)) { ifs.push(n.tlist[ii]) }
+                this.clsIfaces[n.s1] = ifs
+            }
             this.bindVar(n.s1, "class:" + n.s1)
             for i in range(len(n.kids)) {
                 m = this.p.nodes[n.kids[i]]
@@ -689,7 +904,7 @@ class UsTypeChecker {
         if n.kind == UsNode.VarDecl {
             ht = "unknown"
             if n.s2 != "" { ht = usNormalizeType(n.s2) }
-            this.bindPattern(n.a, ht)
+            this.bindPatternConst(n.a, ht, n.s1 == "const")
             return
         }
         if n.kind == NodeKind.VarAssign {
@@ -712,10 +927,12 @@ class UsTypeChecker {
             if rt == "" { rt = "unknown" }
             ptypes = List<str>()
             minA = 0
+            hasRest = false
             for pi in range(len(n.kids)) {
                 pn = this.p.nodes[n.kids[pi]]
                 this.rejectAnyType(pn.s2, pn)
                 ptypes.push(usNormalizeType(pn.s2))
+                if pn.s1.startsWith("...") { hasRest = true }
                 if pn.b < 0 && (pn.i1 & 128) == 0 && !pn.s1.startsWith("...") {
                     minA += 1
                 }
@@ -726,10 +943,13 @@ class UsTypeChecker {
                 this.recvMethods[recvKey] = rt
                 this.fnParamTypes[recvKey] = ptypes
                 this.fnMinArity[recvKey] = minA
+                this.fnHasRest[recvKey] = hasRest
             } else {
                 this.fnRets[n.s1] = rt
                 this.fnParamTypes[n.s1] = ptypes
                 this.fnMinArity[n.s1] = minA
+                this.fnHasRest[n.s1] = hasRest
+                this.fnDeclared[n.s1] = true
                 this.bindVar(n.s1, "func")
             }
             return
@@ -776,6 +996,15 @@ class UsTypeChecker {
         }
         if k == UsNode.VarDecl {
             this.rejectAnyType(n.s2, n)
+            # Pre-bind recursive arrow/function expressions (`const fn = () => fn(...)`)
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && n.b >= 0 {
+                bk = this.p.nodes[n.b].kind
+                if bk == UsNode.ArrowFunc || bk == UsNode.FuncExpr {
+                    preT = "func"
+                    if n.s2 != "" { preT = n.s2 }
+                    this.bindVar(this.p.nodes[n.a].s1, preT)
+                }
+            }
             it = "unknown"
             if n.b >= 0 { it = this.checkExpr(n.b) }
             if n.s2 != "" && n.b >= 0 && !this.isAssignable(n.s2, it) {
@@ -783,7 +1012,8 @@ class UsTypeChecker {
             }
             finalT = it
             if n.s2 != "" { finalT = n.s2 }
-            this.bindPattern(n.a, finalT)
+            else if it == "nil" && n.s1 != "const" { finalT = "unknown" }
+            this.bindPatternConst(n.a, finalT, n.s1 == "const")
             if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident {
                 this.trackFlow(this.p.nodes[n.a].s1, finalT, nid)
             }
@@ -797,6 +1027,9 @@ class UsTypeChecker {
                 }
                 this.checkExpr(n.a)
                 return
+            }
+            if this.isConstVar(n.s1) {
+                this.addErr("E_CONST_REASSIGN", "cannot reassign const variable '" + n.s1 + "'", "use 'let' or a mutable variable instead of 'const'", n)
             }
             if this.frozenVars.has(n.s1) {
                 this.addErr("E_FROZEN_MUT", "cannot reassign frozen variable '" + n.s1 + "'", "remove 'freeze' or assign to a new binding", n)
@@ -815,20 +1048,43 @@ class UsTypeChecker {
             if existing == "" || existing == "unknown" {
                 tBind = rt
                 if n.s2 != "" { tBind = n.s2 }
+                else if rt == "nil" && !this.p.sc.file.endsWith(".up") { tBind = "unknown" }
                 this.bindVar(n.s1, tBind)
                 this.trackFlow(n.s1, tBind, nid)
             }
             return
         }
         if k == NodeKind.FieldAssign {
-            this.checkExpr(n.a)
-            this.checkExpr(n.b)
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.frozenVars.has(this.p.nodes[n.a].s1) {
+                this.addErr("E_FROZEN_MUT", "cannot mutate field '" + n.s1 + "' of frozen variable '" + this.p.nodes[n.a].s1 + "'", "remove 'freeze' before mutating fields", n)
+            }
+            objT = usStripOpt(this.checkExpr(n.a))
+            valT = this.checkExpr(n.b)
+            curClsFA = objT
+            for _ in range(64) {
+                fk = curClsFA + "." + n.s1
+                if this.clsFields.has(fk) {
+                    ft = this.clsFields[fk]
+                    if ft != "" && ft != "unknown" && !this.isAssignable(ft, valT) {
+                        this.addErr("E_TYPE_MISMATCH", "field '" + n.s1 + "' of '" + objT + "' expects " + ft + ", got " + valT, "", n)
+                    }
+                    break
+                }
+                if !this.clsParents.has(curClsFA) || this.clsParents[curClsFA] == "" { break }
+                curClsFA = this.clsParents[curClsFA]
+            }
             return
         }
         if k == NodeKind.IndexAssign {
-            this.checkExpr(n.a)
+            objT = this.checkExpr(n.a)
             this.checkExpr(n.b)
-            this.checkExpr(n.c)
+            valT = this.checkExpr(n.c)
+            if objT.startsWith("List<") || objT.startsWith("Array[") {
+                etI = usListElemType(objT)
+                if etI != "unknown" && !this.isAssignable(etI, valT) {
+                    this.addErr("E_TYPE_MISMATCH", "cannot assign " + valT + " into element of " + objT, "", n)
+                }
+            }
             return
         }
         if k == NodeKind.MultiAssign {
@@ -886,6 +1142,7 @@ class UsTypeChecker {
             if n.i1 == 0 {
                 if n.a >= 0 { this.checkExpr(n.a) }
                 this.checkExpr(n.b)
+                if len(n.kids) > 0 && n.kids[0] >= 0 { this.checkExpr(n.kids[0]) }
                 this.bindVar(n.s1, "int")
                 this.checkStmt(n.c)
             } else {
@@ -917,12 +1174,26 @@ class UsTypeChecker {
             return
         }
         if k == NodeKind.MatchStmt {
-            this.checkExpr(n.a)
+            scrT = this.checkExpr(n.a)
             for i in range(len(n.kids)) {
                 arm = this.p.nodes[n.kids[i]]
-                for pi in range(len(arm.kids)) { this.checkExpr(arm.kids[pi]) }
+                this.pushScope()
+                if arm.s1 != "" {
+                    bt = scrT
+                    if arm.s2 != "" { bt = usNormalizeType(arm.s2) }
+                    this.bindVar(arm.s1, bt)
+                }
+                for pi in range(len(arm.kids)) {
+                    pk = this.p.nodes[arm.kids[pi]]
+                    if pk.kind == NodeKind.Ident && arm.b >= 0 && len(arm.kids) == 1 && this.lookupVar(pk.s1) == "" {
+                        this.bindVar(pk.s1, scrT)
+                    } else {
+                        this.checkExpr(arm.kids[pi])
+                    }
+                }
                 if arm.b >= 0 { this.checkExpr(arm.b) }
                 if arm.a >= 0 { this.checkStmt(arm.a) }
+                this.popScope()
             }
             return
         }
@@ -1010,22 +1281,27 @@ class UsTypeChecker {
 
     ## Updates state to bind pattern.
     func bindPattern(pid: int, ty: str) -> nil {
+        this.bindPatternConst(pid, ty, false)
+    }
+
+    ## Binds a destructuring or identifier pattern with optional const immutability flag.
+    func bindPatternConst(pid: int, ty: str, isConst: bool) -> nil {
         if pid < 0 || pid >= len(this.p.nodes) { return }
         pn = this.p.nodes[pid]
         if pn.kind == NodeKind.Ident {
-            this.bindVar(pn.s1, ty)
+            this.bindVarConst(pn.s1, ty, isConst)
             return
         }
         if pn.kind != UsNode.DestructPat { return }
         if pn.s1 == "ident" || pn.s1 == "rest" {
-            this.bindVar(pn.s2, ty)
+            this.bindVarConst(pn.s2, ty, isConst)
             if pn.a >= 0 { this.checkExpr(pn.a) }
             return
         }
         for i in range(len(pn.kids)) {
             subT = "unknown"
             if pn.s1 == "arr" { subT = usListElemType(ty) }
-            this.bindPattern(pn.kids[i], subT)
+            this.bindPatternConst(pn.kids[i], subT, isConst)
         }
     }
 
@@ -1049,27 +1325,58 @@ class UsTypeChecker {
             "assert_le", "assertLe", "assert_ge", "assertGe", "assert_no_leak", "assertNoLeak",
             "panic", "fail", "todo", "unreachable", "sleep", "typeof", "stacktrace", "range",
             "format_float", "formatFloat", "hash", "set", "pipe", "syscall", "take",
-            "List", "Array", "Bytes", "Map", "Set", "Weak", "Span", "StrSpan",
-            "UpFlow", "Side", "Pipe", "FlowGroup", "Ptr", "CMem",
+            "List", "Array", "Bytes", "ByteBuf", "Map", "Set", "Weak", "Span", "StrSpan",
+            "UpFlow", "Side", "Pipe", "FlowGroup", "Chan", "CancelToken", "DateTime", "Ptr", "CMem",
             "io", "os", "file", "process", "math", "time", "date", "json", "http", "net", "bytes",
             "tcp", "udp", "crypto", "regex", "random", "sys", "env", "path", "fmt", "sync",
             "chan", "atomic", "strings", "errors", "log", "lock", "dynlib", "term",
             "asyncio", "cancel", "signal", "reflect", "mock", "c", "fs",
-            "console", "Math", "JSON", "Object", "String", "Number", "Boolean", "Symbol", "BigInt",
+            "encoding", "compress", "toml", "yaml", "csv", "xml", "ini", "jsonl", "cbor", "msgpack", "xlsx",
+            "console", "Math", "JSON", "Object", "String", "Number", "Boolean", "Symbol", "BigInt", "Function", "MediaQueryList",
             "Date", "RegExp", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError",
-            "Promise", "WeakMap", "WeakSet", "URL", "URLSearchParams", "TextEncoder", "TextDecoder",
-            "Uint8Array", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array",
-            "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "ArrayBuffer", "DataView",
+            "DOMException", "AggregateError", "EvalError", "FinalizationRegistry", "WeakRef",
+            "Promise", "WeakMap", "WeakSet", "URL", "URLSearchParams", "URLPattern", "TextEncoder", "TextDecoder",
+            "Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array",
+            "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "ArrayBuffer", "SharedArrayBuffer", "Atomics", "DataView",
             "fetch", "Request", "Response", "Headers", "AbortController", "AbortSignal",
             "setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask",
-            "structuredClone", "parseInt", "parseFloat", "encodeURI", "decodeURI",
-            "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity",
-            "globalThis", "window", "document", "navigator", "location", "history",
-            "localStorage", "sessionStorage", "performance", "Intl", "Proxy", "Reflect",
+            "requestIdleCallback", "cancelIdleCallback", "structuredClone", "parseInt", "parseFloat",
+            "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity",
+            "globalThis", "window", "document", "navigator", "location", "history", "screen", "visualViewport",
+            "localStorage", "sessionStorage", "performance", "Intl", "Proxy", "Reflect", "caches", "indexedDB",
             "Buffer", "require", "module", "exports", "__dirname", "__filename",
             "requestAnimationFrame", "cancelAnimationFrame", "atob", "btoa",
-            "Event", "CustomEvent", "FormData", "Blob", "File", "FileReader", "WebSocket",
-            "MutationObserver", "ResizeObserver", "IntersectionObserver", "HTMLElement", "Node" => return true
+            "matchMedia", "getComputedStyle", "alert", "confirm", "prompt", "open", "close", "postMessage",
+            "scrollTo", "scrollBy", "focus", "blur", "devicePixelRatio", "innerWidth", "innerHeight",
+            "outerWidth", "outerHeight", "isSecureContext", "origin", "crossOriginIsolated", "reportError",
+            "createImageBitmap", "customElements", "CustomElementRegistry",
+            "Event", "EventTarget", "CustomEvent", "UIEvent", "MouseEvent", "KeyboardEvent", "PointerEvent",
+            "TouchEvent", "WheelEvent", "FocusEvent", "InputEvent", "SubmitEvent", "ClipboardEvent", "DragEvent",
+            "HashChangeEvent", "PopStateEvent", "StorageEvent", "MessageEvent", "ErrorEvent", "PromiseRejectionEvent",
+            "CloseEvent", "ProgressEvent", "TransitionEvent", "AnimationEvent", "MediaQueryListEvent",
+            "FetchEvent", "ExtendableEvent", "PushEvent", "NotificationEvent", "SyncEvent",
+            "FormData", "Blob", "File", "FileList", "FileReader", "DataTransfer", "WebSocket", "EventSource",
+            "XMLHttpRequest", "WebTransport", "RTCPeerConnection", "RTCSessionDescription", "RTCIceCandidate",
+            "Notification", "CacheStorage", "Cache", "MessageChannel", "MessagePort", "BroadcastChannel",
+            "Worker", "SharedWorker", "ServiceWorker", "ServiceWorkerRegistration", "ServiceWorkerContainer",
+            "Clients", "Client", "IDBDatabase", "IDBRequest", "IDBTransaction", "SubtleCrypto", "CryptoKey",
+            "Clipboard", "ClipboardItem", "Permissions", "Geolocation", "WakeLock",
+            "PublicKeyCredential", "CredentialsContainer",
+            "ReadableStream", "WritableStream", "TransformStream", "ByteLengthQueuingStrategy",
+            "CountQueuingStrategy", "CompressionStream", "DecompressionStream",
+            "MediaStream", "MediaRecorder", "AudioContext", "OfflineAudioContext",
+            "PerformanceObserver", "PerformanceEntry",
+            "MutationObserver", "ResizeObserver", "IntersectionObserver",
+            "Node", "Element", "Document", "Window", "DocumentFragment", "ShadowRoot",
+            "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "HTMLOptionElement",
+            "HTMLButtonElement", "HTMLFormElement", "HTMLAnchorElement", "HTMLImageElement", "HTMLCanvasElement",
+            "HTMLVideoElement", "HTMLAudioElement", "HTMLDivElement", "HTMLSpanElement", "HTMLIFrameElement",
+            "HTMLLinkElement", "HTMLScriptElement", "HTMLStyleElement", "HTMLTableElement",
+            "SVGElement", "SVGSVGElement", "DOMRect", "DOMParser", "XMLSerializer",
+            "CanvasRenderingContext2D", "WebGLRenderingContext", "WebGL2RenderingContext",
+            "Image", "Audio", "Option", "CSSStyleDeclaration", "Range", "Selection",
+            "NodeList", "HTMLCollection", "DOMTokenList", "OffscreenCanvas", "ImageData", "ImageBitmap",
+            "Path2D", "FontFace", "CSS", "CSSStyleSheet" => return true
             _ => return false
         }
     }
@@ -1101,7 +1408,7 @@ class UsTypeChecker {
             rt = this.checkExpr(n.b)
             op = n.i1
             if lt == "int" && rt == "int" {
-                if op == TokKind.Plus || op == TokKind.Minus || op == TokKind.Star || op == TokKind.Percent || op == TokKind.Slash || op == TokKind.FloorDiv || op == TokKind.Amp || op == TokKind.Pipe || op == TokKind.Caret || op == TokKind.Shl || op == TokKind.Shr {
+                if op == TokKind.Plus || op == TokKind.Minus || op == TokKind.Star || op == TokKind.Percent || op == TokKind.Slash || op == TokKind.FloorDiv || op == TokKind.Amp || op == TokKind.Pipe || op == TokKind.Caret || op == TokKind.Shl || op == TokKind.Shr || op == UsTok.UShr || op == TokKind.Ushr {
                     return "int"
                 }
                 if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge {
@@ -1110,8 +1417,10 @@ class UsTypeChecker {
             }
             lb = usStripOpt(usNormalizeType(lt))
             rb = usStripOpt(usNormalizeType(rt))
-            if (usIsIntType(lb) && usIsFloatType(rb)) || (usIsFloatType(lb) && usIsIntType(rb)) {
-                this.addErr("E_TYPE_MISMATCH", "cannot mix " + lt + " and " + rt + " without explicit cast", "cast explicitly with `as float` or `as int`", n)
+            if !this.webJsCompat && lb != "number" && rb != "number" {
+                if (usIsIntType(lb) && usIsFloatType(rb)) || (usIsFloatType(lb) && usIsIntType(rb)) {
+                    this.addErr("E_TYPE_MISMATCH", "cannot mix " + lt + " and " + rt + " without explicit cast", "cast explicitly with `as float` or `as int`", n)
+                }
             }
             if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge || op == UsTok.KwInstanceof || op == TokKind.KwIn {
                 return "bool"
@@ -1125,18 +1434,28 @@ class UsTypeChecker {
             }
             if op == TokKind.Plus {
                 if lt == "str" || rt == "str" { return "str" }
+                if lb == "number" || rb == "number" { return "number" }
                 if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
                 if usIsIntType(lb) && usIsIntType(rb) { return "int" }
                 return lt
             }
-            if op == TokKind.FloorDiv { return "int" }
+            if op == TokKind.FloorDiv {
+                if lb == "number" || rb == "number" { return "number" }
+                if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
+                return "int"
+            }
             if op == TokKind.Minus || op == TokKind.Star || op == TokKind.Slash || op == TokKind.Percent || op == TokKind.Pow {
+                if lb == "number" || rb == "number" { return "number" }
                 if usIsFloatType(lb) || usIsFloatType(rb) { return "float" }
                 if usIsIntType(lb) && usIsIntType(rb) { return "int" }
                 if lb == "unknown" || rb == "unknown" || lb == "any" || rb == "any" { return "unknown" }
                 return "float"
             }
             return "int"
+        }
+        if k == NodeKind.EmbedBytes {
+            if n.i1 == 1 { return "str" }
+            return "Bytes"
         }
         if k == NodeKind.StrLit { return "str" }
         if k == NodeKind.FloatLit { return "float" }
@@ -1198,7 +1517,7 @@ class UsTypeChecker {
             }
             return et
         }
-        if k == UsNode.NonNull {
+        if k == UsNode.NonNull || k == NodeKind.TryProp {
             return usStripOpt(this.checkExpr(n.a))
         }
         if k == UsNode.AwaitExpr {
@@ -1262,6 +1581,9 @@ class UsTypeChecker {
             return "List<int>"
         }
         if k == UsNode.AssignExpr {
+            if n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.isConstVar(this.p.nodes[n.a].s1) {
+                this.addErr("E_CONST_REASSIGN", "cannot reassign const variable '" + this.p.nodes[n.a].s1 + "'", "use 'let' or a mutable variable instead of 'const'", n)
+            }
             lt = this.checkExpr(n.a)
             rt = this.checkExpr(n.b)
             if lt != "unknown" && n.i1 == TokKind.Assign && !this.isAssignable(lt, rt) {
@@ -1367,9 +1689,15 @@ class UsTypeChecker {
                 for si in range(len(n.slist)) {
                     if n.slist[si] != "" { hasNamedA = true; break }
                 }
-                if !hasNamedA {
+                hasSpreadA = false
+                for ki in range(len(n.kids)) {
+                    if n.kids[ki] >= 0 && this.p.nodes[n.kids[ki]].kind == UsNode.SpreadExpr { hasSpreadA = true; break }
+                }
+                if !hasNamedA && !hasSpreadA {
                     if len(argTypes) < minA {
                         this.addErr("E_ARITY_MISMATCH", "'" + fname + "' expects at least " + str(minA) + " argument(s), got " + str(len(argTypes)), "", n)
+                    } else if this.fnDeclared.has(fname) && len(argTypes) > len(pts) && !(this.fnHasRest.has(fname) && this.fnHasRest[fname]) {
+                        this.addErr("E_ARITY_MISMATCH", "'" + fname + "' expects at most " + str(len(pts)) + " argument(s), got " + str(len(argTypes)), "", n)
                     }
                     for ai in range(len(argTypes)) {
                         if ai < len(pts) && pts[ai] != "" && !this.isAssignable(pts[ai], argTypes[ai]) {
@@ -1381,7 +1709,8 @@ class UsTypeChecker {
             if this.fnRets.has(fname) { return this.fnRets[fname] }
             if this.importedSyms.has(fname) { return "unknown" }
             if this.clsParents.has(fname) { return fname }
-            if fname == "Number" { return "float" }
+            if fname == "Chan" || fname == "CancelToken" || fname == "ByteBuf" || fname == "FlowGroup" || fname == "Pipe" || fname == "StrBuf" || fname == "Error" { return fname }
+            if fname == "Number" { return "number" }
             if fname == "Boolean" { return "bool" }
             if fname == "String" { return "str" }
             gIdx = this.reg.lookupGlobal(fname)
@@ -1443,11 +1772,123 @@ class UsTypeChecker {
                 }
                 return this.recvMethods[rkey]
             }
-            if this.clsMethods.has(rkey) { return this.clsMethods[rkey] }
+            curClsM = recvT
+            for _ in range(64) {
+                ckm = curClsM + "." + mname
+                if this.clsMethods.has(ckm) { return this.clsMethods[ckm] }
+                if !this.clsParents.has(curClsM) || this.clsParents[curClsM] == "" { break }
+                curClsM = this.clsParents[curClsM]
+            }
             # Builtin / up shared canonical method types
             canon = upxCanonBuiltin(mname)
-            if recvT == "module:json" || (n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident && this.p.nodes[n.a].s1 == "json") {
+            modIdent = ""
+            if recvT.startsWith("module:") {
+                modIdent = recvT.slice(7, len(recvT))
+            } else if (recvT == "" || recvT == "unknown") && n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident {
+                modIdent = this.p.nodes[n.a].s1
+            }
+            if modIdent == "json" {
                 if mname == "parse" || mname == "object" || mname == "array" { return "Json" }
+                if mname == "quote" || mname == "stringify" { return "str" }
+            } else if modIdent == "bytes" {
+                if mname == "buf" || canon == "buf_with_cap" { return "ByteBuf" }
+                if canon == "to_str" || canon == "to_hex" { return "str" }
+                if mname == "fnv1a64" { return "int" }
+                return "Bytes"
+            } else if modIdent == "date" {
+                return "Date"
+            } else if modIdent == "process" {
+                if mname == "run" { return "ProcessResult" }
+                if mname == "spawn" { return "ChildProcess" }
+                if mname == "exec" { return "int" }
+                if mname == "capture" { return "str" }
+            } else if modIdent == "http" {
+                if mname == "bind" { return "HttpServer" }
+                if mname == "request" || mname == "get" || mname == "post" || canon == "get_url" || canon == "post_url" || canon == "make_response" { return "HttpResponse" }
+            } else if modIdent == "chan" {
+                if mname == "new" { return "Chan" }
+                if canon == "is_closed" { return "bool" }
+                if mname == "recv" { return "int" }
+                return "Chan"
+            } else if modIdent == "regex" {
+                if mname == "compile" { return "Regex" }
+                if canon == "is_match" { return "bool" }
+                return "str"
+            } else if modIdent == "random" {
+                if mname == "bytes" { return "Bytes" }
+                if mname == "float" || canon == "range_float" { return "float" }
+                if mname == "bool" { return "bool" }
+                if mname == "seed" { return "nil" }
+                return "int"
+            } else if modIdent == "strings" {
+                if canon == "utf8_byte_len" || canon == "char_width" || mname == "levenshtein" || mname == "fnv1a64" { return "int" }
+                return "str"
+            } else if modIdent == "path" {
+                if canon == "is_abs" { return "bool" }
+                return "str"
+            } else if modIdent == "crypto" {
+                if canon == "const_eq" || canon == "aead_verify" || canon == "const_eq_bytes" || canon == "aead_verify_bytes" { return "bool" }
+                if canon.endsWith("_bytes") || canon == "pbkdf2_sha256" || canon == "random_bytes" {
+                    if canon.contains("_hex_") { return "str" }
+                    return "Bytes"
+                }
+                return "str"
+            } else if modIdent == "encoding" {
+                if canon.endsWith("_decode_bytes") || canon == "utf16_le_encode" || canon == "latin1_encode" || canon == "varint_encode" { return "Bytes" }
+                if canon == "utf8_len" || canon == "varint_decode" || canon == "zigzag_encode" || canon == "zigzag_decode" { return "int" }
+                if canon == "utf8_valid" { return "bool" }
+                return "str"
+            } else if modIdent == "compress" {
+                if canon.startsWith("crc32") || canon.startsWith("adler32") || canon.startsWith("xxhash64") { return "int" }
+                if canon.endsWith("_str") { return "str" }
+                if canon == "zip_list" || canon == "tar_list" { return "List<str>" }
+                return "Bytes"
+            } else if modIdent == "file" {
+                if mname == "open" { return "File" }
+                if canon == "read_all" || canon == "try_read_all" || canon == "temp_dir" || canon == "read_link" || canon == "read_hex" { return "str" }
+                if canon == "read_bytes" || canon == "read_bytes_range" { return "Bytes" }
+                if canon == "list_dir" { return "List<str>" }
+                if canon == "write_all" || canon == "write_bytes" || canon == "write_hex" || canon == "append" || canon == "append_bytes" || canon == "size" { return "int" }
+                return "bool"
+            } else if modIdent == "os" {
+                if canon == "pid" || canon == "ppid" || canon == "cpu_count" || canon == "rss_bytes" { return "int" }
+                if canon == "has_env" || canon == "set_env" || canon == "unset_env" { return "bool" }
+                if canon == "args" { return "List<str>" }
+                if mname == "exit" { return "nil" }
+                return "str"
+            } else if modIdent == "time" {
+                if canon == "sleep_ms" || canon == "sleep_us" { return "nil" }
+                return "int"
+            } else if modIdent == "io" {
+                if canon == "read_all" || canon == "read_line" { return "str" }
+                if canon == "read_all_bytes" || canon == "read_exact" { return "Bytes" }
+                if canon == "stdin_ready" { return "bool" }
+                if canon == "read_byte" || canon == "write_bytes" { return "int" }
+                return "nil"
+            } else if modIdent == "net" {
+                if canon == "resolve" || canon == "read_fd" || canon == "peer_host" || canon == "local_ipv4" { return "str" }
+                if canon == "read_bytes_fd" { return "Bytes" }
+                if canon == "set_nonblocking" || canon == "set_nodelay" { return "bool" }
+                return "int"
+            } else if modIdent == "math" {
+                if canon == "is_nan" || canon == "is_inf" || canon == "is_finite" { return "bool" }
+                if canon == "float_to_bits" || canon == "f32_to_bits" { return "int" }
+                return "float"
+            } else if modIdent == "toml" || modIdent == "yaml" || modIdent == "csv" {
+                if canon == "stringify" || canon == "stringify_tsv" { return "str" }
+                return "Json"
+            }
+            if recvT == "str" && canon == "read_n" { return "StrSpan" }
+            if recvT == "str" && canon == "to_bytes" { return "Bytes" }
+            if recvT == "StrSpan" {
+                if canon == "byte_at" || canon == "len" || canon == "index_of" { return "int" }
+                if canon == "starts_with" || canon == "ends_with" || canon == "contains" { return "bool" }
+                if canon == "to_str" || canon == "slice" || canon == "trim" { return "str" }
+            }
+            if recvT == "Regex" {
+                if canon == "is_valid" || canon == "is_match" { return "bool" }
+                if canon == "find_index" || mname == "count" { return "int" }
+                return "str"
             }
             if recvT == "Json" {
                 if canon == "is_valid" || canon == "has" || canon == "as_bool" || canon == "is_null" { return "bool" }
@@ -1456,6 +1897,57 @@ class UsTypeChecker {
                 if canon == "as_float" { return "float" }
                 if canon == "get" || canon == "at" || canon == "set" || canon == "set_str" || canon == "set_int" || canon == "set_float" || canon == "set_bool" || canon == "push" || canon == "push_str" || canon == "push_int" { return "Json" }
                 if canon == "keys" { return "List<str>" }
+            }
+            if recvT == "ByteBuf" {
+                if canon == "len" || canon == "cap" || canon == "get" { return "int" }
+                if canon == "to_bytes" { return "Bytes" }
+                if canon == "to_str" { return "str" }
+                return "ByteBuf"
+            }
+            if recvT == "Bytes" {
+                if canon == "to_str" || canon == "to_hex" { return "str" }
+                if canon == "slice" || canon == "fill" || canon == "concat" || canon == "xor" || canon == "set" || canon == "copy_from" || canon.startsWith("write_") || canon == "set_f32" || canon == "set_u32" || canon == "set_i32" { return "Bytes" }
+                if canon == "equals" { return "bool" }
+                if canon == "read_f32_le" || canon == "read_f32_be" || canon == "read_f64_le" || canon == "read_f64_be" || canon == "get_f32" { return "float" }
+                return "int"
+            }
+            if recvT == "Date" {
+                if canon == "iso" || canon == "format_date" || canon == "format_time" { return "str" }
+                if canon == "add_seconds" || canon == "add_days" { return "Date" }
+                return "int"
+            }
+            if recvT == "ProcessResult" {
+                if canon == "stdout" || canon == "stderr" { return "str" }
+                if canon == "ok" || canon == "timed_out" { return "bool" }
+                return "int"
+            }
+            if recvT == "ChildProcess" {
+                if canon == "read" || canon == "read_stderr" || canon == "read_line" { return "str" }
+                if canon == "alive" || canon == "kill" { return "bool" }
+                if canon == "pid" || canon == "write" || canon == "write_bytes" || canon == "wait" { return "int" }
+                return "nil"
+            }
+            if recvT == "HttpResponse" {
+                if canon == "status" { return "int" }
+                if canon == "ok" { return "bool" }
+                if canon == "body_bytes" { return "Bytes" }
+                return "str"
+            }
+            if recvT == "Chan" {
+                if canon == "recv" { return "int" }
+                if canon == "is_closed" { return "bool" }
+                return "Chan"
+            }
+            if recvT == "CancelToken" {
+                if canon == "is_cancelled" { return "bool" }
+                return "CancelToken"
+            }
+            if recvT == "FlowGroup" {
+                if canon == "count" || canon == "done_count" || canon == "wait_any" { return "int" }
+                if canon == "wait_all" { return "List<unknown>" }
+                if canon == "token" { return "CancelToken" }
+                if canon == "chan" { return "Chan" }
+                return "FlowGroup"
             }
             if canon == "slice" {
                 if recvT == "str" || recvT.startsWith("List<") || recvT.startsWith("Array<") { return recvT }
@@ -1470,10 +1962,19 @@ class UsTypeChecker {
                     this.addErr("E_TYPE_MISMATCH", "cannot push value of type " + argTypes[0] + " to " + recvT, "pass an element of type " + etP, n)
                 }
             }
-            if canon == "to_int" || canon == "index_of" || canon == "last_index_of" || canon == "byte_at" || mname == "push" {
+            if (recvT.startsWith("List<") || recvT.startsWith("Array<")) && (mname == "remove" || canon == "swap_remove") {
+                return usListElemType(recvT)
+            }
+            if (recvT.startsWith("List<") || recvT.startsWith("Array<")) && mname == "insert" {
+                return "nil"
+            }
+            if canon == "to_int" || canon == "index_of" || canon == "last_index_of" || canon == "byte_at" || mname == "push" || canon == "count_ones" || canon == "leading_zeros" || canon == "trailing_zeros" || canon == "rotate_left" || canon == "rotate_right" || canon == "swap_bytes" {
                 return "int"
             }
-            if canon == "to_float" { return "float" }
+            if canon == "to_float" {
+                if len(argTypes) >= 1 { return "str" }
+                return "float"
+            }
             if canon == "starts_with" || canon == "ends_with" || canon == "is_empty" || mname == "includes" || mname == "contains" || mname == "has" {
                 return "bool"
             }
@@ -1495,11 +1996,16 @@ class UsTypeChecker {
                 enName = recvT.readN(5, len(recvT) - 5).toStr()
                 return enName
             }
-            fkey = recvT + "." + n.s1
-            if this.clsFields.has(fkey) {
-                ft = this.clsFields[fkey]
-                if k == UsNode.OptField { return ft + "?" }
-                return ft
+            curClsF = recvT
+            for _ in range(64) {
+                fkey = curClsF + "." + n.s1
+                if this.clsFields.has(fkey) {
+                    ft = this.clsFields[fkey]
+                    if k == UsNode.OptField { return ft + "?" }
+                    return ft
+                }
+                if !this.clsParents.has(curClsF) || this.clsParents[curClsF] == "" { break }
+                curClsF = this.clsParents[curClsF]
             }
             memT = this.reg.lookupMember(recvT, n.s1)
             if memT != "" {
@@ -1514,7 +2020,13 @@ class UsTypeChecker {
             ct = usStripOpt(this.checkExpr(n.a))
             this.checkExpr(n.b)
             if ct == "str" { return "str" }
+            if ct == "Bytes" || ct == "ByteBuf" { return "int" }
             if ct == "Json" { return "Json" }
+            if ct.startsWith("(") && ct.endsWith(")") && n.b >= 0 && this.p.nodes[n.b].kind == NodeKind.IntLit {
+                tParts = usSplitTopLevel(ct.slice(1, len(ct) - 1))
+                ti = this.p.nodes[n.b].s1.toInt()
+                if ti >= 0 && ti < len(tParts) { return usNormalizeType(tParts[ti]) }
+            }
             if ct.startsWith("List<") || ct.startsWith("Array[") {
                 et = usListElemType(ct)
                 if k == UsNode.OptIndex { return et + "?" }
@@ -1535,11 +2047,24 @@ class UsTypeChecker {
             return "List<" + projT + ">"
         }
         if k == NodeKind.MatchStmt {
-            this.checkExpr(n.a)
+            scrT = this.checkExpr(n.a)
             res = "unknown"
             for i in range(len(n.kids)) {
                 arm = this.p.nodes[n.kids[i]]
-                for pi in range(len(arm.kids)) { this.checkExpr(arm.kids[pi]) }
+                this.pushScope()
+                if arm.s1 != "" {
+                    bt = scrT
+                    if arm.s2 != "" { bt = usNormalizeType(arm.s2) }
+                    this.bindVar(arm.s1, bt)
+                }
+                for pi in range(len(arm.kids)) {
+                    pk = this.p.nodes[arm.kids[pi]]
+                    if pk.kind == NodeKind.Ident && arm.b >= 0 && len(arm.kids) == 1 && this.lookupVar(pk.s1) == "" {
+                        this.bindVar(pk.s1, scrT)
+                    } else {
+                        this.checkExpr(arm.kids[pi])
+                    }
+                }
                 if arm.b >= 0 { this.checkExpr(arm.b) }
                 if arm.a >= 0 {
                     blk = this.p.nodes[arm.a]
@@ -1550,6 +2075,7 @@ class UsTypeChecker {
                         this.checkStmt(arm.a)
                     }
                 }
+                this.popScope()
             }
             return res
         }
@@ -1566,9 +2092,29 @@ class UsTypeChecker {
     }
 }
 
+## Returns whether a type name belongs to browser DOM / Web APIs that support dynamic downcasting.
+func usIsDomOrWebType(t: str) -> bool {
+    if t.startsWith("HTML") || t.startsWith("SVG") || t.endsWith("Element") || t.endsWith("Event") { return true }
+    match t {
+        "Node", "Element", "EventTarget", "Document", "Window", "DocumentFragment", "ShadowRoot",
+        "Response", "Request", "Headers", "Blob", "File", "Event", "Error", "DOMException",
+        "MediaQueryList", "ServiceWorker", "Worker", "MessagePort", "Notification",
+        "CanvasRenderingContext2D", "WebGLRenderingContext", "WebGL2RenderingContext" => return true
+        _ => return false
+    }
+}
+
 ## Performs check program and returns List<Diag>.
 func usCheckProgram(p: UsParser, reg: TypeRegistry) -> List<Diag> {
     tc = UsTypeChecker(p, reg)
+    tc.checkProgram()
+    return tc.diags
+}
+
+## Performs check program with JS/Web numeric compatibility enabled for `.up` files targeting JS/TS.
+func usCheckProgramWeb(p: UsParser, reg: TypeRegistry) -> List<Diag> {
+    tc = UsTypeChecker(p, reg)
+    tc.webJsCompat = true
     tc.checkProgram()
     return tc.diags
 }

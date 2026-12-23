@@ -4,7 +4,7 @@
 import c
 import SandboxPolicy from sandbox
 import BcOp, BcChunk, bcValStr from bytecode
-import JT_INT, JT_FLT, JT_STR, JT_BOOL from jit_cfg
+import JT_INT, JT_FLT, JT_STR, JT_BOOL, JT_LIST_I, JT_LIST_F, JT_LIST_UNK from jit_cfg
 
 ## Performs sys mmap and returns Ptr.
 @c.extern(lib = "libc.so.6", sym = "mmap")
@@ -125,6 +125,9 @@ class JitHost {
     outputs: List<str>
     curParts: List<str>
     listHdrs: List<int>
+    maxMem: int
+    memBytes: int
+    memFailed: bool
 
     func init(sconsts: List<str>, outputs: List<str>) {
         this.strs = List<str>()
@@ -132,6 +135,28 @@ class JitHost {
         this.outputs = outputs
         this.curParts = List<str>()
         this.listHdrs = List<int>()
+        this.maxMem = 0
+        this.memBytes = 0
+        this.memFailed = false
+    }
+
+    ## Configures the sandbox memory limit for JIT host allocations.
+    func setMemLimit(limit: int) -> nil {
+        this.maxMem = limit
+        this.memBytes = 0
+        this.memFailed = false
+    }
+
+    ## Charges allocated bytes against the sandbox memory limit without signed overflow.
+    func chargeMem(bytesN: int) -> bool {
+        if bytesN <= 0 { return true }
+        if this.maxMem > 0 {
+            if bytesN > this.maxMem || this.memBytes > this.maxMem - bytesN {
+                return false
+            }
+            this.memBytes += bytesN
+        }
+        return true
     }
 
     ## Updates state to reset strings.
@@ -145,6 +170,8 @@ class JitHost {
     func allocList(initCap: int) -> int {
         cap = initCap
         if cap < 8 { cap = 8 }
+        if cap > 16777216 { return 0 }
+        if !this.chargeMem(cap * 8 + 24) { return 0 }
         hdr = c.malloc(24)
         if hdr.isNull() { return 0 }
         data = c.malloc(cap * 8)
@@ -165,19 +192,23 @@ class JitHost {
         hdr = c.ptr(hdrAddr)
         oldData = c.ptr(hdr.readI64(0))
         oldCap = int(hdr.readI64(16))
+        if oldCap >= 16777216 { return 0 }
         newCap = oldCap * 2
         if newCap < 16 { newCap = 16 }
+        if newCap > 16777216 { newCap = 16777216 }
+        if !this.chargeMem((newCap - oldCap) * 8) { return 0 }
         newData = c.realloc(oldData, newCap * 8)
         if newData.isNull() { return 0 }
         hdr.writeI64(0, newData.addr())
         hdr.writeI64(16, newCap)
-        return 0
+        return 1
     }
 
     ## Performs alloc list len on JitHost and returns int.
     func allocListLen(n: int) -> int {
         cnt = n
         if cnt < 0 { cnt = 0 }
+        if cnt > 16777216 { return 0 }
         cap = cnt
         if cap < 8 { cap = 8 }
         hdrAddr = this.allocList(cap)
@@ -190,9 +221,11 @@ class JitHost {
     func fillListI(n: int, val: int) -> int {
         cnt = n
         if cnt < 0 { cnt = 0 }
+        if cnt > 16777216 { return 0 }
         cap = cnt
         if cap < 8 { cap = 8 }
         if val == 0 {
+            if !this.chargeMem(cap * 8 + 24) { return 0 }
             hdr = c.malloc(24)
             if hdr.isNull() { return 0 }
             data = c.calloc(cap, 8)
@@ -251,6 +284,7 @@ class JitHost {
 
     ## Updates state to add str.
     func addStr(s: str) -> int {
+        if !this.chargeMem(len(s) + 16) { return -1 }
         idx = len(this.strs)
         this.strs.push(s)
         return idx
@@ -268,6 +302,37 @@ class JitHost {
             if raw != 0 { return "true" }
             return "false"
         }
+        if kind == JT_LIST_I && raw != 0 {
+            hdr = c.ptr(raw)
+            dPtr = c.ptr(hdr.readI64(0))
+            nLen = int(hdr.readI64(8))
+            sb = StrBuf()
+            sb.append("[")
+            for i in range(nLen) {
+                el = str(dPtr.readI64(i * 8))
+                if !this.chargeMem(len(el) + 2) { this.memFailed = true; return "" }
+                if i > 0 { sb.append(", ") }
+                sb.append(el)
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if kind == JT_LIST_F && raw != 0 {
+            hdr = c.ptr(raw)
+            dPtr = c.ptr(hdr.readI64(0))
+            nLen = int(hdr.readI64(8))
+            sb = StrBuf()
+            sb.append("[")
+            for i in range(nLen) {
+                el = str(dPtr.readF64(i * 8))
+                if !this.chargeMem(len(el) + 2) { this.memFailed = true; return "" }
+                if i > 0 { sb.append(", ") }
+                sb.append(el)
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if kind == JT_LIST_UNK { return "[]" }
         return "nil"
     }
 }
@@ -284,7 +349,10 @@ func jitCbPrintBegin(ctx: Ptr) -> int64 {
 @c.callback
 func jitCbPrintArg(ctx: Ptr, kind: int64, raw: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
-    h.curParts.push(h.formatVal(ctx, int(kind), int(raw)))
+    h.memFailed = false
+    part = h.formatVal(ctx, int(kind), int(raw))
+    if h.memFailed || !h.chargeMem(len(part) + 16) { return -1 }
+    h.curParts.push(part)
     return 0
 }
 
@@ -297,7 +365,9 @@ func jitCbPrintEnd(ctx: Ptr) -> int64 {
         if i > 0 { sb.append(" ") }
         sb.append(h.curParts[i])
     }
-    h.outputs.push(sb.str())
+    line = sb.str()
+    if !h.chargeMem(len(line) + 16) { return -1 }
+    h.outputs.push(line)
     return 0
 }
 
@@ -305,7 +375,9 @@ func jitCbPrintEnd(ctx: Ptr) -> int64 {
 @c.callback
 func jitCbToStr(ctx: Ptr, kind: int64, raw: int64) -> int64 {
     h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
+    h.memFailed = false
     s = h.formatVal(ctx, int(kind), int(raw))
+    if h.memFailed { return -1 }
     return h.addStr(s)
 }
 
@@ -316,7 +388,10 @@ func jitCbStrConcat(ctx: Ptr, idA: int64, idB: int64) -> int64 {
     a = ""; b = ""
     if int(idA) >= 0 && int(idA) < len(h.strs) { a = h.strs[int(idA)] }
     if int(idB) >= 0 && int(idB) < len(h.strs) { b = h.strs[int(idB)] }
-    return h.addStr(a + b)
+    if !h.chargeMem(len(a) + len(b) + 16) { return -1 }
+    idx = len(h.strs)
+    h.strs.push(a + b)
+    return idx
 }
 
 ## Performs cb str len and returns int64.
@@ -403,6 +478,7 @@ func jitCbListFillF(ctx: Ptr, n: int64) -> int64 {
 
 ## Performs init ctx and returns int.
 func jitInitCtx(ctx: CMem, host: JitHost, pol: SandboxPolicy) -> int {
+    host.setMemLimit(pol.maxMemoryBytes)
     maxDepth = pol.maxCallDepth
     if maxDepth <= 0 { maxDepth = 512 }
     ctx.writeI64(0, pol.maxSteps)
@@ -437,6 +513,7 @@ func jitErrMessage(rc: int, maxSteps: int, maxDepth: int) -> str {
     if rc == 4 { return "E_DIV_ZERO: modulo by zero" }
     if rc == 5 { return "E_DIV_ZERO: division by zero" }
     if rc == 6 { return "E_BOUNDS: list index out of bounds" }
+    if rc == 7 { return "E_SANDBOX_MEM: memory budget exceeded" }
     return ""
 }
 

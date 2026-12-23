@@ -3,6 +3,35 @@
 # resource limits (gas/instruction budget, wall-clock timeout, heap memory cap, call depth, max objects),
 # and deterministic clock/RNG injection for reproducible plugin hosts.
 
+import file
+
+## Checks whether any path component at or below `root` is a symlink on disk.
+func sandboxHasSymlinkInsideRoot(root: str, normTarget: str) -> bool {
+    if file.isSymlink(normTarget) { return true }
+    if normTarget == root { return false }
+    rel = ""
+    if root == "/" && normTarget.startsWith("/") {
+        rel = normTarget.readN(1, len(normTarget) - 1).toStr()
+    } else if root == "." && !normTarget.startsWith("/") {
+        rel = normTarget
+    } else if normTarget.startsWith(root + "/") {
+        rel = normTarget.readN(len(root) + 1, len(normTarget) - len(root) - 1).toStr()
+    } else {
+        return false
+    }
+    segs = rel.split("/")
+    cur = root
+    for i in range(len(segs)) {
+        sg = segs[i]
+        if sg == "" { continue }
+        if cur == "/" { cur = "/" + sg }
+        else if cur == "." { cur = sg }
+        else { cur = cur + "/" + sg }
+        if file.isSymlink(cur) { return true }
+    }
+    return false
+}
+
 ## Normalizes a POSIX/Windows-style path and resolves '.' / '..' segments without hitting disk.
 func sandboxNormalizePath(rawPath: str) -> str {
     if len(rawPath) == 0 { return "" }
@@ -67,6 +96,16 @@ func sandboxHasTraversal(rawPath: str) -> bool {
     return false
 }
 
+## Detects any '..' path segment anywhere in rawPath (prevents symlink/.. lexical collapse escapes).
+func sandboxHasAnyDotDot(rawPath: str) -> bool {
+    cleaned = rawPath.replace("\\", "/")
+    parts = cleaned.split("/")
+    for i in range(len(parts)) {
+        if parts[i] == ".." { return true }
+    }
+    return false
+}
+
 ## Extracts lowercase hostname from a URL or host:port string.
 func sandboxExtractHost(target: str) -> str {
     s = target.trim().toLower()
@@ -75,16 +114,30 @@ func sandboxExtractHost(target: str) -> str {
     if schemePos >= 0 {
         s = s.slice(schemePos + 3, len(s))
     }
-    slashPos = s.indexOf("/")
-    if slashPos >= 0 { s = s.slice(0, slashPos) }
-    atPos = s.indexOf("@")
+    # Cut authority at the earliest delimiter ('/', '?', '#', '\') BEFORE '@' to prevent SSRF bypasses like `http://127.0.0.1?@api.example.com`
+    cut = len(s)
+    for di in range(len(s)) {
+        db = s.byteAt(di)
+        if db == 47 || db == 63 || db == 35 || db == 92 {
+            cut = di
+            break
+        }
+    }
+    s = s.slice(0, cut)
+    firstAt = s.indexOf("@")
+    atPos = s.lastIndexOf("@")
+    if firstAt >= 0 && firstAt != atPos { return "" }
     if atPos >= 0 { s = s.slice(atPos + 1, len(s)) }
     if s.startsWith("[") {
         endB = s.indexOf("]")
         if endB > 0 { return s.slice(1, endB) }
+        return ""
     }
     colonPos = s.indexOf(":")
     if colonPos >= 0 { s = s.slice(0, colonPos) }
+    endDot = len(s)
+    while endDot > 0 && s.byteAt(endDot - 1) == 46 { endDot -= 1 }
+    if endDot < len(s) { s = s.slice(0, endDot) }
     return s
 }
 
@@ -98,11 +151,101 @@ func sandboxHostMatches(host: str, pat: str) -> bool {
     return false
 }
 
-## Checks whether a host refers to loopback, link-local metadata, or private RFC1918 space.
+## Checks whether a host refers to loopback, link-local metadata, or private RFC1918/IPv6 space.
 func sandboxIsPrivateHost(host: str) -> bool {
     h = host.trim().toLower()
-    if h == "" || h == "localhost" || h == "::1" || h == "0.0.0.0" { return true }
-    if h.startsWith("127.") || h.startsWith("10.") || h.startsWith("169.254.") || h.startsWith("192.168.") {
+    endDot = len(h)
+    while endDot > 0 && h.byteAt(endDot - 1) == 46 { endDot -= 1 }
+    if endDot < len(h) { h = h.slice(0, endDot) }
+    if h == "" || h == "localhost" || h.endsWith(".localhost") || h == "metadata.google.internal" || h == "metadata" || h == "::1" || h == "::" || h == "0.0.0.0" || h == "0" { return true }
+    # Strip IPv6 zone ID (e.g. `fe80::1%25eth0` or `::1%lo`) — always treat zoned addresses as private/local
+    if h.contains("%") { return true }
+    # Canonical IPv6 checks: detect loopback/unspecified/IPv4-mapped/IPv4-compat/NAT64/ULA/link-local
+    if h.contains(":") {
+        if h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe8") || h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb") || h.startsWith("64:ff9b:") { return true }
+        # Check embedded IPv4 suffix (e.g., `::ffff:127.0.0.1`, `0:0:0:0:0:ffff:127.0.0.1`, `::127.0.0.1`)
+        lastCol = h.lastIndexOf(":")
+        if lastCol >= 0 && h.slice(lastCol + 1, len(h)).contains(".") {
+            return sandboxIsPrivateHost(h.slice(lastCol + 1, len(h)))
+        }
+        # Detect IPv4-mapped / IPv4-compatible / NAT64 (including leading-zero hextets like 0064:ff9b::) / 6to4 (2002::)
+        if h.contains(":ffff:") || h.startsWith("::ffff:") {
+            return true
+        }
+        v6Parts = h.split(":")
+        # Normalize each hextet by stripping leading zeros
+        normParts = List<str>()
+        nonZeroCnt = 0
+        lastNonZero = ""
+        for vi in range(len(v6Parts)) {
+            vp = v6Parts[vi]
+            if vp == "" {
+                normParts.push("")
+                continue
+            }
+            nzPos = 0
+            while nzPos < len(vp) && vp.byteAt(nzPos) == 48 { nzPos += 1 }
+            nv = "0"
+            if nzPos < len(vp) { nv = vp.readN(nzPos, len(vp) - nzPos).toStr() }
+            normParts.push(nv)
+            if nv != "0" {
+                nonZeroCnt += 1
+                lastNonZero = nv
+            }
+        }
+        if nonZeroCnt == 0 { return true }
+        if nonZeroCnt == 1 && lastNonZero == "1" { return true }
+        # Leading-zero normalized NAT64 (`0064:ff9b::...`), 6to4 (`2002:...`), Teredo (`2001:0::/32`), discard (`100::/64`), multicast (`ff00::/8`), and IPv4-compatible
+        if len(normParts) >= 2 && normParts[0] == "64" && normParts[1] == "ff9b" { return true }
+        if len(normParts) >= 2 && normParts[0] == "2001" && (normParts[1] == "0" || normParts[1] == "") { return true }
+        if len(normParts) >= 2 && normParts[0] == "100" && (normParts[1] == "" || (len(normParts) >= 4 && normParts[1] == "0" && normParts[2] == "0" && normParts[3] == "0")) { return true }
+        if len(normParts) >= 1 && (normParts[0] == "2002" || normParts[0].startsWith("ff")) { return true }
+        if h.startsWith("::") && nonZeroCnt <= 2 { return true }
+        if len(normParts) == 8 && normParts[0] == "0" && normParts[1] == "0" && normParts[2] == "0" && normParts[3] == "0" && normParts[4] == "0" && normParts[5] == "0" { return true }
+        return false
+    }
+    # Reject any hex/octal/ambiguous numeric IPv4 forms (`0x7f000001`, `0251.254.169.254`, `172.0x10.0.1`, `017700000001`)
+    if h.startsWith("0x") || (len(h) > 1 && h.byteAt(0) == 48 && h.byteAt(1) >= 48 && h.byteAt(1) <= 57) { return true }
+    allDig = len(h) > 0
+    for hi in range(len(h)) {
+        hb = h.byteAt(hi)
+        if hb < 48 || hb > 57 { allDig = false; break }
+    }
+    if allDig {
+        ipNum = h.toInt()
+        o0 = (ipNum >> 24) & 255
+        o1 = (ipNum >> 16) & 255
+        if o0 == 0 || o0 == 10 || o0 == 127 || o0 >= 224 || (o0 == 169 && o1 == 254) || (o0 == 192 && o1 == 168) || (o0 == 172 && o1 >= 16 && o1 <= 31) || (o0 == 100 && o1 >= 64 && o1 <= 127) {
+            return true
+        }
+    }
+    # Check dotted numeric IPv4 labels for leading-zero octal / 0x hex bypasses and multicast/reserved
+    if h.contains(".") {
+        dparts = h.split(".")
+        allNumericLabels = len(dparts) >= 2 && len(dparts) <= 4
+        hasAmbiguousOctHex = false
+        for pi in range(len(dparts)) {
+            seg = dparts[pi]
+            if len(seg) == 0 { allNumericLabels = false; break }
+            if seg.startsWith("0x") {
+                hasAmbiguousOctHex = true
+                continue
+            }
+            segDig = true
+            for si in range(len(seg)) {
+                sb = seg.byteAt(si)
+                if sb < 48 || sb > 57 { segDig = false; break }
+            }
+            if !segDig { allNumericLabels = false; break }
+            if len(seg) > 1 && seg.byteAt(0) == 48 { hasAmbiguousOctHex = true }
+        }
+        if allNumericLabels {
+            if hasAmbiguousOctHex || len(dparts) < 4 { return true }
+            firstOct = dparts[0].toInt()
+            if firstOct >= 224 { return true }
+        }
+    }
+    if h.startsWith("127.") || h.startsWith("10.") || h.startsWith("169.254.") || h.startsWith("192.168.") || h.startsWith("0.") {
         return true
     }
     if h.startsWith("172.") {
@@ -110,6 +253,13 @@ func sandboxIsPrivateHost(host: str) -> bool {
         if len(parts) >= 2 {
             oct = parts[1].toInt()
             if oct >= 16 && oct <= 31 { return true }
+        }
+    }
+    if h.startsWith("100.") {
+        parts = h.split(".")
+        if len(parts) >= 2 {
+            oct = parts[1].toInt()
+            if oct >= 64 && oct <= 127 { return true }
         }
     }
     return false
@@ -162,6 +312,18 @@ class SandboxPolicy {
         this.allowedModules.push("json")
         this.allowedModules.push("time")
         this.allowedModules.push("crypto")
+        this.allowedModules.push("bytes")
+        this.allowedModules.push("date")
+        this.allowedModules.push("random")
+        this.allowedModules.push("path")
+        this.allowedModules.push("chan")
+        this.allowedModules.push("encoding")
+        this.allowedModules.push("compress")
+        this.allowedModules.push("toml")
+        this.allowedModules.push("yaml")
+        this.allowedModules.push("csv")
+        this.allowedModules.push("regex")
+        this.allowedModules.push("io")
         this.allowedFsRoots = List<str>()
         this.allowedNetHosts = List<str>()
         this.blockedBuiltins = List<str>()
@@ -219,15 +381,17 @@ class SandboxPolicy {
         if len(this.allowedFsRoots) == 0 {
             return true
         }
-        # Reject any relative escape attempt or raw '..' traversal before containment check.
-        if sandboxHasTraversal(targetPath) { return false }
+        # Reject any relative escape attempt or ANY '..' segment (prevents symlink/.. lexical collapse bypass).
+        if sandboxHasTraversal(targetPath) || sandboxHasAnyDotDot(targetPath) { return false }
         normTarget = sandboxNormalizePath(targetPath)
         if normTarget == "" { return false }
         for i in range(len(this.allowedFsRoots)) {
             root = this.allowedFsRoots[i]
-            if normTarget == root { return true }
-            if root == "/" && normTarget.startsWith("/") { return true }
-            if normTarget.startsWith(root + "/") { return true }
+            inRoot = normTarget == root || (root == "/" && normTarget.startsWith("/")) || normTarget.startsWith(root + "/") || (root == "." && !normTarget.startsWith("/") && normTarget != ".." && !normTarget.startsWith("../"))
+            if inRoot {
+                if sandboxHasSymlinkInsideRoot(root, normTarget) { return false }
+                return true
+            }
         }
         return false
     }
@@ -243,9 +407,39 @@ class SandboxPolicy {
     ## Checks whether connecting to a URL or host is permitted by network capability rules.
     func canAccessNet(target: str) -> bool {
         if !this.allowNet { return false }
+        # Reject ASCII control bytes (<0x20, 0x7F) and whitespace to block CRLF/header/URL smuggling
+        for ci in range(len(target)) {
+            cb = target.byteAt(ci)
+            if cb <= 32 || cb == 127 { return false }
+        }
+        tl = target.toLower()
+        if tl == "" { return false }
+        schPos = tl.indexOf("://")
+        if schPos >= 0 {
+            sch = tl.readN(0, schPos).toStr()
+            if sch != "http" && sch != "https" { return false }
+        } else if !tl.startsWith("[") {
+            # Reject non-`://` schemes (e.g. `file:/etc/passwd`, `javascript:...`, `data:...`) while allowing `host:port`
+            colPos = tl.indexOf(":")
+            slashPos = tl.indexOf("/")
+            if colPos >= 0 && (slashPos < 0 || colPos < slashPos) {
+                endPort = len(tl)
+                if slashPos > colPos { endPort = slashPos }
+                portPart = tl.slice(colPos + 1, endPort)
+                isPort = len(portPart) > 0
+                for pi in range(len(portPart)) {
+                    pb = portPart.byteAt(pi)
+                    if pb < 48 || pb > 57 { isPort = false; break }
+                }
+                if !isPort { return false }
+            }
+        }
         host = sandboxExtractHost(target)
         if host == "" { return false }
-        if len(this.allowedNetHosts) == 0 { return true }
+        if len(this.allowedNetHosts) == 0 {
+            if !(this.allowProcess && this.allowFfi) && sandboxIsPrivateHost(host) { return false }
+            return true
+        }
         for i in range(len(this.allowedNetHosts)) {
             if sandboxHostMatches(host, this.allowedNetHosts[i]) { return true }
         }
@@ -372,6 +566,7 @@ func sandboxPluginHost(fsRoot: str, netHosts: List<str>, maxSteps: int, maxMemor
     p = SandboxPolicy(false, false, false, false, false, maxSteps, 96, 16384)
     p.maxMemoryBytes = maxMemoryBytes
     p.maxTimeMs = maxTimeMs
+    if maxMemoryBytes > 0 || maxTimeMs > 0 { p.allowJit = false }
     p.allowFsWrite = false
     if fsRoot != "" { p.allowFsRoot(fsRoot) }
     for i in range(len(netHosts)) {

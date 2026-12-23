@@ -17,6 +17,8 @@ class BcCompiler {
     failed: bool
     brkPatches: List<List<int>>
     contTargets: List<int>
+    topVars: Map<str, bool>
+    inFunc: bool
 
     func init(p: UsParser) {
         this.p = p
@@ -27,6 +29,8 @@ class BcCompiler {
         this.failed = false
         this.brkPatches = List<List<int>>()
         this.contTargets = List<int>()
+        this.topVars = Map<str, bool>()
+        this.inFunc = false
     }
 
     ## Allocates the next temporary register slot and updates frame high-water mark.
@@ -69,11 +73,11 @@ class BcCompiler {
         if opTok == TokKind.Ge { return BcOp.Ge }
         if opTok == TokKind.Eq || opTok == UsTok.StrictEq { return BcOp.Eq }
         if opTok == TokKind.Ne || opTok == UsTok.StrictNe { return BcOp.Ne }
-        if opTok == TokKind.Amp { return BcOp.BitAnd }
-        if opTok == TokKind.Pipe { return BcOp.BitOr }
-        if opTok == TokKind.Caret { return BcOp.BitXor }
-        if opTok == TokKind.Shl { return BcOp.Shl }
-        if opTok == TokKind.Shr { return BcOp.Shr }
+        if opTok == TokKind.Amp || opTok == TokKind.AndAssign { return BcOp.BitAnd }
+        if opTok == TokKind.Pipe || opTok == TokKind.OrAssign { return BcOp.BitOr }
+        if opTok == TokKind.Caret || opTok == TokKind.XorAssign { return BcOp.BitXor }
+        if opTok == TokKind.Shl || opTok == TokKind.ShlAssign { return BcOp.Shl }
+        if opTok == TokKind.Shr || opTok == TokKind.ShrAssign { return BcOp.Shr }
         if opTok == UsTok.Nullish { return BcOp.Nullish }
         return -1
     }
@@ -119,19 +123,46 @@ class BcCompiler {
     ## Compiles a binary operator expression including short-circuit &&/|| and immediate fast paths.
     func compileBinaryExpr(n: Node, dst: int) -> bool {
         if n.i1 == TokKind.And {
-            if !this.compileExpr(n.a, dst) { return false }
-            jEnd = this.chunk.emit(BcOp.JmpFalse, dst, 0, 0)
+            savedAnd = this.nextReg
+            rLhs = this.allocReg()
+            if !this.compileExpr(n.a, rLhs) { return false }
+            jFalse = this.chunk.emit(BcOp.JmpFalse, rLhs, 0, 0)
             if !this.compileExpr(n.b, dst) { return false }
-            this.chunk.rb[jEnd] = len(this.chunk.ops)
+            jEnd = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+            this.chunk.rb[jFalse] = len(this.chunk.ops)
+            this.chunk.emit(BcOp.Mov, dst, rLhs, 0)
+            this.chunk.ra[jEnd] = len(this.chunk.ops)
+            this.nextReg = savedAnd
             return true
         }
         if n.i1 == TokKind.Or {
-            if !this.compileExpr(n.a, dst) { return false }
-            jRhs = this.chunk.emit(BcOp.JmpFalse, dst, 0, 0)
+            savedOr = this.nextReg
+            rLhs = this.allocReg()
+            if !this.compileExpr(n.a, rLhs) { return false }
+            jRhs = this.chunk.emit(BcOp.JmpFalse, rLhs, 0, 0)
+            this.chunk.emit(BcOp.Mov, dst, rLhs, 0)
             jEnd = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
             this.chunk.rb[jRhs] = len(this.chunk.ops)
             if !this.compileExpr(n.b, dst) { return false }
             this.chunk.ra[jEnd] = len(this.chunk.ops)
+            this.nextReg = savedOr
+            return true
+        }
+        if n.i1 == UsTok.Nullish {
+            savedNullish = this.nextReg
+            rLhs = this.allocReg()
+            if !this.compileExpr(n.a, rLhs) { return false }
+            rNil = this.allocReg()
+            rCond = this.allocReg()
+            this.chunk.emit(BcOp.LoadNil, rNil, 0, 0)
+            this.chunk.emit(BcOp.Eq, rCond, rLhs, rNil)
+            jUseLhs = this.chunk.emit(BcOp.JmpFalse, rCond, 0, 0)
+            if !this.compileExpr(n.b, dst) { return false }
+            jEnd = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+            this.chunk.rb[jUseLhs] = len(this.chunk.ops)
+            this.chunk.emit(BcOp.Mov, dst, rLhs, 0)
+            this.chunk.ra[jEnd] = len(this.chunk.ops)
+            this.nextReg = savedNullish
             return true
         }
         if this.tryFoldBinary(n.i1, n.a, n.b, dst) { return true }
@@ -159,6 +190,9 @@ class BcCompiler {
 
     ## Compiles a function, builtin, or host-bridge call expression.
     func compileCallExpr(n: Node, dst: int) -> bool {
+        for si in range(len(n.slist)) {
+            if n.slist[si] != "" { this.failed = true; return false }
+        }
         fname = n.s1
         if fname == "print" || fname == "println" {
             saved = this.nextReg
@@ -239,13 +273,18 @@ class BcCompiler {
         }
         if k == NodeKind.ListLit {
             if len(n.kids) == 0 { this.failed = true; return false }
+            hasInt = false
+            hasFlt = false
             for li in range(len(n.kids)) {
                 ek = this.p.nodes[n.kids[li]].kind
-                if ek == NodeKind.StrLit || ek == NodeKind.ListLit || ek == NodeKind.BoolLit || ek == NodeKind.NilLit || ek == NodeKind.MapLit || ek == NodeKind.TupleLit {
+                if ek == NodeKind.IntLit { hasInt = true }
+                else if ek == NodeKind.FloatLit { hasFlt = true }
+                else {
                     this.failed = true
                     return false
                 }
             }
+            if hasInt && hasFlt { this.failed = true; return false }
             this.chunk.emit(BcOp.ListNew, dst, 2, 0)
             saved = this.nextReg
             tmp = this.allocReg()
@@ -345,6 +384,8 @@ class BcCompiler {
     func compileAssignStmt(n: Node) -> bool {
         if n.kind == NodeKind.VarAssign {
             if n.s2.startsWith("Array[") { this.failed = true; return false }
+            if this.inFunc && this.topVars.has(n.s1) && !this.locals.has(n.s1) { this.failed = true; return false }
+            if n.i1 != TokKind.Assign && !this.locals.has(n.s1) { this.failed = true; return false }
             r = this.ensureLocal(n.s1)
             if n.i1 == TokKind.Assign { return this.compileExpr(n.a, r) }
             saved = this.nextReg
@@ -398,15 +439,17 @@ class BcCompiler {
             for bi in range(len(bps)) { this.chunk.ra[bps[bi]] = afterLoop }
             return true
         }
-        if n.i1 != 0 || n.s2 != "" { this.failed = true; return false }
+        if n.i1 != 0 || n.s2 != "" || len(n.kids) > 0 { this.failed = true; return false }
         rIdx = this.ensureLocal(n.s1)
         rLim = this.allocReg()
         if n.a >= 0 {
-            if !this.compileExpr(n.a, rIdx) { return false }
+            rStart = this.allocReg()
+            if !this.compileExpr(n.a, rStart) { return false }
             if !this.compileExpr(n.b, rLim) { return false }
+            this.chunk.emit(BcOp.Mov, rIdx, rStart, 0)
         } else {
-            this.chunk.emit(BcOp.LoadInt, rIdx, 0, 0)
             if !this.compileExpr(n.b, rLim) { return false }
+            this.chunk.emit(BcOp.LoadInt, rIdx, 0, 0)
         }
         rCond = this.allocReg()
         this.chunk.emit(BcOp.Lt, rCond, rIdx, rLim)
@@ -499,6 +542,40 @@ class BcCompiler {
         return false
     }
 
+    ## Recursively collects top-level assigned variable names across nested blocks and control flow.
+    func collectTopVars(nid: int) -> nil {
+        if nid < 0 || nid >= len(this.p.nodes) { return }
+        n = this.p.nodes[nid]
+        k = n.kind
+        if k == NodeKind.VarAssign && n.s1 != "" {
+            this.topVars[n.s1] = true
+            return
+        }
+        if k == UsNode.VarDecl && n.a >= 0 && n.a < len(this.p.nodes) {
+            vn = this.p.nodes[n.a]
+            if vn.kind == NodeKind.Ident && vn.s1 != "" { this.topVars[vn.s1] = true }
+            return
+        }
+        if k == NodeKind.Block {
+            for i in range(len(n.kids)) { this.collectTopVars(n.kids[i]) }
+            return
+        }
+        if k == NodeKind.IfStmt {
+            this.collectTopVars(n.b)
+            this.collectTopVars(n.c)
+            return
+        }
+        if k == NodeKind.WhileStmt {
+            this.collectTopVars(n.b)
+            return
+        }
+        if k == NodeKind.ForStmt {
+            if n.s1 != "" { this.topVars[n.s1] = true }
+            this.collectTopVars(n.c)
+            return
+        }
+    }
+
     ## Compiles a full parsed program (functions and top-level statements) into BcChunk.
     func compileProgram(fileName: str) -> BcChunk {
         if len(this.p.imports) > 0 || len(this.p.tests) > 0 { return this.chunk }
@@ -532,7 +609,11 @@ class BcCompiler {
                 topStmts.push(sid)
             }
         }
+        for ti0 in range(len(topStmts)) {
+            this.collectTopVars(topStmts[ti0])
+        }
         jEntry = this.chunk.emit(BcOp.Jmp, 0, 0, 0)
+        this.inFunc = true
         for fi in range(len(fnNodes)) {
             fn = this.p.nodes[fnNodes[fi]]
             this.chunk.fnEntry[fi] = len(this.chunk.ops)
@@ -542,6 +623,7 @@ class BcCompiler {
             for pi in range(len(fn.kids)) {
                 pn = this.p.nodes[fn.kids[pi]]
                 if pn.a >= 0 || pn.b >= 0 || pn.s1.startsWith("...") { return this.chunk }
+                if this.locals.has(pn.s1) { return this.chunk }
                 this.ensureLocal(pn.s1)
             }
             if fn.a >= 0 {
@@ -560,6 +642,7 @@ class BcCompiler {
             if fr < 4 { fr = 4 }
             this.chunk.fnFrame[fi] = fr
         }
+        this.inFunc = false
         this.chunk.entryPc = len(this.chunk.ops)
         this.chunk.ra[jEntry] = this.chunk.entryPc
         this.locals = Map<str, int>()
@@ -568,7 +651,7 @@ class BcCompiler {
         for ti in range(len(topStmts)) {
             if !this.compileStmt(topStmts[ti]) { return this.chunk }
         }
-        if fileName.endsWith(".up") && hasMain && len(topStmts) == 0 {
+        if fileName.endsWith(".up") && hasMain {
             mainId = this.chunk.fnIds["main"]
             if this.chunk.fnArity[mainId] == 0 {
                 rRes = this.allocReg()

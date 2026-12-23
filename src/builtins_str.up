@@ -1,6 +1,8 @@
 # upx builtins submodule: shared String & Numeric methods for Interpreter and Bytecode VM.
 
+import bytes
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vNum, UsInterp from interp
+import v05PushBytes from builtins_v05
 
 ## Shared string contains helper used by both Bytecode VM and Interpreter.
 func upxStrContains(s: str, sub: str) -> bool { return s.contains(sub) }
@@ -19,6 +21,7 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
     if recv.kind == ValKind.VStr {
         s = recv.sv
         if mname == "len" { return vInt(len(s)) }
+        if mname == "message" { return vStr(s) }
         if canon == "is_empty" { return vBool(len(s) == 0) }
         if canon == "byte_at" && len(args) >= 1 {
             bi = args[0].iv
@@ -30,39 +33,144 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         if canon == "trim_end" { return vStr(s.trimEnd()) }
         if canon == "strip_prefix" && len(args) >= 1 { return vStr(s.stripPrefix(vm.valToStr(args[0]))) }
         if canon == "strip_suffix" && len(args) >= 1 { return vStr(s.stripSuffix(vm.valToStr(args[0]))) }
-        if canon == "to_upper" || mname == "toUpperCase" { return vStr(s.toUpper()) }
-        if canon == "to_lower" || mname == "toLowerCase" { return vStr(s.toLower()) }
+        if canon == "to_upper" || mname == "toUpperCase" || mname == "upper" { return vStr(s.toUpper()) }
+        if canon == "to_lower" || mname == "toLowerCase" || mname == "lower" { return vStr(s.toLower()) }
+        if mname == "reverse" || mname == "rev" {
+            cs = s.chars()
+            sbR = StrBuf()
+            ri = len(cs) - 1
+            while ri >= 0 { sbR.append(cs[ri]); ri -= 1 }
+            return vStr(sbR.str())
+        }
         if canon == "starts_with" && len(args) >= 1 { return vBool(s.startsWith(vm.valToStr(args[0]))) }
         if canon == "ends_with" && len(args) >= 1 { return vBool(s.endsWith(vm.valToStr(args[0]))) }
         if (mname == "contains" || mname == "includes") && len(args) >= 1 { return vBool(s.contains(vm.valToStr(args[0]))) }
-        if canon == "index_of" && len(args) >= 1 { return vInt(s.indexOf(vm.valToStr(args[0]))) }
+        if canon == "index_of" && len(args) >= 1 {
+            needle = vm.valToStr(args[0])
+            if len(args) >= 2 {
+                fromI = args[1].iv
+                if fromI < 0 { fromI = 0 }
+                if fromI > len(s) { return vInt(-1) }
+                sub = s.slice(fromI, len(s))
+                rel = sub.indexOf(needle)
+                if rel < 0 { return vInt(-1) }
+                return vInt(fromI + rel)
+            }
+            return vInt(s.indexOf(needle))
+        }
+        if (canon == "code_point_at" || canon == "codepoint_at") && len(args) >= 1 {
+            idx = args[0].iv
+            sn = len(s)
+            if idx < 0 || idx >= sn { return vInt(-1) }
+            b0 = s.byteAt(idx)
+            if b0 < 128 { return vInt(b0) }
+            if b0 >= 240 && idx + 3 < sn {
+                return vInt(((b0 & 7) << 18) | ((s.byteAt(idx + 1) & 63) << 12) | ((s.byteAt(idx + 2) & 63) << 6) | (s.byteAt(idx + 3) & 63))
+            }
+            if b0 >= 224 && idx + 2 < sn {
+                return vInt(((b0 & 15) << 12) | ((s.byteAt(idx + 1) & 63) << 6) | (s.byteAt(idx + 2) & 63))
+            }
+            if b0 >= 192 && idx + 1 < sn {
+                return vInt(((b0 & 31) << 6) | (s.byteAt(idx + 1) & 63))
+            }
+            return vInt(b0)
+        }
         if canon == "last_index_of" && len(args) >= 1 { return vInt(s.lastIndexOf(vm.valToStr(args[0]))) }
-        if mname == "replace" && len(args) >= 2 { return vStr(s.replace(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
-        if mname == "repeat" && len(args) >= 1 { return vStr(s.repeat(args[0].iv)) }
-        if canon == "pad_left" && len(args) >= 2 { return vStr(s.padLeft(args[0].iv, vm.valToStr(args[1]))) }
-        if canon == "pad_right" && len(args) >= 2 { return vStr(s.padRight(args[0].iv, vm.valToStr(args[1]))) }
+        if mname == "replace" && len(args) >= 2 {
+            oldS = vm.valToStr(args[0])
+            newS = vm.valToStr(args[1])
+            if len(newS) > len(oldS) {
+                # Pre-check projected size before allocating to prevent OOM string-expansion bombs
+                estSize = len(s)
+                if len(oldS) == 0 {
+                    if len(s) > 67108864 / (len(newS) + 1) {
+                        vm.raiseError("E_SANDBOX_MEM: string replace exceeds maximum size (64 MiB)")
+                        return vNil()
+                    }
+                    estSize = len(s) + (len(s) + 1) * len(newS)
+                } else {
+                    # Count exact occurrences linearly
+                    occ = 0
+                    posR = 0
+                    sn = len(s)
+                    on = len(oldS)
+                    while posR + on <= sn {
+                        idxR = s.indexOf(oldS, posR)
+                        if idxR < 0 { break }
+                        occ += 1
+                        posR = idxR + on
+                    }
+                    delta = len(newS) - on
+                    if occ > 0 && (delta > 67108864 / occ || len(s) + occ * delta > 67108864) {
+                        vm.raiseError("E_SANDBOX_MEM: string replace exceeds maximum size (64 MiB)")
+                        return vNil()
+                    }
+                    estSize = len(s) + occ * delta
+                }
+                if vm.policy.maxMemoryBytes > 0 && (estSize > vm.policy.maxMemoryBytes || vm.memBytesUsed + estSize + 16 > vm.policy.maxMemoryBytes) {
+                    vm.raiseError("E_SANDBOX_MEM: memory budget exceeded (" + str(vm.policy.maxMemoryBytes) + " bytes)")
+                    return vNil()
+                }
+            }
+            resRep = s.replace(oldS, newS)
+            if !vm.chargeMemBytes(len(resRep) + 16) { return vNil() }
+            return vStr(resRep)
+        }
+        if mname == "repeat" && len(args) >= 1 {
+            rcnt = args[0].iv
+            if rcnt <= 0 || len(s) == 0 { return vStr("") }
+            if rcnt > 67108864 || rcnt > 67108864 / len(s) {
+                vm.raiseError("E_SANDBOX_MEM: string repeat exceeds maximum size (64 MiB)")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(len(s) * rcnt + 16) { return vNil() }
+            return vStr(s.repeat(rcnt))
+        }
+        if canon == "pad_left" && len(args) >= 2 {
+            pw = args[0].iv
+            if pw > 67108864 { vm.raiseError("E_SANDBOX_MEM: padLeft width exceeds maximum"); return vNil() }
+            if pw > len(s) && !vm.chargeMemBytes(pw + 16) { return vNil() }
+            return vStr(s.padLeft(pw, vm.valToStr(args[1])))
+        }
+        if canon == "pad_right" && len(args) >= 2 {
+            pw = args[0].iv
+            if pw > 67108864 { vm.raiseError("E_SANDBOX_MEM: padRight width exceeds maximum"); return vNil() }
+            if pw > len(s) && !vm.chargeMemBytes(pw + 16) { return vNil() }
+            return vStr(s.padRight(pw, vm.valToStr(args[1])))
+        }
         if mname == "lines" {
             parts = s.lines()
+            if !vm.chargeMemBytes(len(parts) * 24) { return vNil() }
             lid = vm.newList()
+            if vm.hasError { return vNil() }
             for i in range(len(parts)) { vm.lists[lid].items.push(vStr(parts[i])) }
             return vListRef(lid)
         }
         if mname == "chars" {
             parts = s.chars()
+            if !vm.chargeMemBytes(len(parts) * 24) { return vNil() }
             lid = vm.newList()
+            if vm.hasError { return vNil() }
             for i in range(len(parts)) { vm.lists[lid].items.push(vStr(parts[i])) }
             return vListRef(lid)
         }
         if mname == "split" && len(args) >= 1 {
             parts = s.split(vm.valToStr(args[0]))
+            if !vm.chargeMemBytes(len(parts) * 24) { return vNil() }
             lid = vm.newList()
+            if vm.hasError { return vNil() }
             for i in range(len(parts)) { vm.lists[lid].items.push(vStr(parts[i])) }
             return vListRef(lid)
         }
         if mname == "slice" && len(args) >= 1 {
+            sLen = len(s)
             st = args[0].iv
-            ed = len(s)
+            ed = sLen
             if len(args) >= 2 { ed = args[1].iv }
+            if st < 0 { st = 0 }
+            if st > sLen { st = sLen }
+            if ed < st { ed = st }
+            if ed > sLen { ed = sLen }
             return vStr(s.slice(st, ed))
         }
         if canon == "read_n" && len(args) >= 2 {
@@ -71,16 +179,15 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             if off < 0 { off = 0 }
             if off > len(s) { off = len(s) }
             if cnt < 0 { cnt = 0 }
-            if off + cnt > len(s) { cnt = len(s) - off }
+            if cnt > len(s) - off { cnt = len(s) - off }
             subS = s.readN(off, cnt).toStr()
             sidSp = vm.newObj("StrSpan")
+            if vm.hasError { return vNil() }
             vm.objs[sidSp].setKey("_buf", vStr(subS))
             return vObjRef(sidSp, "StrSpan")
         }
         if canon == "to_bytes" {
-            bid = vm.newObj("Bytes")
-            vm.objs[bid].setKey("_buf", vStr(s))
-            return vObjRef(bid, "Bytes")
+            return v05PushBytes(vm, bytes.fromStr(s))
         }
         if canon == "to_int" { return vInt(s.toInt()) }
         if canon == "to_float" { return vFloat(s.toFloat()) }
@@ -102,10 +209,21 @@ func builtinCallNumMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         }
         if canon == "to_str" || mname == "toString" { return vStr(vm.valToStr(recv)) }
         if canon == "to_float" {
-            if len(args) >= 1 { return vStr(vNum(recv).toFloat(args[0].iv)) }
+            if len(args) >= 1 {
+                precN = args[0].iv
+                if precN < 0 { precN = 0 }
+                if precN > 64 { precN = 64 }
+                return vStr(vNum(recv).toFloat(precN))
+            }
             return vFloat(vNum(recv))
         }
-        if canon == "to_int" { return vInt(int(vNum(recv))) }
+        if canon == "to_int" {
+            fvN = vNum(recv)
+            if !isFinite(fvN) { return vInt(0) }
+            if fvN >= 9223372036854775808.0 { return vInt(9223372036854775807) }
+            if fvN <= -9223372036854775808.0 { return vInt(-9223372036854775807 - 1) }
+            return vInt(int(fvN))
+        }
     }
     return vNil()
 }

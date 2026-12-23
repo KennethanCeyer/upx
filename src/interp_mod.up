@@ -1,17 +1,48 @@
 # upx interpreter module loader (with circular import detection) and builtin function dispatch.
 
+import bytes
 import file
 import time
 import NodeKind, Node from ast
 import UsNode from upx_ast
 import UsParser, usParseSource from upx_parser
 import upxCanonBuiltin from upx_types
-import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
+
+## Safely converts a float to int64 without LLVM fptosi UB on NaN/Inf/overflow.
+func interpSafeFloatToInt(fv: float) -> int {
+    if !isFinite(fv) { return 0 }
+    if fv >= 9223372036854775808.0 { return 9223372036854775807 }
+    if fv <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
+    return int(fv)
+}
+
+## Normalizes module import keys so `./a.up`, `sub/../a.up`, and `a//b.up` map to the same cycle-detection key.
+func interpNormModKey(mod: str) -> str {
+    k = mod.trim().replace("\\", "/")
+    isAbs = k.startsWith("/")
+    parts = k.split("/")
+    stack = List<str>()
+    for i in range(len(parts)) {
+        seg = parts[i]
+        if seg == "" || seg == "." { continue }
+        if seg == ".." {
+            if len(stack) > 0 && stack[len(stack) - 1] != ".." { _ = stack.pop() }
+            else if !isAbs { stack.push("..") }
+            continue
+        }
+        stack.push(seg)
+    }
+    out = stack.join("/")
+    if isAbs { return "/" + out }
+    return out
+}
 
 ## Resolves an imported module specifier, detects circular import cycles, and executes module top-level code once.
 func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
     # Virtual or local file modules can be loaded when registered or allowed by SandboxPolicy.
-    hasVirt = vm.virtualModules.has(mod)
+    modKey = interpNormModKey(mod)
+    hasVirt = vm.virtualModules.has(mod) || vm.virtualModules.has(modKey)
     isLocal = hasVirt || mod.startsWith("./") || mod.startsWith("../") || mod.endsWith(".up") || mod.endsWith(".us")
     if !hasVirt && !vm.policy.canImport(mod) {
         if !(isLocal && vm.policy.allowFs && vm.policy.canAccessPath(mod, false)) {
@@ -20,9 +51,9 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
         }
     }
     if !isLocal { return }
-    # Check active import stack for circular reference cycles (`a.up -> b.up -> a.up`).
+    # Check active import stack for circular reference cycles (`a.up -> b.up -> a.up` and `./a.up`).
     for i in range(len(vm.importStack)) {
-        if vm.importStack[i] == mod {
+        if interpNormModKey(vm.importStack[i]) == modKey {
             sb = StrBuf()
             for j in range(i, len(vm.importStack)) {
                 sb.append(vm.importStack[j])
@@ -33,17 +64,27 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
             return
         }
     }
-    if vm.loadedModules.has(mod) { return }
+    if vm.loadedModules.has(modKey) { return }
     modSrc = ""
     if hasVirt {
-        modSrc = vm.virtualModules[mod]
+        if vm.virtualModules.has(mod) { modSrc = vm.virtualModules[mod] }
+        else { modSrc = vm.virtualModules[modKey] }
     } else if vm.policy.allowFs {
         if !vm.policy.canAccessPath(mod, false) {
             vm.raiseError(vm.policy.describePathViolation(mod, false))
             return
         }
+        if file.isDir(mod) || file.isSymlink(mod) {
+            vm.raiseError("E_SANDBOX: module path must be a regular non-symlink file: '" + mod + "'")
+            return
+        }
         if !file.exists(mod) {
             vm.raiseError("E_MODULE_NOT_FOUND: cannot find module '" + mod + "'")
+            return
+        }
+        msz = file.size(mod)
+        if msz > 67108864 || (vm.policy.maxMemoryBytes > 0 && msz > vm.policy.maxMemoryBytes) {
+            vm.raiseError("E_SANDBOX_MEM: module file size exceeds memory limit")
             return
         }
         modSrc = file.readAll(mod)
@@ -61,7 +102,7 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
     base = len(vm.p.nodes)
     for ni in range(len(subP.nodes)) {
         nd = subP.nodes[ni]
-        na = nd.a; if na >= 0 { na += base }
+        na = nd.a; if na >= 0 && nd.kind != UsNode.JsxElem { na += base }
         nb = nd.b; if nb >= 0 { nb += base }
         nc = nd.c; if nc >= 0 { nc += base }
         nk = List<int>()
@@ -81,7 +122,7 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
     }
     vm.importStack.pop()
     if !vm.hasError {
-        vm.loadedModules[mod] = true
+        vm.loadedModules[modKey] = true
     }
 }
 
@@ -108,6 +149,8 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
             }
             return vInt(len(ob.keys))
         }
+        if a.kind == ValKind.VBytes && a.refId >= 0 { return vInt(vm.bytesArena[a.refId].len()) }
+        if a.kind == ValKind.VByteBuf && a.refId >= 0 { return vInt(vm.byteBufArena[a.refId].len()) }
         if a.kind == ValKind.VJson && a.refId >= 0 { return vInt(vm.jsons[a.refId].len()) }
         return vInt(0)
     }
@@ -121,6 +164,8 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
                     spec = tmpl.readN(i + 1, j - i - 1).toStr()
                     if spec.startsWith(":.") && spec.endsWith("f") {
                         prec = spec.readN(2, len(spec) - 3).toStr().toInt()
+                        if prec < 0 { prec = 0 }
+                        if prec > 64 { prec = 64 }
                         sb.append(vNum(args[argIdx]).toFloat(prec))
                     } else { sb.append(vm.valToStr(args[argIdx])) }
                     argIdx += 1; i = j + 1; continue
@@ -142,13 +187,13 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
     if name == "int" && len(args) >= 1 {
         if args[0].kind == ValKind.VInt { return args[0] }
         if args[0].kind == ValKind.VStr { return vInt(args[0].sv.toInt()) }
-        return vInt(int(vNum(args[0])))
+        return vInt(interpSafeFloatToInt(vNum(args[0])))
     }
     if name == "byte" && len(args) >= 1 {
         bv = 0
         if args[0].kind == ValKind.VInt { bv = args[0].iv }
         else if args[0].kind == ValKind.VStr && len(args[0].sv) > 0 { bv = args[0].sv.byteAt(0) }
-        else { bv = int(vNum(args[0])) }
+        else { bv = interpSafeFloatToInt(vNum(args[0])) }
         return vInt(bv & 255)
     }
     if name == "float" && len(args) >= 1 {
@@ -156,18 +201,27 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
         return vFloat(vNum(args[0]))
     }
     if name == "bool" && len(args) >= 1 { return vBool(vIsTruthy(args[0])) }
-    if name == "chr" && len(args) >= 1 { return vStr(chr(int(vNum(args[0])))) }
+    if name == "chr" && len(args) >= 1 { return vStr(chr(interpSafeFloatToInt(vNum(args[0])))) }
     if name == "ord" && len(args) >= 1 { return vInt(ord(vm.valToStr(args[0]))) }
     if canon == "list_fill" && len(args) >= 2 {
-        cnt = int(vNum(args[0]))
+        cnt = interpSafeFloatToInt(vNum(args[0]))
         if cnt < 0 { cnt = 0 }
+        if cnt > 16777216 {
+            vm.raiseError("E_SANDBOX_MEM: listFill size exceeds maximum (16777216)")
+            return vNil()
+        }
         if !vm.chargeMemBytes(cnt * 32 + 64) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
         for i in range(cnt) { vm.lists[lid].items.push(vClone(args[1])) }
         return vListRef(lid)
     }
-    if canon == "format_float" && len(args) >= 2 { return vStr(vNum(args[0]).toFloat(int(vNum(args[1])))) }
+    if canon == "format_float" && len(args) >= 2 {
+        precF = interpSafeFloatToInt(vNum(args[1]))
+        if precF < 0 { precF = 0 }
+        if precF > 64 { precF = 64 }
+        return vStr(vNum(args[0]).toFloat(precF))
+    }
     if name == "hash" && len(args) >= 1 {
         a = args[0]
         if a.kind == ValKind.VInt { return vInt(hash(a.iv)) }
@@ -176,15 +230,51 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
         return vInt(hash(vm.valToStr(a)))
     }
     if name == "range" {
-        st = 0; ed = 0
+        st = 0; ed = 0; step = 1
         if len(args) == 1 { ed = args[0].iv }
-        else if len(args) >= 2 { st = args[0].iv; ed = args[1].iv }
-        cnt = ed - st; if cnt < 0 { cnt = 0 }
+        else if len(args) == 2 { st = args[0].iv; ed = args[1].iv }
+        else if len(args) >= 3 { st = args[0].iv; ed = args[1].iv; step = args[2].iv }
+        if step == 0 {
+            vm.raiseError("E_RANGE_STEP: range() step cannot be zero")
+            return vNil()
+        }
+        # Compute range count without signed 64-bit subtraction overflow (e.g. range(INT64_MIN, INT64_MAX, 2))
+        cnt = 0
+        if step > 0 && ed > st {
+            if st < 0 && ed > 9223372036854775807 + st {
+                vm.raiseError("E_SANDBOX_MEM: range() length exceeds maximum (16777216)")
+                return vNil()
+            }
+            diff = ed - st
+            cnt = ((diff - 1) / step) + 1
+        } else if step < 0 && st > ed {
+            if step == -9223372036854775807 - 1 {
+                cnt = 1
+            } else {
+                absStep = -step
+                if ed < 0 && st > 9223372036854775807 + ed {
+                    vm.raiseError("E_SANDBOX_MEM: range() length exceeds maximum (16777216)")
+                    return vNil()
+                }
+                diff = st - ed
+                cnt = ((diff - 1) / absStep) + 1
+            }
+        }
+        if cnt < 0 || cnt > 16777216 {
+            vm.raiseError("E_SANDBOX_MEM: range() length exceeds maximum (16777216)")
+            return vNil()
+        }
         if !vm.chargeMemBytes(cnt * 32 + 64) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
         i = st
-        while i < ed { vm.lists[lid].items.push(vInt(i)); i += 1 }
+        while (step > 0 && i < ed) || (step < 0 && i > ed) {
+            if !vm.tickStep() { return vNil() }
+            vm.lists[lid].items.push(vInt(i))
+            if step > 0 && i > 9223372036854775807 - step { break }
+            if step < 0 && i < (-9223372036854775807 - 1) - step { break }
+            i += step
+        }
         return vListRef(lid)
     }
     if canon == "clock_ms" {
@@ -208,8 +298,17 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
 func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsVal>, handled: List<bool>) -> UsVal {
     handled[0] = true
     if name == "abs" && len(args) >= 1 {
-        if args[0].kind == ValKind.VInt { if args[0].iv < 0 { return vInt(0 - args[0].iv) }; return args[0] }
-        fv = vNum(args[0]); if fv < 0.0 { return vFloat(0.0 - fv) }; return vFloat(fv)
+        if args[0].kind == ValKind.VInt {
+            if args[0].iv == -9223372036854775807 - 1 { return args[0] }
+            if args[0].iv < 0 { return vInt(0 - args[0].iv) }
+            return args[0]
+        }
+        fv = vNum(args[0])
+        if fv <= 0.0 {
+            if fv == 0.0 { return vFloat(0.0) }
+            return vFloat(-fv)
+        }
+        return vFloat(fv)
     }
     if name == "sign" && len(args) >= 1 {
         if args[0].kind == ValKind.VInt {
@@ -332,12 +431,18 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
     if name == "copy" && len(args) >= 1 {
         a = args[0]
         if a.kind == ValKind.VList && a.refId >= 0 {
+            itsC = vm.lists[a.refId].items
+            if !vm.chargeMemBytes(len(itsC) * 24) { return vNil() }
             nid = vm.newList()
-            for i in range(len(vm.lists[a.refId].items)) { vm.lists[nid].items.push(vClone(vm.lists[a.refId].items[i])) }
+            if vm.hasError { return vNil() }
+            for i in range(len(itsC)) { vm.lists[nid].items.push(vClone(itsC[i])) }
             return vListRef(nid)
         }
         if a.kind == ValKind.VObj && a.refId >= 0 {
-            ob = vm.objs[a.refId]; nid = vm.newObj(ob.clsName)
+            ob = vm.objs[a.refId]
+            if !vm.chargeMemBytes(len(ob.keys) * 32) { return vNil() }
+            nid = vm.newObj(ob.clsName)
+            if vm.hasError { return vNil() }
             for i in range(len(ob.keys)) { kk = ob.keys[i]; vm.objs[nid].setKey(kk, ob.vals[kk]) }
             return vObjRef(nid, ob.clsName)
         }
@@ -347,6 +452,8 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         fv = vClone(args[0]); fv.frozen = true
         if fv.kind == ValKind.VList && fv.refId >= 0 { vm.lists[fv.refId].frozen = true }
         if fv.kind == ValKind.VObj && fv.refId >= 0 { vm.objs[fv.refId].frozen = true }
+        if fv.kind == ValKind.VBytes && fv.refId >= 0 { vm.frozenBytes[fv.refId] = true }
+        if fv.kind == ValKind.VByteBuf && fv.refId >= 0 { vm.frozenByteBufs[fv.refId] = true }
         return fv
     }
     if canon == "down_all" {
@@ -359,6 +466,7 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         }
         res = vm.joinFlowsParallel(fids)
         lid = vm.newList()
+        if vm.hasError { return vNil() }
         for i in range(len(res)) { vm.lists[lid].items.push(res[i]) }
         return vListRef(lid)
     }
@@ -382,7 +490,8 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
     }
     if name == "Error" {
         eid = vm.newObj("Error"); ec = -1; em = ""
-        if len(args) >= 2 { ec = int(vNum(args[0])); em = vm.valToStr(args[1]) }
+        if vm.hasError { return vNil() }
+        if len(args) >= 2 { ec = interpSafeFloatToInt(vNum(args[0])); em = vm.valToStr(args[1]) }
         else if len(args) == 1 {
             if args[0].kind == ValKind.VInt { ec = args[0].iv } else { em = vm.valToStr(args[0]) }
         }
@@ -392,11 +501,34 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
     if name == "List" { return vListRef(vm.newList()) }
     if name == "Map" || name == "Set" { return vObjRef(vm.newObj(name), name) }
     if name == "StrBuf" {
-        sid = vm.newObj("StrBuf"); vm.objs[sid].setKey("_buf", vStr("")); return vObjRef(sid, "StrBuf")
+        sid = vm.newObj("StrBuf")
+        if vm.hasError { return vNil() }
+        vm.objs[sid].setKey("_buf", vStr("")); return vObjRef(sid, "StrBuf")
     }
     if name == "Pipe" {
         cap = 0; if len(args) >= 1 { cap = args[0].iv }
         pid = len(vm.pipes); vm.pipes.push(UsPipeBox(cap)); return vPipeRef(pid)
+    }
+    if name == "Chan" {
+        pid = vm.newPipe()
+        return vChanRef(pid)
+    }
+    if name == "CancelToken" {
+        tid = vm.newCancelToken()
+        return vCancelTokRef(tid)
+    }
+    if name == "ByteBuf" {
+        capN = 64
+        if len(args) >= 1 { capN = args[0].iv }
+        if capN < 0 { capN = 0 }
+        if capN > 16777216 {
+            vm.raiseError("E_SANDBOX_MEM: ByteBuf capacity exceeds safety limit (16777216)")
+            return vNil()
+        }
+        if !vm.chargeMemBytes(capN + 64) { return vNil() }
+        bid = len(vm.byteBufArena)
+        vm.byteBufArena.push(bytes.buf(capN))
+        return vByteBufRef(bid)
     }
     if name == "FlowGroup" {
         gid = len(vm.groups); vm.groups.push(UsGroupBox()); return vGroupRef(gid)

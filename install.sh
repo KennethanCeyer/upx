@@ -48,7 +48,7 @@ esac
 
 if [ "$VERSION" = "latest" ]; then
     TAG=$(resolve_latest_tag)
-    [ -n "${TAG:-}" ] || TAG="v0.1.0"
+    [ -n "${TAG:-}" ] || TAG="v0.2.0"
 else
     case "$VERSION" in v*) TAG="$VERSION" ;; *) TAG="v$VERSION" ;; esac
 fi
@@ -120,13 +120,13 @@ if [ "$INSTALLED" -eq 0 ]; then
         elif [ -f "../src/diag.up" ]; then
             UP_SRC="../src"
         else
-            git clone -q --depth 1 --branch v0.3.0 "https://github.com/KennethanCeyer/up.git" "$TMP_DIR/up"
+            git clone -q --depth 1 --branch v0.5.0 "https://github.com/KennethanCeyer/up.git" "$TMP_DIR/up"
             UP_SRC="$TMP_DIR/up/src"
         fi
         UP_PATH="src:$UP_SRC" up build -O3 -o "$STORE_BIN" src/main.up
     else
         git clone -q --depth 1 "https://github.com/$REPO.git" "$TMP_DIR/upx"
-        git clone -q --depth 1 --branch v0.3.0 "https://github.com/KennethanCeyer/up.git" "$TMP_DIR/up"
+        git clone -q --depth 1 --branch v0.5.0 "https://github.com/KennethanCeyer/up.git" "$TMP_DIR/up"
         (cd "$TMP_DIR/upx" && UP_PATH="src:../up/src" up build -O3 -o "$STORE_BIN" src/main.up)
     fi
     chmod +x "$STORE_BIN"

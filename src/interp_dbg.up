@@ -4,6 +4,7 @@ import file
 import os
 import time
 import NodeKind, Node from ast
+import UsNode from upx_ast
 import UsParser, usParseSource from upx_parser
 import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
 import ValKind, UsVal, vNil, vStr, vClone, vIsTruthy, UsInterp from interp
@@ -58,7 +59,7 @@ func interpDbgEvalInEnv(vm: UsInterp, exprSrc: str, envId: int) -> UsVal {
         na = nd.a
         nb = nd.b
         nc = nd.c
-        if na >= 0 { na += base }
+        if na >= 0 && nd.kind != UsNode.JsxElem { na += base }
         if nb >= 0 { nb += base }
         if nc >= 0 { nc += base }
         nk = List<int>()
@@ -386,7 +387,9 @@ func interpDbgHandleTraceAndDiag(vm: UsInterp, head: str, rest: str, curLine: in
         } else if rest.startsWith("export ") {
             ep = upxDbgSliceTrim(rest, 7, len(rest))
             if ep == "" { vm.dbg.emit("usage: trace export <path.json>") }
-            else {
+            else if !vm.policy.canAccessPath(ep, true) {
+                vm.dbg.emit(vm.policy.describePathViolation(ep, true))
+            } else {
                 file.writeAll(ep, vm.dbg.exportTraceJson())
                 vm.dbg.emit("Exported " + str(len(vm.dbg.trKind)) + " Perfetto VM trace events to " + ep)
             }

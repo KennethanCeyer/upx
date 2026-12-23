@@ -146,7 +146,14 @@ class UpxDbgState {
             ph = "B"
             if this.trKind[i] == 2 { ph = "E" }
             tsUs = format("{:.3f}", float(this.trTs[i]) / 1000.0)
-            sb.append("    {\"name\": \"" + this.trFn[i] + "\", \"cat\": \"upx.fn\", \"ph\": \"" + ph + "\", \"ts\": " + tsUs + ", \"pid\": 1, \"tid\": 1, \"args\": {\"line\": " + str(this.trLine[i]) + ", \"lists\": " + str(this.trLists[i]) + ", \"objs\": " + str(this.trObjs[i]) + "}}")
+            escFn = this.trFn[i].replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+            escSb = StrBuf()
+            for ci in range(len(escFn)) {
+                cb = escFn.byteAt(ci)
+                if cb < 32 { escSb.append(" ") } else { escSb.appendByte(byte(cb)) }
+            }
+            escFn = escSb.str()
+            sb.append("    {\"name\": \"" + escFn + "\", \"cat\": \"upx.fn\", \"ph\": \"" + ph + "\", \"ts\": " + tsUs + ", \"pid\": 1, \"tid\": 1, \"args\": {\"line\": " + str(this.trLine[i]) + ", \"lists\": " + str(this.trLists[i]) + ", \"objs\": " + str(this.trObjs[i]) + "}}")
         }
         sb.append("\n  ]\n}\n")
         return sb.str()

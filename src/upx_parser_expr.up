@@ -1,5 +1,6 @@
 # upx parser submodule: Expressions, operators, postfix chains, templates, JSX, and object literals.
 
+import path
 import TokKind, Tok from token
 import NodeKind, Node from ast
 import Diag from diag
@@ -44,7 +45,7 @@ func usParseAssignExpr(p: UsParser) -> int {
     }
     # Tentative arrow function: `[async] x => ...` or `[async] (params)[: R] => ...`
     if p.hasFatArrow {
-        if tk == TokKind.LParen || tk == TokKind.Lt || tk == UsTok.KwAsync || (usIsIdentLike(tk) && p.peekKind() == TokKind.FatArrow) {
+        if tk == TokKind.LParen || tk == TokKind.Lt || tk == UsTok.KwAsync || (!p.inCondHeader && usIsIdentLike(tk) && p.peekKind() == TokKind.FatArrow) {
             arrow = p.tryParseArrowFunc()
             if arrow >= 0 {
                 p.depth -= 1
@@ -54,7 +55,11 @@ func usParseAssignExpr(p: UsParser) -> int {
     }
     left = p.parseCondExpr()
     nk = p.curTok.kind
-    if nk == TokKind.Assign || (nk >= TokKind.AddAssign && usIsAssignOp(nk)) {
+    if nk == TokKind.Assign && (p.peekKind() == TokKind.RBrace || p.peekKind() == TokKind.Colon || p.peekKind() == TokKind.Pipe) {
+        p.depth -= 1
+        return left
+    }
+    if nk == TokKind.Assign || usIsAssignOp(nk) {
         opTok = p.adv()
         right = p.parseAssignExpr()
         p.depth -= 1
@@ -62,6 +67,79 @@ func usParseAssignExpr(p: UsParser) -> int {
     }
     p.depth -= 1
     return left
+}
+
+## Linearly checks whether a parenthesized or generic-prefixed construct is followed by `=>` (prevents O(2^N) backtracking).
+func usHasArrowAfterParens(p: UsParser) -> bool {
+    st = p.save()
+    scanSteps = 0
+    if p.curTok.kind == TokKind.Lt {
+        angDepth = 1
+        p.adv()
+        while p.curTok.kind != TokKind.EOF && angDepth > 0 && scanSteps < 2048 {
+            scanSteps += 1
+            k = p.curTok.kind
+            if k == TokKind.Lt { angDepth += 1 }
+            else if k == TokKind.Gt { angDepth -= 1 }
+            else if k == TokKind.Shr { angDepth -= 2 }
+            else if k == TokKind.Semicolon || k == TokKind.LBrace {
+                p.restore(st)
+                return false
+            }
+            p.adv()
+        }
+        if angDepth != 0 || p.curTok.kind != TokKind.LParen {
+            p.restore(st)
+            return false
+        }
+    }
+    if p.curTok.kind != TokKind.LParen {
+        p.restore(st)
+        return false
+    }
+    pDepth = 1
+    p.adv()
+    while p.curTok.kind != TokKind.EOF && pDepth > 0 && scanSteps < 2048 {
+        scanSteps += 1
+        k = p.curTok.kind
+        if k == TokKind.LParen { pDepth += 1 }
+        else if k == TokKind.RParen { pDepth -= 1 }
+        p.adv()
+    }
+    if pDepth != 0 {
+        p.restore(st)
+        return false
+    }
+    if p.curTok.kind == TokKind.FatArrow {
+        p.restore(st)
+        return true
+    }
+    if p.curTok.kind == TokKind.Colon || p.curTok.kind == TokKind.Arrow {
+        p.adv()
+        nest = 0
+        found = false
+        while p.curTok.kind != TokKind.EOF && scanSteps < 2048 {
+            scanSteps += 1
+            k = p.curTok.kind
+            if nest == 0 && k == TokKind.FatArrow { found = true; break }
+            if k == TokKind.LParen || k == TokKind.LBracket || k == TokKind.LBrace || k == TokKind.Lt {
+                nest += 1
+            } else if k == TokKind.RParen || k == TokKind.RBracket || k == TokKind.RBrace || k == TokKind.Gt {
+                if nest == 0 { break }
+                nest -= 1
+            } else if k == TokKind.Shr {
+                if nest <= 1 { break }
+                nest -= 2
+            } else if nest == 0 && (k == TokKind.Semicolon || k == TokKind.Assign || k == TokKind.Comma || k == TokKind.Question || k == TokKind.KwReturn || k == TokKind.KwIf || k == TokKind.KwWhile || k == TokKind.KwFor || k == TokKind.KwFunc || k == TokKind.KwClass || k == TokKind.KwConst || k == UsTok.KwLet || k == UsTok.KwVar) {
+                break
+            }
+            p.adv()
+        }
+        p.restore(st)
+        return found
+    }
+    p.restore(st)
+    return false
 }
 
 ## Trys parse arrow func.
@@ -99,6 +177,10 @@ func usTryParseArrowFunc(p: UsParser) -> int {
     }
     # Generic or parenthesized arrow `[<T,>](params)[: R] => ...`
     if p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Lt {
+        if !usHasArrowAfterParens(p) {
+            p.restore(st)
+            return -1
+        }
         if p.curTok.kind == TokKind.Lt {
             # Only treat as generic arrow if it parses cleanly as `<T,...>(`
             p.parseTypeParamDecls()
@@ -167,10 +249,11 @@ func usParseCondExpr(p: UsParser) -> int {
 ## Performs bin op prec on UsParser and returns int.
 func usBinOpPrec(p: UsParser, k: int) -> int {
     match k {
-        TokKind.Star, TokKind.Slash, TokKind.Percent, TokKind.Pow, TokKind.FloorDiv => return 12
+        TokKind.Pow => return 13
+        TokKind.Star, TokKind.Slash, TokKind.Percent, TokKind.FloorDiv, TokKind.At => return 12
         TokKind.Plus, TokKind.Minus => return 11
-        TokKind.Shl, TokKind.Shr, UsTok.UShr => return 10
-        TokKind.Lt, TokKind.Gt, TokKind.Le, TokKind.Ge, UsTok.KwInstanceof, TokKind.KwIs, UsTok.KwSatisfies, UsTok.RangeDot => return 9
+        TokKind.Shl, TokKind.Shr, UsTok.UShr, TokKind.Ushr => return 10
+        TokKind.Lt, TokKind.Gt, TokKind.Le, TokKind.Ge, UsTok.KwInstanceof, TokKind.KwIs, UsTok.KwSatisfies, UsTok.RangeDot, TokKind.DotDotEq => return 9
         TokKind.KwIn => {
             if !p.noIn { return 9 }
             return 0
@@ -190,7 +273,7 @@ func usBinOpPrec(p: UsParser, k: int) -> int {
             if p.peekKind() == TokKind.Colon { return 2 }
             return 0
         }
-        TokKind.PipeFwd => return 1
+        TokKind.PipeFwd, TokKind.PipeBack => return 1
         _ => return 0
     }
 }
@@ -207,12 +290,75 @@ func usParseBinPrecFrom(p: UsParser, initLeft: int, minPrec: int) -> int {
     left = initLeft
     while true {
         k = p.curTok.kind
+        if (k == TokKind.At || k == TokKind.KwIs) && p.curTok.line != p.prevTok.line { break }
         prec = p.binOpPrec(k)
         if prec < minPrec { break }
         if k == TokKind.PipeFwd {
             t = p.adv()
-            right = p.parseBinPrec(prec + 1)
-            left = p.addNode(UsNode.PipeExpr, "", "", 0, left, right, -1, t)
+            right = p.tryParseArrowFunc()
+            if right < 0 { right = p.parseBinPrec(prec + 1) }
+            rn = p.nodes[right]
+            if rn.kind == NodeKind.Call || rn.kind == NodeKind.MethodCall {
+                newKids = List<int>()
+                newKids.push(left)
+                for ki in range(len(rn.kids)) { newKids.push(rn.kids[ki]) }
+                p.nodes[right].kids = newKids
+                if len(rn.slist) > 0 {
+                    newS = List<str>()
+                    newS.push("")
+                    for si in range(len(rn.slist)) { newS.push(rn.slist[si]) }
+                    p.nodes[right].slist = newS
+                }
+                left = right
+            } else if rn.kind == NodeKind.Ident {
+                cid = p.addNode(NodeKind.Call, rn.s1, rn.s2, 0, -1, -1, -1, t)
+                p.pushKid(cid, left)
+                p.pushS(cid, "")
+                left = cid
+            } else if rn.kind == NodeKind.Field {
+                mid = p.addNode(NodeKind.MethodCall, rn.s1, "", 0, rn.a, -1, -1, t)
+                p.pushKid(mid, left)
+                p.pushS(mid, "")
+                left = mid
+            } else {
+                cid = p.addNode(UsNode.CallExpr, "", "", 0, right, -1, -1, t)
+                p.pushKid(cid, left)
+                p.pushS(cid, "")
+                left = cid
+            }
+            continue
+        }
+        if k == TokKind.PipeBack {
+            if p.depth > 256 {
+                p.depthExceeded = true
+                p.addErr("E_NESTING_LIMIT", "expression nesting depth exceeds limit (256)", "flatten deeply nested pipe expressions", p.curTok)
+                return left
+            }
+            t = p.adv()
+            p.depth += 1
+            arg = p.tryParseArrowFunc()
+            if arg < 0 { arg = p.parseBinPrec(prec) }
+            p.depth -= 1
+            ln = p.nodes[left]
+            if ln.kind == NodeKind.Call || ln.kind == NodeKind.MethodCall {
+                p.pushKid(left, arg)
+                if len(ln.slist) > 0 { p.pushS(left, "") }
+            } else if ln.kind == NodeKind.Ident {
+                cid = p.addNode(NodeKind.Call, ln.s1, ln.s2, 0, -1, -1, -1, t)
+                p.pushKid(cid, arg)
+                p.pushS(cid, "")
+                left = cid
+            } else if ln.kind == NodeKind.Field {
+                mid = p.addNode(NodeKind.MethodCall, ln.s1, "", 0, ln.a, -1, -1, t)
+                p.pushKid(mid, arg)
+                p.pushS(mid, "")
+                left = mid
+            } else {
+                cid = p.addNode(UsNode.CallExpr, "", "", 0, left, -1, -1, t)
+                p.pushKid(cid, arg)
+                p.pushS(cid, "")
+                left = cid
+            }
             continue
         }
         if k == TokKind.Question {
@@ -245,14 +391,24 @@ func usParseBinPrecFrom(p: UsParser, initLeft: int, minPrec: int) -> int {
             left = p.addNode(UsNode.SatisfiesExpr, ts, "", 0, left, -1, -1, t)
             continue
         }
-        if k == UsTok.RangeDot {
+        if k == UsTok.RangeDot || k == TokKind.DotDotEq {
             t = p.adv()
+            inc = 0
+            if k == TokKind.DotDotEq { inc = 1 }
             right = p.parseBinPrec(prec + 1)
-            left = p.addNode(UsNode.RangeExpr, "", "", 0, left, right, -1, t)
+            left = p.addNode(UsNode.RangeExpr, "", "", inc, left, right, -1, t)
             continue
         }
         t = p.adv()
-        right = p.parseBinPrec(prec + 1)
+        nextPrec = prec + 1
+        if k == TokKind.Pow { nextPrec = prec }
+        if p.depth > 256 {
+            p.addErr("E_NESTING_LIMIT", "expression nesting depth exceeds limit (256)", "flatten deeply nested expressions", t)
+            return left
+        }
+        p.depth += 1
+        right = p.parseBinPrec(nextPrec)
+        p.depth -= 1
         left = p.addNode(NodeKind.Binary, t.val, "", t.kind, left, right, -1, t)
     }
     return left
@@ -271,13 +427,27 @@ func usParseUnary(p: UsParser) -> int {
     }
     t = p.curTok
     if tk == TokKind.Minus || tk == TokKind.Plus || tk == TokKind.Bang || tk == TokKind.Tilde || tk == UsTok.KwTypeof || tk == UsTok.KwDelete || tk == UsTok.KwVoid || tk == UsTok.Inc || tk == UsTok.Dec {
+        if p.depth > 256 {
+            p.addErr("E_NESTING_LIMIT", "unary operator nesting depth exceeds limit (256)", "flatten deeply nested unary expressions", t)
+            p.advance()
+            return p.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, t)
+        }
         p.advance()
+        p.depth += 1
         sub = p.parseUnary()
+        p.depth -= 1
         return p.addNode(NodeKind.Unary, t.val, "", tk, sub, -1, -1, t)
     }
     if t.kind == UsTok.KwAwait {
+        if p.depth > 256 {
+            p.addErr("E_NESTING_LIMIT", "await nesting depth exceeds limit (256)", "flatten deeply nested await expressions", t)
+            p.adv()
+            return p.addNode(NodeKind.NilLit, "null", "", 0, -1, -1, -1, t)
+        }
         p.adv()
+        p.depth += 1
         sub = p.parseUnary()
+        p.depth -= 1
         return p.addNode(UsNode.AwaitExpr, "", "", 0, sub, -1, -1, t)
     }
     if t.kind == TokKind.KwUp {
@@ -286,8 +456,16 @@ func usParseUnary(p: UsParser) -> int {
         return p.addNode(NodeKind.UpFlow, "", "", 0, sub, -1, -1, t)
     }
     if t.kind == TokKind.KwDown {
+        if p.depth > 256 {
+            p.depthExceeded = true
+            p.addErr("E_NESTING_LIMIT", "down nesting depth exceeds limit (256)", "flatten deeply nested down expressions", t)
+            p.adv()
+            return p.addNode(NodeKind.NilLit, "nil", "", 0, -1, -1, -1, t)
+        }
         p.adv()
+        p.depth += 1
         sub = p.parseUnary()
+        p.depth -= 1
         return p.addNode(NodeKind.DownFlow, "", "", 0, sub, -1, -1, t)
     }
     if t.kind == TokKind.KwSide {
@@ -371,10 +549,13 @@ func usParseTrailingLambda(p: UsParser) -> int {
     prevCondL = p.inCondHeader
     p.inCondHeader = false
     st = p.save()
-    # Check for `{ p1, p2 => ... }`
+    # Check for `{ => ... }` or `{ p1, p2 => ... }`
     params = List<str>()
     hasArrow = false
-    if usIsIdentLike(p.curTok.kind) {
+    if p.curTok.kind == TokKind.FatArrow {
+        p.adv()
+        hasArrow = true
+    } else if usIsIdentLike(p.curTok.kind) {
         while usIsIdentLike(p.curTok.kind) {
             params.push(p.adv().val)
             if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
@@ -387,10 +568,12 @@ func usParseTrailingLambda(p: UsParser) -> int {
             params = List<str>()
         }
     }
+    implItTag = ""
     if !hasArrow {
         params.push("it")
+        implItTag = "__impl_it__"
     }
-    aid = p.addNode(UsNode.ArrowFunc, "", "", 0, -1, -1, -1, t0)
+    aid = p.addNode(UsNode.ArrowFunc, implItTag, "", 0, -1, -1, -1, t0)
     for i in range(len(params)) {
         p.pushS(aid, params[i])
         p.pushT(aid, "")
@@ -419,6 +602,12 @@ func usParseTrailingLambda(p: UsParser) -> int {
 
 ## Parses if expr.
 func usParseIfExpr(p: UsParser, t: Tok) -> int {
+    if p.depth > 256 {
+        p.depthExceeded = true
+        p.addErr("E_NESTING_LIMIT", "if-expression nesting depth exceeds limit (256)", "flatten deeply nested if/else-if expressions", t)
+        return p.addNode(NodeKind.NilLit, "nil", "", 0, -1, -1, -1, t)
+    }
+    p.depth += 1
     prevCondIe = p.inCondHeader
     p.inCondHeader = true
     cond = p.parseExpr()
@@ -436,6 +625,7 @@ func usParseIfExpr(p: UsParser, t: Tok) -> int {
         elseE = p.parseAssignExpr()
         p.expect(TokKind.RBrace)
     }
+    p.depth -= 1
     return p.addNode(UsNode.Ternary, "", "", 0, cond, thenE, elseE, t)
 }
 
@@ -443,6 +633,35 @@ func usParseIfExpr(p: UsParser, t: Tok) -> int {
 func usParsePostfix(p: UsParser) -> int {
     expr = p.parsePrimary()
     return p.parsePostfixLoop(expr)
+}
+
+## Looks ahead past a balanced `{ ... }` block to check whether it is a trailing lambda inside an `if`/`while` condition.
+func usIsTrailingLambdaInCond(p: UsParser) -> bool {
+    if p.curTok.kind != TokKind.LBrace { return false }
+    st = p.save()
+    depth = 0
+    while p.curTok.kind != TokKind.EOF {
+        if p.curTok.kind == TokKind.LBrace { depth += 1 }
+        else if p.curTok.kind == TokKind.RBrace {
+            depth -= 1
+            p.adv()
+            if depth == 0 { break }
+            continue
+        }
+        p.adv()
+    }
+    nx = p.curTok.kind
+    p.restore(st)
+    return nx == TokKind.LBrace || nx == TokKind.Dot || nx == TokKind.And || nx == TokKind.Or || nx == TokKind.Eq || nx == TokKind.Ne || nx == TokKind.Lt || nx == TokKind.Le || nx == TokKind.Gt || nx == TokKind.Ge || nx == TokKind.RParen || nx == TokKind.FatArrow
+}
+
+## Checks whether a trailing lambda may attach to a method call inside a condition header.
+func usAllowCondTrailing(p: UsParser, mname: str) -> bool {
+    if !p.inCondHeader { return true }
+    if mname == "map" || mname == "filter" || mname == "forEach" || mname == "for_each" || mname == "any" || mname == "all" || mname == "then" || mname == "recover" || mname == "reduce" || mname == "fold" {
+        return usIsTrailingLambdaInCond(p)
+    }
+    return false
 }
 
 ## Parses a direct call postfix `expr(args...)` including optional trailing lambda.
@@ -464,7 +683,7 @@ func usParsePostfixCall(p: UsParser, expr: int, t: Tok) -> int {
         p.nodes[mid].line = en.line
         p.nodes[mid].col = en.col
         p.parseCallArgs(mid)
-        if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
+        if usAllowCondTrailing(p, en.s1) && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
             p.pushKid(mid, p.parseTrailingLambda())
             p.pushS(mid, "__trailing__")
         }
@@ -472,6 +691,10 @@ func usParsePostfixCall(p: UsParser, expr: int, t: Tok) -> int {
     }
     cid2 = p.addNode(UsNode.CallExpr, "", "", 0, expr, -1, -1, t)
     p.parseCallArgs(cid2)
+    if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
+        p.pushKid(cid2, p.parseTrailingLambda())
+        p.pushS(cid2, "__trailing__")
+    }
     return cid2
 }
 
@@ -501,6 +724,21 @@ func usParsePostfixOptChain(p: UsParser, expr: int, t: Tok) -> int {
 ## Parses dot member access `.prop`, `.method(args)`, generic `.method<T>(args)`, and trailing lambdas.
 func usParsePostfixDot(p: UsParser, expr: int) -> int {
     p.adv()
+    if p.curTok.kind == TokKind.Int {
+        it = p.adv()
+        return p.addNode(NodeKind.Index, "", "", 0, expr, p.addNode(NodeKind.IntLit, it.val, "", 0, -1, -1, -1, it), -1, it)
+    }
+    if p.curTok.kind == TokKind.Float {
+        ft = p.adv()
+        dotPos = ft.val.indexOf(".")
+        if dotPos > 0 && dotPos + 1 < len(ft.val) {
+            i0 = ft.val.readN(0, dotPos).toStr()
+            i1 = ft.val.readN(dotPos + 1, len(ft.val) - dotPos - 1).toStr()
+            e1 = p.addNode(NodeKind.Index, "", "", 0, expr, p.addNode(NodeKind.IntLit, i0, "", 0, -1, -1, -1, ft), -1, ft)
+            return p.addNode(NodeKind.Index, "", "", 0, e1, p.addNode(NodeKind.IntLit, i1, "", 0, -1, -1, -1, ft), -1, ft)
+        }
+        return p.addNode(NodeKind.Index, "", "", 0, expr, p.addNode(NodeKind.IntLit, ft.val, "", 0, -1, -1, -1, ft), -1, ft)
+    }
     mt = p.expectIdentName()
     mname = mt.val
     if p.curTok.kind == TokKind.Lt {
@@ -509,6 +747,10 @@ func usParsePostfixDot(p: UsParser, expr: int) -> int {
         if len(p.diags) == st.diagLen && p.curTok.kind == TokKind.LParen {
             mid = p.addNode(NodeKind.MethodCall, mname, ta, 0, expr, -1, -1, mt)
             p.parseCallArgs(mid)
+            if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
+                p.pushKid(mid, p.parseTrailingLambda())
+                p.pushS(mid, "__trailing__")
+            }
             return mid
         }
         p.restore(st)
@@ -516,13 +758,13 @@ func usParsePostfixDot(p: UsParser, expr: int) -> int {
     if p.curTok.kind == TokKind.LParen {
         mid = p.addNode(NodeKind.MethodCall, mname, "", 0, expr, -1, -1, mt)
         p.parseCallArgs(mid)
-        if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
+        if usAllowCondTrailing(p, mname) && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
             p.pushKid(mid, p.parseTrailingLambda())
             p.pushS(mid, "__trailing__")
         }
         return mid
     }
-    if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == mt.line {
+    if usAllowCondTrailing(p, mname) && p.curTok.kind == TokKind.LBrace && p.curTok.line == mt.line {
         mid = p.addNode(NodeKind.MethodCall, mname, "", 0, expr, -1, -1, mt)
         p.pushKid(mid, p.parseTrailingLambda())
         p.pushS(mid, "__trailing__")
@@ -537,11 +779,15 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
     while true {
         tk = p.curTok.kind
         match tk {
-            TokKind.LParen, TokKind.Dot, TokKind.LBracket, TokKind.Lt, TokKind.LBrace, UsTok.OptChain, UsTok.TmplFull, UsTok.TmplHead, UsTok.Inc, UsTok.Dec, TokKind.Bang, TokKind.KwAs => {}
+            TokKind.LParen, TokKind.Dot, TokKind.LBracket, TokKind.Lt, TokKind.LBrace, UsTok.OptChain, UsTok.TmplFull, UsTok.TmplHead, UsTok.Inc, UsTok.Dec, TokKind.Bang, TokKind.Question, TokKind.KwAs => {}
             _ => return expr
         }
         t = p.curTok
-        if t.kind == TokKind.LParen { expr = usParsePostfixCall(p, expr, t); continue }
+        if t.kind == TokKind.LParen {
+            if t.line != p.prevTok.line { return expr }
+            expr = usParsePostfixCall(p, expr, t)
+            continue
+        }
         if t.kind == TokKind.Lt {
             nxk = p.peekKind()
             if nxk != TokKind.Int && nxk != TokKind.Float && nxk != TokKind.Minus && nxk != TokKind.Plus {
@@ -554,17 +800,29 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
                         p.nodes[cid].line = en.line
                         p.nodes[cid].col = en.col
                         p.parseCallArgs(cid)
+                        if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
+                            p.pushKid(cid, p.parseTrailingLambda())
+                            p.pushS(cid, "__trailing__")
+                        }
                         expr = cid
                         continue
                     }
                     if en.kind == NodeKind.Field {
                         mid = p.addNode(NodeKind.MethodCall, en.s1, ta, 0, en.a, -1, -1, t)
                         p.parseCallArgs(mid)
+                        if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
+                            p.pushKid(mid, p.parseTrailingLambda())
+                            p.pushS(mid, "__trailing__")
+                        }
                         expr = mid
                         continue
                     }
                     cid2 = p.addNode(UsNode.CallExpr, "", ta, 0, expr, -1, -1, t)
                     p.parseCallArgs(cid2)
+                    if !p.inCondHeader && p.curTok.kind == TokKind.LBrace && p.curTok.line == p.prevTok.line {
+                        p.pushKid(cid2, p.parseTrailingLambda())
+                        p.pushS(cid2, "__trailing__")
+                    }
                     expr = cid2
                     continue
                 }
@@ -603,6 +861,52 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
             expr = p.addNode(UsNode.NonNull, "", "", 0, expr, -1, -1, t)
             continue
         }
+        if t.kind == TokKind.Question && t.line == p.prevTok.line {
+            nxT = p.peekTok()
+            nxk = nxT.kind
+            isNonExprStart = nxk == TokKind.EOF || nxk == TokKind.Semicolon || nxk == TokKind.RBrace || nxk == TokKind.RParen || nxk == TokKind.RBracket || nxk == TokKind.Comma || nxk == TokKind.Dot || nxk == TokKind.Eq || nxk == TokKind.Ne || nxk == TokKind.And || nxk == TokKind.Or || nxk == TokKind.Star || nxk == TokKind.Slash || nxk == TokKind.Percent || nxk == TokKind.FloorDiv || nxk == TokKind.PipeFwd || nxk == TokKind.PipeBack || nxk == TokKind.KwAs || nxk == TokKind.KwIs || nxk == TokKind.Lt || nxk == TokKind.Le || nxk == TokKind.Gt || nxk == TokKind.Ge || nxk == TokKind.KwReturn || nxk == TokKind.KwIf || nxk == TokKind.KwWhile || nxk == TokKind.KwFor || nxk == TokKind.KwConst || nxk == UsTok.KwLet || nxk == UsTok.KwVar || nxk == TokKind.KwFunc || nxk == TokKind.KwClass || nxk == TokKind.KwBreak || nxk == TokKind.KwContinue
+            if isNonExprStart {
+                p.adv()
+                expr = p.addNode(NodeKind.TryProp, "", "", 0, expr, -1, -1, t)
+                continue
+            }
+            if nxT.line != t.line {
+                # Distinguish multiline ternary (`cond ?\n expr : alt`) from postfix `?` (`call()?\n nextStmt`)
+                stQ = p.save()
+                p.adv()
+                nest = 0
+                qDepth = 0
+                branchLine = p.curTok.line
+                hasTernaryColon = false
+                while p.curTok.kind != TokKind.EOF {
+                    qk = p.curTok.kind
+                    if nest == 0 && p.curTok.line != branchLine && qk != TokKind.Colon { break }
+                    if qk == TokKind.LParen || qk == TokKind.LBracket || qk == TokKind.LBrace {
+                        nest += 1
+                    } else if qk == TokKind.RParen || qk == TokKind.RBracket || qk == TokKind.RBrace {
+                        if nest == 0 { break }
+                        nest -= 1
+                    } else if nest == 0 {
+                        if qk == TokKind.Question {
+                            qDepth += 1
+                        } else if qk == TokKind.Colon {
+                            if qDepth == 0 { hasTernaryColon = true; break }
+                            qDepth -= 1
+                        } else if qk == TokKind.Semicolon || qk == TokKind.KwReturn || qk == TokKind.KwWhile || qk == TokKind.KwFor || qk == TokKind.KwFunc || qk == TokKind.KwClass || qk == TokKind.KwConst || qk == UsTok.KwLet || qk == UsTok.KwVar {
+                            break
+                        }
+                    }
+                    p.adv()
+                }
+                p.restore(stQ)
+                if !hasTernaryColon {
+                    p.adv()
+                    expr = p.addNode(NodeKind.TryProp, "", "", 0, expr, -1, -1, t)
+                    continue
+                }
+            }
+            return expr
+        }
         if t.kind == TokKind.KwAs && !p.noAs {
             p.adv()
             isSafe = 0
@@ -621,7 +925,28 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
     return expr
 }
 
-## Parses template lit.
+## Lowers `{expr | trim | upper | lower | rev}` filter chains parsed as bitwise-OR inside template interpolations.
+func usLowerTplFilters(p: UsParser, nid: int) -> int {
+    if nid < 0 || nid >= len(p.nodes) { return nid }
+    n = p.nodes[nid]
+    if n.kind == NodeKind.Binary && n.i1 == TokKind.Pipe && n.b >= 0 {
+        rn = p.nodes[n.b]
+        if rn.kind == NodeKind.Ident {
+            fn = rn.s1
+            if fn == "trim" || fn == "upper" || fn == "lower" || fn == "reverse" || fn == "rev" {
+                lhs = usLowerTplFilters(p, n.a)
+                mname = fn
+                if fn == "upper" { mname = "toUpper" }
+                else if fn == "lower" { mname = "toLower" }
+                else if fn == "rev" { mname = "reverse" }
+                return p.addNode(NodeKind.MethodCall, mname, "", 0, lhs, -1, -1, p.prevTok)
+            }
+        }
+    }
+    return nid
+}
+
+## Parses template lit with up v0.5.0 `{expr=}`, `{expr | filter}`, and `{expr:fmt}` support.
 func usParseTemplateLit(p: UsParser, tagExpr: int) -> int {
     t0 = p.cur()
     tid = p.addNode(UsNode.TmplLit, "", "", 0, tagExpr, -1, -1, t0)
@@ -630,11 +955,70 @@ func usParseTemplateLit(p: UsParser, tagExpr: int) -> int {
         p.pushS(tid, t0.val)
         return tid
     }
-    # `TmplHead` -> expr -> `}` -> scan next template chunk
+    # `TmplHead` -> expr -> optional `=` / `| filter` / `:fmt` -> `}` -> scan next template chunk
     p.pushS(tid, t0.val)
     p.adv()
     while true {
+        exprStart = p.curTok.startByte
         ev = p.parseExpr()
+        # Debug suffix `{expr=}` appends `expr=` to the preceding chunk
+        if p.curTok.kind == TokKind.Assign {
+            nxEq = p.peekKind()
+            if nxEq == TokKind.RBrace || nxEq == TokKind.Colon || nxEq == TokKind.Pipe {
+                exprEnd = p.prevTok.endByte
+                if exprEnd > exprStart && exprStart >= 0 && exprEnd <= len(p.sc.src) {
+                    rawExpr = p.sc.src.readN(exprStart, exprEnd - exprStart).toStr().trim()
+                    lastIdx = len(p.nodes[tid].slist) - 1
+                    p.nodes[tid].slist[lastIdx] = p.nodes[tid].slist[lastIdx] + rawExpr + "="
+                }
+                p.adv()
+            }
+        }
+        # Lower `{expr | trim | upper}` filter chains (whether parsed via Binary Pipe or after `=`)
+        ev = usLowerTplFilters(p, ev)
+        while p.curTok.kind == TokKind.Pipe {
+            ftTok = p.adv()
+            fnTok = p.expectIdentName()
+            fnName = fnTok.val
+            if fnName == "trim" || fnName == "upper" || fnName == "lower" || fnName == "reverse" || fnName == "rev" {
+                mname = fnName
+                if fnName == "upper" { mname = "toUpper" }
+                else if fnName == "lower" { mname = "toLower" }
+                else if fnName == "rev" { mname = "reverse" }
+                ev = p.addNode(NodeKind.MethodCall, mname, "", 0, ev, -1, -1, fnTok)
+            } else {
+                cidF = p.addNode(NodeKind.Call, fnName, "", 0, -1, -1, -1, ftTok)
+                p.pushKid(cidF, ev)
+                p.pushS(cidF, "")
+                ev = cidF
+            }
+        }
+        # Format specifier `{expr:.2f}` / `{expr:#x}` / `{expr:'>10}` scanned raw up to `}` so `#` or quotes never trigger comments/strings
+        if p.curTok.kind == TokKind.Colon {
+            colTok = p.cur()
+            specStart = colTok.endByte
+            posR = specStart
+            srcN = p.sc.n
+            while posR < srcN {
+                rb = p.sc.src.byteAt(posR)
+                if rb == 125 || rb == 10 || rb == 13 { break }
+                posR += 1
+            }
+            specStr = ""
+            if posR > specStart && specStart >= 0 && posR <= srcN {
+                specStr = p.sc.src.readN(specStart, posR - specStart).toStr()
+            }
+            p.sc.pos = posR
+            p.hasPeek = false
+            p.curTok = p.sc.nextTok()
+            fmtCall = p.addNode(NodeKind.Call, "format", "", 0, -1, -1, -1, colTok)
+            fmtLit = p.addNode(NodeKind.StrLit, "{:" + specStr + "}", "", 0, -1, -1, -1, colTok)
+            p.pushKid(fmtCall, fmtLit)
+            p.pushS(fmtCall, "")
+            p.pushKid(fmtCall, ev)
+            p.pushS(fmtCall, "")
+            ev = fmtCall
+        }
         p.pushKid(tid, ev)
         if p.curTok.kind != TokKind.RBrace {
             p.expect(TokKind.RBrace)
@@ -664,10 +1048,16 @@ func usParseTemplateLit(p: UsParser, tagExpr: int) -> int {
 ## Parses jsx element.
 func usParseJsxElement(p: UsParser) -> int {
     t0 = p.expect(TokKind.Lt)
+    if p.depth > 256 {
+        p.addErr("E_NESTING_LIMIT", "JSX nesting depth exceeds limit (256)", "flatten deeply nested JSX elements", t0)
+        return p.addNode(UsNode.JsxElem, "", "", 1, 0, -1, -1, t0)
+    }
+    p.depth += 1
     # Fragment `<>...</>`
     if p.curTok.kind == TokKind.Gt {
         eid = p.addNode(UsNode.JsxElem, "", "", 0, 0, -1, -1, t0)
         p.parseJsxChildren(eid, "")
+        p.depth -= 1
         return eid
     }
     tag = p.expectIdentName().val
@@ -725,10 +1115,12 @@ func usParseJsxElement(p: UsParser) -> int {
         p.adv()
         p.expect(TokKind.Gt)
         p.nodes[eid].i1 = 1
+        p.depth -= 1
         return eid
     }
     # Closing `>` of opening tag -> switch scanner directly to JSX child mode!
     p.parseJsxChildren(eid, tag)
+    p.depth -= 1
     return eid
 }
 
@@ -745,7 +1137,7 @@ func usParseJsxChildren(p: UsParser, eid: int, openTag: str) -> nil {
     p.sc.pos = gtTok.endByte
     p.sc.line = gtTok.line
     p.sc.col = gtTok.col + 1
-    p.prevTok = gtTok
+    p.prevTok = p.cloneTok(gtTok)
 
     while p.sc.pos < p.sc.n {
         b = p.sc.peekByte(0)
@@ -757,27 +1149,40 @@ func usParseJsxChildren(p: UsParser, eid: int, openTag: str) -> nil {
                 p.hasPeek = false
                 p.curTok = p.sc.nextTok()
                 if openTag != "" {
-                    # Consume closing tag name (`Foo` or `Foo.Bar`)
-                    p.expectIdentName()
+                    # Consume closing tag name (`Foo` or `Foo.Bar`) and verify it matches openTag
+                    ct = p.cur()
+                    closeTag = p.expectIdentName().val
                     while p.curTok.kind == TokKind.Dot || p.curTok.kind == TokKind.Minus {
-                        p.adv()
-                        p.expectIdentName()
+                        csep = p.adv().val
+                        closeTag = closeTag + csep + p.expectIdentName().val
                     }
+                    if closeTag != openTag {
+                        p.addErr("E_PARSE", "mismatched JSX closing tag '</" + closeTag + ">' for '<" + openTag + ">'", "match closing tag name with opening tag", ct)
+                    }
+                } else if p.curTok.kind != TokKind.Gt {
+                    ct = p.cur()
+                    closeTag = p.expectIdentName().val
+                    p.addErr("E_PARSE", "mismatched JSX closing tag '</" + closeTag + ">' for fragment '<>'", "close fragment with '</>'", ct)
                 }
                 p.expect(TokKind.Gt)
                 return
             }
             # Nested JSX element/fragment
+            prevScanPos = p.sc.pos
             p.hasPeek = false
             p.curTok = p.sc.nextTok()
             child = p.parseJsxElement()
             p.pushKid(eid, child)
             # After parseJsxElement() returns, `this.curTok` was pre-fetched after the child's `>`!
-            # Rewind scanner back to `this.prevTok.endByte` (right after child's closing `>`)!
+            # Rewind scanner back to `this.prevTok.endByte` only if it strictly advances past prevScanPos (prevents infinite loops on malformed `<a<b>`)
             p.hasPeek = false
-            p.sc.pos = p.prevTok.endByte
-            p.sc.line = p.prevTok.line
-            p.sc.col = p.prevTok.col + 1
+            if p.prevTok.endByte > prevScanPos {
+                p.sc.pos = p.prevTok.endByte
+                p.sc.line = p.prevTok.line
+                p.sc.col = p.prevTok.col + 1
+            } else if p.sc.pos <= prevScanPos {
+                p.sc.pos = prevScanPos + 1
+            }
             continue
         }
         if b == 123 {
@@ -809,6 +1214,11 @@ func usParseJsxChildren(p: UsParser, eid: int, openTag: str) -> nil {
     }
     p.hasPeek = false
     p.curTok = p.sc.nextTok()
+    if openTag != "" {
+        p.addErr("E_PARSE", "unclosed JSX tag '<" + openTag + ">' reached end of file", "add matching '</" + openTag + ">'", gtTok)
+    } else {
+        p.addErr("E_PARSE", "unclosed JSX fragment '<>' reached end of file", "add matching '</>'", gtTok)
+    }
 }
 
 # --- Primary Expressions ---
@@ -921,6 +1331,58 @@ func usParsePrimary(p: UsParser) -> int {
     if t.kind == UsTok.KwUndefined { p.adv(); return p.addNode(NodeKind.NilLit, "undefined", "", 1, -1, -1, -1, t) }
     if t.kind == UsTok.KwSuper { p.adv(); return p.addNode(UsNode.SuperExpr, "", "", 0, -1, -1, -1, t) }
     if t.kind == UsTok.TmplFull || t.kind == UsTok.TmplHead { return p.parseTemplateLit(-1) }
+    if t.kind == TokKind.At {
+        p.adv()
+        en = p.expectIdentName().val
+        if en == "embed" || en == "embedBytes" || en == "embed_bytes" {
+            p.expect(TokKind.LParen)
+            relPath = ""
+            if p.curTok.kind == TokKind.Str {
+                relPath = p.adv().val
+            } else {
+                p.addErr("E_PARSE", "@" + en + " expects a string literal path", "use @" + en + "(\"path/to/file\")", p.curTok)
+            }
+            p.expect(TokKind.RParen)
+            fullP = relPath
+            if relPath != "" && !path.isAbs(relPath) && t.file != "" && !t.file.startsWith("<") {
+                baseD = path.dir(t.file)
+                if baseD != "" && baseD != "." { fullP = path.join(baseD, relPath) }
+            }
+            # Canonicalize slashes and `.` / `..` segments to block `//dev/zero` and `/tmp/../dev/zero` bypasses
+            normSrc = fullP.replace("\\", "/")
+            isAbsNorm = normSrc.startsWith("/")
+            rawSegs = normSrc.split("/")
+            cleanSegs = List<str>()
+            for si in range(len(rawSegs)) {
+                seg = rawSegs[si]
+                if seg == "" || seg == "." { continue }
+                if seg == ".." {
+                    if len(cleanSegs) > 0 && cleanSegs[len(cleanSegs) - 1] != ".." {
+                        _ = cleanSegs.pop()
+                    } else if !isAbsNorm {
+                        cleanSegs.push("..")
+                    }
+                    continue
+                }
+                cleanSegs.push(seg)
+            }
+            normP = cleanSegs.join("/")
+            if isAbsNorm { normP = "/" + normP }
+            isSpecial = normP == "" || normP == "/" || normP == "/dev" || normP.startsWith("/dev/") || normP == "/proc" || normP.startsWith("/proc/") || normP == "/sys" || normP.startsWith("/sys/")
+            if isSpecial {
+                p.addErr("E_EMBED_NOT_FOUND", "embedded asset must be a regular file: '" + fullP + "'", "embed only regular project asset files", t)
+                if en == "embed" { return p.addNode(NodeKind.StrLit, "", "", 0, -1, -1, -1, t) }
+                return p.addNode(NodeKind.EmbedBytes, "", "", 0, -1, -1, -1, t)
+            }
+            # Never touch host FS at parse time (prevents host existence oracle); defer all SandboxPolicy + existence/size checks to runtime
+            if en == "embed" {
+                return p.addNode(NodeKind.EmbedBytes, normP, "", 1, -1, -1, -1, t)
+            }
+            return p.addNode(NodeKind.EmbedBytes, normP, "", 0, -1, -1, -1, t)
+        }
+        p.addErr("E_PARSE", "unexpected '@' expression '@" + en + "'", "only @embed(\"...\") and @embedBytes(\"...\") are valid in expressions", t)
+        return p.addNode(NodeKind.NilLit, "null", "", 0, -1, -1, -1, t)
+    }
     if t.kind == TokKind.Slash || t.kind == TokKind.DivAssign {
         p.hasPeek = false
         rxTok = p.sc.scanRegexFrom(t.startByte, t.line, t.col)
@@ -1051,6 +1513,23 @@ func usParseObjectLit(p: UsParser) -> int {
                 p.nodes[oid].i1 = 1
                 pid = p.addNode(UsNode.ObjProp, "", "set_elem", 0, ke, ke, -1, pt)
                 p.pushKid(oid, pid)
+            }
+            if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+            if p.curTok.startByte == objBefore && p.curTok.kind != TokKind.EOF { p.adv() }
+            continue
+        }
+        # Non-key expression set literal element (e.g. `{ -1, -2 }`, `{ true, false }`)
+        if mflags == 0 && !usIsIdentLike(p.curTok.kind) && p.curTok.kind != TokKind.Str && p.curTok.kind != TokKind.Int && p.curTok.kind != TokKind.Float {
+            keUp = p.parseAssignExpr()
+            if p.curTok.kind == TokKind.Colon {
+                p.adv()
+                veUp = p.parseAssignExpr()
+                pidC = p.addNode(UsNode.ObjProp, "", "computed", 0, keUp, veUp, -1, pt)
+                p.pushKid(oid, pidC)
+            } else {
+                p.nodes[oid].i1 = 1
+                pidS = p.addNode(UsNode.ObjProp, "", "set_elem", 0, keUp, keUp, -1, pt)
+                p.pushKid(oid, pidS)
             }
             if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
             if p.curTok.startByte == objBefore && p.curTok.kind != TokKind.EOF { p.adv() }

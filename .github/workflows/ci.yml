@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_TOOLCHAIN_VERSION: "0.4.2"
+  UP_TOOLCHAIN_VERSION: "0.5.0"
 
 jobs:
   build-and-test:
@@ -45,7 +45,7 @@ jobs:
         with:
           path: up/upx
 
-      - name: Install standalone up v0.4.2 (Unix)
+      - name: Install standalone up v0.5.0 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -55,7 +55,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Install standalone up v0.4.2 (Windows)
+      - name: Install standalone up v0.5.0 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -302,7 +302,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/zig" version
 
-      - name: Install standalone up v0.4.2, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.5.0, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail
@@ -335,7 +335,8 @@ jobs:
             tests/cli_test.up \
             tests/differential_3way_test.up \
             tests/sandbox_security_test.up \
-            tests/fuzz_parser_vm_test.up
+            tests/fuzz_parser_vm_test.up \
+            tests/v05_parity_test.up
 
           out_up=$(up run benchmarks/data_pipeline/main.up)
           out_upx=$(upx run benchmarks/data_pipeline/main.up)

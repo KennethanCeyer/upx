@@ -1,0 +1,1063 @@
+# upx v0.5.0 stdlib parity module: Bytes, ByteBuf, Bytes-first crypto, date, random,
+# strings, path, file, os, process, http, encoding, compress, toml, yaml, csv, chan, CancelToken.
+
+import bytes
+import crypto
+import date
+import random
+import math
+import json
+import strings
+import path
+import file
+import os
+import io
+import time
+import process
+import http
+import encoding
+import compress
+import toml
+import yaml
+import csv
+import regex
+import UsInterp, UsVal, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vNum, vClone from interp
+import upxCanonBuiltin from upx_types
+
+## Helper to extract raw Bytes from a UsVal (VBytes or legacy VObj/VStr).
+func v05AsBytes(vm: UsInterp, v: UsVal) -> Bytes {
+    if v.kind == ValKind.VBytes && v.refId >= 0 { return vm.bytesArena[v.refId] }
+    if v.kind == ValKind.VByteBuf && v.refId >= 0 { return vm.byteBufArena[v.refId].toBytes() }
+    return bytes.fromStr(vm.valToStr(v))
+}
+
+## Allocates a VBytes slot in the interpreter arena.
+func v05PushBytes(vm: UsInterp, b: Bytes) -> UsVal {
+    if !vm.chargeMemBytes(b.len() + 32) { return vNil() }
+    id = len(vm.bytesArena)
+    vm.bytesArena.push(b)
+    return vBytesRef(id)
+}
+
+## Allocates a VByteBuf slot in the interpreter arena.
+func v05PushByteBuf(vm: UsInterp, bb: ByteBuf) -> UsVal {
+    id = len(vm.byteBufArena)
+    vm.byteBufArena.push(bb)
+    return vByteBufRef(id)
+}
+
+## Allocates a VDate slot in the interpreter arena.
+func v05PushDate(vm: UsInterp, d: Date) -> UsVal {
+    id = len(vm.dateArena)
+    vm.dateArena.push(d)
+    return vDateRef(id)
+}
+
+## Validates byte offset and width against container length, raising E_BOUNDS on overflow.
+func v05CheckBytesRange(vm: UsInterp, bLen: int, off: int, width: int, opName: str) -> bool {
+    if off < 0 || width < 0 || off > bLen - width {
+        vm.raiseError("E_BOUNDS: " + opName + " offset out of bounds")
+        return false
+    }
+    return true
+}
+
+## Dispatches Bytes instance methods matching up v0.5.0.
+func v05CallBytesMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    b = vm.bytesArena[recv.refId]
+    bLen = b.len()
+    if mname == "len" { return vInt(bLen) }
+    if (mname == "get" || canon == "byte_at") && len(args) >= 1 {
+        if !v05CheckBytesRange(vm, bLen, args[0].iv, 1, "Bytes.get") { return vNil() }
+        return vInt(b.get(args[0].iv))
+    }
+    if mname == "set" && len(args) >= 2 {
+        if recv.frozen || vm.frozenBytes.has(recv.refId) {
+            vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Bytes")
+            return vNil()
+        }
+        if !v05CheckBytesRange(vm, bLen, args[0].iv, 1, "Bytes.set") { return vNil() }
+        _ = b.set(args[0].iv, args[1].iv); return recv
+    }
+    if canon == "to_str" { return vStr(b.toStr()) }
+    if canon == "to_hex" { return vStr(b.toHex()) }
+    if mname == "slice" && len(args) >= 2 {
+        s0 = args[0].iv; s1 = args[1].iv
+        if s0 < 0 { s0 = 0 }
+        if s1 > bLen { s1 = bLen }
+        if s1 < s0 { s1 = s0 }
+        return v05PushBytes(vm, b.slice(s0, s1))
+    }
+    if mname == "concat" && len(args) >= 1 {
+        obC = v05AsBytes(vm, args[0])
+        if bLen + obC.len() > 67108864 {
+            vm.raiseError("E_SANDBOX_MEM: Bytes.concat exceeds 64 MiB safety cap")
+            return vNil()
+        }
+        return v05PushBytes(vm, bytes.concat(b, obC))
+    }
+    if mname == "xor" && len(args) >= 1 {
+        ob = v05AsBytes(vm, args[0])
+        n = bLen
+        if ob.len() < n { n = ob.len() }
+        if n > 67108864 {
+            vm.raiseError("E_SANDBOX_MEM: Bytes.xor exceeds 64 MiB safety cap")
+            return vNil()
+        }
+        if !vm.chargeMemBytes(n + 32) { return vNil() }
+        out = bytes.alloc(n)
+        for i in range(n) {
+            if (i & 1023) == 0 && !vm.tickStep() { return vNil() }
+            out[i] = (b[i] ^ ob[i]) & 255
+        }
+        return v05PushBytes(vm, out)
+    }
+    isMutB = mname == "fill" || canon == "copy_from" || canon.startsWith("write_") || canon.startsWith("set_")
+    if isMutB && (recv.frozen || vm.frozenBytes.has(recv.refId)) {
+        vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Bytes")
+        return vNil()
+    }
+    if mname == "fill" && len(args) >= 1 { _ = b.fill(args[0].iv); return recv }
+    if mname == "equals" && len(args) >= 1 { return vBool(b.equals(v05AsBytes(vm, args[0]))) }
+    if canon == "copy_from" && len(args) >= 4 {
+        srcB = v05AsBytes(vm, args[1])
+        dstOff = args[0].iv; srcOff = args[2].iv; cnt = args[3].iv
+        if !v05CheckBytesRange(vm, bLen, dstOff, cnt, "Bytes.copyFrom") { return vNil() }
+        if !v05CheckBytesRange(vm, srcB.len(), srcOff, cnt, "Bytes.copyFrom") { return vNil() }
+        _ = b.copyFrom(dstOff, srcB, srcOff, cnt)
+        return recv
+    }
+    if canon == "write_u16_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.writeU16Be") { return vNil() }; _ = b.writeU16Be(args[0].iv, args[1].iv); return recv }
+    if canon == "read_u16_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.readU16Be") { return vNil() }; return vInt(b.readU16Be(args[0].iv)) }
+    if canon == "write_u16_le" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.writeU16Le") { return vNil() }; _ = b.writeU16Le(args[0].iv, args[1].iv); return recv }
+    if canon == "read_u16_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.readU16Le") { return vNil() }; return vInt(b.readU16Le(args[0].iv)) }
+    if canon == "write_i16_le" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.writeI16Le") { return vNil() }; _ = b.writeI16Le(args[0].iv, args[1].iv); return recv }
+    if canon == "read_i16_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.readI16Le") { return vNil() }; return vInt(b.readI16Le(args[0].iv)) }
+    if canon == "write_i16_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.writeI16Be") { return vNil() }; _ = b.writeI16Be(args[0].iv, args[1].iv); return recv }
+    if canon == "read_i16_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 2, "Bytes.readI16Be") { return vNil() }; return vInt(b.readI16Be(args[0].iv)) }
+    if canon == "write_u32_le" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.writeU32Le") { return vNil() }; _ = b.writeU32Le(args[0].iv, args[1].iv); return recv }
+    if canon == "read_u32_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.readU32Le") { return vNil() }; return vInt(b.readU32Le(args[0].iv)) }
+    if canon == "write_u32_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.writeU32Be") { return vNil() }; _ = b.writeU32Be(args[0].iv, args[1].iv); return recv }
+    if canon == "read_u32_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.readU32Be") { return vNil() }; return vInt(b.readU32Be(args[0].iv)) }
+    if canon == "write_i32_le" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.writeI32Le") { return vNil() }; _ = b.writeI32Le(args[0].iv, args[1].iv); return recv }
+    if canon == "read_i32_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.readI32Le") { return vNil() }; return vInt(b.readI32Le(args[0].iv)) }
+    if canon == "write_i32_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.writeI32Be") { return vNil() }; _ = b.writeI32Be(args[0].iv, args[1].iv); return recv }
+    if canon == "read_i32_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.readI32Be") { return vNil() }; return vInt(b.readI32Be(args[0].iv)) }
+    if canon == "write_i64_le" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.writeI64Le") { return vNil() }; _ = b.writeI64Le(args[0].iv, args[1].iv); return recv }
+    if canon == "read_i64_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.readI64Le") { return vNil() }; return vInt(b.readI64Le(args[0].iv)) }
+    if canon == "write_i64_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.writeI64Be") { return vNil() }; _ = b.writeI64Be(args[0].iv, args[1].iv); return recv }
+    if canon == "read_i64_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.readI64Be") { return vNil() }; return vInt(b.readI64Be(args[0].iv)) }
+    if canon == "write_f32_le" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.writeF32Le") { return vNil() }; _ = b.writeF32Le(args[0].iv, vNum(args[1])); return recv }
+    if canon == "read_f32_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.readF32Le") { return vNil() }; return vFloat(b.readF32Le(args[0].iv)) }
+    if canon == "write_f32_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.writeF32Be") { return vNil() }; _ = b.writeF32Be(args[0].iv, vNum(args[1])); return recv }
+    if canon == "read_f32_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.readF32Be") { return vNil() }; return vFloat(b.readF32Be(args[0].iv)) }
+    if canon == "write_f64_le" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.writeF64Le") { return vNil() }; _ = b.writeF64Le(args[0].iv, vNum(args[1])); return recv }
+    if canon == "read_f64_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.readF64Le") { return vNil() }; return vFloat(b.readF64Le(args[0].iv)) }
+    if canon == "write_f64_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.writeF64Be") { return vNil() }; _ = b.writeF64Be(args[0].iv, vNum(args[1])); return recv }
+    if canon == "read_f64_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.readF64Be") { return vNil() }; return vFloat(b.readF64Be(args[0].iv)) }
+    if canon == "set_f32" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.setF32") { return vNil() }; _ = b.setF32(args[0].iv, vNum(args[1])); return recv }
+    if canon == "get_f32" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.getF32") { return vNil() }; return vFloat(b.getF32(args[0].iv)) }
+    if canon == "set_u32" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.setU32") { return vNil() }; _ = b.setU32(args[0].iv, args[1].iv); return recv }
+    if canon == "get_u32" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.getU32") { return vNil() }; return vInt(b.getU32(args[0].iv)) }
+    if canon == "set_i32" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.setI32") { return vNil() }; _ = b.setI32(args[0].iv, args[1].iv); return recv }
+    if canon == "get_i32" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 4, "Bytes.getI32") { return vNil() }; return vInt(b.getI32(args[0].iv)) }
+    return vNil()
+}
+
+## Dispatches ByteBuf instance methods matching up v0.5.0.
+func v05CallByteBufMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    bb = vm.byteBufArena[recv.refId]
+    bbLen = bb.len()
+    if mname == "len" { return vInt(bbLen) }
+    if mname == "cap" { return vInt(bb.cap()) }
+    isMutBb = mname == "clear" || mname == "set" || mname == "push" || canon.startsWith("push_")
+    if isMutBb && (recv.frozen || vm.frozenByteBufs.has(recv.refId)) {
+        vm.raiseError("E_FROZEN_MUT: cannot mutate frozen ByteBuf")
+        return vNil()
+    }
+    if mname == "clear" { bb.clear(); return recv }
+    if mname == "get" && len(args) >= 1 {
+        if !v05CheckBytesRange(vm, bbLen, args[0].iv, 1, "ByteBuf.get") { return vNil() }
+        return vInt(bb.get(args[0].iv))
+    }
+    if mname == "set" && len(args) >= 2 {
+        if !v05CheckBytesRange(vm, bbLen, args[0].iv, 1, "ByteBuf.set") { return vNil() }
+        _ = bb.set(args[0].iv, args[1].iv); return recv
+    }
+    if mname == "push" && len(args) >= 1 {
+        if bbLen >= 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }
+        if !vm.chargeMemBytes(1) { return vNil() }
+        _ = bb.push(args[0].iv); return recv
+    }
+    if canon == "push_bytes" && len(args) >= 1 {
+        pb = v05AsBytes(vm, args[0])
+        if pb.len() > 67108864 - bbLen { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }
+        if !vm.chargeMemBytes(pb.len()) { return vNil() }
+        _ = bb.pushBytes(pb); return recv
+    }
+    if canon == "push_str" && len(args) >= 1 {
+        ps = vm.valToStr(args[0])
+        if len(ps) > 67108864 - bbLen { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }
+        if !vm.chargeMemBytes(len(ps)) { return vNil() }
+        _ = bb.pushStr(ps); return recv
+    }
+    if canon == "push_u16_le" && len(args) >= 1 { if bbLen + 2 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(2) { return vNil() }; _ = bb.pushU16Le(args[0].iv); return recv }
+    if canon == "push_u16_be" && len(args) >= 1 { if bbLen + 2 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(2) { return vNil() }; _ = bb.pushU16Be(args[0].iv); return recv }
+    if canon == "push_u32_le" && len(args) >= 1 { if bbLen + 4 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(4) { return vNil() }; _ = bb.pushU32Le(args[0].iv); return recv }
+    if canon == "push_u32_be" && len(args) >= 1 { if bbLen + 4 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(4) { return vNil() }; _ = bb.pushU32Be(args[0].iv); return recv }
+    if canon == "push_i64_le" && len(args) >= 1 { if bbLen + 8 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(8) { return vNil() }; _ = bb.pushI64Le(args[0].iv); return recv }
+    if canon == "push_i64_be" && len(args) >= 1 { if bbLen + 8 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(8) { return vNil() }; _ = bb.pushI64Be(args[0].iv); return recv }
+    if canon == "push_f32_le" && len(args) >= 1 { if bbLen + 4 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(4) { return vNil() }; _ = bb.pushF32Le(vNum(args[0])); return recv }
+    if canon == "push_f32_be" && len(args) >= 1 { if bbLen + 4 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(4) { return vNil() }; _ = bb.pushF32Be(vNum(args[0])); return recv }
+    if canon == "push_f64_le" && len(args) >= 1 { if bbLen + 8 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(8) { return vNil() }; _ = bb.pushF64Le(vNum(args[0])); return recv }
+    if canon == "push_f64_be" && len(args) >= 1 { if bbLen + 8 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(8) { return vNil() }; _ = bb.pushF64Be(vNum(args[0])); return recv }
+    if canon == "to_bytes" { return v05PushBytes(vm, bb.toBytes()) }
+    if canon == "to_str" { return vStr(bb.toStr()) }
+    return vNil()
+}
+
+## Dispatches Date instance methods matching up v0.5.0.
+func v05CallDateMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    d = vm.dateArena[recv.refId]
+    if mname == "unix" { return vInt(d.unix()) }
+    if mname == "year" { return vInt(d.year()) }
+    if mname == "month" { return vInt(d.month()) }
+    if mname == "day" { return vInt(d.day()) }
+    if mname == "hour" { return vInt(d.hour()) }
+    if mname == "minute" { return vInt(d.minute()) }
+    if mname == "second" { return vInt(d.second()) }
+    if mname == "weekday" { return vInt(d.weekday()) }
+    if mname == "iso" { return vStr(d.iso()) }
+    if canon == "format_date" { return vStr(d.formatDate()) }
+    if canon == "format_time" { return vStr(d.formatTime()) }
+    if canon == "add_seconds" && len(args) >= 1 { return v05PushDate(vm, d.addSeconds(args[0].iv)) }
+    if canon == "add_days" && len(args) >= 1 { return v05PushDate(vm, d.addDays(args[0].iv)) }
+    if canon == "diff_seconds" && len(args) >= 1 && args[0].kind == ValKind.VDate && args[0].refId >= 0 {
+        return vInt(d.diffSeconds(vm.dateArena[args[0].refId]))
+    }
+    return vNil()
+}
+
+## Dispatches ProcessResult, ChildProcess, HttpResponse, Chan, and CancelToken methods.
+func v05CallHandleMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if recv.kind == ValKind.VProcRes {
+        r = vm.procResArena[recv.refId]
+        if mname == "code" { return vInt(r.code()) }
+        if mname == "stdout" { return vStr(r.stdout()) }
+        if mname == "stderr" { return vStr(r.stderr()) }
+        if mname == "ok" { return vBool(r.ok()) }
+        if canon == "timed_out" { return vBool(r.timedOut()) }
+    }
+    if recv.kind == ValKind.VChildProc {
+        ch = vm.childProcArena[recv.refId]
+        if mname == "pid" { return vInt(ch.pid()) }
+        if mname == "alive" { return vBool(ch.alive()) }
+        if mname == "write" && len(args) >= 1 { return vInt(ch.write(vm.valToStr(args[0]))) }
+        if canon == "write_bytes" && len(args) >= 1 { return vInt(ch.writeBytes(v05AsBytes(vm, args[0]))) }
+        if canon == "close_stdin" { ch.closeStdin(); return vNil() }
+        if canon == "read_line" { return vStr(ch.readLine()) }
+        if mname == "read" {
+            mb = 4096
+            if len(args) >= 1 { mb = args[0].iv }
+            if mb < 0 { mb = 0 }
+            if mb > 16777216 { mb = 16777216 }
+            outR = ch.read(mb)
+            if !vm.chargeMemBytes(len(outR) + 16) { return vNil() }
+            return vStr(outR)
+        }
+        if canon == "read_stderr" {
+            mb = 4096
+            if len(args) >= 1 { mb = args[0].iv }
+            if mb < 0 { mb = 0 }
+            if mb > 16777216 { mb = 16777216 }
+            outE = ch.readStderr(mb)
+            if !vm.chargeMemBytes(len(outE) + 16) { return vNil() }
+            return vStr(outE)
+        }
+        if mname == "kill" { return vBool(ch.kill()) }
+        if mname == "wait" { return vInt(ch.wait()) }
+        if mname == "close" { ch.close(); return vNil() }
+    }
+    if recv.kind == ValKind.VHttpResp {
+        res = vm.httpRespArena[recv.refId]
+        if mname == "status" { return vInt(res.status()) }
+        if mname == "ok" { return vBool(res.ok()) }
+        if mname == "body" { return vStr(res.body()) }
+        if canon == "body_bytes" { return v05PushBytes(vm, res.bodyBytes()) }
+        if mname == "header" && len(args) >= 1 { return vStr(res.header(vm.valToStr(args[0]))) }
+        if canon == "headers_raw" { return vStr(res.headersRaw()) }
+    }
+    if recv.kind == ValKind.VChan {
+        cb = vm.pipes[recv.refId]
+        if mname == "send" && len(args) >= 1 {
+            if cb.closed {
+                vm.raiseError("E_CHAN_CLOSED: cannot send on closed channel")
+                return vNil()
+            }
+            if len(cb.buf) >= 100000 || !vm.chargeMemBytes(32) {
+                if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: channel buffer exceeds safety limit") }
+                return vNil()
+            }
+            cb.buf.push(vClone(args[0])); return recv
+        }
+        if mname == "recv" {
+            if len(cb.buf) == 0 { return vInt(0) }
+            first = vClone(cb.buf[0]); rest = List<UsVal>()
+            for i in range(1, len(cb.buf)) { rest.push(cb.buf[i]) }
+            cb.buf = rest
+            return first
+        }
+        if mname == "close" { cb.closed = true; return recv }
+        if canon == "is_closed" { return vBool(cb.closed) }
+    }
+    if recv.kind == ValKind.VCancelTok {
+        if mname == "trigger" { vm.cancelArena[recv.refId] = true; return recv }
+        if canon == "after_ms" && len(args) >= 1 {
+            nowMs = time.nowMs()
+            if vm.policy.deterministicClock { nowMs = vm.policy.nextClockNs() / 1000000 }
+            d = args[0].iv
+            if d < 0 { d = 0 }
+            if d > 9223372036854775807 - nowMs { vm.cancelDeadlines[recv.refId] = 9223372036854775807 }
+            else { vm.cancelDeadlines[recv.refId] = nowMs + d }
+            return recv
+        }
+        if canon == "is_cancelled" {
+            nowMs = time.nowMs()
+            if vm.policy.deterministicClock { nowMs = vm.policy.nextClockNs() / 1000000 }
+            if !vm.cancelArena[recv.refId] && vm.cancelDeadlines[recv.refId] > 0 && nowMs >= vm.cancelDeadlines[recv.refId] {
+                vm.cancelArena[recv.refId] = true
+            }
+            return vBool(vm.cancelArena[recv.refId])
+        }
+    }
+    return vNil()
+}
+
+## Dispatches v0.5.0 stdlib modules (`bytes`, `date`, `random`, `strings`, `path`, `process`, `http`, `encoding`, `compress`, `toml`, `yaml`, `csv`, `chan`) and extended methods on `crypto`, `math`, `file`, `os`.
+func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if clsName == "BytesMod" {
+        if mname == "alloc" && len(args) >= 1 {
+            nb = args[0].iv
+            if nb < 0 { nb = 0 }
+            if nb > 67108864 {
+                vm.raiseError("E_SANDBOX_MEM: bytes.alloc size exceeds maximum (64 MiB)")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(nb + 32) { return vNil() }
+            return v05PushBytes(vm, bytes.alloc(nb))
+        }
+        if canon == "from_str" && len(args) >= 1 {
+            sv = vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(sv) + 32) { return vNil() }
+            return v05PushBytes(vm, bytes.fromStr(sv))
+        }
+        if canon == "from_hex" && len(args) >= 1 {
+            try { return v05PushBytes(vm, bytes.fromHex(vm.valToStr(args[0]))) }
+            catch e { vm.raiseError("E_BYTES: " + str(e)); return vNil() }
+        }
+        if canon == "to_str" && len(args) >= 1 { return vStr(bytes.toStr(v05AsBytes(vm, args[0]))) }
+        if canon == "to_hex" && len(args) >= 1 { return vStr(bytes.toHex(v05AsBytes(vm, args[0]))) }
+        if mname == "slice" && len(args) >= 3 {
+            sbS = v05AsBytes(vm, args[0])
+            slLen = sbS.len()
+            s0 = args[1].iv; s1 = args[2].iv
+            if s0 < 0 { s0 = 0 }
+            if s1 > slLen { s1 = slLen }
+            if s1 < s0 { s1 = s0 }
+            return v05PushBytes(vm, bytes.slice(sbS, s0, s1))
+        }
+        if mname == "concat" && len(args) >= 2 {
+            b1 = v05AsBytes(vm, args[0]); b2 = v05AsBytes(vm, args[1])
+            if !vm.chargeMemBytes(b1.len() + b2.len() + 32) { return vNil() }
+            return v05PushBytes(vm, bytes.concat(b1, b2))
+        }
+        if mname == "fnv1a64" && len(args) >= 1 { return vInt(bytes.fnv1a64(v05AsBytes(vm, args[0]))) }
+        if mname == "buf" || canon == "buf_with_cap" {
+            capN = 64
+            if len(args) >= 1 { capN = args[0].iv }
+            if capN < 0 { capN = 0 }
+            if capN > 67108864 {
+                vm.raiseError("E_SANDBOX_MEM: bytes.buf capacity exceeds maximum (64 MiB)")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(capN + 32) { return vNil() }
+            return v05PushByteBuf(vm, bytes.buf(capN))
+        }
+        return vNil()
+    }
+    if clsName == "DateMod" {
+        if mname == "now" {
+            if vm.policy.deterministicClock { return v05PushDate(vm, date.fromUnix(vm.policy.nextClockNs() / 1000000000)) }
+            return v05PushDate(vm, date.now())
+        }
+        if mname == "utc" {
+            if vm.policy.deterministicClock { return v05PushDate(vm, date.fromUnix(vm.policy.nextClockNs() / 1000000000)) }
+            return v05PushDate(vm, date.utc())
+        }
+        if canon == "from_unix" && len(args) >= 1 {
+            try { return v05PushDate(vm, date.fromUnix(args[0].iv)) }
+            catch e { vm.raiseError("E_DATE: " + str(e)); return vNil() }
+        }
+        if mname == "of" && len(args) >= 6 {
+            try { return v05PushDate(vm, date.of(args[0].iv, args[1].iv, args[2].iv, args[3].iv, args[4].iv, args[5].iv)) }
+            catch e { vm.raiseError("E_DATE: " + str(e)); return vNil() }
+        }
+        if canon == "parse_iso" && len(args) >= 1 {
+            try { return v05PushDate(vm, date.parseIso(vm.valToStr(args[0]))) }
+            catch e { vm.raiseError("E_DATE: " + str(e)); return vNil() }
+        }
+        return vNil()
+    }
+    if clsName == "RandomMod" {
+        if mname == "seed" && len(args) >= 1 {
+            if vm.policy.deterministicRng { vm.policy.rngState = args[0].iv; return vNil() }
+            random.seed(args[0].iv); return vNil()
+        }
+        if mname == "u64" {
+            if vm.policy.deterministicRng { return vInt(vm.policy.nextRandInt()) }
+            return vInt(random.u64())
+        }
+        if mname == "int" && len(args) >= 2 {
+            if vm.policy.deterministicRng {
+                loR = args[0].iv; hiR = args[1].iv
+                if hiR <= loR { return vInt(loR) }
+                spanR = hiR - loR + 1
+                if spanR <= 0 { return vInt(vm.policy.nextRandInt()) }
+                rVal = vm.policy.nextRandInt()
+                if rVal < 0 { rVal = rVal & 0x7FFFFFFFFFFFFFFF }
+                return vInt(loR + (rVal % spanR))
+            }
+            return vInt(random.int(args[0].iv, args[1].iv))
+        }
+        if mname == "float" {
+            if vm.policy.deterministicRng { return vFloat(vm.policy.nextRandFloat()) }
+            return vFloat(random.float())
+        }
+        if canon == "range_float" && len(args) >= 2 {
+            if vm.policy.deterministicRng {
+                loF = vNum(args[0]); hiF = vNum(args[1])
+                return vFloat(loF + vm.policy.nextRandFloat() * (hiF - loF))
+            }
+            return vFloat(random.rangeFloat(vNum(args[0]), vNum(args[1])))
+        }
+        if mname == "bool" {
+            if vm.policy.deterministicRng { return vBool((vm.policy.nextRandInt() & 1) != 0) }
+            return vBool(random.bool())
+        }
+        if mname == "bytes" && len(args) >= 1 {
+            nb = args[0].iv
+            if nb < 0 { nb = 0 }
+            if nb > 67108864 {
+                vm.raiseError("E_SANDBOX_MEM: random.bytes size exceeds maximum (64 MiB)")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(nb + 32) { return vNil() }
+            if vm.policy.deterministicRng {
+                bbR = bytes.alloc(nb)
+                for bi in range(nb) { bbR.set(bi, vm.policy.nextRandInt() & 255) }
+                return v05PushBytes(vm, bbR)
+            }
+            return v05PushBytes(vm, random.bytes(nb))
+        }
+        return vNil()
+    }
+    if clsName == "StringsMod" {
+        if canon == "pad_left" && len(args) >= 3 {
+            sP = vm.valToStr(args[0]); wP = args[1].iv
+            if wP > 16777216 { vm.raiseError("E_SANDBOX_MEM: padLeft width exceeds safety limit"); return vNil() }
+            if wP > len(sP) && !vm.chargeMemBytes(wP + 16) { return vNil() }
+            return vStr(strings.padLeft(sP, wP, vm.valToStr(args[2])))
+        }
+        if canon == "pad_right" && len(args) >= 3 {
+            sP = vm.valToStr(args[0]); wP = args[1].iv
+            if wP > 16777216 { vm.raiseError("E_SANDBOX_MEM: padRight width exceeds safety limit"); return vNil() }
+            if wP > len(sP) && !vm.chargeMemBytes(wP + 16) { return vNil() }
+            return vStr(strings.padRight(sP, wP, vm.valToStr(args[2])))
+        }
+        if canon == "from_code_point" && len(args) >= 1 { return vStr(strings.fromCodePoint(args[0].iv)) }
+        if canon == "utf8_byte_len" && len(args) >= 1 { return vInt(strings.utf8ByteLen(args[0].iv)) }
+        if canon == "char_width" && len(args) >= 1 { return vInt(strings.charWidth(args[0].iv)) }
+        if mname == "levenshtein" && len(args) >= 2 {
+            aL = vm.valToStr(args[0]); bL = vm.valToStr(args[1])
+            if len(aL) > 16384 || len(bL) > 16384 { vm.raiseError("E_SANDBOX_MEM: levenshtein input exceeds safety limit"); return vNil() }
+            if vm.policy.maxSteps > 0 {
+                costL = (len(aL) * len(bL)) / 64 + 1
+                vm.steps += costL
+                if vm.steps > vm.policy.maxSteps {
+                    vm.raiseError("E_SANDBOX_STEPS: step budget exceeded during strings.levenshtein")
+                    return vNil()
+                }
+            }
+            return vInt(strings.levenshtein(aL, bL))
+        }
+        if mname == "fnv1a64" && len(args) >= 1 { return vInt(strings.fnv1a64(vm.valToStr(args[0]))) }
+        if mname == "repeat" && len(args) >= 2 {
+            sR = vm.valToStr(args[0]); nR = args[1].iv
+            if nR < 0 { nR = 0 }
+            if len(sR) > 0 && (nR > 16777216 || len(sR) > 16777216 / (nR + 1)) {
+                vm.raiseError("E_SANDBOX_MEM: strings.repeat size exceeds safety limit"); return vNil()
+            }
+            if !vm.chargeMemBytes(len(sR) * nR + 16) { return vNil() }
+            return vStr(sR.repeat(nR))
+        }
+        if mname == "join" && len(args) >= 2 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+            sep = vm.valToStr(args[1])
+            its = vm.lists[args[0].refId].items
+            sb = StrBuf()
+            totLen = 0
+            for i in range(len(its)) {
+                if !vm.tickStep() { return vNil() }
+                part = vm.valToStr(its[i])
+                addLen = len(part)
+                if i > 0 { addLen += len(sep) }
+                if totLen + addLen > 67108864 {
+                    vm.raiseError("E_SANDBOX_MEM: strings.join exceeds 64 MiB safety cap")
+                    return vNil()
+                }
+                if !vm.chargeMemBytes(addLen) { return vNil() }
+                if i > 0 { sb.append(sep) }
+                sb.append(part)
+                totLen += addLen
+            }
+            return vStr(sb.str())
+        }
+        return vNil()
+    }
+    if clsName == "IoMod" {
+        if !vm.policy.allowFs && (canon == "read_line" || canon == "read_all" || canon == "read_all_bytes" || canon == "read_exact" || canon == "write_bytes" || canon == "stdin_ready") {
+            vm.raiseError(vm.policy.describeViolation("io:" + mname))
+            return vNil()
+        }
+        if canon == "read_line" { return vStr(io.readLine()) }
+        if canon == "read_all" { return vStr(io.readAll()) }
+        if canon == "read_all_bytes" { return v05PushBytes(vm, io.readAllBytes()) }
+        if canon == "read_exact" && len(args) >= 1 { return v05PushBytes(vm, io.readExact(args[0].iv)) }
+        if canon == "write_bytes" && len(args) >= 1 { return vInt(io.writeBytes(v05AsBytes(vm, args[0]))) }
+        if mname == "eprint" || mname == "eprintln" || mname == "flush" {
+            if !vm.policy.canCallBuiltin("print") || !vm.policy.canCallBuiltin("eprint") {
+                vm.raiseError(vm.policy.describeViolation("io:" + mname))
+                return vNil()
+            }
+            if !vm.policy.allowFs && !vm.policy.allowProcess {
+                if (mname == "eprint" || mname == "eprintln") && len(args) >= 1 {
+                    msgE = vm.valToStr(args[0])
+                    if !vm.chargeMemBytes(len(msgE) + 16) { return vNil() }
+                    vm.outputs.push(msgE)
+                }
+                return vNil()
+            }
+            if mname == "eprint" && len(args) >= 1 { io.eprint(vm.valToStr(args[0])); return vNil() }
+            if mname == "eprintln" && len(args) >= 1 { io.eprintln(vm.valToStr(args[0])); return vNil() }
+            io.flush()
+            return vNil()
+        }
+        if canon == "stdin_ready" {
+            tmo = 0
+            if len(args) >= 1 { tmo = args[0].iv }
+            return vBool(io.stdinReady(tmo))
+        }
+        return vNil()
+    }
+    if clsName == "PathMod" {
+        if mname == "join" && len(args) >= 2 { return vStr(path.join(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
+        if mname == "base" && len(args) >= 1 { return vStr(path.base(vm.valToStr(args[0]))) }
+        if mname == "dir" && len(args) >= 1 { return vStr(path.dir(vm.valToStr(args[0]))) }
+        if mname == "ext" && len(args) >= 1 { return vStr(path.ext(vm.valToStr(args[0]))) }
+        if canon == "is_abs" && len(args) >= 1 { return vBool(path.isAbs(vm.valToStr(args[0]))) }
+        return vNil()
+    }
+    if clsName == "ChanMod" {
+        if mname == "new" {
+            pid = vm.newPipe()
+            return vChanRef(pid)
+        }
+        if mname == "send" && len(args) >= 2 && args[0].kind == ValKind.VChan {
+            return v05CallHandleMethod(vm, args[0], "send", "send", [args[1]])
+        }
+        if mname == "recv" && len(args) >= 1 && args[0].kind == ValKind.VChan {
+            return v05CallHandleMethod(vm, args[0], "recv", "recv", List<UsVal>())
+        }
+        if mname == "close" && len(args) >= 1 && args[0].kind == ValKind.VChan {
+            return v05CallHandleMethod(vm, args[0], "close", "close", List<UsVal>())
+        }
+        if canon == "is_closed" && len(args) >= 1 && args[0].kind == ValKind.VChan {
+            return v05CallHandleMethod(vm, args[0], "isClosed", "is_closed", List<UsVal>())
+        }
+        return vNil()
+    }
+    if clsName == "EncodingMod" {
+        try {
+            if canon == "base64_encode_bytes" && len(args) >= 1 { return vStr(encoding.base64EncodeBytes(v05AsBytes(vm, args[0]))) }
+            if canon == "base64_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base64DecodeBytes(vm.valToStr(args[0]))) }
+            if canon == "base64_url_encode_bytes" && len(args) >= 1 { return vStr(encoding.base64UrlEncodeBytes(v05AsBytes(vm, args[0]))) }
+            if canon == "base64_url_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base64UrlDecodeBytes(vm.valToStr(args[0]))) }
+            if canon == "url_encode" && len(args) >= 1 { return vStr(encoding.urlEncode(vm.valToStr(args[0]))) }
+            if canon == "url_decode" && len(args) >= 1 { return vStr(encoding.urlDecode(vm.valToStr(args[0]))) }
+            if canon == "html_escape" && len(args) >= 1 { return vStr(encoding.htmlEscape(vm.valToStr(args[0]))) }
+            if canon == "html_unescape" && len(args) >= 1 { return vStr(encoding.htmlUnescape(vm.valToStr(args[0]))) }
+            if canon == "utf8_len" && len(args) >= 1 { return vInt(encoding.utf8Len(vm.valToStr(args[0]))) }
+            if canon == "hex_encode_bytes" && len(args) >= 1 { return vStr(encoding.hexEncodeBytes(v05AsBytes(vm, args[0]))) }
+            if canon == "hex_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.hexDecodeBytes(vm.valToStr(args[0]))) }
+        } catch e {
+            vm.raiseError("E_ENCODING: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "CompressMod" {
+        if mname == "crc32" && len(args) >= 1 { return vInt(compress.crc32(vm.valToStr(args[0]))) }
+        if canon == "crc32_bytes" && len(args) >= 1 { return vInt(compress.crc32Bytes(v05AsBytes(vm, args[0]))) }
+        if mname == "adler32" && len(args) >= 1 { return vInt(compress.adler32(vm.valToStr(args[0]))) }
+        if canon == "adler32_bytes" && len(args) >= 1 { return vInt(compress.adler32Bytes(v05AsBytes(vm, args[0]))) }
+        if mname == "xxhash64" && len(args) >= 1 { return vInt(compress.xxhash64(vm.valToStr(args[0]))) }
+        if canon == "xxhash64_bytes" && len(args) >= 1 { return vInt(compress.xxhash64Bytes(v05AsBytes(vm, args[0]))) }
+        if canon == "gzip_compress_bytes" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
+            try { return v05PushBytes(vm, compress.gzipCompressBytes(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "gzip_decompress" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 || (vm.policy.maxMemoryBytes > 0 && inB.len() > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: gzipDecompress input exceeds memory limit")
+                return vNil()
+            }
+            try {
+                outB = compress.gzipDecompress(inB)
+                if outB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: gzipDecompress output exceeds 64 MiB safety cap"); return vNil() }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "zlib_compress_bytes" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
+            try { return v05PushBytes(vm, compress.zlibCompressBytes(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "zlib_decompress" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 || (vm.policy.maxMemoryBytes > 0 && inB.len() > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: zlibDecompress input exceeds memory limit")
+                return vNil()
+            }
+            try {
+                outB = compress.zlibDecompress(inB)
+                if outB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: zlibDecompress output exceeds 64 MiB safety cap"); return vNil() }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        return vNil()
+    }
+    if clsName == "RegexMod" {
+        if mname == "compile" && len(args) >= 1 {
+            oid = vm.newObj("Regex")
+            if vm.hasError { return vNil() }
+            vm.objs[oid].setKey("__pat", vStr(vm.valToStr(args[0])))
+            return vObjRef(oid, "Regex")
+        }
+        try {
+            if canon == "is_match" && len(args) >= 2 { return vBool(regex.compile(vm.valToStr(args[0])).isMatch(vm.valToStr(args[1]))) }
+            if mname == "find" && len(args) >= 2 { return vStr(regex.compile(vm.valToStr(args[0])).find(vm.valToStr(args[1]))) }
+            if canon == "replace_all" && len(args) >= 3 { return vStr(regex.compile(vm.valToStr(args[0])).replaceAll(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
+        } catch e {
+            vm.raiseError("E_REGEX: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "Regex" && len(args) >= 1 {
+        try {
+            re = regex.compile(vm.valToStr(args[0]))
+            if canon == "is_valid" { return vBool(re.isValid()) }
+            if canon == "is_match" && len(args) >= 2 { return vBool(re.isMatch(vm.valToStr(args[1]))) }
+            if mname == "find" && len(args) >= 2 { return vStr(re.find(vm.valToStr(args[1]))) }
+            if canon == "find_index" && len(args) >= 2 { return vInt(re.findIndex(vm.valToStr(args[1]))) }
+            if mname == "count" && len(args) >= 2 { return vInt(re.count(vm.valToStr(args[1]))) }
+            if canon == "replace_all" && len(args) >= 3 { return vStr(re.replaceAll(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
+        } catch e {
+            vm.raiseError("E_REGEX: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "TomlMod" {
+        try {
+            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(toml.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(toml.stringify(vm.jsons[args[0].refId])) }
+        } catch e {
+            vm.raiseError("E_TOML: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "YamlMod" {
+        try {
+            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(yaml.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(yaml.stringify(vm.jsons[args[0].refId])) }
+        } catch e {
+            vm.raiseError("E_YAML: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "CsvMod" {
+        try {
+            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(csv.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if canon == "parse_tsv" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(csv.parseTsv(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(csv.stringify(vm.jsons[args[0].refId])) }
+            if canon == "stringify_tsv" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(csv.stringifyTsv(vm.jsons[args[0].refId])) }
+        } catch e {
+            vm.raiseError("E_CSV: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "ProcessMod" {
+        if !vm.policy.allowProcess {
+            vm.raiseError(vm.policy.describeViolation("process:" + mname))
+            return vNil()
+        }
+        try {
+            if mname == "run" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+                argv = List<str>()
+                its = vm.lists[args[0].refId].items
+                for i in range(len(its)) { argv.push(vm.valToStr(its[i])) }
+                cwdS = ""
+                stdinS = ""
+                tmo = 0
+                if len(args) >= 2 { cwdS = vm.valToStr(args[1]) }
+                if len(args) >= 3 { stdinS = vm.valToStr(args[2]) }
+                if len(args) >= 4 { tmo = args[3].iv }
+                rid = len(vm.procResArena)
+                vm.procResArena.push(process.run(argv, cwdS, stdinS, tmo))
+                return vProcResRef(rid)
+            }
+            if mname == "spawn" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+                argv = List<str>()
+                its = vm.lists[args[0].refId].items
+                for i in range(len(its)) { argv.push(vm.valToStr(its[i])) }
+                cwdS = ""
+                if len(args) >= 2 { cwdS = vm.valToStr(args[1]) }
+                cid = len(vm.childProcArena)
+                vm.childProcArena.push(process.spawn(argv, cwdS))
+                return vChildProcRef(cid)
+            }
+            if mname == "exec" && len(args) >= 1 { return vInt(process.exec(vm.valToStr(args[0]))) }
+            if mname == "capture" && len(args) >= 1 { return vStr(process.capture(vm.valToStr(args[0]))) }
+        } catch e {
+            vm.raiseError("E_PROCESS: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "HttpMod" {
+        if !vm.policy.allowNet {
+            vm.raiseError(vm.policy.describeViolation("http:" + mname))
+            return vNil()
+        }
+        if mname == "request" && len(args) >= 2 {
+            meth = vm.valToStr(args[0])
+            if len(meth) == 0 || meth.contains("\r") || meth.contains("\n") || meth.contains(" ") || meth.contains("\t") {
+                vm.raiseError("E_HTTP: method contains illegal control or whitespace character")
+                return vNil()
+            }
+            urlS = vm.valToStr(args[1])
+            if !vm.policy.canAccessNet(urlS) {
+                vm.raiseError(vm.policy.describeViolation("http:" + urlS))
+                return vNil()
+            }
+            hdrs = Map<str, str>()
+            if len(args) >= 3 && args[2].kind == ValKind.VObj && args[2].refId >= 0 {
+                ob = vm.objs[args[2].refId]
+                for i in range(len(ob.keys)) {
+                    hk = ob.keys[i]
+                    hv = vm.valToStr(ob.vals[hk])
+                    if hk.contains("\r") || hk.contains("\n") || hv.contains("\r") || hv.contains("\n") {
+                        vm.raiseError("E_HTTP: header contains illegal CR/LF control character")
+                        return vNil()
+                    }
+                    hdrs[hk] = hv
+                }
+            }
+            bodyS = ""
+            tmo = 30000
+            if len(args) >= 4 { bodyS = vm.valToStr(args[3]) }
+            if len(args) >= 5 { tmo = args[4].iv }
+            if vm.policy.maxTimeMs > 0 && (tmo <= 0 || tmo > vm.policy.maxTimeMs) {
+                tmo = vm.policy.maxTimeMs
+            }
+            try {
+                respH = http.request(meth, urlS, hdrs, bodyS, tmo)
+                if !vm.chargeMemBytes(respH.bodyBytes().len() + 64) { return vNil() }
+                hid = len(vm.httpRespArena)
+                vm.httpRespArena.push(respH)
+                return vHttpRespRef(hid)
+            } catch e {
+                vm.raiseError("E_HTTP: " + str(e))
+                return vNil()
+            }
+        }
+        if canon == "get_url" && len(args) >= 1 {
+            u1 = vm.valToStr(args[0])
+            if !vm.policy.canAccessNet(u1) {
+                vm.raiseError(vm.policy.describeViolation("http:" + u1))
+                return vNil()
+            }
+            try {
+                resp1 = http.getUrl(u1)
+                if !vm.chargeMemBytes(resp1.bodyBytes().len() + 64) { return vNil() }
+                hid = len(vm.httpRespArena)
+                vm.httpRespArena.push(resp1)
+                return vHttpRespRef(hid)
+            } catch e {
+                vm.raiseError("E_HTTP: " + str(e))
+                return vNil()
+            }
+        }
+        if canon == "post_url" && len(args) >= 2 {
+            u2 = vm.valToStr(args[0])
+            if !vm.policy.canAccessNet(u2) {
+                vm.raiseError(vm.policy.describeViolation("http:" + u2))
+                return vNil()
+            }
+            try {
+                resp2 = http.postUrl(u2, vm.valToStr(args[1]))
+                if !vm.chargeMemBytes(resp2.bodyBytes().len() + 64) { return vNil() }
+                hid = len(vm.httpRespArena)
+                vm.httpRespArena.push(resp2)
+                return vHttpRespRef(hid)
+            } catch e {
+                vm.raiseError("E_HTTP: " + str(e))
+                return vNil()
+            }
+        }
+        return vNil()
+    }
+    return vNil()
+}
+
+## Extended v0.5.0 methods for existing modules (`CryptoMod`, `Math`, `FileMod`, `OsMod`, `JSON`).
+func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if clsName == "CryptoMod" {
+        if canon == "sha256_bytes" && len(args) >= 1 { return v05PushBytes(vm, crypto.sha256Bytes(v05AsBytes(vm, args[0]))) }
+        if canon == "sha256_hex_bytes" && len(args) >= 1 { return vStr(crypto.sha256HexBytes(v05AsBytes(vm, args[0]))) }
+        if canon == "sha256_file" && len(args) >= 1 {
+            tp = vm.valToStr(args[0])
+            if !vm.policy.canAccessPath(tp, false) { vm.raiseError(vm.policy.describePathViolation(tp, false)); return vNil() }
+            try { return vStr(crypto.sha256File(tp)) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "sha1_bytes" && len(args) >= 1 { return v05PushBytes(vm, crypto.sha1Bytes(v05AsBytes(vm, args[0]))) }
+        if canon == "sha1_hex_bytes" && len(args) >= 1 { return vStr(crypto.sha1HexBytes(v05AsBytes(vm, args[0]))) }
+        if canon == "md5_bytes" && len(args) >= 1 { return v05PushBytes(vm, crypto.md5Bytes(v05AsBytes(vm, args[0]))) }
+        if canon == "md5_hex_bytes" && len(args) >= 1 { return vStr(crypto.md5HexBytes(v05AsBytes(vm, args[0]))) }
+        if canon == "hmac_sha256_bytes" && len(args) >= 2 { return v05PushBytes(vm, crypto.hmacSha256Bytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]))) }
+        if canon == "hmac_sha256_hex_bytes" && len(args) >= 2 { return vStr(crypto.hmacSha256HexBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]))) }
+        if canon == "pbkdf2_sha256" && len(args) >= 4 {
+            iters = args[2].iv
+            outLen = args[3].iv
+            if iters <= 0 {
+                vm.raiseError("E_CRYPTO: crypto.pbkdf2Sha256 iterations must be positive")
+                return vNil()
+            }
+            if outLen < 0 { outLen = 0 }
+            if outLen > 67108864 {
+                vm.raiseError("E_SANDBOX_MEM: crypto.pbkdf2Sha256 output length exceeds 64 MiB safety cap")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(outLen + 32) { return vNil() }
+            if vm.policy.maxSteps > 0 {
+                if iters > 100000 || vm.steps + iters > vm.policy.maxSteps {
+                    vm.raiseError("E_SANDBOX_STEPS: crypto.pbkdf2Sha256 iterations exceed sandbox step budget")
+                    return vNil()
+                }
+                vm.steps += iters
+            }
+            if !vm.chargeMemBytes(outLen + 32) { return vNil() }
+            try { return v05PushBytes(vm, crypto.pbkdf2Sha256(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), iters, outLen)) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "const_eq_bytes" && len(args) >= 2 { return vBool(crypto.constEqBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]))) }
+        if canon == "chacha20_xor_bytes" && len(args) >= 4 {
+            try { return v05PushBytes(vm, crypto.chacha20XorBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), args[2].iv, v05AsBytes(vm, args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "aead_seal_bytes" && len(args) >= 4 {
+            try { return v05PushBytes(vm, crypto.aeadSealBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), v05AsBytes(vm, args[2]), v05AsBytes(vm, args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "aead_verify_bytes" && len(args) >= 4 {
+            try { return vBool(crypto.aeadVerifyBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), v05AsBytes(vm, args[2]), v05AsBytes(vm, args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "aead_open_bytes" && len(args) >= 4 {
+            try { return v05PushBytes(vm, crypto.aeadOpenBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), v05AsBytes(vm, args[2]), v05AsBytes(vm, args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "random_bytes" && len(args) >= 1 {
+            nbC = args[0].iv
+            if nbC < 0 { nbC = 0 }
+            if nbC > 67108864 {
+                vm.raiseError("E_SANDBOX_MEM: crypto.randomBytes size exceeds 64 MiB safety cap")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(nbC + 32) { return vNil() }
+            if vm.policy.deterministicRng {
+                bbC = bytes.alloc(nbC)
+                for bi in range(nbC) { bbC.set(bi, vm.policy.nextRandInt() & 255) }
+                return v05PushBytes(vm, bbC)
+            }
+            return v05PushBytes(vm, crypto.randomBytes(nbC))
+        }
+        if canon == "random_hex" && len(args) >= 1 {
+            nbH = args[0].iv
+            if nbH < 0 { nbH = 0 }
+            if nbH > 33554432 {
+                vm.raiseError("E_SANDBOX_MEM: crypto.randomHex size exceeds 64 MiB safety cap")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(nbH * 2 + 32) { return vNil() }
+            if vm.policy.deterministicRng {
+                bbH = bytes.alloc(nbH)
+                for bi in range(nbH) { bbH.set(bi, vm.policy.nextRandInt() & 255) }
+                return vStr(bbH.toHex())
+            }
+            return vStr(crypto.randomHex(nbH))
+        }
+        return vNil()
+    }
+    if clsName == "Math" {
+        if canon == "float_to_bits" && len(args) >= 1 { return vInt(math.floatToBits(vNum(args[0]))) }
+        if canon == "bits_to_float" && len(args) >= 1 { return vFloat(math.bitsToFloat(args[0].iv)) }
+        if canon == "f32_to_bits" && len(args) >= 1 { return vInt(math.f32ToBits(vNum(args[0]))) }
+        if canon == "bits_to_f32" && len(args) >= 1 { return vFloat(math.bitsToF32(args[0].iv)) }
+        if mname == "sin" && len(args) >= 1 { return vFloat(math.sin(vNum(args[0]))) }
+        if mname == "cos" && len(args) >= 1 { return vFloat(math.cos(vNum(args[0]))) }
+        if mname == "tan" && len(args) >= 1 { return vFloat(math.tan(vNum(args[0]))) }
+        if mname == "tanh" && len(args) >= 1 { return vFloat(math.tanh(vNum(args[0]))) }
+        if mname == "asin" && len(args) >= 1 { return vFloat(math.asin(vNum(args[0]))) }
+        if mname == "acos" && len(args) >= 1 { return vFloat(math.acos(vNum(args[0]))) }
+        if mname == "atan" && len(args) >= 1 { return vFloat(math.atan(vNum(args[0]))) }
+        if mname == "atan2" && len(args) >= 2 { return vFloat(math.atan2(vNum(args[0]), vNum(args[1]))) }
+        if mname == "hypot" && len(args) >= 2 { return vFloat(math.hypot(vNum(args[0]), vNum(args[1]))) }
+        if mname == "fmod" && len(args) >= 2 { return vFloat(math.fmod(vNum(args[0]), vNum(args[1]))) }
+        if mname == "exp" && len(args) >= 1 { return vFloat(math.exp(vNum(args[0]))) }
+        if mname == "log" && len(args) >= 1 { return vFloat(math.log(vNum(args[0]))) }
+        if mname == "log2" && len(args) >= 1 { return vFloat(math.log2(vNum(args[0]))) }
+        if mname == "log10" && len(args) >= 1 { return vFloat(math.log10(vNum(args[0]))) }
+        if mname == "pi" { return vFloat(math.pi()) }
+        if mname == "e" { return vFloat(math.e()) }
+        if mname == "round" && len(args) >= 1 { return vFloat(math.round(vNum(args[0]))) }
+        if mname == "trunc" && len(args) >= 1 { return vFloat(math.trunc(vNum(args[0]))) }
+        if mname == "clamp" && len(args) >= 3 { return vFloat(math.clamp(vNum(args[0]), vNum(args[1]), vNum(args[2]))) }
+        if canon == "is_nan" && len(args) >= 1 { return vBool(math.isNaN(vNum(args[0]))) }
+        if canon == "is_inf" && len(args) >= 1 { return vBool(math.isInf(vNum(args[0]))) }
+        if canon == "is_finite" && len(args) >= 1 { return vBool(math.isFinite(vNum(args[0]))) }
+        return vNil()
+    }
+    if clsName == "JSON" {
+        if mname == "quote" && len(args) >= 1 { return vStr(json.quote(vm.valToStr(args[0]))) }
+        return vNil()
+    }
+    if clsName == "FileMod" {
+        if canon == "temp_dir" {
+            if len(vm.policy.allowedFsRoots) > 0 {
+                td = file.tempDir()
+                if !vm.policy.canAccessPath(td, false) {
+                    vm.raiseError(vm.policy.describePathViolation(td, false))
+                    return vNil()
+                }
+                return vStr(td)
+            }
+            return vStr(file.tempDir())
+        }
+        if len(args) < 1 { return vNil() }
+        tp = vm.valToStr(args[0])
+        isWr = mname == "append" || canon == "append_bytes" || canon == "write_bytes" || canon == "write_hex" || mname == "remove" || canon == "remove_all" || mname == "mkdir" || canon == "mkdir_all" || mname == "rmdir" || mname == "chmod" || mname == "rename" || mname == "symlink"
+        if !vm.policy.canAccessPath(tp, isWr) { vm.raiseError(vm.policy.describePathViolation(tp, isWr)); return vNil() }
+        isRdFull = canon == "try_read_all" || canon == "read_hex" || canon == "read_bytes"
+        if isRdFull && file.exists(tp) {
+            if file.isDir(tp) { vm.raiseError("E_FILE: cannot read directory: " + tp); return vNil() }
+            fsz = file.size(tp)
+            if fsz > 67108864 || (vm.policy.maxMemoryBytes > 0 && fsz > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: file size exceeds memory limit")
+                return vNil()
+            }
+        }
+        try {
+            if mname == "append" && len(args) >= 2 { return vInt(file.append(tp, vm.valToStr(args[1]))) }
+            if canon == "append_bytes" && len(args) >= 2 { return vInt(file.appendBytes(tp, v05AsBytes(vm, args[1]))) }
+            if canon == "try_read_all" { return vStr(file.tryReadAll(tp)) }
+            if canon == "read_bytes_range" && len(args) >= 3 { return v05PushBytes(vm, file.readBytesRange(tp, args[1].iv, args[2].iv)) }
+            if canon == "read_hex" { return vStr(file.readHex(tp)) }
+            if canon == "write_hex" && len(args) >= 2 { return vInt(file.writeHex(tp, vm.valToStr(args[1]))) }
+            if canon == "read_bytes" { return v05PushBytes(vm, file.readBytes(tp)) }
+            if canon == "write_bytes" && len(args) >= 2 { return vInt(file.writeBytes(tp, v05AsBytes(vm, args[1]))) }
+            if mname == "copy" && len(args) >= 2 {
+                dst = vm.valToStr(args[1])
+                if !vm.policy.canAccessPath(dst, true) { vm.raiseError(vm.policy.describePathViolation(dst, true)); return vNil() }
+                return vBool(file.copy(tp, dst))
+            }
+            if mname == "rename" && len(args) >= 2 {
+                dst = vm.valToStr(args[1])
+                if !vm.policy.canAccessPath(dst, true) { vm.raiseError(vm.policy.describePathViolation(dst, true)); return vNil() }
+                return vBool(file.rename(tp, dst))
+            }
+            if mname == "remove" { return vBool(file.remove(tp)) }
+            if canon == "remove_all" { return vBool(file.removeAll(tp)) }
+            if mname == "mkdir" { return vBool(file.mkdir(tp)) }
+            if canon == "mkdir_all" { return vBool(file.mkdirAll(tp)) }
+            if mname == "rmdir" { return vBool(file.rmdir(tp)) }
+            if canon == "is_dir" { return vBool(file.isDir(tp)) }
+            if canon == "is_file" { return vBool(file.isFile(tp)) }
+            if canon == "is_symlink" { return vBool(file.isSymlink(tp)) }
+            if mname == "size" { return vInt(file.size(tp)) }
+            if mname == "chmod" && len(args) >= 2 { return vBool(file.chmod(tp, args[1].iv)) }
+            if mname == "symlink" && len(args) >= 2 {
+                dst = vm.valToStr(args[1])
+                if !vm.policy.canAccessPath(dst, true) { vm.raiseError(vm.policy.describePathViolation(dst, true)); return vNil() }
+                return vBool(file.symlink(tp, dst))
+            }
+            if canon == "read_link" { return vStr(file.readLink(tp)) }
+            if canon == "list_dir" {
+                ents = file.listDir(tp)
+                lid = vm.newList()
+                if vm.hasError { return vNil() }
+                for i in range(len(ents)) { vm.lists[lid].items.push(vStr(ents[i])) }
+                return vListRef(lid)
+            }
+        } catch e {
+            vm.raiseError("E_FILE: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "OsMod" {
+        if mname == "platform" { return vStr(os.platform()) }
+        if mname == "arch" { return vStr(os.arch()) }
+        if mname == "pid" { return vInt(os.pid()) }
+        if canon == "home_dir" { return vStr(os.homeDir()) }
+        if canon == "look_path" && len(args) >= 1 { return vStr(os.lookPath(vm.valToStr(args[0]))) }
+        if canon == "has_env" && len(args) >= 1 { return vBool(os.hasEnv(vm.valToStr(args[0]))) }
+        if canon == "set_env" && len(args) >= 2 { return vBool(os.setEnv(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
+        if canon == "unset_env" && len(args) >= 1 { return vBool(os.unsetEnv(vm.valToStr(args[0]))) }
+        if mname == "hostname" { return vStr(os.hostname()) }
+        if mname == "ppid" { return vInt(os.ppid()) }
+        if canon == "cpu_count" { return vInt(os.cpuCount()) }
+        if canon == "rss_bytes" { return vInt(os.rssBytes()) }
+        if mname == "exit" && len(args) >= 1 {
+            if !vm.policy.allowProcess { vm.raiseError("E_SANDBOX: capability 'os:exit' is blocked by SandboxPolicy"); return vNil() }
+            os.exit(args[0].iv)
+            return vNil()
+        }
+        if mname == "args" {
+            a = os.args()
+            lid = vm.newList()
+            for i in range(len(a)) { vm.lists[lid].items.push(vStr(a[i])) }
+            return vListRef(lid)
+        }
+        return vNil()
+    }
+    return vNil()
+}

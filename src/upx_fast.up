@@ -3,6 +3,8 @@
 # Handles standard pure `.up` programs directly; any unsupported construct or syntax/type error
 # cleanly returns `ok = false` so `cli.up` delegates to the full UsParser/UsTypeChecker/UsInterp pipeline.
 
+import time
+import math
 import SandboxPolicy from sandbox
 
 # Exact BcOp numeric values shared with `bytecode.up`
@@ -190,6 +192,7 @@ class FastCompiler {
     breakDepths: List<int>
     lastReg: int
     lastTy: int
+    depth: int
 
     func init(src: str) {
         this.src = src
@@ -210,6 +213,7 @@ class FastCompiler {
         this.breakDepths = List<int>()
         this.lastReg = 0
         this.lastTy = FTY_UNK
+        this.depth = 0
     }
 
     ## Performs fail on FastCompiler.
@@ -264,7 +268,7 @@ class FastCompiler {
                 p += 1
                 while p < n && (fastIsDigit(s.byteAt(p)) || s.byteAt(p) == 95) { p += 1 }
             }
-            if p < n && (s.byteAt(p) == 101 || s.byteAt(p) == 69 || s.byteAt(p) == 120 || s.byteAt(p) == 88) {
+            if p < n && (s.byteAt(p) == 101 || s.byteAt(p) == 69 || s.byteAt(p) == 120 || s.byteAt(p) == 88 || s.byteAt(p) == 111 || s.byteAt(p) == 79 || s.byteAt(p) == 98 || s.byteAt(p) == 66) {
                 this.fail(); return
             }
             raw = s.slice(st, p)
@@ -359,7 +363,10 @@ class FastCompiler {
         }
         if b == 62 {
             if b2 == 61 { this.pos = p + 2; this.tok = FT_GE; return }
-            if b2 == 62 { this.pos = p + 2; this.tok = F_SHR; return }
+            if b2 == 62 {
+                if p + 2 < n && (s.byteAt(p + 2) == 62 || s.byteAt(p + 2) == 61) { this.fail(); return }
+                this.pos = p + 2; this.tok = F_SHR; return
+            }
             this.tok = FT_GT; return
         }
         if b == 38 {
@@ -510,6 +517,15 @@ class FastCompiler {
 
     ## Compiles primary.
     func compilePrimary(dst: int) -> int {
+        if this.failed || this.depth >= 128 { this.fail(); return -1 }
+        this.depth += 1
+        r = this.compilePrimaryInner(dst)
+        this.depth -= 1
+        return r
+    }
+
+    ## Internal primary expression compiler invoked under depth guard.
+    func compilePrimaryInner(dst: int) -> int {
         if this.failed { return -1 }
         tk = this.tok
         if tk == FT_INT {
@@ -665,16 +681,21 @@ class FastCompiler {
 
     ## Compiles unary.
     func compileUnary(dst: int) -> int {
+        if this.depth > 128 { this.fail(); return -1 }
         if this.tok == FT_MINUS {
             this.nextTok()
+            this.depth += 1
             ty = this.compileUnary(dst)
+            this.depth -= 1
             if ty != FTY_INT && ty != FTY_FLT { this.fail(); return -1 }
             _ = this.prog.emit(FOP_NEG, dst, dst, 0)
             return ty
         }
         if this.tok == FT_BANG {
             this.nextTok()
+            this.depth += 1
             ty = this.compileUnary(dst)
+            this.depth -= 1
             if ty < 0 { return -1 }
             _ = this.prog.emit(FOP_NOT, dst, dst, 0)
             return FTY_BOOL
@@ -734,8 +755,8 @@ class FastCompiler {
             if prec < minPrec { break }
             this.nextTok()
             if opTk == FT_AND {
-                outR = finalDst
-                if lhsReg != outR { _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0) }
+                outR = this.allocReg()
+                _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0)
                 jEnd = this.prog.emit(FOP_JMP_FALSE, outR, 0, 0)
                 rt = this.compileUnary(outR)
                 if rt < 0 { return false }
@@ -747,8 +768,8 @@ class FastCompiler {
                 continue
             }
             if opTk == FT_OR {
-                outR = finalDst
-                if lhsReg != outR { _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0) }
+                outR = this.allocReg()
+                _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0)
                 jRhs = this.prog.emit(FOP_JMP_FALSE, outR, 0, 0)
                 jEnd = this.prog.emit(FOP_JMP, 0, 0, 0)
                 this.prog.rb[jRhs] = len(this.prog.ops)
@@ -866,18 +887,31 @@ class FastCompiler {
 
     ## Compiles block.
     func compileBlock() -> bool {
-        if !this.expect(FT_LBRACE) { return false }
+        if this.failed || this.depth >= 128 { this.fail(); return false }
+        this.depth += 1
+        if !this.expect(FT_LBRACE) { this.depth -= 1; return false }
         while !this.failed && this.tok != FT_RBRACE && this.tok != FT_EOF {
             while this.tok == FT_SEMI { this.nextTok() }
             if this.tok == FT_RBRACE { break }
-            if !this.compileStmt() { return false }
+            if !this.compileStmt() { this.depth -= 1; return false }
             while this.tok == FT_SEMI { this.nextTok() }
         }
-        return this.expect(FT_RBRACE)
+        ok = this.expect(FT_RBRACE)
+        this.depth -= 1
+        return ok
     }
 
-    ## Compiles stmt.
+    ## Compiles stmt under a recursion depth guard to prevent stack overflow on deep else-if chains.
     func compileStmt() -> bool {
+        if this.failed || this.depth >= 128 { this.fail(); return false }
+        this.depth += 1
+        ok = this.compileStmtInner()
+        this.depth -= 1
+        return ok
+    }
+
+    ## Internal statement compiler invoked under depth guard.
+    func compileStmtInner() -> bool {
         if this.failed { return false }
         if this.tok == FT_LBRACE { return this.compileBlock() }
         if this.tok == FT_IDENT && this.tval == "return" {
@@ -950,20 +984,26 @@ class FastCompiler {
             if this.tok != FT_IDENT || this.tval != "range" { this.fail(); return false }
             this.nextTok()
             if !this.expect(FT_LPAREN) { return false }
-            rVar = this.ensureLocal(varName, FTY_INT)
-            if rVar < 0 { return false }
+            rStartTmp = this.allocReg()
             rLim = this.allocReg()
-            t1 = this.compileExpr(rLim)
+            t1 = this.compileExpr(rStartTmp)
             if t1 != FTY_INT { this.fail(); return false }
+            hasTwo = false
             if this.tok == FT_COMMA {
                 this.nextTok()
-                _ = this.prog.emit(FOP_MOV, rVar, rLim, 0)
+                hasTwo = true
                 t2 = this.compileExpr(rLim)
                 if t2 != FTY_INT { this.fail(); return false }
-            } else {
-                _ = this.prog.emit(FOP_LOAD_INT, rVar, 0, 0)
             }
             if !this.expect(FT_RPAREN) { return false }
+            rVar = this.ensureLocal(varName, FTY_INT)
+            if rVar < 0 { return false }
+            if hasTwo {
+                _ = this.prog.emit(FOP_MOV, rVar, rStartTmp, 0)
+            } else {
+                _ = this.prog.emit(FOP_MOV, rLim, rStartTmp, 0)
+                _ = this.prog.emit(FOP_LOAD_INT, rVar, 0, 0)
+            }
             rCmp = this.allocReg()
             _ = this.prog.emit(FOP_LT, rCmp, rVar, rLim)
             jSkip = this.prog.emit(FOP_JMP_FALSE, rCmp, 0, 0)
@@ -1002,12 +1042,13 @@ class FastCompiler {
                         if vt < 0 || (this.locTypes[eidx] != FTY_UNK && this.locTypes[eidx] != vt) { this.fail(); return false }
                         return true
                     }
-                    r = this.ensureLocal(name, FTY_UNK)
+                    # Evaluate RHS before binding a new local so `x = x` fails cleanly instead of reading uninitialized reg
+                    rTmp = this.allocReg()
+                    vt = this.compileExpr(rTmp)
+                    if vt < 0 { this.fail(); return false }
+                    r = this.ensureLocal(name, vt)
                     if r < 0 { return false }
-                    nidx = this.findLocalIdx(name)
-                    vt = this.compileExpr(r)
-                    if vt < 0 { return false }
-                    this.locTypes[nidx] = vt
+                    if rTmp != r { _ = this.prog.emit(FOP_MOV, r, rTmp, 0) }
                     return true
                 }
                 lidx = this.findLocalIdx(name)
@@ -1229,9 +1270,121 @@ func fastValStr(k: int, iv: int, fv: float, sv: str) -> str {
     return "<list>"
 }
 
+## Formats a fast VM register value including typed lists for parity with interp and bc_vm.
+func fastValStrFull(k: int, iv: int, fv: float, sv: str, intLists: List<List<int>>, fltLists: List<List<float>>) -> str {
+    if k == 5 && iv >= 0 && iv < len(intLists) {
+        lst = intLists[iv]
+        sb = StrBuf()
+        sb.append("[")
+        for i in range(len(lst)) {
+            if i > 0 { sb.append(", ") }
+            sb.append(str(lst[i]))
+        }
+        sb.append("]")
+        return sb.str()
+    }
+    if k == 6 && iv >= 0 && iv < len(fltLists) {
+        lst = fltLists[iv]
+        sb = StrBuf()
+        sb.append("[")
+        for i in range(len(lst)) {
+            if i > 0 { sb.append(", ") }
+            sb.append(str(lst[i]))
+        }
+        sb.append("]")
+        return sb.str()
+    }
+    return fastValStr(k, iv, fv, sv)
+}
+
+## Computes exact IEEE-754 float floor-modulo matching bc_vm and interpreter semantics.
+func fastFloatMod(fb: float, fc: float) -> float {
+    if !isFinite(fb) || fc != fc { return 0.0 / 0.0 }
+    if !isFinite(fc) {
+        if fb == 0.0 { return 0.0 }
+        if (fb < 0.0) != (fc < 0.0) { return fc }
+        return fb
+    }
+    r = math.fmod(fb, fc)
+    if r != 0.0 && ((r < 0.0) != (fc < 0.0)) {
+        r = r + fc
+    }
+    return r
+}
+
+## Validates FastProg instruction tables, jump targets, constant indices, and register bounds.
+func fastValidateProg(ch: FastProg) -> str {
+    nOps = len(ch.ops)
+    if nOps <= 0 || len(ch.ra) != nOps || len(ch.rb) != nOps || len(ch.rc) != nOps {
+        return "E_INVALID_BYTECODE: malformed fast program"
+    }
+    if ch.entryPc < 0 || ch.entryPc >= nOps {
+        return "E_INVALID_BYTECODE: entry pc out of bounds (" + str(ch.entryPc) + ")"
+    }
+    if ch.entryFrame < 0 || ch.entryFrame > 65536 {
+        return "E_INVALID_BYTECODE: invalid entry frame size (" + str(ch.entryFrame) + ")"
+    }
+    nfn = len(ch.fnEntry)
+    if len(ch.fnFrame) != nfn || len(ch.fnArity) != nfn {
+        return "E_INVALID_BYTECODE: function table length mismatch"
+    }
+    for fi in range(nfn) {
+        if ch.fnEntry[fi] < 0 || ch.fnEntry[fi] >= nOps {
+            return "E_INVALID_BYTECODE: function entry out of range"
+        }
+        if ch.fnArity[fi] < 0 || ch.fnArity[fi] > 256 {
+            return "E_INVALID_BYTECODE: invalid function arity"
+        }
+        if ch.fnFrame[fi] < 1 || ch.fnFrame[fi] > 65536 || ch.fnFrame[fi] < ch.fnArity[fi] {
+            return "E_INVALID_BYTECODE: invalid function frame size"
+        }
+    }
+    nf = len(ch.fconsts)
+    ns = len(ch.sconsts)
+    for pc in range(nOps) {
+        op = ch.ops[pc]; a = ch.ra[pc]; b = ch.rb[pc]; c = ch.rc[pc]
+        if op < FOP_HALT || op > FOP_LIST_FILL || op == 38 || op == 40 || op == 41 {
+            return "E_INVALID_BYTECODE: unknown opcode " + str(op) + " at pc " + str(pc)
+        }
+        if op != FOP_HALT && op != FOP_JMP && (a < 0 || a > 65535) {
+            return "E_INVALID_BYTECODE: register operand a out of range at pc " + str(pc)
+        }
+        if (op == FOP_MOV || op == FOP_ADD_IMM || op == FOP_SUB_IMM || op == FOP_NEG || op == FOP_NOT || op == FOP_TO_STR || op == FOP_TO_INT || op == FOP_TO_FLOAT || op == FOP_ABS || op == FOP_STR_LEN) && (b < 0 || b > 65535) {
+            return "E_INVALID_BYTECODE: register operand b out of range at pc " + str(pc)
+        }
+        if ((op >= FOP_ADD && op <= FOP_MOD) || (op >= FOP_LT && op <= FOP_SHR) || op == FOP_LIST_GET || op == FOP_LIST_SET || op == FOP_LIST_FILL) && (b < 0 || b > 65535 || c < 0 || c > 65535) {
+            return "E_INVALID_BYTECODE: register operand out of range at pc " + str(pc)
+        }
+        if op == FOP_JMP && (a < 0 || a >= nOps) {
+            return "E_INVALID_BYTECODE: jump target out of range at pc " + str(pc)
+        }
+        if op == FOP_JMP_FALSE && (b < 0 || b >= nOps) {
+            return "E_INVALID_BYTECODE: conditional jump target out of range at pc " + str(pc)
+        }
+        if op == FOP_FOR_STEP && (c < 0 || c >= nOps || b < 0 || b > 65535) {
+            return "E_INVALID_BYTECODE: loop target out of range at pc " + str(pc)
+        }
+        if op == FOP_LOAD_FLOAT && (b < 0 || b >= nf) {
+            return "E_INVALID_BYTECODE: float constant index out of range at pc " + str(pc)
+        }
+        if op == FOP_LOAD_STR && (b < 0 || b >= ns) {
+            return "E_INVALID_BYTECODE: string constant index out of range at pc " + str(pc)
+        }
+        if op == FOP_CALL && (b < 0 || b >= nfn || c < 0 || c > 65535) {
+            return "E_INVALID_BYTECODE: call target function id out of range at pc " + str(pc)
+        }
+        if op == FOP_PRINT && (b < 0 || b > 256) {
+            return "E_INVALID_BYTECODE: print arg count out of range at pc " + str(pc)
+        }
+    }
+    return ""
+}
+
 # Lightweight register VM for straight-line / tiny scripts (zero heavy module paging).
 ## Performs run vm and returns str.
 func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
+    vErr = fastValidateProg(ch)
+    if vErr != "" { return vErr }
     ops = ch.ops
     ra = ch.ra
     rb = ch.rb
@@ -1244,6 +1397,14 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
 
     regCap = ch.entryFrame + 8
     if regCap < 16 { regCap = 16 }
+    maxDepth = pol.maxCallDepth
+    if maxDepth <= 0 { maxDepth = 512 }
+    maxSteps = pol.maxSteps
+    maxMem = pol.maxMemoryBytes
+    memBytes = regCap * 32
+    if maxMem > 0 && memBytes > maxMem {
+        return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)"
+    }
     regsK = listFill(regCap, 0)
     regsI = listFill(regCap, 0)
     regsF = listFill(regCap, 0.0)
@@ -1255,13 +1416,11 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
     retDst = List<int>()
     retFrame = List<int>()
 
-    maxDepth = pol.maxCallDepth
-    if maxDepth <= 0 { maxDepth = 512 }
-    maxSteps = pol.maxSteps
+    maxTimeMs = pol.maxTimeMs
+    startMs = 0
+    if maxTimeMs > 0 { startMs = time.nowMs() }
+    timeTick = 0
     nOps = len(ops)
-    if nOps <= 0 || len(ra) != nOps || len(rb) != nOps || len(rc) != nOps {
-        return "E_INVALID_BYTECODE: malformed fast program"
-    }
     pc = ch.entryPc
     fp = 0
     curFrame = ch.entryFrame
@@ -1278,10 +1437,28 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         c = rc[pc]
         pc += 1
         if op == FOP_HALT { return "" }
+        # Ensure frame operand indices stay within regCap
+        maxIdx = fp + curFrame
+        if op != FOP_JMP && fp + a >= maxIdx { maxIdx = fp + a + 1 }
+        if (op == FOP_MOV || op == FOP_ADD_IMM || op == FOP_SUB_IMM || op == FOP_NEG || op == FOP_NOT || op == FOP_TO_STR || op == FOP_TO_INT || op == FOP_TO_FLOAT || op == FOP_ABS || op == FOP_STR_LEN || op == FOP_FOR_STEP || (op >= FOP_ADD && op <= FOP_SHR) || op == FOP_LIST_GET || op == FOP_LIST_SET || op == FOP_LIST_FILL) && fp + b >= maxIdx { maxIdx = fp + b + 1 }
+        if ((op >= FOP_ADD && op <= FOP_SHR) || op == FOP_LIST_GET || op == FOP_LIST_SET || op == FOP_LIST_FILL) && fp + c >= maxIdx { maxIdx = fp + c + 1 }
+        if op == FOP_PRINT && fp + a + b > maxIdx { maxIdx = fp + a + b }
+        if maxIdx > 1048576 { return "E_SANDBOX_MEM: register file cap exceeded (1048576 slots)" }
+        while maxIdx > regCap {
+            addN = regCap
+            if regCap + addN > 1048576 { addN = 1048576 - regCap }
+            if addN <= 0 { return "E_SANDBOX_MEM: register file cap exceeded (1048576 slots)" }
+            if maxMem > 0 {
+                memBytes += addN * 32
+                if memBytes > maxMem { return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)" }
+            }
+            for _ in range(addN) { regsK.push(0); regsI.push(0); regsF.push(0.0); regsS.push("") }
+            regCap += addN
+        }
         if op == FOP_LOAD_INT { ia = fp + a; regsK[ia] = 1; regsI[ia] = b; continue }
         if op == FOP_LOAD_FLOAT { ia = fp + a; regsK[ia] = 2; regsF[ia] = fconsts[b]; continue }
         if op == FOP_LOAD_STR { ia = fp + a; regsK[ia] = 3; regsS[ia] = sconsts[b]; continue }
-        if op == FOP_LOAD_BOOL { ia = fp + a; regsK[ia] = 4; regsI[ia] = b; continue }
+        if op == FOP_LOAD_BOOL { ia = fp + a; regsK[ia] = 4; bv = 0; if b != 0 { bv = 1 }; regsI[ia] = bv; continue }
         if op == FOP_LOAD_NIL { regsK[fp + a] = 0; continue }
         if op == FOP_MOV {
             ia = fp + a; ib = fp + b
@@ -1292,19 +1469,59 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             else if k == 3 { regsS[ia] = regsS[ib] }
             continue
         }
-        if op == FOP_ADD_IMM { ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] + c; continue }
-        if op == FOP_SUB_IMM { ia = fp + a; regsK[ia] = 1; regsI[ia] = regsI[fp + b] - c; continue }
+        if op == FOP_ADD_IMM {
+            ia = fp + a; ib = fp + b
+            kb = regsK[ib]
+            if kb == 2 { regsK[ia] = 2; regsF[ia] = regsF[ib] + float(c) }
+            else if kb == 3 {
+                sOut = regsS[ib] + str(c)
+                if maxMem > 0 {
+                    if len(sOut) > maxMem || memBytes + len(sOut) + 16 > maxMem {
+                        return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)"
+                    }
+                    memBytes += len(sOut) + 16
+                }
+                regsK[ia] = 3; regsS[ia] = sOut
+            } else if kb == 1 || kb == 4 { regsK[ia] = 1; regsI[ia] = regsI[ib] + c }
+            else { return "E_TYPE: non-numeric operand for +" }
+            continue
+        }
+        if op == FOP_SUB_IMM {
+            ia = fp + a; ib = fp + b
+            kb = regsK[ib]
+            if kb == 2 { regsK[ia] = 2; regsF[ia] = regsF[ib] - float(c) }
+            else if kb == 1 || kb == 4 { regsK[ia] = 1; regsI[ia] = regsI[ib] - c }
+            else { return "E_TYPE: non-numeric operand for -" }
+            continue
+        }
         if op == FOP_ADD {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
             if kb == 1 && kc == 1 { regsK[ia] = 1; regsI[ia] = regsI[ib] + regsI[ic] }
             else if kb == 3 || kc == 3 {
+                s1 = fastValStrFull(kb, regsI[ib], regsF[ib], regsS[ib], intLists, fltLists)
+                s2 = fastValStrFull(kc, regsI[ic], regsF[ic], regsS[ic], intLists, fltLists)
+                estLen = len(s1) + len(s2)
+                if maxMem > 0 {
+                    if estLen > maxMem || memBytes + estLen + 16 > maxMem {
+                        return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)"
+                    }
+                    memBytes += estLen + 16
+                } else if estLen > 67108864 {
+                    return "E_SANDBOX_MEM: string size exceeds 64 MiB safety cap"
+                }
                 regsK[ia] = 3
-                regsS[ia] = fastValStr(kb, regsI[ib], regsF[ib], regsS[ib]) + fastValStr(kc, regsI[ic], regsF[ic], regsS[ic])
+                regsS[ia] = s1 + s2
+            } else if (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
+                if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+                    regsK[ia] = 1; regsI[ia] = regsI[ib] + regsI[ic]
+                } else {
+                    fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
+                    fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+                    regsK[ia] = 2; regsF[ia] = fb + fc
+                }
             } else {
-                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
-                regsK[ia] = 2; regsF[ia] = fb + fc
+                return "E_TYPE: non-numeric operand in addition"
             }
             continue
         }
@@ -1314,34 +1531,80 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             if kb == 1 && kc == 1 {
                 if op == FOP_SUB { regsK[ia] = 1; regsI[ia] = regsI[ib] - regsI[ic] }
                 else { regsK[ia] = 1; regsI[ia] = regsI[ib] * regsI[ic] }
-            } else {
-                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+            } else if (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
+                fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
                 if op == FOP_SUB { regsK[ia] = 2; regsF[ia] = fb - fc }
                 else { regsK[ia] = 2; regsF[ia] = fb * fc }
+            } else {
+                return "E_TYPE: non-numeric operand in arithmetic"
             }
             continue
         }
         if op == FOP_DIV {
             ia = fp + a; ib = fp + b; ic = fp + c
-            fb = regsF[ib]; if regsK[ib] == 1 { fb = float(regsI[ib]) }
-            fc = regsF[ic]; if regsK[ic] == 1 { fc = float(regsI[ic]) }
+            kb = regsK[ib]; kc = regsK[ic]
+            if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+                return "E_TYPE: non-numeric operand in division"
+            }
+            fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
+            fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
             if fc == 0.0 { return "E_DIV_ZERO: division by zero" }
             regsK[ia] = 2; regsF[ia] = fb / fc
             continue
         }
         if op == FOP_FLOOR_DIV || op == FOP_MOD {
             ia = fp + a; ib = fp + b; ic = fp + c
-            if regsI[ic] == 0 { return "E_DIV_ZERO: division by zero" }
-            regsK[ia] = 1
-            if op == FOP_FLOOR_DIV { regsI[ia] = regsI[ib] / regsI[ic] }
-            else { regsI[ia] = regsI[ib] % regsI[ic] }
+            kb = regsK[ib]; kc = regsK[ic]
+            if kb == 1 && kc == 1 {
+                if regsI[ic] == 0 { return "E_DIV_ZERO: division by zero" }
+                regsK[ia] = 1
+                if op == FOP_FLOOR_DIV {
+                    av = regsI[ib]; bv = regsI[ic]
+                    if av == -9223372036854775807 - 1 && bv == -1 {
+                        regsI[ia] = av
+                    } else {
+                        q = av / bv
+                        r = av % bv
+                        if r != 0 && ((r < 0) != (bv < 0)) { q -= 1 }
+                        regsI[ia] = q
+                    }
+                } else {
+                    av = regsI[ib]; bv = regsI[ic]
+                    if av == -9223372036854775807 - 1 && bv == -1 {
+                        regsI[ia] = 0
+                    } else {
+                        regsI[ia] = av % bv
+                    }
+                }
+            } else if (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
+                fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+                if fc == 0.0 { return "E_DIV_ZERO: division by zero" }
+                regsK[ia] = 2
+                if op == FOP_MOD {
+                    regsF[ia] = fastFloatMod(fb, fc)
+                } else {
+                    fq = fb / fc
+                    if isFinite(fq) && fq >= -4503599627370496.0 && fq <= 4503599627370496.0 {
+                        qi = int(fq)
+                        if float(qi) > fq { qi -= 1 }
+                        regsF[ia] = float(qi)
+                    } else {
+                        regsF[ia] = fq
+                    }
+                }
+            } else {
+                return "E_TYPE: non-numeric operand in division/modulo"
+            }
             continue
         }
         if op == FOP_NEG {
             ia = fp + a; ib = fp + b
-            if regsK[ib] == 2 { regsK[ia] = 2; regsF[ia] = 0.0 - regsF[ib] }
-            else { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
+            kb = regsK[ib]
+            if kb == 2 { regsK[ia] = 2; regsF[ia] = -regsF[ib] }
+            else if kb == 1 || kb == 4 { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
+            else { return "E_TYPE: non-numeric operand in negation" }
             continue
         }
         if op == FOP_NOT {
@@ -1355,9 +1618,9 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
             res = false
-            if kb == 2 || kc == 2 {
-                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+            if (kb == 2 || kc == 2) && (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
+                fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
                 if op == FOP_LT { res = fb < fc }
                 else if op == FOP_LE { res = fb <= fc }
                 else if op == FOP_GT { res = fb > fc }
@@ -1374,6 +1637,8 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                     else if op == FOP_GT { res = cmp > 0 }
                     else { res = cmp >= 0 }
                 }
+            } else if (op == FOP_EQ || op == FOP_NE) && kb != kc {
+                res = (op == FOP_NE)
             } else {
                 vb = regsI[ib]; vc = regsI[ic]
                 if op == FOP_LT { res = vb < vc }
@@ -1393,14 +1658,22 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             if op == FOP_BIT_AND { regsI[ia] = vb & vc }
             else if op == FOP_BIT_OR { regsI[ia] = vb | vc }
             else if op == FOP_BIT_XOR { regsI[ia] = vb ^ vc }
-            else if op == FOP_SHL { regsI[ia] = vb << vc }
-            else { regsI[ia] = vb >> vc }
+            else if op == FOP_SHL { regsI[ia] = vb << (vc & 63) }
+            else { regsI[ia] = vb >> (vc & 63) }
             continue
         }
         if op == FOP_JMP {
-            if a < pc && maxSteps > 0 {
-                steps += 1
-                if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+            if a <= pc {
+                if maxSteps > 0 {
+                    steps += 1
+                    if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+                }
+                if maxTimeMs > 0 {
+                    timeTick += 1
+                    if (timeTick & 1023) == 0 && time.nowMs() - startMs > maxTimeMs {
+                        return "E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)"
+                    }
+                }
             }
             pc = a
             continue
@@ -1408,17 +1681,39 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_JMP_FALSE {
             ia = fp + a; ka = regsK[ia]
             truthy = ka != 0 && ((ka == 1 || ka == 4) && regsI[ia] != 0 || (ka == 2 && regsF[ia] != 0.0) || (ka == 3 && len(regsS[ia]) > 0) || ka >= 5)
-            if !truthy { pc = b }
+            if !truthy {
+                if b <= pc {
+                    if maxSteps > 0 {
+                        steps += 1
+                        if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+                    }
+                    if maxTimeMs > 0 {
+                        timeTick += 1
+                        if (timeTick & 1023) == 0 && time.nowMs() - startMs > maxTimeMs {
+                            return "E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)"
+                        }
+                    }
+                }
+                pc = b
+            }
             continue
         }
         if op == FOP_FOR_STEP {
             ia = fp + a; ib = fp + b
+            if regsI[ia] == 9223372036854775807 { continue }
             nv = regsI[ia] + 1
+            regsK[ia] = 1
             regsI[ia] = nv
             if nv < regsI[ib] {
                 if maxSteps > 0 {
                     steps += 1
                     if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
+                }
+                if maxTimeMs > 0 {
+                    timeTick += 1
+                    if (timeTick & 1023) == 0 && time.nowMs() - startMs > maxTimeMs {
+                        return "E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)"
+                    }
                 }
                 pc = c
             }
@@ -1430,19 +1725,41 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                 steps += 1
                 if steps > maxSteps { return "E_SANDBOX: step budget exceeded (" + str(maxSteps) + ")" }
             }
+            if maxTimeMs > 0 {
+                timeTick += 1
+                if (timeTick & 63) == 0 && time.nowMs() - startMs > maxTimeMs {
+                    return "E_SANDBOX_TIME: execution time budget exceeded (" + str(maxTimeMs) + " ms)"
+                }
+            }
             newFp = fp + curFrame
             calleeFrame = fnFrame[b]
-            while newFp + calleeFrame >= regCap {
+            argc = fnArity[b]
+            if newFp + calleeFrame > 1048576 || fp + c + argc > 1048576 {
+                return "E_SANDBOX_MEM: register file cap exceeded (1048576 slots)"
+            }
+            needCap = newFp + calleeFrame
+            if fp + c + argc > needCap { needCap = fp + c + argc }
+            while needCap > regCap {
                 addN = regCap
+                if regCap + addN > 1048576 { addN = 1048576 - regCap }
+                if addN <= 0 { return "E_SANDBOX_MEM: register file cap exceeded (1048576 slots)" }
+                if maxMem > 0 {
+                    memBytes += addN * 32
+                    if memBytes > maxMem { return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)" }
+                }
                 for _ in range(addN) { regsK.push(0); regsI.push(0); regsF.push(0.0); regsS.push("") }
                 regCap += addN
             }
-            argc = fnArity[b]
             for ai in range(argc) {
                 si = fp + c + ai; di = newFp + ai
                 sk = regsK[si]; regsK[di] = sk; regsI[di] = regsI[si]
                 if sk == 2 { regsF[di] = regsF[si] }
                 else if sk == 3 { regsS[di] = regsS[si] }
+                else { regsS[di] = "" }
+            }
+            for zi in range(argc, calleeFrame) {
+                dz = newFp + zi
+                regsK[dz] = 0; regsI[dz] = 0; regsF[dz] = 0.0; regsS[dz] = ""
             }
             if depth >= len(retPc) {
                 retPc.push(pc); retFp.push(fp); retDst.push(fp + a); retFrame.push(curFrame)
@@ -1460,22 +1777,33 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             rk = regsK[ia]; regsK[di] = rk; regsI[di] = regsI[ia]
             if rk == 2 { regsF[di] = regsF[ia] }
             else if rk == 3 { regsS[di] = regsS[ia] }
+            else { regsS[di] = "" }
             pc = retPc[depth]; fp = retFp[depth]; curFrame = retFrame[depth]
             continue
         }
         if op == FOP_PRINT {
+            if !pol.canCallBuiltin("print") { return pol.describeViolation("builtin:print") }
             sb = StrBuf()
             for pi in range(b) {
                 if pi > 0 { sb.append(" ") }
                 idx = fp + a + pi
-                sb.append(fastValStr(regsK[idx], regsI[idx], regsF[idx], regsS[idx]))
+                sb.append(fastValStrFull(regsK[idx], regsI[idx], regsF[idx], regsS[idx], intLists, fltLists))
             }
-            outputs.push(sb.str())
+            lineOut = sb.str()
+            if maxMem > 0 {
+                memBytes += len(lineOut) + 16
+                if memBytes > maxMem { return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)" }
+            }
+            outputs.push(lineOut)
             continue
         }
         if op == FOP_TO_STR {
             ia = fp + a; ib = fp + b
-            sVal = fastValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib])
+            sVal = fastValStrFull(regsK[ib], regsI[ib], regsF[ib], regsS[ib], intLists, fltLists)
+            if maxMem > 0 {
+                memBytes += len(sVal) + 16
+                if memBytes > maxMem { return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)" }
+            }
             regsK[ia] = 3
             regsS[ia] = sVal
             continue
@@ -1484,7 +1812,13 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             ia = fp + a; ib = fp + b; kb = regsK[ib]
             regsK[ia] = 1
             if kb == 1 || kb == 4 { regsI[ia] = regsI[ib] }
-            else if kb == 2 { regsI[ia] = int(regsF[ib]) }
+            else if kb == 2 {
+                fv = regsF[ib]
+                if !isFinite(fv) { regsI[ia] = 0 }
+                else if fv >= 9223372036854775808.0 { regsI[ia] = 9223372036854775807 }
+                else if fv <= -9223372036854775808.0 { regsI[ia] = -9223372036854775807 - 1 }
+                else { regsI[ia] = int(fv) }
+            }
             else if kb == 3 { regsI[ia] = regsS[ib].toInt() }
             else { regsI[ia] = 0 }
             continue
@@ -1501,10 +1835,15 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_ABS {
             ia = fp + a; ib = fp + b
             if regsK[ib] == 2 {
-                fv = regsF[ib]; if fv < 0.0 { fv = 0.0 - fv }
+                fv = regsF[ib]
+                if fv <= 0.0 {
+                    if fv == 0.0 { fv = 0.0 } else { fv = -fv }
+                }
                 regsK[ia] = 2; regsF[ia] = fv
             } else {
-                iv = regsI[ib]; if iv < 0 { iv = -iv }
+                iv = regsI[ib]
+                if iv == -9223372036854775807 - 1 { iv = -9223372036854775807 - 1 }
+                else if iv < 0 { iv = -iv }
                 regsK[ia] = 1; regsI[ia] = iv
             }
             continue
@@ -1521,6 +1860,14 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_LIST_FILL {
             ia = fp + a; ib = fp + b; ic = fp + c
             cnt = regsI[ib]; if cnt < 0 { cnt = 0 }
+            if cnt > 16777216 { return "E_SANDBOX_MEM: listFill size exceeds maximum (16777216)" }
+            if maxMem > 0 {
+                estBytes = cnt * 8 + 64
+                if cnt > maxMem / 8 || memBytes + estBytes > maxMem {
+                    return "E_SANDBOX_MEM: memory budget exceeded (" + str(maxMem) + " bytes)"
+                }
+                memBytes += estBytes
+            }
             if regsK[ic] == 2 {
                 lid = len(fltLists); fltLists.push(listFill(cnt, regsF[ic]))
                 regsK[ia] = 6; regsI[ia] = lid
@@ -1533,28 +1880,47 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_LIST_GET {
             ia = fp + a; ib = fp + b; ic = fp + c
             idx = regsI[ic]
-            if regsK[ib] == 6 {
-                fl = fltLists[regsI[ib]]
+            kb = regsK[ib]; lid = regsI[ib]
+            if kb == 6 && lid >= 0 && lid < len(fltLists) {
+                fl = fltLists[lid]
                 if idx < 0 || idx >= len(fl) { return "E_BOUNDS: index out of bounds" }
                 regsK[ia] = 2; regsF[ia] = fl[idx]
-            } else {
-                il = intLists[regsI[ib]]
+            } else if kb == 5 && lid >= 0 && lid < len(intLists) {
+                il = intLists[lid]
                 if idx < 0 || idx >= len(il) { return "E_BOUNDS: index out of bounds" }
                 regsK[ia] = 1; regsI[ia] = il[idx]
+            } else {
+                return "E_BOUNDS: list index out of bounds"
             }
             continue
         }
         if op == FOP_LIST_SET {
             ia = fp + a; ib = fp + b; ic = fp + c
             idx = regsI[ib]
-            if regsK[ia] == 6 {
-                fl = fltLists[regsI[ia]]
+            ka = regsK[ia]; lid = regsI[ia]
+            if ka == 6 && lid >= 0 && lid < len(fltLists) {
+                fl = fltLists[lid]
                 if idx < 0 || idx >= len(fl) { return "E_BOUNDS: index out of bounds" }
-                fl[idx] = regsF[ic]
-            } else {
-                il = intLists[regsI[ia]]
+                fvS = regsF[ic]
+                if regsK[ic] == 1 || regsK[ic] == 4 { fvS = float(regsI[ic]) }
+                else if regsK[ic] != 2 { return "E_TYPE: cannot store non-numeric value in List<float>" }
+                fl[idx] = fvS
+            } else if ka == 5 && lid >= 0 && lid < len(intLists) {
+                il = intLists[lid]
                 if idx < 0 || idx >= len(il) { return "E_BOUNDS: index out of bounds" }
-                il[idx] = regsI[ic]
+                ivS = regsI[ic]
+                if regsK[ic] == 2 {
+                    fvI = regsF[ic]
+                    if !isFinite(fvI) || fvI < -9223372036854775808.0 || fvI >= 9223372036854775808.0 {
+                        return "E_OVERFLOW: float out of int range"
+                    }
+                    ivS = int(fvI)
+                } else if regsK[ic] != 1 && regsK[ic] != 4 {
+                    return "E_TYPE: cannot store non-numeric value in List<int>"
+                }
+                il[idx] = ivS
+            } else {
+                return "E_BOUNDS: list index out of bounds"
             }
             continue
         }

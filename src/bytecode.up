@@ -2,6 +2,7 @@
 # Compilation lives in `bc_compiler.up`; VM execution lives in `bc_vm.up`.
 
 import time
+import math
 import UsParser from upx_parser
 import SandboxPolicy from sandbox
 import BcCompiler from bc_compiler
@@ -185,6 +186,21 @@ func bcFloorDiv(a: int, b: int) -> int {
     return q
 }
 
+## Computes exact IEEE-754 float floor-modulo matching interpreter semantics (handles Inf and large |a/b|).
+func bcFloatMod(fb: float, fc: float) -> float {
+    if !isFinite(fb) || fc != fc { return 0.0 / 0.0 }
+    if !isFinite(fc) {
+        if fb == 0.0 { return 0.0 }
+        if (fb < 0.0) != (fc < 0.0) { return fc }
+        return fb
+    }
+    r = math.fmod(fb, fc)
+    if r != 0.0 && ((r < 0.0) != (fc < 0.0)) {
+        r = r + fc
+    }
+    return r
+}
+
 ## Capability-enforced host context invoked by BcOp.HostCall inside the Bytecode VM.
 class BcHostContext {
     extensionId: str
@@ -250,6 +266,7 @@ class BcHostContext {
         this.lastErr = ""
         if fnName == "hostReadBuffer" {
             if !this.requireCap("editor.read", fnName) { return "" }
+            if len(args) < 1 { this.lastErr = "E_ARITY: hostReadBuffer requires 1 arg"; return "" }
             p = args[0]
             if this.edits.has(p) { return this.edits[p] }
             if this.buffers.has(p) { return this.buffers[p] }
@@ -257,6 +274,7 @@ class BcHostContext {
         }
         if fnName == "hostWriteBuffer" {
             if !this.requireCap("editor.write", fnName) { return "" }
+            if len(args) < 2 { this.lastErr = "E_ARITY: hostWriteBuffer requires 2 args"; return "" }
             p = args[0]; content = args[1]
             if !this.chargeState(len(p) + len(content) + 32) { return "" }
             if !this.edits.has(p) { this.editKeys.push(p) }
@@ -265,6 +283,7 @@ class BcHostContext {
         }
         if fnName == "hostSetStatus" {
             if !this.requireCap("status.badge", fnName) { return "" }
+            if len(args) < 2 { this.lastErr = "E_ARITY: hostSetStatus requires 2 args"; return "" }
             k = args[0]; v = args[1]
             if !this.chargeState(len(k) + len(v) + 32) { return "" }
             if !this.statusBadges.has(k) { this.statusKeys.push(k) }
@@ -273,6 +292,7 @@ class BcHostContext {
         }
         if fnName == "hostEmitDiagnostic" {
             if !this.requireCap("diagnostics.emit", fnName) { return "" }
+            if len(args) < 3 { this.lastErr = "E_ARITY: hostEmitDiagnostic requires 3 args"; return "" }
             entry = args[0] + ":" + args[1] + ":" + args[2]
             if !this.chargeState(len(entry) + 32) { return "" }
             this.diagnostics.push(entry)
@@ -280,6 +300,7 @@ class BcHostContext {
         }
         if fnName == "hostNotify" {
             if !this.requireCap("notify", fnName) { return "" }
+            if len(args) < 2 { this.lastErr = "E_ARITY: hostNotify requires 2 args"; return "" }
             entry = args[0] + ":" + args[1]
             if !this.chargeState(len(entry) + 32) { return "" }
             this.notifications.push(entry)
@@ -287,12 +308,14 @@ class BcHostContext {
         }
         if fnName == "hostGetState" {
             if !this.requireCap("state.kv", fnName) { return "" }
+            if len(args) < 1 { this.lastErr = "E_ARITY: hostGetState requires 1 arg"; return "" }
             scoped = this.extensionId + ":" + args[0]
             if this.kvStore.has(scoped) { return this.kvStore[scoped] }
             return ""
         }
         if fnName == "hostSetState" {
             if !this.requireCap("state.kv", fnName) { return "" }
+            if len(args) < 2 { this.lastErr = "E_ARITY: hostSetState requires 2 args"; return "" }
             scoped = this.extensionId + ":" + args[0]; val = args[1]
             if !this.chargeState(len(scoped) + len(val) + 32) { return "" }
             if !this.kvWritten.has(scoped) { this.kvWritten[scoped] = true; this.kvKeys.push(scoped) }
@@ -301,6 +324,7 @@ class BcHostContext {
         }
         if fnName == "hostGetBuildInfo" {
             if !this.requireCap("build.meta", fnName) { return "" }
+            if len(args) < 1 { this.lastErr = "E_ARITY: hostGetBuildInfo requires 1 arg"; return "" }
             k = args[0]
             if this.buildMeta.has(k) { return this.buildMeta[k] }
             return ""
@@ -397,13 +421,29 @@ func bcValidateChunk(ch: BcChunk, startPc: int) -> str {
     if startPc < 0 || startPc >= n {
         return "E_INVALID_BYTECODE: entry pc out of range (" + str(startPc) + ")"
     }
+    if ch.entryFrame < 0 || ch.entryFrame > 65536 {
+        return "E_INVALID_BYTECODE: invalid entry frame size (" + str(ch.entryFrame) + ")"
+    }
     nf = len(ch.fconsts); ns = len(ch.sconsts); nfn = len(ch.fnEntry); nh = len(ch.hostNames)
+    for hi in range(len(ch.hostArity)) {
+        if ch.hostArity[hi] < 0 || ch.hostArity[hi] > 256 {
+            return "E_INVALID_BYTECODE: invalid host arity"
+        }
+    }
     for fi in range(nfn) {
         if ch.fnEntry[fi] < 0 || ch.fnEntry[fi] >= n {
             return "E_INVALID_BYTECODE: function entry out of range (" + str(ch.fnEntry[fi]) + ")"
         }
-        if fi < len(ch.fnArity) && ch.fnArity[fi] < 0 {
-            return "E_INVALID_BYTECODE: negative function arity"
+        if fi < len(ch.fnArity) && (ch.fnArity[fi] < 0 || ch.fnArity[fi] > 256) {
+            return "E_INVALID_BYTECODE: invalid function arity"
+        }
+        if fi < len(ch.fnFrame) {
+            if ch.fnFrame[fi] < 0 || ch.fnFrame[fi] > 65536 {
+                return "E_INVALID_BYTECODE: invalid function frame size"
+            }
+            if fi < len(ch.fnArity) && ch.fnFrame[fi] < ch.fnArity[fi] {
+                return "E_INVALID_BYTECODE: function frame smaller than arity"
+            }
         }
     }
     for pc in range(n) {
@@ -459,8 +499,13 @@ func bcCmpFallback(op: int, kb: int, ib: int, fb: float, sb: str, kc: int, ic: i
         if cmp >= 0 { return 1 }
         return 0
     }
-    lb = fb; if kb == 1 { lb = float(ib) }
-    rc = fc; if kc == 1 { rc = float(ic) }
+    if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+        return -1
+    }
+    lb = fb
+    if kb == 1 || kb == 4 { lb = float(ib) }
+    rc = fc
+    if kc == 1 || kc == 4 { rc = float(ic) }
     if op == BcOp.Lt { if lb < rc { return 1 }; return 0 }
     if op == BcOp.Le { if lb <= rc { return 1 }; return 0 }
     if op == BcOp.Gt { if lb > rc { return 1 }; return 0 }

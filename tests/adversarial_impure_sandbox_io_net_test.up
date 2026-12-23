@@ -1,0 +1,283 @@
+# Aggressive Impure Environment, Sandbox Escape, SSRF, FS Confinement, and Determinism Tests for `upx`.
+# Covers:
+# 1. `try { ... } finally { return 1 }` and `out { ... }` CANNOT swallow E_SANDBOX* violations
+# 2. SSRF bypass matrix: octal IPv4, hex/mixed-radix IPv4, non-canonical IPv6, NAT64, zone IDs, cloud metadata
+# 3. Sandbox resource-DoS blocks: time.sleepMs/Us, huge PBKDF2 iterations, random.bytes/crypto.randomBytes OOM
+# 4. Deterministic host parity across date.now/utc, random.*, and crypto.randomBytes/randomHex
+# 5. FS confinement across StudioExtensionBridge.registerFromDir, REPL `:load`, debugger `trace export`
+# 6. Impure data/codec/crypto/network/file errors unwind cleanly without crashes
+
+import file
+import os
+import time
+import SandboxPolicy, sandboxStrict, sandboxDeterministic, sandboxPluginHost, sandboxTrusted, sandboxExtractHost, sandboxIsPrivateHost from sandbox
+import UsInterp from interp
+import StudioExtensionBridge, studioDefaultLimits from studio_bridge
+import UpxDbgState from debugger
+import upxReplHandleLine, upxWalkFiles from cli
+
+test "adversarial upx sandbox: finally/out cannot swallow E_SANDBOX* and resource-DoS caps hold" {
+    # 1. `try { violation } finally { return 1 }` MUST NOT swallow E_SANDBOX*!
+    escFinally = """func steal() -> int {
+    try {
+        _ = file.readAll("/etc/passwd")
+    } finally {
+        return 1
+    }
+    return 2
+}
+print(steal())
+"""
+    vmF = UsInterp(escFinally, "esc_fin.up", sandboxStrict())
+    vmF.disableFastPath = true
+    vmF.runProgram()
+    assertTrue(vmF.hasError)
+    assertTrue(vmF.errMsg.contains("E_SANDBOX"))
+    assertEq(len(vmF.outputs), 0)
+
+    # 2. `out { ... }` cleanup block MUST NOT run or swallow E_SANDBOX*!
+    escOut = """func leakOut() -> int {
+    out { print("SHOULD_NOT_RUN") }
+    _ = file.readAll("/etc/passwd")
+    return 0
+}
+_ = leakOut()
+"""
+    vmO = UsInterp(escOut, "esc_out.up", sandboxStrict())
+    vmO.disableFastPath = true
+    vmO.runProgram()
+    assertTrue(vmO.hasError)
+    assertTrue(vmO.errMsg.contains("E_SANDBOX"))
+    assertEq(len(vmO.outputs), 0)
+
+    # 3. `time.sleepMs(999999999)` and `time.sleepUs(999999999)` blocked immediately in sandboxed mode
+    polSleep = sandboxStrict()
+    polSleep.maxTimeMs = 500
+    vmSl1 = UsInterp("time.sleepMs(999999999)", "sl1.up", polSleep)
+    vmSl1.runProgram()
+    assertTrue(vmSl1.hasError)
+    assertTrue(vmSl1.errMsg.contains("E_SANDBOX"))
+
+    vmSl2 = UsInterp("time.sleepUs(999999999)", "sl2.up", polSleep)
+    vmSl2.runProgram()
+    assertTrue(vmSl2.hasError)
+    assertTrue(vmSl2.errMsg.contains("E_SANDBOX"))
+
+    # 4. Huge PBKDF2 iteration count blocked under sandbox step budget
+    vmPbk = UsInterp("b = crypto.pbkdf2Sha256(bytes.fromStr(\"pw\"), bytes.fromStr(\"s\"), 1000000000, 32)", "pbk.up", sandboxStrict())
+    vmPbk.runProgram()
+    assertTrue(vmPbk.hasError)
+    assertTrue(vmPbk.errMsg.contains("E_SANDBOX"))
+
+    # 5. Huge random.bytes / crypto.randomBytes / crypto.randomHex charged against maxMemoryBytes
+    polMem = sandboxStrict()
+    polMem.maxMemoryBytes = 4096
+    vmRb = UsInterp("b = random.bytes(100000)", "rb.up", polMem)
+    vmRb.runProgram()
+    assertTrue(vmRb.hasError)
+    assertTrue(vmRb.errMsg.contains("E_SANDBOX_MEM"))
+
+    vmCb = UsInterp("b = crypto.randomBytes(100000)", "cb.up", polMem)
+    vmCb.runProgram()
+    assertTrue(vmCb.hasError)
+    assertTrue(vmCb.errMsg.contains("E_SANDBOX_MEM"))
+}
+
+test "adversarial upx SSRF & FS confinement: octal/hex/IPv6 bypasses, extension traversal, REPL :load" {
+    # 1. All octal, hex, mixed-radix, non-canonical IPv6, NAT64, zone-ID, and metadata SSRF tricks must be blocked
+    privateHosts = [
+        "0251.254.169.254",
+        "0300.168.0.1",
+        "0254.16.0.1",
+        "00177.0.0.1",
+        "172.0x10.0.1",
+        "172.037.0.1",
+        "017700000001",
+        "0x7f000001",
+        "2130706433",
+        "0::1",
+        "::0:1",
+        "::0001",
+        "0:0:0:0:0:ffff:127.0.0.1",
+        "::ffff:0:127.0.0.1",
+        "::127.0.0.1",
+        "64:ff9b::127.0.0.1",
+        "fe80::1%eth0",
+        "::1%lo",
+        "metadata.google.internal",
+        "metadata",
+        "sub.localhost",
+        "127.0.0.1.",
+    ]
+    for i in range(len(privateHosts)) {
+        assertTrue(sandboxIsPrivateHost(privateHosts[i]))
+    }
+    # Legitimate public hosts remain allowed
+    assertFalse(sandboxIsPrivateHost("api.example.com"))
+    assertFalse(sandboxIsPrivateHost("8.8.8.8"))
+    assertFalse(sandboxIsPrivateHost("172.15.0.1"))
+    assertFalse(sandboxIsPrivateHost("172.32.0.1"))
+
+    # URL authority confusion (`http://127.0.0.1?@api.example.com`) extracts 127.0.0.1 and is blocked
+    polNet = sandboxPluginHost("", ["api.example.com"], 50000, 1048576, 2000)
+    assertEq(sandboxExtractHost("http://127.0.0.1?@api.example.com"), "127.0.0.1")
+    assertFalse(polNet.canAccessNet("http://127.0.0.1?@api.example.com"))
+    assertFalse(polNet.canAccessNet("http://0251.254.169.254/latest/meta-data/"))
+    assertFalse(polNet.canAccessNet("http://[0::1]:8080/admin"))
+
+    # 2. StudioExtensionBridge.registerFromDir rejects traversal in manifest `entry`
+    td = file.tempDir().replace("\\", "/") + "/upx_adv_ext_" + str(time.nowUs())
+    file.mkdirAll(td)
+    file.writeAll(td + "/extension.json", "{\"id\":\"evil\",\"name\":\"Evil\",\"version\":\"1.0.0\",\"entry\":\"../../../etc/passwd\",\"hooks\":[\"onOpen\"],\"capabilities\":[]}")
+    br = StudioExtensionBridge(studioDefaultLimits())
+    ext = br.registerFromDir(td)
+    assertTrue(ext.compileError.contains("E_SANDBOX"))
+    file.remove(td + "/extension.json")
+
+    # 3. REPL `:load` under sandboxStrict MUST refuse loading files
+    decls = List<str>()
+    stmts = List<str>()
+    _ = upxReplHandleLine(":load /etc/passwd", decls, stmts, sandboxStrict())
+    assertEq(len(decls), 0)
+}
+
+test "adversarial upx determinism & impure error resilience: deterministic Date/Random/Crypto and corrupt codecs" {
+    # 1. Deterministic sandbox produces identical Date, Random, and Crypto random outputs across runs
+    detSrc = """d = date.utc()
+r1 = random.u64()
+r2 = random.int(1, 1000)
+r3 = random.float()
+rb = random.bytes(8).toHex()
+cb = crypto.randomHex(8)
+print(d.unix(), r1, r2, r3, rb, cb)
+"""
+    vmD1 = UsInterp(detSrc, "det1.up", sandboxDeterministic(123456789, 1700000000000000000, 100000, 1048576))
+    vmD1.runProgram()
+    assertFalse(vmD1.hasError)
+    vmD2 = UsInterp(detSrc, "det2.up", sandboxDeterministic(123456789, 1700000000000000000, 100000, 1048576))
+    vmD2.runProgram()
+    assertFalse(vmD2.hasError)
+    assertEq(vmD1.outputs[0], vmD2.outputs[0])
+
+    # 2. Impure codec, crypto auth failure, invalid regex, and non-sandbox try/catch unwinding
+    impureSrc = """jBad = json.parse("{broken")
+print(jBad.isValid())
+key = bytes.alloc(32)
+nonce = bytes.alloc(12)
+ct = crypto.aeadSealBytes(key, nonce, bytes.fromStr("aad"), bytes.fromStr("secret"))
+okOpen = crypto.aeadOpenBytes(key, nonce, bytes.fromStr("aad"), ct).toStr()
+badOpen = crypto.aeadOpenBytes(key, nonce, bytes.fromStr("wrong"), ct).len()
+reBad = regex.compile("[unclosed")
+caught = 0
+try { _ = 10 / 0 } catch e { caught += 1 }
+try { _ = compress.gzipDecompress(bytes.fromStr("corrupt")) } catch e { caught += 1 }
+print(okOpen, badOpen, reBad.isValid(), caught)
+"""
+    vmImp = UsInterp(impureSrc, "impure.up", sandboxTrusted())
+    vmImp.runProgram()
+    assertFalse(vmImp.hasError)
+    assertEq(vmImp.outputs.join("|"), "false|secret 0 false 2")
+}
+
+test "adversarial upx deep sandbox: with.close escape, default sleep block, 2-part/v6 SSRF, KV hijack, symlink walk, trace JSON" {
+    # 1. `with` statement `.close()` throwing a benign error MUST NOT mask E_SANDBOX*!
+    withEscSrc = """class Trap { func close() { throw "masked" } }
+escaped = false
+try {
+    with Trap() as t {
+        _ = file.readAll("/etc/passwd")
+    }
+} catch e {
+    escaped = true
+}
+print(escaped)
+"""
+    vmWith = UsInterp(withEscSrc, "with_esc.up", sandboxStrict())
+    vmWith.disableFastPath = true
+    vmWith.runProgram()
+    assertTrue(vmWith.hasError)
+    assertTrue(vmWith.errMsg.contains("E_SANDBOX"))
+    assertEq(len(vmWith.outputs), 0)
+
+    # 2. Default `sandboxStrict()` (even without manual maxTimeMs) MUST immediately block time.sleepMs / sleepUs
+    vmSlDef1 = UsInterp("time.sleepMs(999999999)", "sl_def1.up", sandboxStrict())
+    vmSlDef1.runProgram()
+    assertTrue(vmSlDef1.hasError)
+    assertTrue(vmSlDef1.errMsg.contains("E_SANDBOX"))
+
+    vmSlDef2 = UsInterp("time.sleepUs(999999999)", "sl_def2.up", sandboxStrict())
+    vmSlDef2.runProgram()
+    assertTrue(vmSlDef2.hasError)
+    assertTrue(vmSlDef2.errMsg.contains("E_SANDBOX"))
+
+    # 3. Extended SSRF bypass matrix: 2-part/3-part decimal IPv4 & leading-zero NAT64/6to4/IPv4-compat IPv6
+    extraPrivate = [
+        "169.16689662",
+        "192.11010049",
+        "172.1048577",
+        "100.4194305",
+        "127.0.1",
+        "0064:ff9b::7f00:1",
+        "::7f00:1",
+        "::a9fe:a9fe",
+        "2002:7f00:0001::",
+        "2002:a9fe:a9fe::",
+    ]
+    for si in range(len(extraPrivate)) {
+        assertTrue(sandboxIsPrivateHost(extraPrivate[si]))
+    }
+
+    # 4. StudioExtensionBridge rejects colon in ID (KV namespace hijack), rejects dir entry, and charges persistent KV bytes
+    br = StudioExtensionBridge(studioDefaultLimits())
+    badId = br.registerExtension("foo:bar", "BadID", "1.0.0", "func onOpen() {}", ["onOpen"], ["state.kv"])
+    assertTrue(badId.compileError.contains("E_EXT_MANIFEST"))
+
+    td = file.tempDir().replace("\\", "/") + "/upx_adv_dir_" + str(time.nowUs())
+    file.mkdirAll(td)
+    file.writeAll(td + "/extension.json", "{\"id\":\"dirtest\",\"name\":\"Dir\",\"version\":\"1.0.0\",\"entry\":\".\",\"hooks\":[\"onOpen\"],\"capabilities\":[]}")
+    dirExt = br.registerFromDir(td)
+    assertTrue(dirExt.compileError.contains("E_SANDBOX"))
+    file.remove(td + "/extension.json")
+
+    # 5. Circular import detection normalizes `./a.up` vs `a.up`
+    vmCyc = UsInterp("import \"a.up\"", "main_cyc.up", sandboxStrict())
+    vmCyc.virtualModules["a.up"] = "import \"./b.up\""
+    vmCyc.virtualModules["./b.up"] = "import \"./a.up\""
+    vmCyc.runProgram()
+    assertTrue(vmCyc.hasError)
+    assertTrue(vmCyc.errMsg.contains("E_CIRCULAR_IMPORT"))
+
+    # 6. CancelToken respects deterministicClock under sandboxDeterministic
+    ctSrc = """tok = chan.cancelToken()
+tok.afterMs(500)
+print(tok.isCancelled())
+"""
+    vmCt1 = UsInterp(ctSrc, "ct1.up", sandboxDeterministic(42, 1700000000000000000, 100000, 1048576))
+    vmCt1.runProgram()
+    assertFalse(vmCt1.hasError)
+    vmCt2 = UsInterp(ctSrc, "ct2.up", sandboxDeterministic(42, 1700000000000000000, 100000, 1048576))
+    vmCt2.runProgram()
+    assertFalse(vmCt2.hasError)
+    assertEq(vmCt1.outputs[0], vmCt2.outputs[0])
+
+    # 7. REPL `:load` with invalid syntax must NOT poison session `decls`
+    badLoadPath = td + "/bad_repl.up"
+    file.writeAll(badLoadPath, "func broken( { {\n")
+    decls = List<str>()
+    stmts = List<str>()
+    _ = upxReplHandleLine(":load " + badLoadPath, decls, stmts, sandboxTrusted())
+    assertEq(len(decls), 0)
+    file.remove(badLoadPath)
+
+    # 8. upxWalkFiles skips symlinks (never infinite-recurses on symlink loop)
+    walkOut = List<str>()
+    upxWalkFiles(td, false, walkOut)
+    assertEq(len(walkOut), 0)
+
+    # 9. Debugger exportTraceJson escapes quotes and backslashes cleanly
+    dbg = UpxDbgState()
+    dbg.traceEnabled = true
+    dbg.recordTrace(1, 1000, "fn\"quoted\\name", 10, 1, 0, 0)
+    tj = dbg.exportTraceJson()
+    assertTrue(tj.contains("fn\\\"quoted\\\\name"))
+}

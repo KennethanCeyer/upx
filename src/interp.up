@@ -4,12 +4,15 @@
 # side coroutines, Pipe, FlowGroup), enforces SandboxPolicy capabilities & fuel budgets,
 # and backs `up`/`down` lightweight threads with `up`'s native M:N work-stealing pool.
 
-import c
 import file
 import os
 import time
 import json
 import crypto
+import bytes
+import date
+import process
+import http
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
@@ -28,77 +31,12 @@ import interpCallByName, interpEvalExternalExpr, interpHoistDecl, interpExecStmt
 import interpCallNamed from interp_mod
 import builtinCallMethod from builtins_map
 
-## Performs pow linux and returns float.
-@c.extern(lib = "libm.so.6", sym = "pow")
-func usPowLinux(base: float, exp: float) -> float
-
-## Performs pow mac and returns float.
-@c.extern(lib = "libSystem.B.dylib", sym = "pow")
-func usPowMac(base: float, exp: float) -> float
-
-## Performs pow win and returns float.
-@c.extern(lib = "ucrtbase.dll", sym = "pow")
-func usPowWin(base: float, exp: float) -> float
-
 ## Performs pow and returns float.
 func usPow(base: float, exp: float) -> float {
     if exp == 0.0 { return 1.0 }
     if exp == 1.0 { return base }
     if base == 1.0 { return 1.0 }
-    # Exact fast path for integer exponents (no libm load needed)
-    ie = int(exp)
-    if float(ie) == exp && ie >= -1024 && ie <= 1024 {
-        neg = ie < 0
-        e = ie
-        if neg { e = -e }
-        acc = 1.0
-        b = base
-        while e > 0 {
-            if (e & 1) == 1 { acc = acc * b }
-            e = e >> 1
-            if e > 0 { b = b * b }
-        }
-        if neg { return 1.0 / acc }
-        return acc
-    }
-    if c.hasSym("libm.so.6", "pow") { return usPowLinux(base, exp) }
-    if c.hasSym("libSystem.B.dylib", "pow") { return usPowMac(base, exp) }
-    if c.hasSym("ucrtbase.dll", "pow") { return usPowWin(base, exp) }
-    # Pure-up fallback for fractional exponents when no platform libm is dynamically loadable
-    if base == 0.0 { return 0.0 }
-    if base < 0.0 { return 0.0 / 0.0 }
-    if exp == 0.5 { return sqrt(base) }
-    # Compute exp(exp * ln(base)) via range-reduced ln and exp Taylor series
-    x = base
-    k = 0
-    while x >= 2.0 { x = x * 0.5; k += 1 }
-    while x < 1.0 { x = x * 2.0; k -= 1 }
-    u = (x - 1.0) / (x + 1.0)
-    u2 = u * u
-    term = u
-    lnX = 0.0
-    for n in range(12) {
-        lnX = lnX + term / float(2 * n + 1)
-        term = term * u2
-    }
-    lnBase = 2.0 * lnX + float(k) * 0.6931471805599453
-    y = exp * lnBase
-    # exp(y) via y = m * ln2 + r
-    m = int(round(y / 0.6931471805599453))
-    r = y - float(m) * 0.6931471805599453
-    er = 1.0
-    et = 1.0
-    for n in range(1, 18) {
-        et = et * r / float(n)
-        er = er + et
-    }
-    scale = 1.0
-    if m > 0 {
-        for _ in range(m) { scale = scale * 2.0 }
-    } else if m < 0 {
-        for _ in range(-m) { scale = scale * 0.5 }
-    }
-    return er * scale
+    return pow(base, exp)
 }
 
 ## Enumeration defining val kind variants.
@@ -116,6 +54,14 @@ enum ValKind {
     VPipe
     VFlowGroup
     VJson
+    VBytes
+    VByteBuf
+    VDate
+    VProcRes
+    VChildProc
+    VHttpResp
+    VChan
+    VCancelTok
 }
 
 ## Represents us val state and operations.
@@ -142,11 +88,22 @@ class UsVal {
 ## Performs nil and returns UsVal.
 func vNil() -> UsVal { return UsVal(ValKind.VNil, 0, 0.0, "", false, -1) }
 ## Performs bool and returns UsVal.
-func vBool(b: bool) -> UsVal { return UsVal(ValKind.VBool, 0, 0.0, "", b, -1) }
+func vBool(b: bool) -> UsVal {
+    iv = 0
+    fv = 0.0
+    if b { iv = 1; fv = 1.0 }
+    return UsVal(ValKind.VBool, iv, fv, "", b, -1)
+}
 ## Performs int and returns UsVal.
 func vInt(n: int) -> UsVal { return UsVal(ValKind.VInt, n, float(n), "", n != 0, -1) }
-## Performs float and returns UsVal.
-func vFloat(f: float) -> UsVal { return UsVal(ValKind.VFloat, int(f), f, "", f != 0.0, -1) }
+## Performs float and returns UsVal (safe against NaN/Inf/out-of-range fptosi UB).
+func vFloat(f: float) -> UsVal {
+    iv = 0
+    if isFinite(f) && f >= -9223372036854775808.0 && f < 9223372036854775808.0 {
+        iv = int(f)
+    }
+    return UsVal(ValKind.VFloat, iv, f, "", f != 0.0, -1)
+}
 ## Performs str and returns UsVal.
 func vStr(s: str) -> UsVal { return UsVal(ValKind.VStr, 0, 0.0, s, len(s) > 0, -1) }
 ## Performs list ref and returns UsVal.
@@ -168,6 +125,22 @@ func vGroupRef(id: int) -> UsVal { return UsVal(ValKind.VFlowGroup, 0, 0.0, "", 
 func vJsonRef(id: int) -> UsVal {
     return UsVal(ValKind.VJson, 0, 0.0, "Json", false, id)
 }
+## Creates a Bytes reference UsVal.
+func vBytesRef(id: int) -> UsVal { return UsVal(ValKind.VBytes, 0, 0.0, "Bytes", true, id) }
+## Creates a ByteBuf reference UsVal.
+func vByteBufRef(id: int) -> UsVal { return UsVal(ValKind.VByteBuf, 0, 0.0, "ByteBuf", true, id) }
+## Creates a Date reference UsVal.
+func vDateRef(id: int) -> UsVal { return UsVal(ValKind.VDate, 0, 0.0, "Date", true, id) }
+## Creates a ProcessResult reference UsVal.
+func vProcResRef(id: int) -> UsVal { return UsVal(ValKind.VProcRes, 0, 0.0, "ProcessResult", true, id) }
+## Creates a ChildProcess reference UsVal.
+func vChildProcRef(id: int) -> UsVal { return UsVal(ValKind.VChildProc, 0, 0.0, "ChildProcess", true, id) }
+## Creates an HttpResponse reference UsVal.
+func vHttpRespRef(id: int) -> UsVal { return UsVal(ValKind.VHttpResp, 0, 0.0, "HttpResponse", true, id) }
+## Creates a Chan reference UsVal.
+func vChanRef(id: int) -> UsVal { return UsVal(ValKind.VChan, 0, 0.0, "Chan", true, id) }
+## Creates a CancelToken reference UsVal.
+func vCancelTokRef(id: int) -> UsVal { return UsVal(ValKind.VCancelTok, 0, 0.0, "CancelToken", true, id) }
 
 ## Performs clone and returns UsVal.
 func vClone(v: UsVal) -> UsVal {
@@ -203,8 +176,19 @@ func usStrCmp(a: str, b: str) -> int {
     return 0
 }
 
+## Safely converts float to int64 without LLVM fptosi UB on NaN/Inf/overflow.
+func usSafeFloatToInt(x: float) -> int {
+    if !isFinite(x) { return 0 }
+    if x >= 9223372036854775808.0 { return 9223372036854775807 }
+    if x <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
+    return int(x)
+}
+
 ## Performs floor int and returns int.
 func usFloorInt(x: float) -> int {
+    if !isFinite(x) { return 0 }
+    if x >= 9223372036854775808.0 { return 9223372036854775807 }
+    if x <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
     n = int(x)
     if float(n) > x { return n - 1 }
     return n
@@ -212,6 +196,9 @@ func usFloorInt(x: float) -> int {
 
 ## Performs ceil int and returns int.
 func usCeilInt(x: float) -> int {
+    if !isFinite(x) { return 0 }
+    if x >= 9223372036854775808.0 { return 9223372036854775807 }
+    if x <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
     n = int(x)
     if float(n) < x { return n + 1 }
     return n
@@ -342,10 +329,12 @@ class UsPipeBox {
 class UsGroupBox {
     flowIds: List<int>
     cancelled: bool
+    cancelTokId: int
 
     func init() {
         this.flowIds = List<int>()
         this.cancelled = false
+        this.cancelTokId = -1
     }
 }
 
@@ -389,6 +378,16 @@ class UsInterp {
     pipes: List<UsPipeBox>
     groups: List<UsGroupBox>
     jsons: List<Json>
+    bytesArena: List<Bytes>
+    byteBufArena: List<ByteBuf>
+    dateArena: List<Date>
+    procResArena: List<ProcessResult>
+    childProcArena: List<ChildProcess>
+    httpRespArena: List<HttpResponse>
+    cancelArena: List<bool>
+    cancelDeadlines: List<int>
+    frozenBytes: Map<int, bool>
+    frozenByteBufs: Map<int, bool>
     # Receiver methods: "TypeName.methodName" -> funcId
     recvFuncs: Map<str, int>
     # Class declarations: clsName -> nodeId
@@ -411,6 +410,7 @@ class UsInterp {
     errCol: int
     callFnStack: List<str>
     callLineStack: List<int>
+    ownerClsStack: List<str>
     errStack: List<str>
     # Active `side` coroutine yield collector (-1 if not inside side func)
     activeSideId: int
@@ -440,12 +440,25 @@ class UsInterp {
         this.envs = List<UsEnv>()
         this.lists = List<UsListBox>()
         this.objs = List<UsObjBox>()
+        # Reserve index 0 as error-sink sentinels so OOM returns (0) never panic OOB or corrupt Math
+        this.lists.push(UsListBox())
+        this.objs.push(UsObjBox("__oom__"))
         this.funcs = List<UsFuncBox>()
         this.flows = List<UsFlowBox>()
         this.sides = List<UsSideBox>()
         this.pipes = List<UsPipeBox>()
         this.groups = List<UsGroupBox>()
         this.jsons = List<Json>()
+        this.bytesArena = List<Bytes>()
+        this.byteBufArena = List<ByteBuf>()
+        this.dateArena = List<Date>()
+        this.procResArena = List<ProcessResult>()
+        this.childProcArena = List<ChildProcess>()
+        this.httpRespArena = List<HttpResponse>()
+        this.cancelArena = List<bool>()
+        this.cancelDeadlines = List<int>()
+        this.frozenBytes = Map<int, bool>()
+        this.frozenByteBufs = Map<int, bool>()
         this.recvFuncs = Map<str, int>()
         this.clsDecls = Map<str, int>()
         this.hostFns = Map<str, int>()
@@ -463,6 +476,7 @@ class UsInterp {
         this.errCol = 0
         this.callFnStack = List<str>()
         this.callLineStack = List<int>()
+        this.ownerClsStack = List<str>()
         this.errStack = List<str>()
         this.activeSideId = -1
         this.callArgNames = List<str>()
@@ -506,6 +520,36 @@ class UsInterp {
         this.envDefine(0, "os", vObjRef(this.newObj("OsMod"), "OsMod"))
         this.envDefine(0, "time", vObjRef(this.newObj("TimeMod"), "TimeMod"))
         this.envDefine(0, "crypto", vObjRef(this.newObj("CryptoMod"), "CryptoMod"))
+        this.envDefine(0, "bytes", vObjRef(this.newObj("BytesMod"), "BytesMod"))
+        this.envDefine(0, "date", vObjRef(this.newObj("DateMod"), "DateMod"))
+        this.envDefine(0, "random", vObjRef(this.newObj("RandomMod"), "RandomMod"))
+        this.envDefine(0, "strings", vObjRef(this.newObj("StringsMod"), "StringsMod"))
+        this.envDefine(0, "path", vObjRef(this.newObj("PathMod"), "PathMod"))
+        this.envDefine(0, "process", vObjRef(this.newObj("ProcessMod"), "ProcessMod"))
+        this.envDefine(0, "http", vObjRef(this.newObj("HttpMod"), "HttpMod"))
+        this.envDefine(0, "chan", vObjRef(this.newObj("ChanMod"), "ChanMod"))
+        this.envDefine(0, "encoding", vObjRef(this.newObj("EncodingMod"), "EncodingMod"))
+        this.envDefine(0, "compress", vObjRef(this.newObj("CompressMod"), "CompressMod"))
+        this.envDefine(0, "toml", vObjRef(this.newObj("TomlMod"), "TomlMod"))
+        this.envDefine(0, "yaml", vObjRef(this.newObj("YamlMod"), "YamlMod"))
+        this.envDefine(0, "csv", vObjRef(this.newObj("CsvMod"), "CsvMod"))
+        this.envDefine(0, "io", vObjRef(this.newObj("IoMod"), "IoMod"))
+        this.envDefine(0, "regex", vObjRef(this.newObj("RegexMod"), "RegexMod"))
+    }
+
+    ## Allocates a new Pipe/Chan box and returns its arena id.
+    func newPipe() -> int {
+        id = len(this.pipes)
+        this.pipes.push(UsPipeBox(0))
+        return id
+    }
+
+    ## Allocates a new CancelToken slot and returns its arena id.
+    func newCancelToken() -> int {
+        id = len(this.cancelArena)
+        this.cancelArena.push(false)
+        this.cancelDeadlines.push(0)
+        return id
     }
 
     ## Registers an in-memory module source for deterministic module loading and circular import testing.
@@ -515,7 +559,11 @@ class UsInterp {
 
     ## Charges heap bytes against policy.maxMemoryBytes, raising E_SANDBOX_MEM on overflow.
     func chargeMemBytes(delta: int) -> bool {
-        if delta <= 0 { return true }
+        if delta == 0 { return true }
+        if delta < 0 || delta > 1073741824 || this.memBytesUsed > 1073741824 - delta {
+            this.raiseError("E_SANDBOX_MEM: memory allocation overflow")
+            return false
+        }
         this.memBytesUsed += delta
         if this.policy.maxMemoryBytes > 0 && this.memBytesUsed > this.policy.maxMemoryBytes {
             this.raiseError("E_SANDBOX_MEM: memory budget exceeded (" + str(this.policy.maxMemoryBytes) + " bytes)")
@@ -549,7 +597,7 @@ class UsInterp {
 
     ## Performs new list on UsInterp and returns int.
     func newList() -> int {
-        if this.policy.maxObjects > 0 && len(this.lists) + len(this.objs) >= this.policy.maxObjects {
+        if this.policy.maxObjects > 0 && (len(this.lists) + len(this.objs) - 2) >= this.policy.maxObjects {
             this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
             return 0
         }
@@ -561,7 +609,7 @@ class UsInterp {
 
     ## Performs new obj on UsInterp and returns int.
     func newObj(clsName: str) -> int {
-        if this.policy.maxObjects > 0 && len(this.lists) + len(this.objs) >= this.policy.maxObjects {
+        if this.policy.maxObjects > 0 && (len(this.lists) + len(this.objs) - 2) >= this.policy.maxObjects {
             this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
             return 0
         }
@@ -628,6 +676,8 @@ class UsInterp {
                 v.frozen = true
                 if v.kind == ValKind.VList && v.refId >= 0 { this.lists[v.refId].frozen = true }
                 if v.kind == ValKind.VObj && v.refId >= 0 { this.objs[v.refId].frozen = true }
+                if v.kind == ValKind.VBytes && v.refId >= 0 { this.frozenBytes[v.refId] = true }
+                if v.kind == ValKind.VByteBuf && v.refId >= 0 { this.frozenByteBufs[v.refId] = true }
                 return
             }
             cur = this.envs[cur].parent
@@ -636,6 +686,7 @@ class UsInterp {
 
     ## Performs raise error on UsInterp.
     func raiseError(msg: str) -> nil {
+        if this.hasError && this.errMsg.startsWith("E_SANDBOX") { return }
         if !this.hasError {
             this.errLine = this.curLine
             this.errCol = this.curCol
@@ -690,7 +741,7 @@ class UsInterp {
             sb.append("[")
             for i in range(len(box.items)) {
                 if i > 0 { sb.append(", ") }
-                sb.append(this.valToStr(box.items[i]))
+                sb.append(this.valToStrDepth(box.items[i], 1))
             }
             sb.append("]")
             return sb.str()
@@ -702,7 +753,7 @@ class UsInterp {
             for i in range(len(obj.keys)) {
                 if i > 0 { sb.append(", ") }
                 k = obj.keys[i]
-                sb.append(k + ": " + this.valToStr(obj.vals[k]))
+                sb.append(k + ": " + this.valToStrDepth(obj.vals[k], 1))
             }
             sb.append("}")
             return sb.str()
@@ -712,6 +763,15 @@ class UsInterp {
         if v.kind == ValKind.VSide { return "<side>" }
         if v.kind == ValKind.VPipe { return "<Pipe>" }
         if v.kind == ValKind.VFlowGroup { return "<FlowGroup>" }
+        if v.kind == ValKind.VJson && v.refId >= 0 { return this.jsons[v.refId].stringify() }
+        if v.kind == ValKind.VBytes && v.refId >= 0 { return this.bytesArena[v.refId].toStr() }
+        if v.kind == ValKind.VByteBuf && v.refId >= 0 { return this.byteBufArena[v.refId].toStr() }
+        if v.kind == ValKind.VDate && v.refId >= 0 { return this.dateArena[v.refId].iso() }
+        if v.kind == ValKind.VProcRes { return "<ProcessResult>" }
+        if v.kind == ValKind.VChildProc { return "<ChildProcess>" }
+        if v.kind == ValKind.VHttpResp { return "<HttpResponse>" }
+        if v.kind == ValKind.VChan { return "<Chan>" }
+        if v.kind == ValKind.VCancelTok { return "<CancelToken>" }
         return "nil"
     }
 
@@ -732,6 +792,15 @@ class UsInterp {
         if v.kind == ValKind.VSide { return "Side" }
         if v.kind == ValKind.VPipe { return "Pipe" }
         if v.kind == ValKind.VFlowGroup { return "FlowGroup" }
+        if v.kind == ValKind.VJson { return "Json" }
+        if v.kind == ValKind.VBytes { return "Bytes" }
+        if v.kind == ValKind.VByteBuf { return "ByteBuf" }
+        if v.kind == ValKind.VDate { return "Date" }
+        if v.kind == ValKind.VProcRes { return "ProcessResult" }
+        if v.kind == ValKind.VChildProc { return "ChildProcess" }
+        if v.kind == ValKind.VHttpResp { return "HttpResponse" }
+        if v.kind == ValKind.VChan { return "Chan" }
+        if v.kind == ValKind.VCancelTok { return "CancelToken" }
         return "unknown"
     }
 
@@ -740,7 +809,10 @@ class UsInterp {
         if v.kind == ValKind.VInt { return "INT:" + str(v.iv) }
         if v.kind == ValKind.VFloat { return "FLT:" + str(v.fv) }
         if v.kind == ValKind.VBool { if v.bv { return "BOOL:1" }; return "BOOL:0" }
-        if v.kind == ValKind.VStr { return "STR:" + v.sv }
+        if v.kind == ValKind.VStr {
+            esc = v.sv.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+            return "STR:" + esc
+        }
         return "NIL:"
     }
 
@@ -749,7 +821,23 @@ class UsInterp {
         if s.startsWith("INT:") { return vInt(s.readN(4, len(s) - 4).toStr().toInt()) }
         if s.startsWith("FLT:") { return vFloat(s.readN(4, len(s) - 4).toStr().toFloat()) }
         if s.startsWith("BOOL:") { return vBool(s.readN(5, len(s) - 5).toStr() == "1") }
-        if s.startsWith("STR:") { return vStr(s.readN(4, len(s) - 4).toStr()) }
+        if s.startsWith("STR:") {
+            raw = s.readN(4, len(s) - 4).toStr()
+            sb = StrBuf()
+            i = 0; rn = len(raw)
+            while i < rn {
+                b = raw.byteAt(i)
+                if b == 92 && i + 1 < rn {
+                    nx = raw.byteAt(i + 1)
+                    if nx == 110 { sb.append("\n"); i += 2; continue }
+                    if nx == 114 { sb.append("\r"); i += 2; continue }
+                    if nx == 92 { sb.append("\\"); i += 2; continue }
+                }
+                sb.appendByte(byte(b))
+                i += 1
+            }
+            return vStr(sb.str())
+        }
         if s.startsWith("ERR:") {
             this.raiseError(s.readN(4, len(s) - 4).toStr())
             return vNil()
@@ -757,8 +845,43 @@ class UsInterp {
         return vNil()
     }
 
-    ## Performs val eq on UsInterp and returns bool.
-    func valEq(a: UsVal, b: UsVal) -> bool {
+    ## Depth-guarded valToStr helper preventing stack overflow on cyclic lists/objects.
+    func valToStrDepth(v: UsVal, depth: int) -> str {
+        if depth > 32 { return "..." }
+        if this.hasError { return "..." }
+        if !this.tickStep() { return "..." }
+        if v.kind == ValKind.VList && v.refId >= 0 {
+            box = this.lists[v.refId]
+            sb = StrBuf()
+            sb.append("[")
+            for i in range(len(box.items)) {
+                if this.hasError || sb.len() > 65536 { sb.append(", ..."); break }
+                if i > 0 { sb.append(", ") }
+                sb.append(this.valToStrDepth(box.items[i], depth + 1))
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if v.kind == ValKind.VObj && v.refId >= 0 {
+            obj = this.objs[v.refId]
+            sb = StrBuf()
+            sb.append("{")
+            for i in range(len(obj.keys)) {
+                if this.hasError || sb.len() > 65536 { sb.append(", ..."); break }
+                if i > 0 { sb.append(", ") }
+                k = obj.keys[i]
+                sb.append(k + ": " + this.valToStrDepth(obj.vals[k], depth + 1))
+            }
+            sb.append("}")
+            return sb.str()
+        }
+        return this.valToStr(v)
+    }
+
+    ## Performs val eq depth-guarded helper preventing stack overflow on cyclic lists.
+    func valEqDepth(a: UsVal, b: UsVal, depth: int) -> bool {
+        if depth > 32 { return a.refId == b.refId }
+        if this.hasError || !this.tickStep() { return false }
         if a.kind == ValKind.VInt && b.kind == ValKind.VInt { return a.iv == b.iv }
         if (a.kind == ValKind.VInt || a.kind == ValKind.VFloat) && (b.kind == ValKind.VInt || b.kind == ValKind.VFloat) {
             return vNum(a) == vNum(b)
@@ -768,15 +891,27 @@ class UsInterp {
         if a.kind == ValKind.VBool { return a.bv == b.bv }
         if a.kind == ValKind.VStr { return a.sv == b.sv }
         if a.kind == ValKind.VList && a.refId >= 0 && b.refId >= 0 {
+            if a.refId == b.refId { return true }
             la = this.lists[a.refId].items
             lb = this.lists[b.refId].items
             if len(la) != len(lb) { return false }
             for i in range(len(la)) {
-                if !this.valEq(la[i], lb[i]) { return false }
+                if !this.valEqDepth(la[i], lb[i], depth + 1) { return false }
             }
             return true
         }
+        if a.kind == ValKind.VBytes && a.refId >= 0 && b.refId >= 0 {
+            return this.bytesArena[a.refId].equals(this.bytesArena[b.refId])
+        }
+        if a.kind == ValKind.VDate && a.refId >= 0 && b.refId >= 0 {
+            return this.dateArena[a.refId].unix() == this.dateArena[b.refId].unix()
+        }
         return a.refId == b.refId
+    }
+
+    ## Performs val eq on UsInterp and returns bool.
+    func valEq(a: UsVal, b: UsVal) -> bool {
+        return this.valEqDepth(a, b, 0)
     }
 
     # --- Program Execution & Embedded Entry Points ---
@@ -792,7 +927,7 @@ class UsInterp {
             this.hoistDecl(this.p.stmts[i], 0)
         }
         # Fast path: execute eligible `.up` programs on the native x86-64 JIT (with Bytecode VM fallback)
-        if !this.dbg.enabled && !this.disableFastPath && this.file.endsWith(".up") {
+        if !this.dbg.enabled && !this.disableFastPath && this.file.endsWith(".up") && this.policy.canCallBuiltin("print") {
             bc = bcCompileProgram(this.p, this.file)
             if bc.ok {
                 jr = jitRun(bc, this.policy, this.outputs)
@@ -1025,7 +1160,7 @@ class UpEngine {
                     return this.wrapJitRet(rt, raw)
                 }
                 if p0 == JT_FLT && a0.kind == ValKind.VFloat {
-                    raw = this.jitMod.callInt1(fnName, this.jitMod.floatToBits(a0.fv))
+                    raw = this.jitMod.callRaw1(fnName, this.jitMod.floatToBits(a0.fv))
                     if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
                     return this.wrapJitRet(rt, raw)
                 }

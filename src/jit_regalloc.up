@@ -139,7 +139,7 @@ func jitRaHoistInvariants(jc: JitCompiler, fn: JitFuncInfo, pools: JitRaPools) -
         op = jc.ch.ops[pc]
         if (op == BcOp.Mod || op == BcOp.FloorDiv) && jc.ch.ops[pc - 1] == BcOp.LoadInt && jc.ch.ra[pc - 1] == jc.ch.rc[pc] {
             dv = jc.ch.rb[pc - 1]
-            if dv >= 2 && (dv & (dv - 1)) != 0 {
+            if dv >= 2 && dv <= 2147483647 && (dv & (dv - 1)) != 0 {
                 seen = false
                 for mi in range(len(fn.magicDivs)) {
                     if fn.magicDivs[mi] == dv { seen = true; break }
@@ -157,6 +157,7 @@ func jitRaHoistInvariants(jc: JitCompiler, fn: JitFuncInfo, pools: JitRaPools) -
     }
     listUses = listFill(fn.frame, 0)
     listBad = listFill(fn.frame, 0)
+    hasAnyListPush = false
     for pc in range(fn.startPc, fn.endPc) {
         op = jc.ch.ops[pc]; pa = jc.ch.ra[pc]; pb = jc.ch.rb[pc]
         if op == BcOp.ListGet {
@@ -165,8 +166,10 @@ func jitRaHoistInvariants(jc: JitCompiler, fn: JitFuncInfo, pools: JitRaPools) -
         } else if op == BcOp.ListSet {
             if pa >= 0 && pa < fn.frame { listUses[pa] += 1 }
         } else if op == BcOp.ListPush {
+            hasAnyListPush = true
             if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
         } else if op == BcOp.Call {
+            hasAnyListPush = true
             if pa >= 0 && pa < fn.frame { listBad[pa] = 1 }
             cAr = jc.funcs[pb].arity; cBase = jc.ch.rc[pc]
             for ai in range(cAr) {
@@ -178,8 +181,10 @@ func jitRaHoistInvariants(jc: JitCompiler, fn: JitFuncInfo, pools: JitRaPools) -
         }
     }
     bestLst = -1; bestLstUses = 0
-    for r in range(fn.frame) {
-        if listUses[r] > bestLstUses && listBad[r] == 0 { bestLst = r; bestLstUses = listUses[r] }
+    if !hasAnyListPush {
+        for r in range(fn.frame) {
+            if listUses[r] > bestLstUses && listBad[r] == 0 { bestLst = r; bestLstUses = listUses[r] }
+        }
     }
     if bestLst >= 0 {
         ptrReg = pools.takeHoistGpr(fn.isLeaf)

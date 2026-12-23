@@ -272,7 +272,7 @@ export let LET_VAL = 20
 
     # Also check us_types helper edge cases
     assertEq(usNormalizeType("string"), "str")
-    assertEq(usNormalizeType("number"), "float")
+    assertEq(usNormalizeType("number"), "number")
     assertEq(usNormalizeType("boolean"), "bool")
     assertEq(usNormalizeType("void"), "nil")
     assertTrue(usIsNumericType("int"))

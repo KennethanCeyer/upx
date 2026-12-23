@@ -16,7 +16,7 @@ import upxDbgParseBreak from debugger
 import bcCompileProgram, bcRun, bcRunResult, bcWantsJit, BcChunk from bytecode
 import jitRun from jit
 import jitIsX64Linux from jit_runtime
-import upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
+import UPX_CURRENT_VERSION, upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
 import FastProg, fastCompileUp, fastWantsJit, fastRunVm from upx_fast
 
 ## Represents cli read res state and operations.
@@ -38,9 +38,9 @@ func upxTryReadFile(path: str) -> CliReadRes {
 ## Performs engine banner and returns str.
 func upxEngineBanner() -> str {
     if jitIsX64Linux() {
-        return "upx 0.1.0 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)"
+        return "upx " + UPX_CURRENT_VERSION + " (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)"
     }
-    return "upx 0.1.0 (Bytecode VM and Sandboxed Interpreter Engine)"
+    return "upx " + UPX_CURRENT_VERSION + " (Bytecode VM and Sandboxed Interpreter Engine)"
 }
 
 ## Performs use color and returns bool.
@@ -536,21 +536,28 @@ func upxCheckOneFile(fp: str, reg: TypeRegistry, useColor: bool) -> int {
     return 0
 }
 
-## Performs walk files.
-func upxWalkFiles(dir: str, testsOnly: bool, out: List<str>) {
+## Recursively walks files in dir with symlink-skip and depth cap to prevent infinite cycles.
+func upxWalkFilesDepth(dir: str, testsOnly: bool, out: List<str>, depth: int) {
+    if depth > 64 { return }
     entries = file.listDir(dir)
     for i in range(len(entries)) {
         name = entries[i]
         if name == "" || name == "node_modules" || name == ".git" { continue }
         full = dir + "/" + name
+        if file.isSymlink(full) { continue }
         if file.isDir(full) {
-            upxWalkFiles(full, testsOnly, out)
+            upxWalkFilesDepth(full, testsOnly, out, depth + 1)
         } else if testsOnly {
             if name.endsWith("_test.up") || name.endsWith("_test.us") { out.push(full) }
         } else {
             if name.endsWith(".up") || name.endsWith(".us") { out.push(full) }
         }
     }
+}
+
+## Performs walk files.
+func upxWalkFiles(dir: str, testsOnly: bool, out: List<str>) {
+    upxWalkFilesDepth(dir, testsOnly, out, 0)
 }
 
 ## Performs discover files and returns List<str>.
@@ -878,10 +885,20 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
     }
     if line.startsWith(":load ") {
         fp = line.readN(6, len(line) - 6).toStr().trim()
+        if !pol.canAccessPath(fp, false) {
+            io.eprintln(pol.describePathViolation(fp, false))
+            return true
+        }
         rr = upxTryReadFile(fp)
         if rr.ok {
-            decls.push(rr.text)
-            print("loaded", fp)
+            pLoad = usParseSource(rr.text, fp)
+            if len(pLoad.errs) > 0 {
+                srcs = Map<str, str>(); srcs[fp] = rr.text
+                upxPrintDiags(pLoad.diags, srcs, upxUseColor(false))
+            } else {
+                decls.push(rr.text)
+                print("loaded", fp)
+            }
         } else {
             io.eprintln("upx repl: file not found: " + fp)
         }

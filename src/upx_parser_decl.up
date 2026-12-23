@@ -79,7 +79,7 @@ func usParseAnnotationVal(p: UsParser) -> str {
         p.adv()
         v = v + "." + p.expectIdentName().val
     }
-    return "s:" + v
+    return "r:" + v
 }
 
 ## Parses annotations.
@@ -136,6 +136,31 @@ func usParseTopLevel(p: UsParser, testIdx: int) -> int {
         p.imports.push(iid)
         return iid
     }
+    if t.kind == TokKind.KwFrom && p.peekKind() != TokKind.LParen {
+        p.adv()
+        modStr = p.parseModuleSpec()
+        p.expect(TokKind.KwImport)
+        fid2 = p.addNode(UsNode.UsImportDecl, modStr, "named", 0, -1, -1, -1, t)
+        if p.curTok.kind == TokKind.LBrace {
+            p.parseImportNamedList(fid2)
+        } else if p.curTok.kind == TokKind.Star {
+            p.adv()
+            ns2 = modStr
+            if p.curTok.kind == TokKind.KwAs { p.adv(); ns2 = p.expectIdentName().val }
+            p.nodes[fid2].s2 = "*:" + ns2
+        } else {
+            while true {
+                nm2 = p.expectIdentName().val
+                loc2 = nm2
+                if p.curTok.kind == TokKind.KwAs { p.adv(); loc2 = p.expectIdentName().val }
+                p.pushS(fid2, nm2)
+                p.pushT(fid2, loc2)
+                if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+            }
+        }
+        p.imports.push(fid2)
+        return fid2
+    }
     if t.kind == UsTok.KwExport {
         eid = p.parseExport(anns)
         p.exports.push(eid)
@@ -161,7 +186,14 @@ func usParseTopLevel(p: UsParser, testIdx: int) -> int {
             }
             return p.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
         }
-        return p.parseTopLevel(testIdx)
+        if p.depth > 256 {
+            p.addErr("E_NESTING_LIMIT", "declaration nesting depth exceeds limit (256)", "flatten deeply nested declarations", t)
+            return p.addNode(NodeKind.PassStmt, "", "", 0, -1, -1, -1, t)
+        }
+        p.depth += 1
+        resDecl = p.parseTopLevel(testIdx)
+        p.depth -= 1
+        return resDecl
     }
     if t.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) {
         tid = p.parseTypeAlias(false)
@@ -267,6 +299,32 @@ func usParseImport(p: UsParser) -> int {
         p.expect(TokKind.KwFrom)
         modStr = p.parseModuleSpec()
         return p.addNode(UsNode.UsImportDecl, modStr, "defns:" + first + ":" + ns, 0, -1, -1, -1, t0)
+    }
+    # `import a as b from mod` or `import a as b, c from mod` (up-style selective import with alias on first item)
+    if p.curTok.kind == TokKind.KwAs {
+        stAs = p.save()
+        p.adv()
+        firstLoc = p.expectIdentName().val
+        if p.curTok.kind == TokKind.Comma || p.curTok.kind == TokKind.KwFrom {
+            nid = p.addNode(UsNode.UsImportDecl, "", "named", 0, -1, -1, -1, t0)
+            p.pushS(nid, first)
+            p.pushT(nid, firstLoc)
+            while p.curTok.kind == TokKind.Comma {
+                p.adv()
+                nm = p.expectIdentName().val
+                loc = nm
+                if p.curTok.kind == TokKind.KwAs {
+                    p.adv()
+                    loc = p.expectIdentName().val
+                }
+                p.pushS(nid, nm)
+                p.pushT(nid, loc)
+            }
+            p.expect(TokKind.KwFrom)
+            p.nodes[nid].s1 = p.parseModuleSpec()
+            return nid
+        }
+        p.restore(stAs)
     }
     # `import a, b from mod` (up-style multi-name import)
     if p.curTok.kind == TokKind.Comma {
@@ -608,23 +666,40 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
     }
     p.parseTypeParamDecls()
     parent = ""
+    implList = List<str>()
     if p.curTok.kind == TokKind.KwExtends || p.curTok.kind == TokKind.Colon {
         p.adv()
         parent = p.parsePrimaryType()
         # Drop generic args from runtime parent class name
         ltPos = parent.indexOf("<")
         if ltPos > 0 { parent = parent.readN(0, ltPos).toStr() }
+        while p.curTok.kind == TokKind.Comma {
+            p.adv()
+            impT = p.parseTypeExpr()
+            ltI = impT.indexOf("<")
+            if ltI > 0 { impT = impT.readN(0, ltI).toStr() }
+            if impT != "" { implList.push(impT) }
+        }
     }
     if p.curTok.kind == UsTok.KwImplements {
         p.adv()
-        p.parseTypeExpr()
+        imp0 = p.parseTypeExpr()
+        lt0 = imp0.indexOf("<")
+        if lt0 > 0 { imp0 = imp0.readN(0, lt0).toStr() }
+        if imp0 != "" { implList.push(imp0) }
         while p.curTok.kind == TokKind.Comma {
             p.adv()
-            p.parseTypeExpr()
+            impT = p.parseTypeExpr()
+            ltI = impT.indexOf("<")
+            if ltI > 0 { impT = impT.readN(0, ltI).toStr() }
+            if impT != "" { implList.push(impT) }
         }
     }
     p.expect(TokKind.LBrace)
     cid = p.addNode(UsNode.UsClassDecl, cname, parent, flags, -1, -1, -1, t0)
+    for ii in range(len(implList)) {
+        p.pushT(cid, implList[ii])
+    }
     while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
         p.skipSemi()
         if p.curTok.kind == TokKind.RBrace { break }
@@ -637,6 +712,11 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
             if mk == UsTok.KwStatic { mflags = mflags | usFlagStatic(); p.adv(); continue }
             if mk == UsTok.KwPublic || mk == UsTok.KwProtected || mk == UsTok.KwOverride || mk == TokKind.KwVirtual || mk == TokKind.KwAbstract { p.adv(); continue }
             if mk == UsTok.KwPrivate { mflags = mflags | usFlagPrivate(); p.adv(); continue }
+            if mk == TokKind.Ident && (p.curTok.val == "pub" || p.curTok.val == "priv" || p.curTok.val == "prot") && p.peekKind() != TokKind.Colon && p.peekKind() != TokKind.LParen && p.peekKind() != TokKind.Assign {
+                if p.curTok.val == "priv" { mflags = mflags | usFlagPrivate() }
+                p.adv()
+                continue
+            }
             if mk == UsTok.KwReadonly { mflags = mflags | usFlagReadonly(); p.adv(); continue }
             if mk == UsTok.KwAsync { mflags = mflags | usFlagAsync(); p.adv(); continue }
             if mk == TokKind.KwSide { mflags = mflags | usFlagSide(); p.adv(); continue }
@@ -796,9 +876,9 @@ func usParseFuncDecl(p: UsParser, clsName: str, isExp: bool) -> int {
     recvType = ""
     fname = ""
     if clsName == "" {
-        # Check for `up` receiver method: `func Type.method(...)` or `func [T].method(...)`
+        # Check for `up` receiver method: `func Type.method(...)`, `func List<T>.method(...)`, or `func [T].method(...)`
         st = p.save()
-        if p.curTok.kind == TokKind.LBracket || (usIsIdentLike(p.curTok.kind) && p.peekKind() == TokKind.Dot) {
+        if p.curTok.kind == TokKind.LBracket || (usIsIdentLike(p.curTok.kind) && (p.peekKind() == TokKind.Dot || p.peekKind() == TokKind.Lt)) {
             rt = p.parsePrimaryType()
             if p.curTok.kind == TokKind.Dot {
                 p.adv()
@@ -870,8 +950,14 @@ func usParseFuncDecl(p: UsParser, clsName: str, isExp: bool) -> int {
 ## Parses destruct pat.
 func usParseDestructPat(p: UsParser) -> int {
     t0 = p.cur()
+    if p.depth > 256 {
+        p.addErr("E_NESTING_LIMIT", "destructuring nesting depth exceeds limit (256)", "flatten deeply nested destructuring patterns", t0)
+        p.adv()
+        return p.addNode(UsNode.DestructPat, "ident", "_", 0, -1, -1, -1, t0)
+    }
     if t0.kind == TokKind.LBrace {
         p.adv()
+        p.depth += 1
         pid = p.addNode(UsNode.DestructPat, "obj", "", 0, -1, -1, -1, t0)
         while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
             if p.curTok.kind == TokKind.Ellipsis {
@@ -902,11 +988,13 @@ func usParseDestructPat(p: UsParser) -> int {
             p.pushKid(pid, sub)
             if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
         }
+        p.depth -= 1
         p.expect(TokKind.RBrace)
         return pid
     }
     if t0.kind == TokKind.LBracket {
         p.adv()
+        p.depth += 1
         pid = p.addNode(UsNode.DestructPat, "arr", "", 0, -1, -1, -1, t0)
         while p.curTok.kind != TokKind.RBracket && p.curTok.kind != TokKind.EOF {
             if p.curTok.kind == TokKind.Comma {
@@ -932,6 +1020,7 @@ func usParseDestructPat(p: UsParser) -> int {
             p.pushKid(pid, sub)
             if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
         }
+        p.depth -= 1
         p.expect(TokKind.RBracket)
         return pid
     }

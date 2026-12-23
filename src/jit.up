@@ -50,6 +50,7 @@ class JitCompiler {
     trapModPatches: List<int>
     trapFdivPatches: List<int>
     trapBoundsPatches: List<int>
+    trapMemPatches: List<int>
 
     func init(ch: BcChunk, pol: SandboxPolicy, asm: JitAsm, useAvx: bool) {
         this.ch = ch
@@ -76,6 +77,7 @@ class JitCompiler {
         this.trapModPatches = List<int>()
         this.trapFdivPatches = List<int>()
         this.trapBoundsPatches = List<int>()
+        this.trapMemPatches = List<int>()
     }
 
     ## Delegates markRegClass to jit_cfg.
@@ -162,6 +164,7 @@ class JitCompiler {
         this.emitTrapStub(this.trapModPatches, 4, exitLabel)
         this.emitTrapStub(this.trapFdivPatches, 5, exitLabel)
         this.emitTrapStub(this.trapBoundsPatches, 6, exitLabel)
+        this.emitTrapStub(this.trapMemPatches, 7, exitLabel)
         return !this.asm.overflow
     }
 
@@ -223,6 +226,7 @@ class JitCompiler {
         this.emitTrapStub(this.trapModPatches, 4, exitLabel)
         this.emitTrapStub(this.trapFdivPatches, 5, exitLabel)
         this.emitTrapStub(this.trapBoundsPatches, 6, exitLabel)
+        this.emitTrapStub(this.trapMemPatches, 7, exitLabel)
         return !this.asm.overflow
     }
 }
@@ -298,11 +302,29 @@ class JitModule {
         this.lastErr = ""
         off = this.resolveOff(name, 0)
         if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        if this.lastFnRet != JT_INT && this.lastFnRet != JT_BOOL {
+            this.lastErr = "E_JIT_TYPE: return type mismatch for " + name; return 0
+        }
         this.ctx.writeI64(112, c.handleOf(this.host).addr())
         this.callSlot[0] = this.mem.addr() + off
         fn = c.fromHandle<(Ptr) -> int>(c.handleOf(this.callSlot))
         res = fn(this.ctx.ptr())
-        this.host.resetStrings(this.baseStrCount); this.host.freeLists()
+        this.host.resetStrings(this.baseStrCount); this.host.freeLists(); this.host.memBytes = 0
+        rc = int(this.ctx.readI64(24))
+        if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0 }
+        return res
+    }
+
+    ## Low-level 1-arg JIT call (caller must validate signature).
+    func callRaw1(name: str, arg0: int) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 1)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        this.ctx.writeI64(112, c.handleOf(this.host).addr())
+        this.callSlot[0] = this.mem.addr() + off
+        fn = c.fromHandle<(Ptr, int) -> int>(c.handleOf(this.callSlot))
+        res = fn(this.ctx.ptr(), arg0)
+        this.host.resetStrings(this.baseStrCount); this.host.freeLists(); this.host.memBytes = 0
         rc = int(this.ctx.readI64(24))
         if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0 }
         return res
@@ -313,14 +335,10 @@ class JitModule {
         this.lastErr = ""
         off = this.resolveOff(name, 1)
         if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
-        this.ctx.writeI64(112, c.handleOf(this.host).addr())
-        this.callSlot[0] = this.mem.addr() + off
-        fn = c.fromHandle<(Ptr, int) -> int>(c.handleOf(this.callSlot))
-        res = fn(this.ctx.ptr(), arg0)
-        this.host.resetStrings(this.baseStrCount); this.host.freeLists()
-        rc = int(this.ctx.readI64(24))
-        if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0 }
-        return res
+        if this.lastFnP0 == JT_FLT || this.lastFnRet == JT_FLT {
+            this.lastErr = "E_JIT_TYPE: int/float signature mismatch for " + name; return 0
+        }
+        return this.callRaw1(name, arg0)
     }
 
     ## Invokes a 2-arg compiled function.
@@ -332,7 +350,7 @@ class JitModule {
         this.callSlot[0] = this.mem.addr() + off
         fn = c.fromHandle<(Ptr, int, int) -> int>(c.handleOf(this.callSlot))
         res = fn(this.ctx.ptr(), arg0, arg1)
-        this.host.resetStrings(this.baseStrCount); this.host.freeLists()
+        this.host.resetStrings(this.baseStrCount); this.host.freeLists(); this.host.memBytes = 0
         rc = int(this.ctx.readI64(24))
         if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0 }
         return res
@@ -340,8 +358,19 @@ class JitModule {
 
     ## Invokes a 1-float-arg compiled function.
     func callFloat1(name: str, arg0: float) -> float {
-        bits = this.callInt1(name, this.floatToBits(arg0))
-        if this.lastErr != "" { return 0.0 }
+        this.lastErr = ""
+        off = this.resolveOff(name, 1)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0.0 }
+        if this.lastFnP0 != JT_FLT || this.lastFnRet != JT_FLT {
+            this.lastErr = "E_JIT_TYPE: float signature mismatch for " + name; return 0.0
+        }
+        this.ctx.writeI64(112, c.handleOf(this.host).addr())
+        this.callSlot[0] = this.mem.addr() + off
+        fn = c.fromHandle<(Ptr, int) -> int>(c.handleOf(this.callSlot))
+        bits = fn(this.ctx.ptr(), this.floatToBits(arg0))
+        this.host.resetStrings(this.baseStrCount); this.host.freeLists(); this.host.memBytes = 0
+        rc = int(this.ctx.readI64(24))
+        if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0.0 }
         return this.bitsToFloat(bits)
     }
 
@@ -358,7 +387,8 @@ class JitModule {
 ## Compiles a BcChunk into a persistent executable JitModule.
 func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitModule {
     mod = JitModule(pol, outputs)
-    if !pol.allowJit || os.env("UPX_NO_JIT") == "1" || !jitIsX64Linux() { return mod }
+    if !pol.allowJit || pol.maxTimeMs > 0 || os.env("UPX_NO_JIT") == "1" || !jitIsX64Linux() { return mod }
+    if bcValidateChunk(ch, ch.entryPc) != "" { return mod }
     useAvx = false
     if jitChunkUsesFloat(ch) { useAvx = jitDetectAvx() }
     codeSize = 65536
@@ -414,6 +444,7 @@ func jitInspect(ch: BcChunk, pol: SandboxPolicy) -> JitReport {
 ## Compiles and executes a BcChunk directly on native x86-64 JIT without tiering gate.
 func jitRunDirect(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> JitResult {
     if !pol.allowJit { return JitResult(false, "") }
+    if pol.maxTimeMs > 0 { return JitResult(false, "") }
     vErr = bcValidateChunk(ch, ch.entryPc)
     if vErr != "" { return JitResult(true, vErr) }
     if os.env("UPX_NO_JIT") == "1" || !jitIsX64Linux() { return JitResult(false, "") }

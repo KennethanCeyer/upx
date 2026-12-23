@@ -122,11 +122,13 @@ class JitAsmArm64 {
 
     ## Emits 64-bit immediate addition `ADD Xd, Xn, #imm12`.
     func addRI(rd: int, rn: int, imm12: int) -> int {
+        if imm12 < 0 || imm12 > 4095 { this.overflow = true; return this.pos }
         return this.emit32(0x91000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31))
     }
 
     ## Emits 64-bit immediate subtraction `SUB Xd, Xn, #imm12`.
     func subRI(rd: int, rn: int, imm12: int) -> int {
+        if imm12 < 0 || imm12 > 4095 { this.overflow = true; return this.pos }
         return this.emit32(0xD1000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31))
     }
 
@@ -163,16 +165,19 @@ class JitAsmArm64 {
 
     ## Emits unconditional PC-relative branch `B #imm26` (instruction offset delta).
     func bRel(instrDelta: int) -> int {
+        if instrDelta < -33554432 || instrDelta > 33554431 { this.overflow = true; return this.pos }
         return this.emit32(0x14000000 | (instrDelta & 0x03FFFFFF))
     }
 
     ## Emits conditional PC-relative branch `B.cond #imm19` (instruction offset delta).
     func bCond(cond: int, instrDelta: int) -> int {
+        if instrDelta < -262144 || instrDelta > 262143 { this.overflow = true; return this.pos }
         return this.emit32(0x54000000 | ((instrDelta & 0x7FFFF) << 5) | (cond & 15))
     }
 
     ## Emits `CBZ Xn, #imm19` (branch if zero).
     func cbz(rt: int, instrDelta: int) -> int {
+        if instrDelta < -262144 || instrDelta > 262143 { this.overflow = true; return this.pos }
         return this.emit32(0xB4000000 | ((instrDelta & 0x7FFFF) << 5) | (rt & 31))
     }
 
@@ -193,13 +198,16 @@ class JitAsmArm64 {
 
     ## Patches an existing `B` or `B.cond` / `CBZ` instruction at byte offset brOff to jump to targetOff.
     func patchBranch(brOff: int, targetOff: int) -> nil {
+        if this.overflow || brOff < 0 || brOff + 4 > this.cap { return }
         delta = (targetOff - brOff) / 4
         w = this.read32(brOff)
         top = (w >> 24) & 0xFF
         nw = w
         if top == 0x14 || top == 0x15 || top == 0x16 || top == 0x17 {
+            if delta < -33554432 || delta > 33554431 { this.overflow = true; return }
             nw = 0x14000000 | (delta & 0x03FFFFFF)
         } else {
+            if delta < -262144 || delta > 262143 { this.overflow = true; return }
             nw = (w & 0xFF00001F) | ((delta & 0x7FFFF) << 5)
         }
         this.buf.writeU8(brOff, nw & 0xFF)
@@ -211,9 +219,12 @@ class JitAsmArm64 {
 
 ## Emits an AAPCS64 integer kernel from a pure-integer leaf BcChunk slice into JitAsmArm64.
 func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm64) -> bool {
-    if startPc < 0 || endPc > len(ch.ops) || startPc >= endPc { return false }
+    nOps = len(ch.ops)
+    if len(ch.ra) != nOps || len(ch.rb) != nOps || len(ch.rc) != nOps { return false }
+    if startPc < 0 || endPc > nOps || startPc >= endPc { return false }
     asm.stpPre(A64_FP, A64_LR)
-    asm.movRR(A64_FP, A64_SP)
+    # MOV X29, SP must use ADD X29, SP, #0 (ORR X29, XZR, X31 encodes XZR = 0!)
+    asm.addRI(A64_FP, A64_SP, 0)
     fLen = endPc - startPc
     pcOff = listFill(fLen + 1, 0)
     brOffs = List<int>()
@@ -221,13 +232,17 @@ func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm
     for pc in range(startPc, endPc) {
         pcOff[pc - startPc] = asm.pos
         op = ch.ops[pc]; a = ch.ra[pc]; b = ch.rb[pc]; cOp = ch.rc[pc]
-        if a > 15 || b > 15 || cOp > 15 {
-            if op != BcOp.LoadInt && op != BcOp.AddImm && op != BcOp.SubImm && op != BcOp.Jmp && op != BcOp.JmpFalse && op != BcOp.ForStep {
-                return false
-            }
+        # Strictly validate every register operand against [0, 15] so FP(X29)/LR(X30)/SP(X31) can never be clobbered
+        if op == BcOp.LoadInt || op == BcOp.LoadNil || op == BcOp.LoadBool || op == BcOp.JmpFalse || op == BcOp.Ret {
+            if a < 0 || a > 15 { return false }
+        } else if op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.ForStep {
+            if a < 0 || a > 15 || b < 0 || b > 15 { return false }
+        } else if op != BcOp.Jmp && op != BcOp.Halt {
+            if a < 0 || a > 15 || b < 0 || b > 15 || cOp < 0 || cOp > 15 { return false }
         }
         if op == BcOp.LoadInt { asm.movImm64(a, b) }
-        else if op == BcOp.LoadNil || op == BcOp.LoadBool { asm.movImm64(a, b) }
+        else if op == BcOp.LoadNil { asm.movImm64(a, 0) }
+        else if op == BcOp.LoadBool { bv64 = 0; if b != 0 { bv64 = 1 }; asm.movImm64(a, bv64) }
         else if op == BcOp.Mov { asm.movRR(a, b) }
         else if op == BcOp.Add { asm.addRR(a, b, cOp) }
         else if op == BcOp.Sub { asm.subRR(a, b, cOp) }
@@ -268,6 +283,10 @@ func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm
         if asm.overflow { return false }
     }
     pcOff[fLen] = asm.pos
+    # Safety fallthrough epilogue so chunks without trailing Ret/Halt cannot run off into garbage memory
+    asm.movz(A64_X0, 0, 0)
+    asm.ldpPost(A64_FP, A64_LR)
+    asm.ret()
     for bi in range(len(brOffs)) {
         rel = brTgts[bi] - startPc
         if rel < 0 || rel > fLen { return false }

@@ -20,22 +20,30 @@ func usParseTypeExpr(p: UsParser) -> str {
 func usParseConditionalType(p: UsParser) -> str {
     t = p.parseUnionType()
     if p.curTok.kind == TokKind.KwExtends {
+        if p.depth > 256 {
+            p.depthExceeded = true
+            p.addErr("E_NESTING_LIMIT", "conditional type nesting depth exceeds limit (256)", "flatten deeply nested conditional types", p.curTok)
+            return t
+        }
+        p.depth += 1
         p.adv()
         ext = p.parseUnionType()
+        res = t
         if p.curTok.kind == TokKind.Question {
             p.adv()
             tr = p.parseTypeExpr()
             p.expect(TokKind.Colon)
             fl = p.parseTypeExpr()
-            return t + " extends " + ext + " ? " + tr + " : " + fl
-        }
-        if ext.endsWith("?") {
+            res = t + " extends " + ext + " ? " + tr + " : " + fl
+        } else if ext.endsWith("?") {
             extClean = ext.readN(0, len(ext) - 1).toStr()
             tr = p.parseTypeExpr()
             p.expect(TokKind.Colon)
             fl = p.parseTypeExpr()
-            return t + " extends " + extClean + " ? " + tr + " : " + fl
+            res = t + " extends " + extClean + " ? " + tr + " : " + fl
         }
+        p.depth -= 1
+        return res
     }
     return t
 }
@@ -96,7 +104,7 @@ func usParseTypeArgList(p: UsParser) -> str {
     sb = StrBuf()
     sb.append("<")
     idx = 0
-    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ge && p.curTok.kind != TokKind.EOF {
+    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ushr && p.curTok.kind != TokKind.Ge && p.curTok.kind != TokKind.EOF {
         taB = p.curTok.startByte
         if idx > 0 { sb.append(", ") }
         sb.append(p.parseTypeExpr())
@@ -114,7 +122,7 @@ func usParseTypeParamDecls(p: UsParser) -> List<str> {
     res = List<str>()
     if p.curTok.kind != TokKind.Lt { return res }
     p.adv()
-    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != TokKind.EOF {
+    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ushr && p.curTok.kind != TokKind.EOF {
         tp = p.expectIdentName().val
         if p.curTok.kind == TokKind.KwExtends || p.curTok.kind == TokKind.Colon {
             p.adv()
@@ -302,6 +310,10 @@ func usParsePrimaryTypeInner(p: UsParser) -> str {
     }
     if t.kind == TokKind.Minus {
         p.adv()
+        if p.curTok.kind == TokKind.EOF {
+            p.addErr("E_PARSE", "unexpected 'end of file'", "expected numeric literal after '-'", p.curTok)
+            return "-"
+        }
         return "-" + p.adv().val
     }
     if t.kind == TokKind.KwTrue { p.adv(); return "true" }
@@ -349,12 +361,27 @@ func usParsePrimaryTypeInner(p: UsParser) -> str {
     }
     # Parenthesized type, tuple `(A, B)`, or function type `(a: T) => R` / `(T) -> R`
     if t.kind == TokKind.LParen {
+        # Linear O(N) lookahead to check whether matching ')' is followed by '=>' or '->'
+        # Avoids O(2^N) backtracking on nested parenthesized types `((((...int...))))`
         st = p.save()
-        sig = p.parseFnSigType(TokKind.FatArrow)
-        if sig.contains(" -> ") {
-            return sig
+        p.adv()
+        parDepth = 1
+        scanSteps = 0
+        while parDepth > 0 && p.curTok.kind != TokKind.EOF && scanSteps < 2048 {
+            if p.curTok.kind == TokKind.LParen { parDepth += 1 }
+            else if p.curTok.kind == TokKind.RParen { parDepth -= 1 }
+            p.adv()
+            scanSteps += 1
         }
+        isFnSig = parDepth == 0 && (p.curTok.kind == TokKind.FatArrow || p.curTok.kind == TokKind.Arrow)
         p.restore(st)
+        if isFnSig {
+            sig = p.parseFnSigType(TokKind.FatArrow)
+            if sig.contains(" -> ") {
+                return sig
+            }
+            p.restore(st)
+        }
         p.adv()
         if p.curTok.kind == TokKind.RParen {
             p.adv()

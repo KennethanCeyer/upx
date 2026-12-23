@@ -1,0 +1,1203 @@
+# Comprehensive up v0.5.0 syntax & stdlib parity test suite for upx.
+
+import os
+import file
+import http
+import UsInterp from interp
+import sandboxTrusted, sandboxStrict from sandbox
+import UsParser, usParseSource from upx_parser
+import usCheckProgram from upx_types
+import TypeRegistry from upx_d_type
+import bcCompileProgram, bcRun from bytecode
+import jitRunWithDeoptFallback from jit
+
+## Helper running a `.up` source string in trusted UsInterp and asserting zero runtime errors.
+func runV05Ok(src: str, fname: str) -> UsInterp {
+    vm = UsInterp(src, fname, sandboxTrusted())
+    vm.runProgram()
+    assert !vm.hasError, "ERR[" + fname + "]: " + vm.errMsg + " @line " + str(vm.errLine)
+    return vm
+}
+
+## Worker helper executing an HTTP client snippet in trusted UsInterp and returning its first output line.
+func runV05HttpClient(code: str) -> str {
+    vmH = UsInterp(code, "v05_http.up", sandboxTrusted())
+    vmH.runProgram()
+    if vmH.hasError { return "ERR:" + vmH.errMsg }
+    if len(vmH.outputs) > 0 { return vmH.outputs[0] }
+    return ""
+}
+
+test "upx v0.5.0 syntax parity: char/octal literals, >>>, forward/backward pipe, trailing blocks, 3-arg range, str/StrSpan < >" {
+    src = """
+import bytes
+import date
+import json
+func dbl(x: int) -> int => x * 2
+func add(x: int, y: int) -> int => x + y
+func runZero(f: () -> int) -> int => f()
+
+func main() {
+    assert b'A' == 65
+    assert b'\\n' == 10
+    assert b'\\t' == 9
+    assert b'\\'' == 39
+    assert b'\\x41' == 65
+    assert b'\\0' == 0
+    assert b'\\r' == 13
+    assert b'\\\\' == 92
+    assert b'\\"' == 34
+    assert c'A' == 65
+    assert c'한' == 54620
+    assert c'\\u0041' == 65
+    assert c'\\u{D55C}' == 54620
+    assert 'q' == "q" && 'hello' == "hello"
+    assert 0o600 == 384
+    assert 0o755 == 493
+
+    neg = -1
+    assert (neg >>> 60) == 15
+    assert (neg >>> 63) == 1
+    u = -1
+    u >>>= 56
+    assert u == 255
+    m = 7
+    m &= 3
+    m |= 8
+    m ^= 1
+    m <<= 2
+    m >>= 1
+    assert m == 20
+    q = -7
+    q //= 2
+    assert q == -4
+    pw = 3
+    pw **= 4
+    assert pw == 81
+
+    assert (5 |> dbl |> add(3)) == 13
+    assert (4 |> (v: int) => v * v) == 16
+    assert (dbl <| 21) == 42
+    assert (add(10) <| dbl <| 6) == 22
+
+    assert runZero { 123 } == 123
+    assert runZero() { 456 } == 456
+    assert runZero { => 789 } == 789
+    xs = [1, 2, 3, 4, 5].filter { it % 2 == 1 }.map { it * 10 }
+    assert len(xs) == 3 && xs[0] == 10 && xs[2] == 50
+
+    s1 = 0
+    for i in range(0, 10, 2) { s1 += i }
+    assert s1 == 20
+    s2 = 0
+    for i in range(10, 0, -3) { s2 += i }
+    assert s2 == 22
+    rl = range(0, 6, 2)
+    assert len(rl) == 3 && rl[2] == 4
+
+    assert "apple" < "banana"
+    assert "banana" > "apple"
+    sp1 = "hello world".readN(0, 5)
+    sp2 = "hello world".readN(6, 5)
+    assert sp1 < sp2
+    assert sp2 > sp1
+    assert "banana".indexOf("na", 3) == 4
+    assert "banana".indexOf("na", 5) == -1
+    assert "A한".codePointAt(0) == 65
+    assert "A한".codePointAt(1) == 54620
+    assert "\\e".byteAt(0) == 27
+    ml = ```hello {1 + 2}
+line2```
+    assert ml == "hello 3\\nline2"
+    ml2 = ```
+lineA```
+    assert ml2 == "\\nlineA"
+    cb = (f: () -> int) => f()
+    assert cb() { 99 } == 99
+    assert (-7 // 2) == -4
+    assert (match 5 { 1..5 => "ex", 5..=5 => "inc", _ => "no" }) == "inc"
+    tup = (11, 22)
+    assert tup.0 == 11 && tup.1 == 22
+    ntup = ((10, 20), (30, 40))
+    assert ntup.0.1 == 20 && ntup.1.0 == 30
+    rngEx = 1..5
+    rngIn = 1..=4
+    assert len(rngEx) == 4 && rngEx[3] == 4 && len(rngIn) == 4 && rngIn[3] == 4
+    chars = ""
+    for ch in "A한b" { chars = chars + ch }
+    assert chars == "A한b"
+    assert "AB".toBytes().toHex() == "4142"
+    assert "AB".toBytes() == bytes.fromStr("AB")
+    assert typeof("AB".toBytes()) == "Bytes"
+    assert typeof(date.of(2024, 2, 29, 0, 0, 0)) == "Date"
+    assert str(date.of(2024, 2, 29, 0, 0, 0)) == "2024-02-29T00:00:00Z"
+    assert date.of(2024, 2, 29, 0, 0, 0) == date.of(2024, 2, 29, 0, 0, 0)
+    assert typeof(ByteBuf(4)) == "ByteBuf" && str(ByteBuf(4).pushStr("ok")) == "ok"
+    assert typeof(json.parse("1")) == "Json" && str(json.parse("1")) == "1"
+    assert typeof(Chan(2)) == "Chan" && typeof(CancelToken()) == "CancelToken"
+    arrE = [1, 2, 3]
+    for (let ai = 0; ai < 3; arrE[ai] += 10, ai += 1) {}
+    assert arrE[0] == 11 && arrE[2] == 13
+    objE = { x: 5 }
+    (objE.x += 7)
+    assert objE.x == 12
+    assert ([1, 2] is List) && (Map() is Map) && (Set<int>() is Set)
+    print("SYNTAX_OK")
+}
+"""
+    p = usParseSource(src, "v05_syn.up")
+    assert(len(p.diags) == 0)
+    reg = TypeRegistry()
+    ds = usCheckProgram(p, reg)
+    assert(len(ds) == 0)
+    vm = runV05Ok(src, "v05_syn.up")
+    assert(len(vm.outputs) == 1 && vm.outputs[0] == "SYNTAX_OK")
+}
+
+test "upx v0.5.0 language parity: class defaults, named args, var globals, List.sort(cmp), mutable closures, @embed" {
+    src = """
+var gCnt: int = 10
+
+class Cfg {
+    host: str = "localhost"
+    port: int = 8080
+    tls: bool = true
+}
+
+class SubCfg extends Cfg {
+    workers: int = 4
+}
+
+class Pt {
+    pub x: int
+    priv y: int
+}
+
+func bump() { gCnt += 5 }
+
+func makeCounter(start: int) -> () -> int {
+    n = start
+    return () => {
+        n += 1
+        return n
+    }
+}
+
+func main() {
+    c0 = Cfg()
+    assert c0.host == "localhost" && c0.port == 8080 && c0.tls == true
+    c1 = Cfg(port = 9090)
+    assert c1.host == "localhost" && c1.port == 9090
+    sc = SubCfg()
+    assert sc.host == "localhost" && sc.workers == 4
+
+    bump()
+    assert gCnt == 15
+
+    nums = [3, 1, 4, 1, 5, 9, 2]
+    nums.sort((a, b) => b - a)
+    assert nums[0] == 9 && nums[6] == 1
+
+    pts = [Pt(2, 10), Pt(1, 20), Pt(2, 30)]
+    pts.sort((a, b) => a.x - b.x)
+    assert pts[0].x == 1 && pts[1].y == 10 && pts[2].y == 30
+
+    cA = makeCounter(10)
+    assert cA() == 11 && cA() == 12
+
+    finOrder = List<int>()
+    caughtMsg = ""
+    try {
+        try {
+            throw "rethrow-upx"
+        } finally {
+            finOrder.push(3)
+            finOrder.push(1)
+            finOrder.sort((a, b) => a - b)
+        }
+    } catch e {
+        caughtMsg = str(e)
+    }
+    assert len(finOrder) == 2 && finOrder[0] == 1 && finOrder[1] == 3
+    assert caughtMsg == "rethrow-upx"
+
+    embS = @embed("../LICENSE")
+    embB = @embedBytes("../LICENSE")
+    assert len(embS) > 100 && embB.len() == len(embS)
+    print("LANG_OK")
+}
+"""
+    vm = runV05Ok(src, "tests/v05_lang.up")
+    assert(len(vm.outputs) == 1 && vm.outputs[0] == "LANG_OK")
+}
+
+test "upx v0.5.0 stdlib parity: bytes, ByteBuf, crypto, date, random, math, json, strings, path, encoding, compress, serde, chan" {
+    src = """
+import bytes
+import crypto
+import date
+import random
+import math
+import json
+import strings
+import path
+import encoding
+import compress
+import toml
+import yaml
+import csv
+import chan
+import regex
+import io
+
+func main() {
+    b = bytes.alloc(16)
+    b[0] = 0xAB
+    b.set(1, 0xCD)
+    assert b[0] == 171 && b.get(1) == 205
+    b[0] += 1
+    b[0] ^= 0x0F
+    assert b[0] == ((172 ^ 0x0F) & 255)
+    assert b.slice(0, 2).concat(bytes.fromStr("Z")).len() == 3
+    assert bytes.fromStr("A").xor(bytes.fromStr("A"))[0] == 0
+    b.writeU16Be(0, 0x1234); assert b.readU16Be(0) == 0x1234
+    b.writeU16Le(0, 0x1234); assert b.readU16Le(0) == 0x1234
+    b.writeI16Le(2, -1234); assert b.readI16Le(2) == -1234
+    b.writeI16Be(2, -567); assert b.readI16Be(2) == -567
+    b.writeU32Le(4, 0x12345678); assert b.readU32Le(4) == 0x12345678
+    b.writeU32Be(4, 0x12345678); assert b.readU32Be(4) == 0x12345678
+    b.writeI32Le(4, -42); assert b.readI32Le(4) == -42
+    b.writeI32Be(4, -1000); assert b.readI32Be(4) == -1000
+    b.writeI64Le(8, 123456789); assert b.readI64Le(8) == 123456789
+    b.writeI64Be(8, 987654321); assert b.readI64Be(8) == 987654321
+    b.writeF32Le(0, 1.25); assert b.readF32Le(0) == 1.25
+    b.writeF32Be(0, 2.75); assert b.readF32Be(0) == 2.75
+    b.writeF64Le(8, 3.5); assert b.readF64Le(8) == 3.5
+    b.writeF64Be(8, 2.5); assert b.readF64Be(8) == 2.5
+    b.setF32(0, 3.25); assert b.getF32(0) == 3.25
+    b.setU32(1, 777); assert b.getU32(1) == 777
+    b.setI32(1, -777); assert b.getI32(1) == -777
+
+    bb = bytes.buf(32)
+    assert bb.cap() >= 32
+    bb.push(1).pushU16Le(2).pushU16Be(3).pushU32Le(4).pushU32Be(5)
+    bb.pushI64Le(6).pushI64Be(7).pushF32Le(1.5).pushF32Be(2.5).pushF64Le(3.5).pushF64Be(4.5)
+    bb.pushBytes(bytes.fromStr("xy")).pushStr("ok")
+    assert bb.len() > 40
+    bb.clear()
+    bb.push(9).pushStr("ok")
+    assert len(bb) == 3 && bb[0] == 9
+    bb[0] = 65
+    bb.set(1, 66)
+    assert bb.get(0) == 65 && bb.toStr() == "ABk"
+    ob = bb.toBytes()
+    assert ob.equals(bytes.fromHex(ob.toHex()))
+    assert bytes.concat(bytes.fromStr("a"), bytes.fromStr("b")).toStr() == "ab"
+    assert bytes.toStr(bytes.slice(bytes.fromStr("abcdef"), 1, 4)) == "bcd"
+    assert bytes.toHex(bytes.fromStr("AB")) == "4142"
+    assert bytes.fnv1a64(bytes.fromStr("hello")) == strings.fnv1a64("hello")
+    bb2 = ByteBuf(16)
+    bb2.push(1)
+    assert bb2.len() == 1
+
+    nulA = bytes.alloc(4)
+    nulA[0] = b'a'; nulA[1] = 0; nulA[2] = b'b'; nulA[3] = 1
+    assert crypto.sha256Bytes(nulA).len() == 32
+    assert len(crypto.sha256HexBytes(nulA)) == 64
+    assert crypto.sha1HexBytes(bytes.fromStr("abc")) == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert crypto.sha1Bytes(bytes.fromStr("abc")).len() == 20
+    assert crypto.md5HexBytes(bytes.fromStr("abc")) == "900150983cd24fb0d6963f7d28e17f72"
+    assert crypto.md5Bytes(bytes.fromStr("abc")).len() == 16
+    assert crypto.hmacSha256HexBytes(bytes.fromStr("Jefe"), bytes.fromStr("what do ya want for nothing?")) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    assert crypto.hmacSha256Bytes(bytes.fromStr("k"), nulA).len() == 32
+    assert crypto.pbkdf2Sha256(bytes.fromStr("password"), bytes.fromStr("salt"), 1, 32).toHex() == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+    assert crypto.constEqBytes(nulA, nulA)
+    k32 = bytes.alloc(32).fill(7)
+    n12 = bytes.alloc(12).fill(3)
+    ct = crypto.chacha20XorBytes(k32, n12, 1, nulA)
+    assert crypto.chacha20XorBytes(k32, n12, 1, ct).equals(nulA)
+    sealed = crypto.aeadSealBytes(k32, n12, bytes.fromStr("aad"), nulA)
+    assert crypto.aeadVerifyBytes(k32, n12, bytes.fromStr("aad"), sealed)
+    assert crypto.aeadOpenBytes(k32, n12, bytes.fromStr("aad"), sealed).equals(nulA)
+    assert crypto.randomBytes(8).len() == 8 && len(crypto.randomHex(4)) == 8
+
+    d = date.of(2024, 2, 29, 13, 45, 59)
+    assert d.year() == 2024 && d.month() == 2 && d.day() == 29
+    assert d.hour() == 13 && d.minute() == 45 && d.second() == 59 && d.weekday() == 4
+    assert d.iso() == "2024-02-29T13:45:59Z"
+    assert d.formatDate() == "2024-02-29" && d.formatTime() == "13:45:59"
+    assert d.addDays(1).formatDate() == "2024-03-01"
+    assert d.addSeconds(60).diffSeconds(d) == 60
+    assert date.parseIso("2026-12-22T04:05:06Z").year() == 2026
+    assert date.fromUnix(0).iso() == "1970-01-01T00:00:00Z"
+    assert date.now().unix() > 1700000000 && date.utc().unix() > 1700000000
+
+    random.seed(42)
+    r1 = random.u64()
+    random.seed(42)
+    assert random.u64() == r1
+    assert random.int(10, 20) >= 10
+    assert random.float() >= 0.0 && random.rangeFloat(1.0, 2.0) >= 1.0
+    _ = random.bool()
+    assert random.bytes(8).len() == 8
+
+    assert math.bitsToFloat(math.floatToBits(1.5)) == 1.5
+    assert math.bitsToF32(math.f32ToBits(1.5)) == 1.5
+    assert math.clamp(5.0, 0.0, 3.0) == 3.0
+    assert math.round(2.6) == 3.0 && math.trunc(2.9) == 2.0
+    assert math.isFinite(1.0) && !math.isNan(1.0) && !math.isInf(1.0)
+    assert math.pi() > 3.14 && math.e() > 2.71
+    _ = math.sin(0.0) + math.cos(0.0) + math.tan(0.0) + math.tanh(0.0) + math.asin(0.0) + math.acos(1.0) + math.atan(0.0) + math.atan2(0.0, 1.0) + math.hypot(3.0, 4.0) + math.fmod(5.5, 2.0) + math.exp(0.0) + math.log(1.0) + math.log2(2.0) + math.log10(10.0)
+
+    assert json.quote("a\\"b") == "\\"a\\\\\\"b\\""
+    assert strings.padLeft("7", 3, "0") == "007"
+    assert strings.padRight("hi", 4, ".") == "hi.."
+    assert strings.fromCodePoint(54620) == "한"
+    assert strings.utf8ByteLen(237) == 3 && strings.charWidth(54620) == 2
+    assert strings.levenshtein("kitten", "sitting") == 3
+    assert strings.repeat("ab", 3) == "ababab"
+    assert strings.join(["x", "y", "z"], "-") == "x-y-z"
+
+    s = Set<int>()
+    s.add(10); s.add(20)
+    sSum = 0
+    for sv in s { sSum += sv }
+    assert sSum == 30 && len(s.values()) == 2
+
+    assert path.join("a", "b.up") == "a/b.up"
+    assert path.base("a/b.up") == "b.up" && path.dir("a/b.up") == "a" && path.ext("a/b.up") == ".up"
+    assert path.isAbs("/tmp")
+
+    b64 = encoding.base64EncodeBytes(nulA)
+    assert encoding.base64DecodeBytes(b64).equals(nulA)
+    b64u = encoding.base64UrlEncodeBytes(nulA)
+    assert encoding.base64UrlDecodeBytes(b64u).equals(nulA)
+    assert encoding.urlDecode(encoding.urlEncode("a b")) == "a b"
+    assert encoding.htmlEscape("<a>") == "&lt;a&gt;"
+    assert encoding.htmlUnescape("&lt;a&gt;") == "<a>"
+    assert encoding.utf8Len("A한") == 2
+    assert encoding.hexDecodeBytes(encoding.hexEncodeBytes(nulA)).equals(nulA)
+
+    assert compress.crc32("hello") == compress.crc32Bytes(bytes.fromStr("hello"))
+    assert compress.adler32("hello") == compress.adler32Bytes(bytes.fromStr("hello"))
+    assert compress.xxhash64("hello") == compress.xxhash64Bytes(bytes.fromStr("hello"))
+    gz = compress.gzipCompressBytes(nulA)
+    assert compress.gzipDecompress(gz).equals(nulA)
+    zl = compress.zlibCompressBytes(nulA)
+    assert compress.zlibDecompress(zl).equals(nulA)
+
+    re = regex.compile("ab+c")
+    assert re.isValid() && re.isMatch("zzabbbczz")
+    assert re.find("zzabbbczz") == "abbbc"
+    assert re.findIndex("zzabbbczz") == 2
+    assert re.count("abc abbc") == 2
+    assert re.replaceAll("abc abbc", "X") == "X X"
+    assert regex.isMatch("^hi$", "hi") && regex.find("[0-9]+", "a123b") == "123" && regex.replaceAll("a", "aba", "z") == "zbz"
+
+    tJ = toml.parse("k = 42")
+    assert tJ.get("k").asInt() == 42 && toml.stringify(tJ).contains("42")
+    yJ = yaml.parse("k: 7")
+    assert yJ.get("k").asInt() == 7 && yaml.stringify(yJ).contains("7")
+    cJ = csv.parse("a,b\\n1,2")
+    assert cJ.len() == 2 && csv.stringify(cJ).contains("a,b")
+    tsvJ = csv.parseTsv("a\\tb\\n1\\t2")
+    assert tsvJ.len() == 2 && csv.stringifyTsv(tsvJ).contains("a\\tb")
+
+    ch = chan.new(4)
+    assert !ch.isClosed()
+    _ = ch.send(99).send(100)
+    assert ch.recv() == 99 && chan.recv(ch) == 100
+    _ = ch.close()
+    assert ch.isClosed() && chan.isClosed(ch)
+    ch2 = Chan(4)
+    _ = ch2.send(5)
+    assert ch2.recv() == 5
+
+    tok = CancelToken()
+    assert !tok.isCancelled()
+    _ = tok.afterMs(60000)
+    assert !tok.isCancelled()
+    _ = tok.trigger()
+    assert tok.isCancelled()
+
+    fg = FlowGroup()
+    _ = fg.chan(4)
+    fgt = fg.token()
+    assert !fgt.isCancelled()
+    _ = fg.cancel()
+    assert fgt.isCancelled()
+    assert fg.doneCount() == 0 && fg.waitAny() == -1
+
+    io.flush()
+    _ = io.stdinReady(0)
+    print("STDLIB_OK")
+}
+"""
+    vm = runV05Ok(src, "v05_std.up")
+    assert(len(vm.outputs) == 1 && vm.outputs[0] == "STDLIB_OK")
+}
+
+test "upx v0.5.0 system parity: file.*, os.*, process.run, process.spawn, and sandbox enforcement" {
+    src = """
+import file
+import os
+import process
+import bytes
+import crypto
+
+func main() {
+    td = file.tempDir() + "/upx_v05_sys_" + str(os.pid())
+    _ = file.removeAll(td)
+    assert file.mkdirAll(td + "/sub")
+    f1 = td + "/a.txt"
+    _ = file.writeAll(f1, "L1\\n")
+    _ = file.append(f1, "L2\\n")
+    assert file.readAll(f1) == "L1\\nL2\\n"
+    assert file.isFile(f1) && !file.isDir(f1) && !file.isSymlink(f1)
+    assert len(file.listDir(td)) >= 1
+
+    fb = td + "/b.bin"
+    raw = bytes.fromStr("ABCD")
+    _ = file.writeBytes(fb, raw)
+    _ = file.appendBytes(fb, raw)
+    assert file.size(fb) == 8 && file.readBytes(fb).len() == 8
+    assert file.readBytesRange(fb, 1, 2).toStr() == "BC"
+    assert file.tryReadAll(f1) == "L1\\nL2\\n"
+    fh = td + "/h.bin"
+    assert file.writeHex(fh, "4142") == 2 && file.readHex(fh) == "4142"
+    _ = os.args()
+    assert crypto.sha256File(fb) == crypto.sha256HexBytes(bytes.concat(raw, raw))
+
+    f2 = td + "/sub/c.txt"
+    assert file.copy(f1, f2)
+    assert file.chmod(f2, 0o600)
+    f3 = td + "/sub/d.txt"
+    assert file.rename(f2, f3)
+    assert file.exists(f3)
+
+    if os.platform() != "windows" {
+        sl = td + "/link.txt"
+        assert file.symlink(f1, sl)
+        assert file.isSymlink(sl) && file.readLink(sl) == f1
+    }
+    assert file.remove(f3)
+    assert file.mkdir(td + "/d1") && file.rmdir(td + "/d1")
+
+    assert os.platform() != "" && os.arch() != "" && os.homeDir() != "" && os.pid() > 0
+    _ = os.setEnv("UPX_V05_ENV_TEST", "ok")
+    assert os.hasEnv("UPX_V05_ENV_TEST") && os.env("UPX_V05_ENV_TEST") == "ok"
+    assert os.unsetEnv("UPX_V05_ENV_TEST") && !os.hasEnv("UPX_V05_ENV_TEST")
+    if os.platform() != "windows" {
+        assert os.lookPath("sh") != ""
+        r1 = process.run(["sh", "-c", "printf out; printf err >&2; exit 3"], td, "", 5000)
+        assert r1.code() == 3 && !r1.ok() && !r1.timedOut() && r1.stdout() == "out" && r1.stderr() == "err"
+        ch = process.spawn(["cat"], td)
+        assert ch.pid() > 0 && ch.alive()
+        _ = ch.write("hi\\n")
+        _ = ch.writeBytes(bytes.fromStr("bye\\n"))
+        ch.closeStdin()
+        assert ch.readLine() == "hi"
+        assert ch.read(16).trim() == "bye"
+        assert ch.readStderr(8) == ""
+        assert ch.wait() == 0
+        ch.close()
+        assert process.exec("true") == 0
+        assert process.capture("echo hi").trim() == "hi"
+    }
+    assert file.removeAll(td)
+    print("SYS_OK")
+}
+"""
+    vm = runV05Ok(src, "v05_sys.up")
+    assert(len(vm.outputs) == 1 && vm.outputs[0] == "SYS_OK")
+
+    # Verify strict sandbox blocks process/http/file mutations
+    sVm = UsInterp("import process\nprocess.exec(\"true\")", "sb.up", sandboxStrict())
+    sVm.runProgram()
+    assert(sVm.hasError)
+    hVm = UsInterp("import http\nhttp.getUrl(\"http://127.0.0.1:1/x\")", "h1.up", sandboxStrict())
+    hVm.runProgram()
+    assert(hVm.hasError)
+    pAllow = sandboxStrict()
+    pAllow.allowNet = true
+    pAllow.allowedNetHosts = ["allowed.example"]
+    hVm2 = UsInterp("import http\nhttp.getUrl(\"http://blocked.example/x\")", "h2.up", pAllow)
+    hVm2.runProgram()
+    assert(hVm2.hasError)
+    hVm3 = UsInterp("import http\nhttp.postUrl(\"http://blocked.example/x\", \"a\")", "h3.up", pAllow)
+    hVm3.runProgram()
+    assert(hVm3.hasError)
+    hVm4 = UsInterp("import http\nhttp.request(\"GET\", \"http://blocked.example/x\")", "h4.up", pAllow)
+    hVm4.runProgram()
+    assert(hVm4.hasError)
+}
+
+test "upx v0.5.0 typechecker: JS/TS number interoperability and DOM/Web globals" {
+    tsSrc = """
+let total: number = 0
+total += 1
+const scaled = total * 0.5 + 1
+let saved = null
+saved = "ok"
+const tick = (n: number): number => {
+    if (n <= 0) return 0
+    return tick(n - 1)
+}
+const arr: List<str> = ["a", "b", "c"]
+const sub = arr.slice(0, total)
+const n = Number("42") + 1
+const hasNotif = typeof Notification !== "undefined"
+const hasCaches = typeof caches !== "undefined"
+const hasMc = typeof MessageChannel !== "undefined"
+const hasEs = typeof EventSource !== "undefined"
+const hasIo = typeof IntersectionObserver !== "undefined"
+const hasXhr = typeof XMLHttpRequest !== "undefined"
+"""
+    p = usParseSource(tsSrc, "web_compat.upx")
+    assert(len(p.diags) == 0)
+    reg = TypeRegistry()
+    ds = usCheckProgram(p, reg)
+    assert(len(ds) == 0)
+}
+
+test "upx v0.5.0 coverage: full stdlib typecheck, live HTTP client, lexer char diagnostics, and pipe/assign edges" {
+    # 1. Static typecheck across all v0.5.0 stdlib modules and handle types
+    tcSrc = """
+import bytes
+import crypto
+import date
+import random
+import math
+import json
+import strings
+import path
+import file
+import os
+import io
+import process
+import http
+import net
+import chan
+import regex
+import encoding
+import compress
+import toml
+import yaml
+import csv
+
+class PipeBox {
+    func inc(x: int) -> int => x + 1
+}
+
+func checkAllStdlib() -> int {
+    b: Bytes = bytes.alloc(8)
+    _ = b.set(0, 65).fill(1).copyFrom(0, b, 0, 1).slice(0, 4).concat(b).xor(b)
+    _ = b.writeU16Le(0, 1).writeF32Le(0, 1.0).setF32(0, 1.0).setU32(0, 1).setI32(0, -1)
+    s1: str = b.toStr() + b.toHex() + bytes.toStr(b) + bytes.toHex(b)
+    eq1: bool = b.equals(b)
+    f1: float = b.readF32Le(0) + b.readF32Be(0) + b.readF64Le(0) + b.readF64Be(0) + b.getF32(0)
+    i1: int = b.len() + b.get(0) + bytes.fnv1a64(b)
+
+    bb: ByteBuf = bytes.buf(16)
+    _ = bb.push(1).pushStr("a").pushBytes(b)
+    i2: int = bb.len() + bb.cap() + bb.get(0)
+    b2: Bytes = bb.toBytes()
+    s2: str = bb.toStr()
+
+    d: Date = date.of(2024, 1, 1, 0, 0, 0)
+    d2: Date = d.addDays(1).addSeconds(5)
+    s3: str = d2.iso() + d2.formatDate() + d2.formatTime()
+    i3: int = d2.year() + d2.diffSeconds(d)
+
+    random.seed(1)
+    rb: Bytes = random.bytes(4)
+    rf: float = random.float() + random.rangeFloat(0.0, 1.0)
+    rbl: bool = random.bool()
+    ri: int = random.u64() + random.int(0, 5)
+
+    si: int = strings.utf8ByteLen(65) + strings.charWidth(65) + strings.levenshtein("a", "b") + strings.fnv1a64("a")
+    ss: str = strings.padLeft("1", 2, "0") + strings.padRight("1", 2, "0") + strings.fromCodePoint(65)
+    pb: bool = path.isAbs("/")
+    ps: str = path.join("a", "b")
+
+    cb1: bool = crypto.constEqBytes(b, b) && crypto.aeadVerifyBytes(b, b, b, b)
+    cs1: str = crypto.sha256HexBytes(b) + crypto.sha256("a")
+    cby: Bytes = crypto.sha256Bytes(b)
+    cby2: Bytes = crypto.pbkdf2Sha256(b, b, 1, 16)
+    cby3: Bytes = crypto.randomBytes(8)
+
+    eb: Bytes = encoding.base64DecodeBytes("QQ==")
+    ei: int = encoding.utf8Len("hi")
+    ebl: bool = encoding.utf8Valid("hi")
+    es: str = encoding.base64EncodeBytes(b)
+
+    ci: int = compress.crc32("a") + compress.adler32("a") + compress.xxhash64("a")
+    cl: List<str> = compress.zipList(b)
+    cby4: Bytes = compress.gzipCompressBytes(b)
+
+    fs1: str = file.tempDir() + file.readAll("a") + file.readLink("a")
+    fb1: Bytes = file.readBytes("a")
+    fl1: List<str> = file.listDir(".")
+    fi1: int = file.size("a") + file.append("a", "b")
+    fbl: bool = file.exists("a")
+
+    oi1: int = os.pid() + os.ppid() + os.cpuCount() + os.rssBytes()
+    obl: bool = os.hasEnv("PATH") && os.setEnv("A", "B") && os.unsetEnv("A")
+    oa: List<str> = os.args()
+    os1: str = os.platform() + os.arch() + os.homeDir() + os.lookPath("sh")
+
+    ios: str = io.readLine() + io.readAll()
+    iob: Bytes = io.readAllBytes()
+    iob2: Bytes = io.readExact(1)
+    iobl: bool = io.stdinReady(0)
+    ioi: int = io.writeBytes(b)
+    io.flush()
+
+    ns1: str = net.resolve("127.0.0.1")
+    nb1: Bytes = net.readBytesFd(0, 1)
+    ni1: int = net.closeFd(-1)
+
+    mbl: bool = math.isNaN(1.0) || math.isInf(1.0) || math.isFinite(1.0)
+    mi1: int = math.floatToBits(1.0) + math.f32ToBits(1.0)
+    mf1: float = math.bitsToFloat(0) + math.pi()
+
+    tj: Json = toml.parse("a = 1")
+    yj: Json = yaml.parse("a: 1")
+    cj: Json = csv.parse("a,b\\n1,2")
+    ts1: str = toml.stringify(tj) + yaml.stringify(yj) + csv.stringify(cj) + csv.stringifyTsv(cj) + json.quote("x")
+    jb: bool = tj.isValid() && tj.has("a") && tj.asBool() && tj.isNull()
+    js: str = tj.kind() + tj.asStr() + tj.stringify()
+    ji: int = tj.len() + tj.asInt()
+    jf: float = tj.asFloat()
+    jk: List<str> = tj.keys()
+    _ = tj.get("a").setStr("k", "v")
+
+    re: Regex = regex.compile("a+")
+    reb: bool = re.isValid() && re.isMatch("aa") && regex.isMatch("a", "a")
+    rei: int = re.findIndex("aa") + re.count("aa")
+    res: str = re.find("aa") + regex.find("a", "a")
+
+    sp: StrSpan = "hello".readN(0, 3)
+    spi: int = sp.len() + sp.byteAt(0) + sp.indexOf("e")
+    spb: bool = sp.startsWith("h") && sp.endsWith("l") && sp.contains("e")
+    sps: str = sp.toStr() + sp.trim()
+    tb: Bytes = "hi".toBytes()
+
+    pr: ProcessResult = process.run(["true"])
+    pri: int = pr.code()
+    prb: bool = pr.ok() && pr.timedOut()
+    prs: str = pr.stdout() + pr.stderr()
+    cp: ChildProcess = process.spawn(["cat"])
+    cpi: int = cp.pid() + cp.write("a") + cp.writeBytes(b) + cp.wait()
+    cpb: bool = cp.alive() && cp.kill()
+    cps: str = cp.read(4) + cp.readStderr(4) + cp.readLine()
+    cp.closeStdin()
+    _ = process.exec("true")
+    _ = process.capture("true")
+
+    hr: HttpResponse = http.request("GET", "http://127.0.0.1:1/")
+    hr2: HttpResponse = http.getUrl("http://127.0.0.1:1/")
+    hr3: HttpResponse = http.postUrl("http://127.0.0.1:1/", "x")
+    hri: int = hr.status()
+    hrb: bool = hr.ok()
+    hrby: Bytes = hr.bodyBytes()
+    hrs: str = hr.body() + hr.header("x") + hr.headersRaw()
+
+    ch: Chan = chan.new(2)
+    _ = ch.send(1).close()
+    _ = chan.send(ch, 2)
+    chi: int = ch.recv() + chan.recv(ch)
+    chb: bool = ch.isClosed() && chan.isClosed(ch)
+
+    tk: CancelToken = CancelToken()
+    _ = tk.afterMs(10).trigger()
+    tkb: bool = tk.isCancelled()
+
+    fg: FlowGroup = FlowGroup()
+    _ = fg.chan(2)
+    _ = fg.token()
+    _ = fg.cancel()
+    fgi: int = fg.count() + fg.doneCount() + fg.waitAny()
+    fgl: List<unknown> = fg.waitAll()
+
+    pbx = PipeBox()
+    pv1 = 5 |> pbx.inc
+    pv2 = pbx.inc <| pv1
+    pv3 = ((v: int) => v + 1) <| pv2
+    return i1 + i2 + i3 + ri + si + ci + fi1 + oi1 + ioi + ni1 + mi1 + ji + rei + spi + pri + cpi + hri + chi + fgi + pv3
+}
+"""
+    pTc = usParseSource(tcSrc, "v05_tc_all.up")
+    assert(len(pTc.diags) == 0)
+    regTc = TypeRegistry()
+    dsTc = usCheckProgram(pTc, regTc)
+    assert(len(dsTc) == 0)
+
+    # 2. Lexer char/byte literal diagnostics & multi-byte UTF-8 codepoints (2-byte, 3-byte, 4-byte)
+    pOk = usParseSource("a = b'\\e' + c'é' + c'한' + c'😀'\n", "lex_utf8.up")
+    assert(len(pOk.diags) == 0)
+    pBadEsc1 = usParseSource("a = b'\\q'\n", "lex_bad_esc1.up")
+    assert(len(pBadEsc1.diags) > 0)
+    pBadEsc2 = usParseSource("a = c'\\u{xyz}'\n", "lex_bad_esc2.up")
+    assert(len(pBadEsc2.diags) > 0)
+    pErr1 = usParseSource("a = b''\n", "lex_e1.up")
+    assert(len(pErr1.diags) > 0)
+    pErr2 = usParseSource("a = b'ab'\n", "lex_e2.up")
+    assert(len(pErr2.diags) > 0)
+    pErr3 = usParseSource("a = b'한'\n", "lex_e3.up")
+    assert(len(pErr3.diags) > 0)
+    pErr4 = usParseSource("a = b'", "lex_e4.up")
+    assert(len(pErr4.diags) > 0)
+    pErr5 = usParseSource("a = b'a", "lex_e5.up")
+    assert(len(pErr5.diags) > 0)
+
+    # 3. Runtime pipe to method/lambda, expression assignments, copyFrom, OS info, CancelToken expiry, sandbox checks
+    rtSrc = """
+import bytes
+import os
+import file
+import io
+import process
+import chan
+
+class PBox {
+    base: int = 10
+    func addBase(x: int) -> int => this.base + x
+}
+
+func main() {
+    pb = PBox()
+    assert (5 |> pb.addBase) == 15
+    assert (pb.addBase <| 7) == 17
+    assert (((v: int) => v * 3) <| 4) == 12
+
+    b1 = bytes.fromStr("ABCD")
+    b2 = bytes.fromStr("xy")
+    _ = b1.copyFrom(1, b2, 0, 2)
+    assert b1.toStr() == "AxyD"
+
+    m = Map<str, int>()
+    xs = [1, 2]
+    bE = bytes.fromStr("AB")
+    bbE = ByteBuf(4).pushStr("CD")
+    for (let ai = 0; ai < 1; m["a"] = 5, m["a"] += 3, xs[0] = 9, bE[0] = 67, bE[1] += 1, bbE[0] = 69, bbE[1] += 1, ai += 1) {}
+    assert m["a"] == 8 && xs[0] == 9 && bE.toStr() == "CC" && bbE.toStr() == "EE"
+    nestT = ```outer {`inner`} end```
+    assert nestT == "outer inner end"
+    rawT = ```a\\nb{1 + 1}```
+    assert len(rawT) == 5 && rawT.byteAt(1) == 92 && rawT.byteAt(2) == 110 && rawT.byteAt(4) == 50
+    flagOk = 0
+    if [1, 2, 3].any { it > 2 } => flagOk = 1
+    assert flagOk == 1
+
+    bbConv = ByteBuf(8)
+    _ = bbConv.pushStr("hi")
+    assert bytes.toStr(bbConv) == "hi" && bytes.toStr("yo") == "yo"
+
+    _ = os.hostname()
+    assert os.ppid() >= 0 && os.cpuCount() >= 1 && os.rssBytes() >= 0
+
+    assert format("{:.2f}-{}", 3.14159, "ok") == "3.14-ok"
+    assert byte("A") == 65 && byte(2.9) == 2 && float("2.5") == 2.5
+    assert hash(true) == 1 && hash(false) == 0 && hash(1.5) != 0
+    e1 = Error(404)
+    e2 = Error("oops")
+    e3 = Error(500, "srv")
+    assert str(e1) != "" && str(e2) != "" && str(e3) != ""
+    fLst = freeze([1, 2])
+    fObj = freeze({ a: 1 })
+    assert isFrozen(fLst) && isFrozen(fObj) && !isFrozen(1)
+    assertEq(1, 1); assertNe(1, 2); assertTrue(true); assertFalse(false)
+    assertLt(1, 2); assertGt(2, 1); assertLe(1, 1); assertGe(2, 2)
+    assert unwrapOr(nil, 7) == 7 && unwrapOr(5, 7) == 5 && expect(9) == 9
+
+    ch = chan.new(4)
+    assert str(ch) == "<Chan>" && typeof(ch) == "Chan"
+    _ = chan.send(ch, 55)
+    assert ch.recv() == 55
+    assert ch.recv() == 0
+    _ = chan.close(ch)
+    assert chan.isClosed(ch)
+
+    tk = CancelToken()
+    assert str(tk) == "<CancelToken>" && typeof(tk) == "CancelToken"
+    _ = tk.afterMs(1)
+    if os.platform() != "windows" {
+        prS = process.run(["sleep", "0.02"])
+        assert str(prS) == "<ProcessResult>" && typeof(prS) == "ProcessResult"
+        assert tk.isCancelled()
+        chK = process.spawn(["sleep", "5"])
+        assert str(chK) == "<ChildProcess>" && typeof(chK) == "ChildProcess"
+        assert chK.kill()
+        _ = chK.wait()
+        chK.close()
+    }
+    print("COV_RT_OK")
+}
+"""
+    vmRt = runV05Ok(rtSrc, "v05_cov_rt.up")
+    assert(len(vmRt.outputs) == 1 && vmRt.outputs[0] == "COV_RT_OK")
+
+    # 3b. Bytecode VM v0.5.0 ops: float floor-div, float mod, string indexing, float/str AddImm/SubImm
+    bcSrc = """
+func main() {
+    a = 7.5
+    b = 2.0
+    q = a // b
+    m = a % b
+    q2 = -7.5 // 2.0
+    m2 = -7.5 % 2.0
+    fAdd = a + 1
+    fSub = a - 1
+    s = "hello"
+    sAdd = s + 1
+    c0 = s[0]
+    cn = s[-1]
+    xs = [1, 2]
+    same = xs == xs
+    print(str(q) + "|" + str(m) + "|" + str(q2) + "|" + str(m2) + "|" + str(fAdd) + "|" + str(fSub) + "|" + sAdd + "|" + c0 + cn + "|" + str(same))
+}
+"""
+    pBc = UsParser(bcSrc, "v05_bc.up")
+    pBc.parseProgram()
+    assert(len(pBc.diags) == 0)
+    chBc = bcCompileProgram(pBc, "v05_bc.up")
+    assert(chBc.ok)
+    bcOuts = List<str>()
+    errBc = bcRun(chBc, sandboxTrusted(), bcOuts)
+    assert(errBc == "" && len(bcOuts) == 1 && bcOuts[0].contains("hello1|ho|true"))
+
+    # Bytecode VM float div/mod by zero & string OOB error checks
+    for badSrc in ["func main() { x = 1.5 // 0.0; print(x) }", "func main() { x = 1.5 % 0.0; print(x) }", "func main() { s = \"hi\"; print(s[9]) }"] {
+        pBad = UsParser(badSrc, "bc_bad.up")
+        pBad.parseProgram()
+        cBad = bcCompileProgram(pBad, "bc_bad.up")
+        if cBad.ok {
+            bOuts = List<str>()
+            eBad = bcRun(cBad, sandboxTrusted(), bOuts)
+            assert(eBad != "")
+        }
+    }
+
+    # 4. Sandbox denials & builtin runtime error paths
+    sbCases = [
+        "import io\n_ = io.readLine()",
+        "import crypto\n_ = crypto.sha256File(\"/etc/hosts\")",
+        "import file\n_ = file.copy(\"/etc/hosts\", \"/tmp/no\")",
+        "import file\n_ = file.rename(\"/etc/hosts\", \"/tmp/no\")",
+        "import file\n_ = file.symlink(\"/etc/hosts\", \"/tmp/no\")",
+        "_ = range(0, 5, 0)",
+        "_ = expect(nil, \"missing\")",
+        "assertEq(1, 2)",
+        "assertNe(1, 1)",
+        "assertTrue(false)",
+        "assertFalse(true)",
+        "assertLt(2, 1)",
+        "assertGt(1, 2)",
+        "assertLe(2, 1)",
+        "assertGe(1, 2)",
+        "clear(freeze([1]))",
+        "clear(freeze({ a: 1 }))",
+        "_ = copy(freeze([1]), [2])"
+    ]
+    for ci in range(len(sbCases)) {
+        vSb = UsInterp(sbCases[ci], "sb_case_" + str(ci) + ".up", sandboxStrict())
+        vSb.runProgram()
+        assert(vSb.hasError)
+    }
+
+    # 5. Live local HTTP server roundtrip through upx http.request / getUrl / postUrl
+    srv = http.bind("127.0.0.1", 0)
+    port = srv.port()
+    httpSrc = """
+import http
+func main() {
+    r1 = http.request("POST", "http://127.0.0.1:""" + str(port) + """/p", { "X-Req": "upx" }, "hi", 5000)
+    assert str(r1) == "<HttpResponse>" && typeof(r1) == "HttpResponse"
+    assert r1.status() == 200 && r1.ok() && r1.body() == "pong" && r1.bodyBytes().len() == 4
+    assert r1.header("x-out") == "ok" && r1.headersRaw().contains("ok")
+    r2 = http.getUrl("http://127.0.0.1:""" + str(port) + """/g")
+    assert r2.body() == "get-ok"
+    r3 = http.postUrl("http://127.0.0.1:""" + str(port) + """/q", "body2")
+    assert r3.body() == "post-ok"
+    print("HTTP_UPX_OK")
+}
+"""
+    flH = up runV05HttpClient(httpSrc)
+    rq1 = srv.accept()
+    _ = rq1.status(200).header("X-Out", "ok").send("pong")
+    rq2 = srv.accept()
+    _ = rq2.status(200).send("get-ok")
+    rq3 = srv.accept()
+    _ = rq3.status(200).send("post-ok")
+    srv.close()
+    resH = down flH
+    assert(resH == "HTTP_UPX_OK")
+}
+
+test "upx v0.5.0 deep syntax parity: template specs/filters/debug, cond trailing lambda, TryProp, WithStmt return, BcCompiler ?? short-circuit, List/time/bitwise" {
+    synSrc = """
+import time
+
+class ClosableRes {
+    closed: bool = false
+    func close() {
+        this.closed = true
+    }
+}
+
+func maybeVal(ok: bool) -> int? {
+    if ok { return 41 }
+    return nil
+}
+
+func useTryProp(ok: bool) -> int? {
+    v = maybeVal(ok)?
+    return v + 1
+}
+
+func earlyWith(r: ClosableRes) -> int {
+    with r as h {
+        return 99
+    }
+}
+
+func main() {
+    # Template format specs, filters, and debug suffix
+    piVal = 3.14159
+    name = "  hello  "
+    cnt = 7
+    assert `pi={piVal:.2f}` == "pi=3.14"
+    assert `{name | trim | upper}` == "HELLO"
+    assert `{"ABC" | lower | rev}` == "cba"
+    assert `{cnt=}` == "cnt=7"
+
+    # Trailing lambda inside if condition
+    nums = [1, 2, 3, 4]
+    hitCond = false
+    if nums.any { it > 3 } {
+        hitCond = true
+    }
+    assert hitCond
+
+    # Postfix ? error/nil propagation
+    assert useTryProp(true) == 42
+    assert useTryProp(false) == nil
+
+    # WithStmt .close() runs even on early return
+    res = ClosableRes()
+    assert earlyWith(res) == 99
+    assert res.closed == true
+
+    # List insert / remove / swapRemove
+    xs = [10, 30, 40]
+    xs.insert(1, 20)
+    assert len(xs) == 4 && xs[1] == 20
+    rm = xs.remove(1)
+    assert rm == 20 && len(xs) == 3 && xs[1] == 30
+    sw = xs.swapRemove(0)
+    assert sw == 10 && len(xs) == 2 && xs[0] == 40
+
+    # time extensions & int bitwise methods + num.toFloat(prec) typing
+    t0 = time.nowNs()
+    tMs = time.nowMs()
+    _ = time.nowSec()
+    time.sleepUs(1)
+    time.sleepMs(0)
+    assert time.sinceNs(t0) >= 0 && time.sinceMs(tMs) >= 0
+    bits: int = 15.countOnes() + 15.leadingZeros() + 16.trailingZeros()
+    assert bits > 0
+    fStr: str = 3.14159.toFloat(2)
+    fNum: float = 3.toFloat()
+    assert fStr == "3.14" && fNum == 3.0
+    print("DEEP_PARITY_OK")
+}
+"""
+    pD = usParseSource(synSrc, "v05_deep_parity.up")
+    assert(len(pD.diags) == 0)
+    regD = TypeRegistry()
+    dsD = usCheckProgram(pD, regD)
+    assert(len(dsD) == 0)
+    vmD = runV05Ok(synSrc, "v05_deep_parity.up")
+    assert(len(vmD.outputs) == 1 && vmD.outputs[0] == "DEEP_PARITY_OK")
+
+    # Bytecode VM ?? short-circuit must NOT evaluate RHS division-by-zero when LHS is non-nil
+    bcSrc = """
+func main() {
+    x = 42
+    y = x ?? (1 / 0)
+    print(y)
+}
+"""
+    pBc = usParseSource(bcSrc, "bc_nullish.up")
+    assert(len(pBc.diags) == 0)
+    chunk = bcCompileProgram(pBc, "bc_nullish.up")
+    assert(len(chunk.ops) > 0)
+    bcOuts = List<str>()
+    bcErr = bcRun(chunk, sandboxTrusted(), bcOuts)
+    assert(bcErr == "" && len(bcOuts) == 1 && bcOuts[0] == "42")
+
+    # Regression: 0 ?? 99, false ?? true, and structural list equality across Interp + BC VM + JIT
+    jitSrc = """
+func main() {
+    a = 0
+    b = false
+    c = a ?? 99
+    d = b ?? true
+    xs1 = [1, 2]
+    xs2 = [1, 2]
+    fs1 = [1.5, 2.5]
+    fs2 = [1.5, 2.5]
+    print(c, d, xs1 == xs2, fs1 == fs2)
+}
+"""
+    pJ = usParseSource(jitSrc, "jit_nullish_list.up")
+    assert(len(pJ.diags) == 0)
+    vmJ = runV05Ok(jitSrc, "jit_nullish_list.up")
+    assert(len(vmJ.outputs) == 1 && vmJ.outputs[0] == "0 false true true")
+    chJ = bcCompileProgram(pJ, "jit_nullish_list.up")
+    assert(len(chJ.ops) > 0)
+    bcOutsJ = List<str>()
+    bcErrJ = bcRun(chJ, sandboxTrusted(), bcOutsJ)
+    assert(bcErrJ == "" && len(bcOutsJ) == 1 && bcOutsJ[0] == "0 false true true")
+    jitOutsJ = List<str>()
+    jitResJ = jitRunWithDeoptFallback(chJ, sandboxTrusted(), jitOutsJ)
+    assert(jitResJ.err == "" && len(jitOutsJ) == 1 && jitOutsJ[0] == "0 false true true")
+
+    # Regression: throw "msg" + e.message(), new ByteBuf/Chan/CancelToken, StrSpan methods
+    regSrc = """
+func main() {
+    msg = ""
+    try {
+        throw "boom_msg"
+    } catch e {
+        msg = e.message()
+    }
+    assert msg == "boom_msg"
+    bb = new ByteBuf()
+    bb.pushStr("hi")
+    assert bb.toStr() == "hi"
+    ch = new Chan(4)
+    _ = ch.send(9)
+    assert ch.recv() == 9
+    tok = new CancelToken()
+    assert !tok.isCancelled()
+    _ = tok.trigger()
+    assert tok.isCancelled()
+    sp = "  hello world  ".readN(0, 15)
+    assert sp.trim().endsWith("world")
+    assert sp.contains("hello") && sp.indexOf("world") == 8
+    assert sp.slice(2, 7).toStr() == "hello"
+    print("REG_OK")
+}
+"""
+    vmR = runV05Ok(regSrc, "v05_reg.up")
+    assert(len(vmR.outputs) == 1 && vmR.outputs[0] == "REG_OK")
+
+    # Regression: ReturnType<typeof setTimeout> accepts setTimeout() returning number
+    tsTimer = """
+const tid: ReturnType<typeof setTimeout> = setTimeout(() => {}, 10)
+clearTimeout(tid)
+"""
+    pTs = usParseSource(tsTimer, "timer_check.upx")
+    assert(len(pTs.diags) == 0)
+    dsTs = usCheckProgram(pTs, TypeRegistry())
+    assert(len(dsTs) == 0)
+
+    # Sandbox enforcement on os.exit and file.copy/rename/symlink destination paths
+    sbExit = UsInterp("import os\nos.exit(1)", "sb_exit.up", sandboxStrict())
+    sbExit.runProgram()
+    assert(sbExit.hasError)
+
+    polRo = sandboxStrict()
+    polRo.allowFs = true
+    polRo.allowFsWrite = false
+    for fOp in ["file.copy(\"/tmp/a\", \"/etc/b\")", "file.rename(\"/tmp/a\", \"/etc/b\")", "file.symlink(\"/tmp/a\", \"/etc/b\")"] {
+        sbF = UsInterp("import file\n" + fOp, "sb_f.up", polRo)
+        sbF.runProgram()
+        assert(sbF.hasError)
+    }
+
+    # Unknown / missing-arg stdlib fallback paths return nil safely
+    fbSrc = """
+import bytes
+import crypto
+import date
+import random
+import math
+import json
+import strings
+import path
+import file
+import os
+import process
+import compress
+import regex
+import toml
+import yaml
+import csv
+import chan
+import encoding
+
+func main() {
+    b = bytes.fromStr("ab")
+    bb = bytes.buf(4)
+    d = date.of(2024, 1, 1, 0, 0, 0)
+    re = regex.compile("a")
+    ch = chan.new(2)
+    assert bytes.noSuch() == nil && b.noSuch() == nil && bb.noSuch() == nil
+    assert crypto.noSuch() == nil && date.noSuch() == nil && d.noSuch() == nil
+    assert random.noSuch() == nil && math.noSuch() == nil && json.noSuch() == nil
+    assert strings.noSuch() == nil && path.noSuch() == nil && encoding.noSuch() == nil
+    assert compress.noSuch() == nil && regex.noSuch() == nil && re.noSuch() == nil
+    assert toml.noSuch() == nil && yaml.noSuch() == nil && csv.noSuch() == nil
+    assert file.noSuch() == nil && file.exists() == nil && os.noSuch() == nil
+    assert process.noSuch() == nil && chan.noSuch() == nil && ch.noSuch() == nil
+    print("FB_OK")
+}
+"""
+    vmFb = runV05Ok(fbSrc, "v05_fallback.up")
+    assert(len(vmFb.outputs) == 1 && vmFb.outputs[0] == "FB_OK")
+
+    # Regression: Bytecode VM List.contains(x) checks list elements, not "nil" string
+    bcListSrc = """
+func main() {
+    xs = [10, 20, 30]
+    fs = [1.5, 2.5]
+    if xs.contains(20) && !xs.contains(99) && fs.contains(2.5) && !fs.contains(9.5) {
+        print("BC_LIST_CONTAINS_OK")
+    }
+}
+"""
+    pBcL = usParseSource(bcListSrc, "bc_list_contains.up")
+    chBcL = bcCompileProgram(pBcL, "bc_list_contains.up")
+    assert(chBcL.ok)
+    bcOuts = List<str>()
+    errBcL = bcRun(chBcL, sandboxStrict(), bcOuts)
+    assert(errBcL == "" && len(bcOuts) == 1 && bcOuts[0] == "BC_LIST_CONTAINS_OK")
+
+    # Regression: file.writeHex & @embedBytes enforce SandboxPolicy
+    sbWh = UsInterp("import file\nfile.writeHex(\"/tmp/upx_ro_test.bin\", \"4142\")", "sb_wh.up", polRo)
+    sbWh.runProgram()
+    assert(sbWh.hasError)
+    sbEmb = UsInterp("func main() { _ = @embedBytes(\"../LICENSE\") }", "tests/sb_emb.up", sandboxStrict())
+    sbEmb.runProgram()
+    assert(sbEmb.hasError)
+
+    # Regression: DOM downcasts & local variables named after stdlib modules typecheck cleanly
+    domCheckSrc = """
+func checkDomAndLocals(path: str, date: str) -> bool {
+    el = document.getElementById("root") as HTMLInputElement
+    _ = el
+    return path.startsWith("/") && date.startsWith("2026")
+}
+"""
+    pDom = usParseSource(domCheckSrc, "dom_locals.upx")
+    assert(len(pDom.diags) == 0)
+    dsDom = usCheckProgram(pDom, TypeRegistry())
+    assert(len(dsDom) == 0)
+
+    # Regression: Elvis ?: operator parity with up
+    vmElv = runV05Ok("func main() { x: int? = nil; print(x ?: 42) }", "elvis.up")
+    assert(len(vmElv.outputs) == 1 && vmElv.outputs[0] == "42")
+}

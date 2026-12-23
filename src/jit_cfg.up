@@ -14,6 +14,7 @@ const JT_NIL = 5
 const JT_LIST_I = 6
 const JT_LIST_F = 7
 const JT_LIST_UNK = 8
+const JT_UNINIT = 9
 const JT_CONFLICT = 99
 
 ## Performs is cmp op and returns bool.
@@ -36,8 +37,10 @@ func jitMergeTy(a: int, b: int) -> int {
     if b == JT_UNK { return a }
     if a == b { return a }
     if a == JT_CONFLICT || b == JT_CONFLICT { return JT_CONFLICT }
-    if a == JT_NIL { return b }
-    if b == JT_NIL { return a }
+    # Never merge uninitialized entry slot with any assigned type: rejects reading conditionally-assigned locals
+    if a == JT_UNINIT || b == JT_UNINIT { return JT_CONFLICT }
+    # Never merge JT_NIL with a non-nil type: prevents NULL-list deref and uninitialized XMM reads
+    if a == JT_NIL || b == JT_NIL { return JT_CONFLICT }
     if a == JT_LIST_UNK && (b == JT_LIST_I || b == JT_LIST_F) { return b }
     if b == JT_LIST_UNK && (a == JT_LIST_I || a == JT_LIST_F) { return a }
     return JT_CONFLICT
@@ -124,12 +127,12 @@ class JitFuncInfo {
 func jitCfgMarkRegClass(jc: JitCompiler, fn: JitFuncInfo, r: int, ty: int) -> nil {
     if r < 0 || r >= fn.frame { return }
     if ty == JT_FLT { fn.vHasFlt[r] = 1 }
-    else if ty != JT_UNK && ty != JT_CONFLICT { fn.vHasGpr[r] = 1 }
+    else if ty != JT_UNK && ty != JT_UNINIT && ty != JT_CONFLICT { fn.vHasGpr[r] = 1 }
 }
 
 ## Checks whether bad read.
 func jitCfgIsBadRead(jc: JitCompiler, ty: int) -> bool {
-    return ty == JT_UNK || ty == JT_CONFLICT
+    return ty == JT_UNK || ty == JT_UNINIT || ty == JT_CONFLICT
 }
 
 ## Performs mark flt at call on JitCompiler.
@@ -143,10 +146,11 @@ func jitCfgMarkFltAtCall(jc: JitCompiler, fn: JitFuncInfo, curTy: List<int>) -> 
 }
 
 ## Merges curTy into the CFG join state for jump target pc if it lies within fn.
-func jitCfgMergeTarget(fn: JitFuncInfo, targetPc: int, tgtSlot: List<int>, tgtState: List<int>, curTy: List<int>) -> nil {
+func jitCfgMergeTarget(fn: JitFuncInfo, targetPc: int, tgtSlot: List<int>, tgtState: List<int>, tgtReached: List<int>, curTy: List<int>) -> nil {
     if targetPc < fn.startPc || targetPc > fn.endPc { return }
     dts = tgtSlot[targetPc - fn.startPc]
     if dts < 0 { return }
+    tgtReached[dts] = 1
     dbase = dts * fn.frame
     for r in range(fn.frame) {
         tgtState[dbase + r] = jitMergeTy(tgtState[dbase + r], curTy[r])
@@ -240,6 +244,12 @@ func jitCfgStepCmpConvList(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a
     if jitIsCmpOp(op) {
         tb = curTy[b]; tc = curTy[c]
         if recordNow && (jc.isBadRead(tb) || jc.isBadRead(tc)) { return -1 }
+        if recordNow && (tb == JT_NIL || tc == JT_NIL || tb == JT_LIST_I || tc == JT_LIST_I || tb == JT_LIST_F || tc == JT_LIST_F || tb == JT_LIST_UNK || tc == JT_LIST_UNK) {
+            return -1
+        }
+        if recordNow && ((tb == JT_BOOL && tc != JT_BOOL) || (tc == JT_BOOL && tb != JT_BOOL)) {
+            return -1
+        }
         if (op == BcOp.Eq || op == BcOp.Ne) && (tb == JT_STR || tc == JT_STR) {
             if recordNow && (tb != JT_STR || tc != JT_STR) { return -1 }
             fn.isLeaf = false
@@ -294,6 +304,7 @@ func jitCfgStepCmpConvList(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a
             curTy[a] = ta
         }
         if recordNow && (ta != JT_LIST_I && ta != JT_LIST_F) { return -1 }
+        if recordNow && ta == JT_LIST_I && tb == JT_FLT { return -1 }
         jc.pcDstTy[pc] = ta; jc.pcBTy[pc] = tb
         if recordNow { jc.markRegClass(fn, a, ta); jc.markRegClass(fn, b, tb) }
         return 1
@@ -310,6 +321,7 @@ func jitCfgStepCmpConvList(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a
     if op == BcOp.ListSet {
         ta = curTy[a]; tb = curTy[b]; tc = curTy[c]
         if recordNow && ((ta != JT_LIST_I && ta != JT_LIST_F) || tb != JT_INT || (tc != JT_INT && tc != JT_FLT)) { return -1 }
+        if recordNow && ta == JT_LIST_I && tc == JT_FLT { return -1 }
         jc.pcDstTy[pc] = ta; jc.pcBTy[pc] = tb; jc.pcCTy[pc] = tc
         if recordNow { jc.markRegClass(fn, a, ta); jc.markRegClass(fn, b, JT_INT); jc.markRegClass(fn, c, tc) }
         return 1
@@ -343,14 +355,10 @@ func jitCfgStepCallAndPrint(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, 
                 jc.callArgTys.push(at)
                 jc.markRegClass(fn, c + ai, at)
             }
-            if at != JT_UNK && at != JT_CONFLICT {
+            if at != JT_UNK && at != JT_UNINIT && at != JT_CONFLICT {
                 m = jitMergeTy(callee.paramTy[ai], at)
                 if m == JT_CONFLICT {
-                    if (callee.paramTy[ai] == JT_FLT && at == JT_INT) || (callee.paramTy[ai] == JT_INT && at == JT_FLT) {
-                        callee.paramTy[ai] = JT_FLT
-                    } else {
-                        return -1
-                    }
+                    return -1
                 } else {
                     callee.paramTy[ai] = m
                 }
@@ -363,6 +371,7 @@ func jitCfgStepCallAndPrint(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, 
         return 1
     }
     if op == BcOp.Print {
+        if !jc.pol.canCallBuiltin("print") { return -1 }
         fn.isLeaf = false
         if recordNow { jc.markFltAtCall(fn, curTy); jc.pcPrintOff[pc] = len(jc.printArgTys) }
         for pi in range(b) {
@@ -394,9 +403,23 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
         }
     }
     tgtState = listFill(nTgts * frame, JT_UNK)
-    for sp in range(3) {
-        recordNow = isFinal && (sp == 2)
-        curTy = listFill(frame, JT_UNK)
+    tgtReached = listFill(nTgts, 0)
+    flowChanged = true
+    flowPass = 0
+    doFinalPass = false
+    while flowChanged || doFinalPass {
+        recordNow = doFinalPass
+        if !recordNow {
+            if flowPass >= 32 { return false }
+            flowPass += 1
+        }
+        prevState = List<int>()
+        prevReached = List<int>()
+        if !recordNow {
+            for si in range(len(tgtState)) { prevState.push(tgtState[si]) }
+            for ri in range(len(tgtReached)) { prevReached.push(tgtReached[ri]) }
+        }
+        curTy = listFill(frame, JT_UNINIT)
         for p in range(fn.arity) {
             curTy[p] = fn.paramTy[p]
             if recordNow { jc.markRegClass(fn, p, curTy[p]) }
@@ -404,7 +427,7 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
         fallthrough = true
         for pc in range(fn.startPc, fn.endPc) {
             ts = tgtSlot[pc - fn.startPc]
-            if ts >= 0 {
+            if ts >= 0 && tgtReached[ts] != 0 {
                 base = ts * frame
                 for r in range(frame) {
                     if fallthrough { curTy[r] = jitMergeTy(curTy[r], tgtState[base + r]) }
@@ -422,14 +445,14 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
             if op == BcOp.Call && (b < 0 || b >= len(jc.funcs) || c < 0 || c + jc.funcs[b].arity > frame) { return false }
             if op == BcOp.Halt { fallthrough = false; continue }
             if op == BcOp.Jmp {
-                jitCfgMergeTarget(fn, a, tgtSlot, tgtState, curTy)
+                jitCfgMergeTarget(fn, a, tgtSlot, tgtState, tgtReached, curTy)
                 fallthrough = false
                 continue
             }
             if op == BcOp.ForStep {
                 if recordNow && (curTy[a] != JT_INT || curTy[b] != JT_INT) { return false }
                 if recordNow { jc.markRegClass(fn, a, JT_INT); jc.markRegClass(fn, b, JT_INT) }
-                jitCfgMergeTarget(fn, c, tgtSlot, tgtState, curTy)
+                jitCfgMergeTarget(fn, c, tgtSlot, tgtState, tgtReached, curTy)
                 continue
             }
             if op == BcOp.JmpFalse {
@@ -438,7 +461,7 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
                 if ta == JT_STR { fn.isLeaf = false; if recordNow { jc.markFltAtCall(fn, curTy) } }
                 jc.pcBTy[pc] = ta
                 if recordNow { jc.markRegClass(fn, a, ta) }
-                jitCfgMergeTarget(fn, b, tgtSlot, tgtState, curTy)
+                jitCfgMergeTarget(fn, b, tgtSlot, tgtState, tgtReached, curTy)
                 continue
             }
             if op == BcOp.Ret {
@@ -446,7 +469,7 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
                 if recordNow && jc.isBadRead(ta) { return false }
                 jc.pcBTy[pc] = ta
                 if recordNow { jc.markRegClass(fn, a, ta) }
-                if ta != JT_UNK && ta != JT_CONFLICT {
+                if ta != JT_UNK && ta != JT_UNINIT && ta != JT_CONFLICT {
                     m = jitMergeTy(fn.retTy, ta)
                     if m == JT_CONFLICT { return false }
                     fn.retTy = m
@@ -462,6 +485,21 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
             if r2 > 0 { continue }
             r3 = jitCfgStepCallAndPrint(jc, fn, pc, op, a, b, c, curTy, recordNow)
             if r3 < 0 { return false }
+        }
+        if recordNow {
+            doFinalPass = false
+            flowChanged = false
+        } else {
+            flowChanged = false
+            for si in range(len(tgtState)) {
+                if tgtState[si] != prevState[si] { flowChanged = true; break }
+            }
+            if !flowChanged {
+                for ri in range(len(tgtReached)) {
+                    if tgtReached[ri] != prevReached[ri] { flowChanged = true; break }
+                }
+            }
+            if !flowChanged && isFinal { doFinalPass = true }
         }
     }
     return true
@@ -601,6 +639,7 @@ func jitCfgAnalyze(jc: JitCompiler) -> bool {
         sp = jc.ch.fnEntry[fi]
         ep = jc.ch.entryPc
         if fi + 1 < nf { ep = jc.ch.fnEntry[fi + 1] }
+        if sp < 0 || ep <= sp || ep > nOps { return false }
         if jc.ch.fnArity[fi] > 6 { return false }
         finfo = JitFuncInfo(sp, ep, jc.ch.fnFrame[fi], jc.ch.fnArity[fi])
         if jc.compileAll && fi < len(jc.ch.fnParamHints) {
@@ -625,7 +664,19 @@ func jitCfgAnalyze(jc: JitCompiler) -> bool {
     jc.funcs.push(entryFn)
 
     # Inter-procedural fixed-point convergence across entry and called functions
-    for iterPass in range(5) {
+    changed = true
+    passes = 0
+    totalFns = len(jc.funcs)
+    while changed && passes < 64 {
+        prevCalled = List<bool>()
+        prevRet = List<int>()
+        prevParams = List<int>()
+        for fi in range(totalFns) {
+            f = jc.funcs[fi]
+            prevCalled.push(f.isCalled)
+            prevRet.push(f.retTy)
+            for pi in range(f.arity) { prevParams.push(f.paramTy[pi]) }
+        }
         # Entry first so callee param types are discovered on pass 0
         if !jc.analyzeFuncFlow(jc.entryFi, false) { return false }
         for fi in range(nf) {
@@ -633,18 +684,41 @@ func jitCfgAnalyze(jc: JitCompiler) -> bool {
                 if !jc.analyzeFuncFlow(fi, false) { return false }
             }
         }
+        changed = false
+        pCursor = 0
+        for fi in range(totalFns) {
+            f = jc.funcs[fi]
+            if f.isCalled != prevCalled[fi] || f.retTy != prevRet[fi] { changed = true }
+            for pi in range(f.arity) {
+                if f.paramTy[pi] != prevParams[pCursor] { changed = true }
+                pCursor += 1
+            }
+        }
+        passes += 1
+    }
+    if changed { return false }
+
+    # Default unresolved return types for called functions prior to final validation
+    wasCalled = List<bool>()
+    for fi in range(totalFns) {
+        fn = jc.funcs[fi]
+        wasCalled.push(fn.isCalled)
+        if fn.isCalled && fn.retTy == JT_UNK { fn.retTy = JT_INT }
     }
 
     # Final validation & recording pass
     jc.printArgTys = List<int>()
     jc.callArgTys = List<int>()
-    for fi in range(len(jc.funcs)) {
+    for fi in range(totalFns) {
         fn = jc.funcs[fi]
         if !fn.isCalled { continue }
-        if fn.retTy == JT_UNK { fn.retTy = JT_INT }
         if !jc.analyzeFuncFlow(fi, true) { return false }
         jc.computeLiveness(fi)
         jc.allocateRegs(fi)
+    }
+    # Guard against late isCalled flip during final pass (which would leave vlocGpr unallocated)
+    for fi in range(totalFns) {
+        if jc.funcs[fi].isCalled && !wasCalled[fi] { return false }
     }
     return true
 }

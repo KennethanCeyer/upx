@@ -8,27 +8,51 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
         sep = ","
         if len(args) >= 1 { sep = vm.valToStr(args[0]) }
         sb = StrBuf()
+        totalLen = 0
         for i in range(len(lb.items)) {
+            if !vm.tickStep() { return vNil() }
+            el = vm.valToStr(lb.items[i])
+            addLen = len(el)
+            if i > 0 { addLen += len(sep) }
+            totalLen += addLen
+            if totalLen > 67108864 {
+                vm.raiseError("E_SANDBOX_MEM: list.join output exceeds 64 MiB safety cap")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(addLen) { return vNil() }
             if i > 0 { sb.append(sep) }
-            sb.append(vm.valToStr(lb.items[i]))
+            sb.append(el)
         }
         return vStr(sb.str())
     }
     if mname == "map" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
         outId = vm.newList()
-        for i in range(len(lb.items)) {
-            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
-            vm.lists[outId].items.push(vm.invokeFunc(args[0].refId, ca, vNil()))
+        if vm.hasError { return vNil() }
+        i = 0
+        while i < len(lb.items) {
+            ca = List<UsVal>(); ca.push(vClone(lb.items[i])); ca.push(vInt(i))
+            res = vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if !vm.chargeMemBytes(16) { return vNil() }
+            vm.lists[outId].items.push(res)
+            i += 1
         }
         return vListRef(outId)
     }
     if mname == "filter" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
         outId = vm.newList()
-        for i in range(len(lb.items)) {
-            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
-            if vIsTruthy(vm.invokeFunc(args[0].refId, ca, vNil())) {
-                vm.lists[outId].items.push(vClone(lb.items[i]))
+        if vm.hasError { return vNil() }
+        i = 0
+        while i < len(lb.items) {
+            curItem = vClone(lb.items[i])
+            ca = List<UsVal>(); ca.push(curItem); ca.push(vInt(i))
+            keep = vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if vIsTruthy(keep) {
+                if !vm.chargeMemBytes(16) { return vNil() }
+                vm.lists[outId].items.push(vClone(curItem))
             }
+            i += 1
         }
         return vListRef(outId)
     }
@@ -44,31 +68,43 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
         if fnRef >= 0 {
             i = startIdx
             while i < len(lb.items) {
-                ca = List<UsVal>(); ca.push(acc); ca.push(lb.items[i])
+                ca = List<UsVal>(); ca.push(acc); ca.push(vClone(lb.items[i]))
                 acc = vm.invokeFunc(fnRef, ca, vNil())
+                if vm.sigKind != 0 || vm.hasError { return vNil() }
                 i += 1
             }
         }
         return acc
     }
     if (mname == "forEach" || mname == "for_each") && len(args) >= 1 && args[0].kind == ValKind.VFunc {
-        for i in range(len(lb.items)) {
-            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
+        i = 0
+        while i < len(lb.items) {
+            ca = List<UsVal>(); ca.push(vClone(lb.items[i])); ca.push(vInt(i))
             vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            i += 1
         }
         return vNil()
     }
     if mname == "any" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
-        for i in range(len(lb.items)) {
-            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
-            if vIsTruthy(vm.invokeFunc(args[0].refId, ca, vNil())) { return vBool(true) }
+        i = 0
+        while i < len(lb.items) {
+            ca = List<UsVal>(); ca.push(vClone(lb.items[i])); ca.push(vInt(i))
+            r = vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if vIsTruthy(r) { return vBool(true) }
+            i += 1
         }
         return vBool(false)
     }
     if mname == "all" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
-        for i in range(len(lb.items)) {
-            ca = List<UsVal>(); ca.push(lb.items[i]); ca.push(vInt(i))
-            if !vIsTruthy(vm.invokeFunc(args[0].refId, ca, vNil())) { return vBool(false) }
+        i = 0
+        while i < len(lb.items) {
+            ca = List<UsVal>(); ca.push(vClone(lb.items[i])); ca.push(vInt(i))
+            r = vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if !vIsTruthy(r) { return vBool(false) }
+            i += 1
         }
         return vBool(true)
     }
@@ -82,10 +118,14 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
         st = 0; ed = len(lb.items)
         if len(args) >= 1 { st = args[0].iv }
         if len(args) >= 2 { ed = args[1].iv }
+        if st < 0 { st = 0 }
+        if ed > len(lb.items) { ed = len(lb.items) }
         outId = vm.newList()
+        if vm.hasError { return vNil() }
         i = st
-        while i < ed && i < len(lb.items) {
-            if i >= 0 { vm.lists[outId].items.push(vClone(lb.items[i])) }
+        while i < ed {
+            if !vm.chargeMemBytes(16) { return vNil() }
+            vm.lists[outId].items.push(vClone(lb.items[i]))
             i += 1
         }
         return vListRef(outId)
@@ -124,23 +164,44 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
     }
     if mname == "sort" {
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot sort frozen list"); return vNil() }
-        nItems = len(lb.items); si = 1
+        hasCmp = len(args) >= 1 && args[0].kind == ValKind.VFunc
+        cmpFid = -1
+        if hasCmp { cmpFid = args[0].refId }
+        # Sort on a snapshot copy so comparator mutations (e.g. xs.clear()) cannot cause OOB panics
+        snap = List<UsVal>()
+        for ii in range(len(lb.items)) { snap.push(vClone(lb.items[ii])) }
+        nItems = len(snap); si = 1
         while si < nItems {
-            keyV = vClone(lb.items[si]); sj = si - 1
+            if !vm.tickStep() { return vNil() }
+            keyV = vClone(snap[si]); sj = si - 1
             while sj >= 0 {
-                curV = vClone(lb.items[sj])
+                if !vm.tickStep() { return vNil() }
+                curV = vClone(snap[sj])
                 greater = false
-                if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr { greater = usStrCmp(curV.sv, keyV.sv) > 0 }
-                else { greater = vNum(curV) > vNum(keyV) }
+                if hasCmp {
+                    cargs = List<UsVal>()
+                    cargs.push(curV)
+                    cargs.push(keyV)
+                    cr = vm.invokeFunc(cmpFid, cargs, vNil())
+                    if vm.hasError || vm.sigKind != 0 { return vNil() }
+                    greater = vNum(cr) > 0.0
+                } else if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr {
+                    greater = usStrCmp(curV.sv, keyV.sv) > 0
+                } else {
+                    greater = vNum(curV) > vNum(keyV)
+                }
                 if !greater { break }
-                lb.items[sj + 1] = curV; sj -= 1
+                snap[sj + 1] = curV; sj -= 1
             }
-            lb.items[sj + 1] = keyV; si += 1
+            snap[sj + 1] = keyV; si += 1
         }
+        lb.items = snap
         return vNil()
     }
     if mname == "clone" {
+        if !vm.chargeMemBytes(len(lb.items) * 32 + 64) { return vNil() }
         outId = vm.newList()
+        if vm.hasError { return vNil() }
         for i in range(len(lb.items)) { vm.lists[outId].items.push(vClone(lb.items[i])) }
         return vListRef(outId)
     }
@@ -179,6 +240,27 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         if !vm.chargeMemBytes(len(args) * 32) { return vNil() }
         for i in range(len(args)) { lb.items.push(vClone(args[i])) }
         return vInt(len(lb.items))
+    }
+    if mname == "insert" && len(args) >= 2 {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot insert into frozen list"); return vNil() }
+        if !vm.chargeMemBytes(32) { return vNil() }
+        idx = args[0].iv
+        if idx < 0 { idx = 0 }
+        if idx > len(lb.items) { idx = len(lb.items) }
+        lb.items.insert(idx, vClone(args[1]))
+        return vNil()
+    }
+    if mname == "remove" && len(args) >= 1 {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot remove from frozen list"); return vNil() }
+        idx = args[0].iv
+        if idx < 0 || idx >= len(lb.items) { return vNil() }
+        return lb.items.remove(idx)
+    }
+    if canon == "swap_remove" && len(args) >= 1 {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot swapRemove from frozen list"); return vNil() }
+        idx = args[0].iv
+        if idx < 0 || idx >= len(lb.items) { return vNil() }
+        return lb.items.swapRemove(idx)
     }
     if mname == "pop" {
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot pop from frozen list"); return vNil() }

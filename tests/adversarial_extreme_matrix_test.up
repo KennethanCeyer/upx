@@ -1,0 +1,558 @@
+# Massive Multi-Angle Aggressive Adversarial Test Matrix for `upx`
+# Stress-tests ALL 4 requested durability domains across UsLexer, UsParser, UsTypeChecker,
+# UsInterp, BcCompiler/BcVM, FastVM, x86-64 JIT, UpEngine, SandboxPolicy, and impure I/O:
+# 1. Syntax errors, ambiguous grammar, arrow-lookahead DoS, unclosed JSX, TryProp vs binary ops
+# 2. Stack overflow, buffer/bounds overflow, INT64_MAX loop wrap, string-expansion bombs, UpQuery mutation
+# 3. Invalid types, boxing/unboxing, inheritance/interface/union/Json casting, frozen immutability, 3-way parity
+# 4. Impure/environmental errors: sandbox bypasses (negative PBKDF2 gas, throw/assert E_SANDBOX swallowing),
+#    HTTP method CRLF smuggling, FS dir/OOM/tempDir/symlink confinement, module import faults,
+#    closed Pipe/Chan, WithStmt handle cleanup, crypto/compress/regex/process failures.
+
+import file
+import os
+import time
+import net
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import usParseSource, usParseSourceWithOpts from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import UsInterp, UpEngine, UsVal, vInt, vFloat, vBool, vStr from interp
+import BcChunk, BcOp, bcCompileProgram, bcRun, bcRunResult, bcValidateChunk from bytecode
+import jitCompileModule, jitRunDirect, jitRunWithDeoptFallback from jit
+import jitIsX64Linux from jit_runtime
+import fastCompileUp, fastRunVm from upx_fast
+
+## Runs code in UsInterp with a custom SandboxPolicy and returns the VM instance.
+func advRunVm(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
+    vm = UsInterp(src, fname, pol)
+    vm.runProgram()
+    return vm
+}
+
+## Runs code across UsInterp, BcVM, FastVM, and JIT and asserts matching error or output parity.
+func advCheckParity(src: str, fname: str, expectedOut: str) -> nil {
+    pol = sandboxTrusted()
+    vm = UsInterp(src, fname, pol)
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs.join("|"), expectedOut)
+
+    p = usParseSource(src, fname)
+    assertEq(len(p.errs), 0)
+    bc = bcCompileProgram(p, fname)
+    outsBc = List<str>()
+    errBc = bcRun(bc, pol, outsBc)
+    assertEq(errBc, "")
+    assertEq(outsBc.join("|"), expectedOut)
+
+    fp = fastCompileUp(src)
+    if fp.ok {
+        outsF = List<str>()
+        errF = fastRunVm(fp, pol, outsF)
+        assertEq(errF, "")
+        assertEq(outsF.join("|"), expectedOut)
+    }
+
+    if jitIsX64Linux() {
+        outsJ = List<str>()
+        jr = jitRunWithDeoptFallback(bc, pol, outsJ)
+        assertEq(jr.err, "")
+        assertEq(outsJ.join("|"), expectedOut)
+    }
+}
+
+test "adversarial matrix 1: syntax ambiguity, O(N^2) arrow DoS, unclosed JSX, and TryProp vs binary ops" {
+    # 1. Quadratic O(N^2) arrow lookahead DoS: 120 nested parens + trailing `=>` far away must finish fast
+    sb = StrBuf()
+    sb.append("func main() {\n  x = ")
+    for i in range(120) { sb.append("(") }
+    sb.append("1 + 2")
+    for i in range(120) { sb.append(")") }
+    sb.append("\n  f = (a: int) => a + x\n  print(f(3))\n}\n")
+    t0 = time.nowMs()
+    pArrow = usParseSource(sb.str(), "arrow_dos.up")
+    elapsed = time.nowMs() - t0
+    assertEq(len(pArrow.errs), 0)
+    assertTrue(elapsed < 2000)
+
+    # 2. Unclosed JSX tags and mismatched fragments MUST report E_PARSE (never silently succeed)
+    pUnclosedTag = usParseSourceWithOpts("const el = <div><span>hello", "unclosed_tag.upx", true)
+    assertTrue(len(pUnclosedTag.errs) > 0)
+    pUnclosedFrag = usParseSourceWithOpts("const el = <>hello", "unclosed_frag.upx", true)
+    assertTrue(len(pUnclosedFrag.errs) > 0)
+    pBadFragClose = usParseSourceWithOpts("const el = <>hello</div>", "bad_frag_close.upx", true)
+    assertTrue(len(pBadFragClose.errs) > 0)
+
+    # 3. Postfix `?` (TryProp) followed by binary-only operators (`==`, `!=`, `*`, `|>`, `<`, `&&`)
+    pTryOps = usParseSource("""
+func fetch(v: int) -> int { return v }
+func dbl(x: int) -> int { return x * 2 }
+func main() {
+    a = fetch(5)? == 5
+    b = fetch(5)? != 4
+    c = fetch(5)? * 3
+    d = fetch(5)? |> dbl
+    e = fetch(5)? < 10 && fetch(2)? > 1
+    print(a, b, c, d, e)
+}
+""", "try_bin_ops.up")
+    assertEq(len(pTryOps.errs), 0)
+    vmTry = advRunVm("""
+func fetch(v: int) -> int { return v }
+func dbl(x: int) -> int { return x * 2 }
+func main() {
+    a = fetch(5)? == 5
+    b = fetch(5)? != 4
+    c = fetch(5)? * 3
+    d = fetch(5)? |> dbl
+    e = fetch(5)? < 10 && fetch(2)? > 1
+    print(a, b, c, d, e)
+}
+""", "try_bin_ops.up", sandboxTrusted())
+    assertFalse(vmTry.hasError)
+    assertEq(vmTry.outputs[0], "true true 15 10 true")
+
+    # 4. Malformed / ambiguous constructs must produce clean errors without crashing
+    badSnippets = [
+        "func f(a: int = , b: str) {}",
+        "class C extends { func init() {} }",
+        "enum E { A = , B = 2 }",
+        "match x { => 1, _ => }",
+        "try { x = 1 } catch { } finally",
+        "for (i = 0; i < 10; ) { break",
+        "const a = (1, 2, ) => ;",
+        "interface I<T extends > { x: T }",
+        "type U = int | | str & & bool",
+        "x = a?.b?.[0]?.(1, 2",
+        "s = `unterminated ${1 + `nested",
+        "r = /unterminated[a-z",
+    ]
+    for bi in range(len(badSnippets)) {
+        pb = usParseSourceWithOpts(badSnippets[bi], "bad_syn_" + str(bi) + ".upx", true)
+        assertTrue(len(pb.nodes) >= 0)
+    }
+}
+
+test "adversarial matrix 2: UpQuery host-OOB mutation, str.slice clamping, ForStep INT64_MAX, string bombs" {
+    # 1. UpQuery mutating its own source list inside `where` MUST NOT panic OOB in host
+    vmQ = advRunVm("""
+func main() {
+    xs = [1, 2, 3, 4, 5]
+    func mutateAndCheck(v: int) -> bool {
+        if len(xs) > 0 { xs.pop() }
+        return v % 2 == 1
+    }
+    res = from x in xs where mutateAndCheck(x) select x * 10
+    print(len(res), res[0], res[1], res[2])
+}
+""", "upquery_mut.up", sandboxTrusted())
+    assertFalse(vmQ.hasError)
+    assertEq(vmQ.outputs[0], "3 10 30 50")
+
+    # 2. str.slice with negative, reversed, and huge out-of-bounds indices MUST clamp cleanly
+    vmSl = advRunVm("""
+func main() {
+    s = "abcdef"
+    print(s.slice(-100, 3), "|", s.slice(4, 2), "|", s.slice(2, 999999), "|", s.slice(999, 1000))
+    # Multi-byte UTF-8 codepointAt + lastIndexOf
+    u = "Aé中😀"
+    print(u.codepointAt(0), u.codepointAt(1), u.codepointAt(3), u.codepointAt(6), "ababa".lastIndexOf("ba"))
+}
+""", "str_slice_utf8.up", sandboxTrusted())
+    assertFalse(vmSl.hasError)
+    assertEq(vmSl.outputs[0], "abc |  | cdef | ")
+    assertEq(vmSl.outputs[1], "65 233 20013 128512 3")
+
+    # 3. String replace expansion bomb must fail with E_SANDBOX_MEM BEFORE allocating huge host buffer
+    polMem = sandboxStrict()
+    polMem.maxMemoryBytes = 4096
+    vmRep1 = advRunVm("""
+func main() {
+    s = "a".repeat(200)
+    big = s.replace("a", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    print(len(big))
+}
+""", "str_rep_bomb.up", polMem)
+    assertTrue(vmRep1.hasError)
+    assertTrue(vmRep1.errMsg.contains("E_SANDBOX_MEM"))
+
+    vmRep2 = advRunVm("""
+func main() {
+    s = "a".repeat(200)
+    big = s.replace("", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    print(len(big))
+}
+""", "str_rep_empty_bomb.up", polMem)
+    assertTrue(vmRep2.hasError)
+    assertTrue(vmRep2.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 4. strings.join memory cap enforcement
+    vmJoin = advRunVm("""
+func main() {
+    xs = listFill(500, "0123456789abcdef")
+    out = strings.join(xs, ",")
+    print(len(out))
+}
+""", "str_join_bomb.up", polMem)
+    assertTrue(vmJoin.hasError)
+    assertTrue(vmJoin.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 5. ForStep INT64_MAX wrap-around guard in BcVM, FastVM, and Interpreter
+    wrapSrc = """
+func main() {
+    n = 0
+    for i in range(0, 10) {
+        n += 1
+        i = 9223372036854775807
+    }
+    print(n)
+}
+"""
+    polWrap = sandboxStrict()
+    polWrap.maxSteps = 500
+    vmW = advRunVm(wrapSrc, "forstep_wrap.up", polWrap)
+    assertFalse(vmW.hasError)
+    assertEq(vmW.outputs[0], "1")
+
+    pW = usParseSource(wrapSrc, "forstep_wrap.up")
+    bcW = bcCompileProgram(pW, "forstep_wrap.up")
+    outsBcW = List<str>()
+    errBcW = bcRun(bcW, polWrap, outsBcW)
+    assertEq(errBcW, "")
+    assertEq(outsBcW[0], "1")
+
+    fpW = fastCompileUp(wrapSrc)
+    if fpW.ok {
+        outsFW = List<str>()
+        errFW = fastRunVm(fpW, polWrap, outsFW)
+        assertEq(errFW, "")
+        assertEq(outsFW[0], "1")
+    }
+
+    # 6. BcVM float list / empty list formatting and step-budget tickWork
+    bcListSrc = """
+func main() {
+    fs = [1.5, 2.5]
+    es = List<int>()
+    print(fs, es)
+}
+"""
+    pBl = usParseSource(bcListSrc, "bc_lists.up")
+    bcBl = bcCompileProgram(pBl, "bc_lists.up")
+    outsBl = List<str>()
+    assertEq(bcRun(bcBl, sandboxTrusted(), outsBl), "")
+    assertEq(outsBl[0], "[1.5, 2.5] []")
+}
+
+test "adversarial matrix 3: types, boxing/unboxing, frozen immutability, FastVM & JIT soundness, 3-way parity" {
+    # 1. Static typechecker: 1-letter interface MUST NOT act as wildcard type parameter; object literal != primitive
+    pIface = usParseSource("""
+interface I { x: int }
+func main() {
+    a: I = 42
+    b: int = { k: 1 }
+    c: str = { k: 1 }
+}
+""", "iface_obj_soundness.up")
+    diagsI = usCheckProgram(pIface, TypeRegistry())
+    assertTrue(len(diagsI) >= 3)
+
+    # 2. FastVM type-tag safety: `0.0 == "a"` MUST be false (never stale register read!), `nil + 1` -> E_TYPE, `-"a"` -> E_TYPE
+    fastCmpSrc = """
+func main() {
+    a = 0.0
+    b = "hello"
+    print(a == b, a != b, true + 1)
+}
+"""
+    fpCmp = fastCompileUp(fastCmpSrc)
+    if fpCmp.ok {
+        outsFC = List<str>()
+        errFC = fastRunVm(fpCmp, sandboxTrusted(), outsFC)
+        assertEq(errFC, "")
+        assertEq(outsFC[0], "false true 2")
+    }
+
+    fpAE = fastCompileUp("func main() { x = nil; y = nil; print(x + y) }\n")
+    if fpAE.ok {
+        outsAE = List<str>()
+        errAE = fastRunVm(fpAE, sandboxTrusted(), outsAE)
+        assertTrue(errAE.contains("E_TYPE"))
+    }
+
+    fpNE = fastCompileUp("func main() { s = \"abc\"; print(-s) }\n")
+    if fpNE.ok {
+        outsNE = List<str>()
+        errNE = fastRunVm(fpNE, sandboxTrusted(), outsNE)
+        assertTrue(errNE.contains("E_TYPE"))
+    }
+
+    # 3. 3-way parity on bool bitwise operations (`true & 1 == 1`, `true << 1 == 2`, `false | 1 == 1`)
+    advCheckParity("""
+func main() {
+    a = true & 1
+    b = true << 1
+    c = false | 1
+    print(a, b, c)
+}
+""", "bool_bitwise_parity.up", "1 2 1")
+
+    # 4. JIT polymorphic int/float call sites MUST NOT silently corrupt 64-bit integer precision!
+    polySrc = """
+func id(x) { return x }
+func main() {
+    big = 9007199254740993
+    r1 = id(big)
+    r2 = id(1.5)
+    print(r1 == big, r2)
+}
+"""
+    advCheckParity(polySrc, "poly_precision.up", "true 1.5")
+
+    # 5. JIT LoadBool normalization: crafted bytecode LoadBool r0, 5 must normalize to 1 in BOTH BcVM and JIT
+    chBool = BcChunk()
+    chBool.ok = true
+    chBool.emit(BcOp.LoadBool, 0, 5, 0)
+    chBool.emit(BcOp.AddImm, 1, 0, 1)
+    chBool.emit(BcOp.Print, 1, 1, 0)
+    chBool.emit(BcOp.Halt, 0, 0, 0)
+    chBool.entryPc = 0
+    chBool.entryFrame = 4
+    outsB = List<str>()
+    assertEq(bcRun(chBool, sandboxTrusted(), outsB), "")
+    assertEq(outsB[0], "2")
+    if jitIsX64Linux() {
+        outsJB = List<str>()
+        rJB = jitRunDirect(chBool, sandboxTrusted(), outsJB)
+        if rJB.supported {
+            assertEq(rJB.err, "")
+            assertEq(outsJB[0], "2")
+        }
+    }
+
+    # 6. JitModule.callInt1 / callFloat1 signature mismatch MUST error instead of raw bit reinterpretation
+    if jitIsX64Linux() {
+        pSig = usParseSource("""
+func fInt(x: int) -> int { return x + 1 }
+func fFlt(x: float) -> float { return x + 1.5 }
+""", "jit_sig_guard.up")
+        bcSig = bcCompileProgram(pSig, "jit_sig_guard.up")
+        jm = jitCompileModule(bcSig, sandboxStrict(), List<str>())
+        assertTrue(jm.supported)
+        _ = jm.callInt1("fFlt", 42)
+        assertTrue(jm.lastErr.contains("E_JIT_TYPE"))
+        _ = jm.callFloat1("fInt", 3.5)
+        assertTrue(jm.lastErr.contains("E_JIT_TYPE"))
+        assertEq(jm.callInt1("fInt", 41), 42)
+        assertEq(jm.lastErr, "")
+        assertEq(int(jm.callFloat1("fFlt", 2.0) * 10.0), 35)
+        assertEq(jm.lastErr, "")
+        jm.close()
+    }
+
+    # 7. Frozen immutability on Bytes, aliased Bytes, ByteBuf, and copy(frozenList, src)
+    vmFrzB = advRunVm("""
+func main() {
+    b = bytes.alloc(8)
+    b2 = b
+    freeze b
+    b2.writeU32Le(0, 1234)
+}
+""", "freeze_bytes_alias.up", sandboxTrusted())
+    assertTrue(vmFrzB.hasError)
+    assertTrue(vmFrzB.errMsg.contains("E_FROZEN_MUT"))
+
+    vmFrzBb = advRunVm("""
+func main() {
+    bb = bytes.buf(8)
+    bb2 = freeze(bb)
+    bb2.pushU16Le(42)
+}
+""", "freeze_bytebuf.up", sandboxTrusted())
+    assertTrue(vmFrzBb.hasError)
+    assertTrue(vmFrzBb.errMsg.contains("E_FROZEN_MUT"))
+
+    vmFrzCopy = advRunVm("""
+func main() {
+    dst = freeze([1, 2, 3])
+    copy(dst, [9, 8, 7])
+}
+""", "freeze_copy.up", sandboxTrusted())
+    assertTrue(vmFrzCopy.hasError)
+    assertTrue(vmFrzCopy.errMsg.contains("E_FROZEN_MUT"))
+
+    # 8. Runtime `is` checks across unions, Json kinds, Set, Map, Bytes, tuples, and funcs
+    vmIs = advRunVm("""
+func add1(x: int) -> int { return x + 1 }
+func main() {
+    j = json.parse('{"n": 1, "f": 1.5, "s": "hi", "b": true, "a": [1], "o": {}, "z": null}')
+    s = Set<int>()
+    s.add(1)
+    m = Map<str, int>()
+    b = bytes.fromStr("xy")
+    print(
+        j.get("n") is int,
+        j.get("f") is float,
+        j.get("s") is str,
+        j.get("b") is bool,
+        j.get("a") is List<int>,
+        j.get("o") is Map<str, int>,
+        j.get("z") is nil,
+        s is Set<int>,
+        m is Map<str, int>,
+        b is Bytes,
+        add1 is (int) -> int,
+        (42 is int | str),
+        ("ok" is int | str),
+        (true is int | str)
+    )
+}
+""", "is_matrix.up", sandboxTrusted())
+    assertFalse(vmIs.hasError)
+    assertEq(vmIs.outputs[0], "true true true true true true true true true true true true true false")
+}
+
+test "adversarial matrix 4: sandbox bypasses, HTTP CRLF smuggling, FS/module/pipe/with/assert errors" {
+    # 1. CRITICAL: negative pbkdf2Sha256 iterations MUST NOT underflow vm.steps to bypass maxSteps!
+    polGas = sandboxStrict()
+    polGas.maxSteps = 500
+    vmGas = advRunVm("""
+func main() {
+    _ = crypto.pbkdf2Sha256(bytes.fromStr("pw"), bytes.fromStr("salt"), -1000000000, 16)
+}
+""", "pbkdf2_neg_gas.up", polGas)
+    assertTrue(vmGas.hasError)
+    assertTrue(vmGas.errMsg.contains("E_CRYPTO"))
+
+    # 2. CRITICAL: `try { throw file.readAll(...) } catch e {}` MUST NOT swallow E_SANDBOX!
+    vmSwallowThrow = advRunVm("""
+func main() {
+    caught = false
+    try {
+        throw file.readAll("/etc/passwd")
+    } catch e {
+        caught = true
+    }
+    print(caught)
+}
+""", "swallow_throw_sandbox.up", sandboxStrict())
+    assertTrue(vmSwallowThrow.hasError)
+    assertTrue(vmSwallowThrow.errMsg.startsWith("E_SANDBOX"))
+    assertEq(len(vmSwallowThrow.outputs), 0)
+
+    # 3. CRITICAL: `try { assert false, file.readAll(...) } catch e {}` MUST NOT swallow E_SANDBOX!
+    vmSwallowAssert = advRunVm("""
+func main() {
+    try {
+        assert false, file.readAll("/etc/passwd")
+    } catch e {
+        print("escaped")
+    }
+}
+""", "swallow_assert_sandbox.up", sandboxStrict())
+    assertTrue(vmSwallowAssert.hasError)
+    assertTrue(vmSwallowAssert.errMsg.startsWith("E_SANDBOX"))
+    assertEq(len(vmSwallowAssert.outputs), 0)
+
+    # 4. HTTP request smuggling via CR/LF/space in method MUST be rejected with E_HTTP
+    polNet = sandboxTrusted()
+    vmCrlf = advRunVm("""
+func main() {
+    _ = http.request("GET /admin HTTP/1.1\\r\\nX-Bad: 1", "http://127.0.0.1:1/", {}, "", 500)
+}
+""", "http_crlf_meth.up", polNet)
+    assertTrue(vmCrlf.hasError)
+    assertTrue(vmCrlf.errMsg.contains("E_HTTP"))
+
+    # 5. FS confinement: reading a directory, tempDir outside allowedFsRoots, symlink write check
+    tmpRoot = "/tmp/upx_adv_matrix_" + str(time.nowUs())
+    _ = file.mkdirAll(tmpRoot + "/sub")
+    _ = file.writeAll(tmpRoot + "/big.txt", "x".repeat(8192))
+
+    polFs = sandboxStrict()
+    polFs.allowFs = true
+    polFs.allowFsWrite = false
+    polFs.allowedFsRoots.push(tmpRoot)
+    polFs.maxMemoryBytes = 2048
+
+    # Directory read rejected cleanly
+    vmDir = advRunVm("func main() { _ = file.readAll(\"" + tmpRoot + "/sub\") }\n", "fs_dir.up", polFs)
+    assertTrue(vmDir.hasError)
+    assertTrue(vmDir.errMsg.contains("E_FILE"))
+
+    # Oversized file rejected BEFORE loading into host RAM
+    vmBig = advRunVm("func main() { _ = file.readAll(\"" + tmpRoot + "/big.txt\") }\n", "fs_oom.up", polFs)
+    assertTrue(vmBig.hasError)
+    assertTrue(vmBig.errMsg.contains("E_SANDBOX_MEM"))
+
+    # file.tempDir() confined when allowedFsRoots excludes /tmp
+    vmTd = advRunVm("func main() { _ = file.tempDir() }\n", "fs_tempdir.up", polFs)
+    assertTrue(vmTd.hasError)
+    assertTrue(vmTd.errMsg.startsWith("E_SANDBOX"))
+
+    # file.symlink requires write permission
+    vmSym = advRunVm("func main() { _ = file.symlink(\"" + tmpRoot + "/big.txt\", \"" + tmpRoot + "/lnk\") }\n", "fs_symlink.up", polFs)
+    assertTrue(vmSym.hasError)
+    assertTrue(vmSym.errMsg.startsWith("E_SANDBOX"))
+
+    # 6. Local module import error handling: missing file, directory, circular import
+    _ = file.writeAll(tmpRoot + "/mod_a.up", "import \"" + tmpRoot + "/mod_b.up\"\n")
+    _ = file.writeAll(tmpRoot + "/mod_b.up", "import \"" + tmpRoot + "/mod_a.up\"\n")
+    polMod = sandboxStrict()
+    polMod.allowFs = true
+    polMod.allowedFsRoots.push(tmpRoot)
+    polMod.maxMemoryBytes = 1048576
+
+    vmModMiss = advRunVm("import \"" + tmpRoot + "/no_such.up\"\n", "mod_miss.up", polMod)
+    assertTrue(vmModMiss.hasError)
+    assertTrue(vmModMiss.errMsg.contains("E_MODULE_NOT_FOUND"))
+
+    vmModDir = advRunVm("import \"" + tmpRoot + "/sub\"\n", "mod_dir.up", polMod)
+    assertTrue(vmModDir.hasError)
+    assertTrue(vmModDir.errMsg.contains("E_SANDBOX"))
+
+    vmModCyc = advRunVm("import \"" + tmpRoot + "/mod_a.up\"\n", "mod_cyc.up", polMod)
+    assertTrue(vmModCyc.hasError)
+    assertTrue(vmModCyc.errMsg.contains("E_CIRCULAR_IMPORT"))
+
+    # 7. Closed Pipe & Chan send rejected, WithStmt closes VChan / VPipe automatically
+    vmPipe = advRunVm("""
+func main() {
+    ch = chan.new()
+    with ch as c {
+        c.send(99)
+    }
+    print(ch.isClosed())
+    ch.send(100)
+}
+""", "with_chan_close.up", sandboxTrusted())
+    assertTrue(vmPipe.hasError)
+    assertTrue(vmPipe.errMsg.contains("E_CHAN_CLOSED"))
+    assertEq(vmPipe.outputs[0], "true")
+
+    # 8. Builtin assert helpers (assertLt, assertGt, assertLe, assertGe, assertNe, panic)
+    vmAsrt = advRunVm("""
+func main() {
+    assertLt(1, 2)
+    assertGt(3, 2)
+    assertLe(2, 2)
+    assertGe(2, 2)
+    assertNe(1, 2)
+    r1 = ""
+    try { assertLt(5, 1) } catch e { r1 = str(e) }
+    r2 = ""
+    try { assertGt(1, 5) } catch e { r2 = str(e) }
+    r3 = ""
+    try { assertLe(5, 1) } catch e { r3 = str(e) }
+    r4 = ""
+    try { assertGe(1, 5) } catch e { r4 = str(e) }
+    r5 = ""
+    try { panic("boom") } catch e { r5 = str(e) }
+    print(r1.contains("assertLt"), r2.contains("assertGt"), r3.contains("assertLe"), r4.contains("assertGe"), r5.contains("boom"))
+}
+""", "assert_helpers.up", sandboxTrusted())
+    assertFalse(vmAsrt.hasError)
+    assertEq(vmAsrt.outputs[0], "true true true true true")
+
+    _ = file.removeAll(tmpRoot)
+}

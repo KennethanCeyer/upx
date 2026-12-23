@@ -1,0 +1,281 @@
+# Aggressive Stack Overflow, Buffer Overflow, Integer Overflow, and Bounds Tests for `upx`.
+# Covers:
+# 1. JIT heap buffer overflow guard (`cap * 8` overflow on `listFill(1 << 61, 1)` and huge allocations)
+# 2. ARM64 JIT register validation (rejects negative & >15 register indices that would clobber FP/LR/SP)
+# 3. Interpreter `chargeMemBytes` signed 64-bit overflow, `range(1 << 60)`, and DAG 2^N blowup guard
+# 4. Callback list mutation during `map`/`filter`/`forEach`/`any`/`all` (zero OOB panic)
+# 5. Shift UB masking (`< 0`, `>= 64`), `BcHostContext.invoke` missing-arity guards, and recursive type-alias SIGSEGV guard
+
+import c
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import BcOp, BcChunk, BcHostContext, bcCompileProgram, bcRunResult from bytecode
+import jitRunDirect, jitRunWithDeoptFallback from jit
+import JitAsmArm64, jitArm64EmitLeafChunk from jit_emit_arm64
+import UsInterp from interp
+
+test "adversarial upx overflow: JIT cap*8 listFill guard, ARM64 reg validation, and BcHostContext arity" {
+    # 1. Huge listFill (1 << 61) must NOT overflow cap*8 in JitHost or UsInterp!
+    bigSrc = "xs = listFill(2305843009213693952, 1)\nprint(len(xs))"
+    polI = sandboxStrict()
+    vm = UsInterp(bigSrc, "big_list.up", polI)
+    vm.disableFastPath = true
+    vm.runProgram()
+    assertTrue(vm.hasError)
+    assertTrue(vm.errMsg.contains("E_SANDBOX_MEM"))
+
+    # Range overflow in interpreter must also fail cleanly with E_SANDBOX_MEM (never negative chargeMemBytes bypass)
+    bigRng = "xs = range(0, 1152921504606846976)\nprint(len(xs))"
+    vmR = UsInterp(bigRng, "big_rng.up", sandboxStrict())
+    vmR.disableFastPath = true
+    vmR.runProgram()
+    assertTrue(vmR.hasError)
+    assertTrue(vmR.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 2. ARM64 leaf JIT must strictly reject register indices < 0 or > 15 across ALL opcodes (prevents FP/LR/SP corruption)
+    badArmOps = [
+        [BcOp.LoadInt, 30, 1, 0],
+        [BcOp.LoadInt, -1, 1, 0],
+        [BcOp.AddImm, 29, 0, 1],
+        [BcOp.AddImm, 0, 31, 1],
+        [BcOp.SubImm, -2, 0, 1],
+        [BcOp.JmpFalse, 30, 1, 0],
+        [BcOp.ForStep, 30, 1, 0],
+        [BcOp.ForStep, 0, -1, 0],
+        [BcOp.Ret, 30, 0, 0],
+        [BcOp.Add, 0, 1, 30],
+    ]
+    for i in range(len(badArmOps)) {
+        ch = BcChunk()
+        spec = badArmOps[i]
+        ch.emit(spec[0], spec[1], spec[2], spec[3])
+        ch.emit(BcOp.Halt, 0, 0, 0)
+        armBuf = c.alloc(1024)
+        asm = JitAsmArm64(armBuf.ptr(), 1024)
+        assertFalse(jitArm64EmitLeafChunk(ch, 0, len(ch.ops), asm))
+    }
+
+    # Out-of-bounds patchBranch must safely no-op (never write out of buffer)
+    armBoundsBuf = c.alloc(64)
+    asmBounds = JitAsmArm64(armBoundsBuf.ptr(), 64)
+    asmBounds.patchBranch(-4, 0)
+    asmBounds.patchBranch(1000, 0)
+
+    # 3. BcHostContext.invoke missing-arity calls must return E_ARITY cleanly (never OOB crash)
+    hctx = BcHostContext()
+    hctx.extensionId = "ext.adv"
+    hctx.grantCapability("diagnostics.emit")
+    hctx.grantCapability("notify")
+    hctx.grantCapability("state.kv")
+    hctx.grantCapability("build.meta")
+    _ = hctx.invoke("hostEmitDiagnostic", ["a"])
+    assertTrue(hctx.lastErr.contains("E_ARITY"))
+    hctx.lastErr = ""
+    _ = hctx.invoke("hostNotify", ["only1"])
+    assertTrue(hctx.lastErr.contains("E_ARITY"))
+    hctx.lastErr = ""
+    _ = hctx.invoke("hostGetState", List<str>())
+    assertTrue(hctx.lastErr.contains("E_ARITY"))
+    hctx.lastErr = ""
+    _ = hctx.invoke("hostSetState", ["onlyKey"])
+    assertTrue(hctx.lastErr.contains("E_ARITY"))
+    hctx.lastErr = ""
+    _ = hctx.invoke("hostGetBuildInfo", List<str>())
+    assertTrue(hctx.lastErr.contains("E_ARITY"))
+}
+
+test "adversarial upx bounds: DAG blowup guard, callback list mutation, shift masking, and recursive type-alias guard" {
+    # 1. Shared 28-deep DAG `a = [a, a]` must NOT hang str(a) or a == b (bounded by step/size guard)
+    dagSrc = """a = [1, 1]
+for i in range(28) { a = [a, a] }
+s = str(a)
+print(len(s) > 0)
+"""
+    polDag = sandboxStrict()
+    polDag.maxSteps = 5000
+    vmDag = UsInterp(dagSrc, "dag.up", polDag)
+    vmDag.disableFastPath = true
+    vmDag.runProgram()
+    # Either completes with bounded truncation OR hits step limit cleanly (never hangs!)
+    assertTrue(vmDag.hasError || len(vmDag.outputs) == 1)
+
+    # 2. Mutating/clearing a list inside map/filter/forEach/any/all callback must NEVER panic with OOB
+    mutSrc = """xs = [1, 2, 3, 4, 5]
+r1 = xs.map((v, i) => { if i == 1 { xs.clear() }; return v * 2 })
+ys = [10, 20, 30, 40]
+r2 = ys.filter((v, i) => { if i == 0 { ys.pop(); ys.pop() }; return v > 5 })
+zs = [1, 2, 3]
+zs.forEach((v, i) => { zs.clear() })
+ws = [1, 2, 3]
+_ = ws.any((v, i) => { ws.clear(); return false })
+qs = [1, 2, 3]
+_ = qs.all((v, i) => { qs.clear(); return true })
+print(len(r1), len(r2), len(zs))
+"""
+    vmMut = UsInterp(mutSrc, "cb_mut.up", sandboxTrusted())
+    vmMut.disableFastPath = true
+    vmMut.runProgram()
+    assertFalse(vmMut.hasError)
+    assertEq(vmMut.outputs[0], "2 2 0")
+
+    # 3. Out-of-range shifts (<0 and >=64) execute safely with 100% parity in Bytecode VM and JIT (no LLVM UB)
+    shSrc = """func shl(v: int, k: int) -> int { return v << k }
+func shr(v: int, k: int) -> int { return v >> k }
+print(shl(1, 64), shl(1, 65), shr(64, 66))
+"""
+    pSh = usParseSource(shSrc, "sh.up")
+    bcSh = bcCompileProgram(pSh, "sh.up")
+    assertTrue(bcSh.ok)
+    outB = List<str>()
+    resB = bcRunResult(bcSh, sandboxTrusted(), outB)
+    assertTrue(resB.ok)
+    assertEq(outB[0], "1 2 16")
+    outJ = List<str>()
+    resJ = jitRunWithDeoptFallback(bcSh, sandboxTrusted(), outJ)
+    assertTrue(resJ.supported)
+    assertEq(resJ.err, "")
+    assertEq(outJ[0], "1 2 16")
+
+    # 4. Mutually recursive generic & optional type aliases must NOT stack-overflow usCheckProgram / isAssignable / classifyCast
+    recTypeSrc = """type A = List<A>
+type B = List<B>
+type OptA = OptB?
+type OptB = OptA?
+func f(x: B, y: OptA) {
+    let z: A = x
+    _ = y as int
+    _ = z
+}
+"""
+    pRec = usParseSource(recTypeSrc, "rec_alias.up")
+    reg = TypeRegistry()
+    td = usCheckProgram(pRec, reg)
+    assertTrue(len(td) >= 0)
+}
+
+test "adversarial upx overflow & bounds: JIT NULL/mem traps, VM/JIT self-loop step bypass, sort/loop mutation, OOM caps" {
+    # 1. JIT listFill > 16M must cleanly trap with E_SANDBOX_MEM (never SIGSEGV on NULL deref!)
+    jitBigZero = "xs = listFill(16777217, 0)\nprint(len(xs))"
+    pBz = usParseSource(jitBigZero, "jbz.up")
+    bcBz = bcCompileProgram(pBz, "jbz.up")
+    assertTrue(bcBz.ok)
+    outBz = List<str>()
+    resBz = jitRunWithDeoptFallback(bcBz, sandboxTrusted(), outBz)
+    assertTrue(resBz.err.contains("E_SANDBOX_MEM"))
+
+    jitBigOne = "xs = listFill(16777217, 1)\nprint(len(xs))"
+    pBo = usParseSource(jitBigOne, "jbo.up")
+    bcBo = bcCompileProgram(pBo, "jbo.up")
+    assertTrue(bcBo.ok)
+    outBo = List<str>()
+    resBo = jitRunWithDeoptFallback(bcBo, sandboxTrusted(), outBo)
+    assertTrue(resBo.err.contains("E_SANDBOX_MEM"))
+
+    # 2. JIT enforces pol.maxMemoryBytes on listFill, ListPush growth, and string doubling
+    polJMem = sandboxStrict()
+    polJMem.allowJit = true
+    polJMem.maxMemoryBytes = 4096
+    pJm1 = usParseSource("xs = listFill(10000, 1)\nprint(len(xs))", "jm1.up")
+    bcJm1 = bcCompileProgram(pJm1, "jm1.up")
+    assertTrue(bcJm1.ok)
+    outJm1 = List<str>()
+    resJm1 = jitRunWithDeoptFallback(bcJm1, polJMem, outJm1)
+    assertTrue(resJm1.err.contains("E_SANDBOX_MEM"))
+
+    pJm2 = usParseSource("s = \"AAAAAAAA\"\nfor i in range(0, 16) { s = s + s }\nprint(len(s))", "jm2.up")
+    bcJm2 = bcCompileProgram(pJm2, "jm2.up")
+    assertTrue(bcJm2.ok)
+    outJm2 = List<str>()
+    resJm2 = jitRunWithDeoptFallback(bcJm2, polJMem, outJm2)
+    assertTrue(resJm2.err.contains("E_SANDBOX_MEM"))
+
+    # 3. Bytecode VM & JIT self-loop step-limit traps (`JmpFalse r0, 1`, `Jmp 0`, fused backward `Lt+JmpFalse`)
+    polStep = sandboxStrict()
+    polStep.allowJit = true
+    polStep.maxSteps = 50
+
+    chSelfJf = BcChunk()
+    chSelfJf.entryFrame = 2
+    chSelfJf.emit(BcOp.LoadBool, 0, 0, 0)
+    chSelfJf.emit(BcOp.JmpFalse, 0, 1, 0)
+    chSelfJf.emit(BcOp.Halt, 0, 0, 0)
+    outS1 = List<str>()
+    resS1Vm = bcRunResult(chSelfJf, polStep, outS1)
+    assertFalse(resS1Vm.ok)
+    assertTrue(resS1Vm.error.contains("E_SANDBOX"))
+    resS1Jit = jitRunWithDeoptFallback(chSelfJf, polStep, List<str>())
+    assertTrue(resS1Jit.err.contains("E_SANDBOX"))
+
+    chSelfJmp = BcChunk()
+    chSelfJmp.entryFrame = 1
+    chSelfJmp.emit(BcOp.Jmp, 0, 0, 0)
+    chSelfJmp.emit(BcOp.Halt, 0, 0, 0)
+    resS2Jit = jitRunWithDeoptFallback(chSelfJmp, polStep, List<str>())
+    assertTrue(resS2Jit.err.contains("E_SANDBOX"))
+
+    chFusedBack = BcChunk()
+    chFusedBack.entryFrame = 3
+    chFusedBack.emit(BcOp.LoadInt, 0, 2, 0)
+    chFusedBack.emit(BcOp.LoadInt, 1, 1, 0)
+    chFusedBack.emit(BcOp.Lt, 2, 0, 1)
+    chFusedBack.emit(BcOp.JmpFalse, 2, 0, 0)
+    chFusedBack.emit(BcOp.Halt, 0, 0, 0)
+    resS3Jit = jitRunWithDeoptFallback(chFusedBack, polStep, List<str>())
+    assertTrue(resS3Jit.err.contains("E_SANDBOX"))
+
+    # 4. List.sort comparator mutation & for-in / for-of container mutation never OOB panic
+    sortMutSrc = """xs = [3, 1, 2]
+xs.sort((a, b) => { xs.clear(); return a - b })
+ys = [1, 2, 3, 4]
+c1 = 0
+for y in ys { ys.pop(); c1 += 1 }
+zs = [10, 20, 30]
+c2 = 0
+for (const z of zs) { zs.clear(); c2 += z }
+m = Map()
+m.set("a", 1)
+m.set("b", 2)
+c3 = 0
+for k in m { m.delete("b"); c3 += 1 }
+print(len(xs), c1, c2, c3)
+"""
+    vmSm = UsInterp(sortMutSrc, "sort_mut.up", sandboxTrusted())
+    vmSm.disableFastPath = true
+    vmSm.runProgram()
+    assertFalse(vmSm.hasError)
+    assertEq(vmSm.outputs[0], "3 4 60 1")
+
+    # 5. Interpreter OOM & signed-overflow bypass caps: Array[T|N], range(INT64_MIN, INT64_MAX, 2), Str*Int, bytes.alloc, repeat/pad
+    polOom = sandboxStrict()
+    polOom.maxMemoryBytes = 4096
+    oomCases = [
+        "x: Array[int|5000000] = [1]",
+        "xs = range(-9223372036854775807 - 1, 9223372036854775807, 2)",
+        "s = \"AAAAAAAA\" * 2305843009213693952",
+        "b = bytes.alloc(1000000)",
+        "bb = bytes.buf(1000000)",
+        "s = \"A\".repeat(1000000)",
+        "s = \"A\".padLeft(1000000, \"x\")",
+        "s = \"A\".padRight(1000000, \"x\")",
+        "r = (-9223372036854775807 - 1)..9223372036854775807",
+    ]
+    for oi in range(len(oomCases)) {
+        vmO = UsInterp(oomCases[oi], "oom_" + str(oi) + ".up", polOom)
+        vmO.disableFastPath = true
+        vmO.runProgram()
+        assertTrue(vmO.hasError)
+        assertTrue(vmO.errMsg.contains("E_SANDBOX_MEM"))
+    }
+
+    # 6. ARM64 LoadNil emits 0 (not operand b) and out-of-range patchBranch sets overflow=true
+    chArmNil = BcChunk()
+    chArmNil.emit(BcOp.LoadNil, 0, 99, 0)
+    chArmNil.emit(BcOp.Ret, 0, 0, 0)
+    armNilBuf = c.alloc(1024)
+    asmNil = JitAsmArm64(armNilBuf.ptr(), 1024)
+    assertTrue(jitArm64EmitLeafChunk(chArmNil, 0, len(chArmNil.ops), asmNil))
+    asmNil.patchBranch(0, 400000000)
+    assertTrue(asmNil.overflow)
+}

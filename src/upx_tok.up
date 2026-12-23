@@ -130,7 +130,7 @@ func usIsAssignOp(k: int) -> bool {
     if k == TokKind.Assign { return true }
     if k >= TokKind.AddAssign && k <= TokKind.ModAssign { return true }
     if k >= TokKind.AndAssign && k <= TokKind.XorAssign { return true }
-    if k == TokKind.ShlAssign || k == TokKind.ShrAssign { return true }
+    if k == TokKind.ShlAssign || k == TokKind.ShrAssign || k == TokKind.UshrAssign || k == TokKind.FloorDivAssign || k == TokKind.PowAssign { return true }
     if k == UsTok.UShrAssign || k == UsTok.PowAssign || k == UsTok.FloorDivAssign { return true }
     if k == UsTok.NullishAssign || k == UsTok.AndLogAssign || k == UsTok.OrLogAssign { return true }
     return false
