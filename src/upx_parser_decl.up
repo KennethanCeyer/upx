@@ -778,6 +778,9 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
                 p.adv()
                 ftype = p.parseTypeExpr()
             }
+            if (mflags & usFlagOptional()) != 0 && ftype != "" && !ftype.endsWith("?") {
+                ftype = ftype + "?"
+            }
             initE = -1
             if p.curTok.kind == TokKind.Assign {
                 p.adv()

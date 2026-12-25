@@ -5,7 +5,7 @@ import file
 import http
 import UsInterp from interp
 import sandboxTrusted, sandboxStrict from sandbox
-import UsParser, usParseSource from upx_parser
+import UsParser, usParseSource, usParseSourceWithOpts from upx_parser
 import usCheckProgram from upx_types
 import TypeRegistry from upx_d_type
 import bcCompileProgram, bcRun from bytecode
@@ -1204,4 +1204,27 @@ func checkDomAndLocals(path: str, date: str) -> bool {
     # Regression: Elvis ?: operator parity with up
     vmElv = runV05Ok("func main() { x: int? = nil; print(x ?: 42) }", "elvis.up")
     assert(len(vmElv.outputs) == 1 && vmElv.outputs[0] == "42")
+
+    # Regression: JSX ternary `cond ? <el /> : null` must not misparse `?` before `<` as TryProp
+    jsxTernSrc = """
+export function Btn(ok: bool) {
+    return <div>{ok ? <span>yes</span> : null}</div>
+}
+"""
+    pJsxT = usParseSourceWithOpts(jsxTernSrc, "jsx_ternary.upx", true)
+    assert(len(pJsxT.diags) == 0)
+
+    # Regression: TS optional class field `pending?: Promise<int>` accepts undefined/nil
+    optFldSrc = """
+class Loader {
+    private pending?: Promise<int>;
+    clear() {
+        this.pending = undefined;
+    }
+}
+"""
+    pOptF = usParseSourceWithOpts(optFldSrc, "opt_field.upx", true)
+    assert(len(pOptF.diags) == 0)
+    dsOptF = usCheckProgram(pOptF, TypeRegistry())
+    assert(len(dsOptF) == 0)
 }
