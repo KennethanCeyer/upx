@@ -972,6 +972,12 @@ class UsTypeChecker {
         if k == NodeKind.Block {
             this.pushScope()
             for i in range(len(n.kids)) {
+                kn = this.p.nodes[n.kids[i]]
+                if kn.kind == UsNode.UsFuncDecl || kn.kind == NodeKind.FuncDecl {
+                    this.collectDecl(n.kids[i])
+                }
+            }
+            for i in range(len(n.kids)) {
                 this.checkStmt(n.kids[i])
             }
             this.popScope()

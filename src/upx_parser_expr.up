@@ -270,7 +270,8 @@ func usBinOpPrec(p: UsParser, k: int) -> int {
         TokKind.Or => return 3
         UsTok.Nullish => return 2
         TokKind.Question => {
-            if p.peekKind() == TokKind.Colon { return 2 }
+            nxE = p.peekTok()
+            if nxE.kind == TokKind.Colon && nxE.startByte == p.curTok.endByte { return 2 }
             return 0
         }
         TokKind.PipeFwd, TokKind.PipeBack => return 1
@@ -864,39 +865,71 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
         if t.kind == TokKind.Question && t.line == p.prevTok.line {
             nxT = p.peekTok()
             nxk = nxT.kind
-            isNonExprStart = nxk == TokKind.EOF || nxk == TokKind.Semicolon || nxk == TokKind.RBrace || nxk == TokKind.RParen || nxk == TokKind.RBracket || nxk == TokKind.Comma || nxk == TokKind.Dot || nxk == TokKind.Eq || nxk == TokKind.Ne || nxk == UsTok.StrictEq || nxk == UsTok.StrictNe || nxk == TokKind.And || nxk == TokKind.Or || nxk == UsTok.Nullish || nxk == TokKind.Star || nxk == TokKind.Slash || nxk == TokKind.Percent || nxk == TokKind.FloorDiv || nxk == TokKind.Pow || nxk == TokKind.Amp || nxk == TokKind.Pipe || nxk == TokKind.Caret || nxk == TokKind.Shl || nxk == TokKind.Shr || nxk == UsTok.UShr || nxk == TokKind.Ushr || nxk == TokKind.PipeFwd || nxk == TokKind.PipeBack || nxk == TokKind.KwAs || nxk == TokKind.KwIs || nxk == TokKind.KwIn || nxk == UsTok.KwInstanceof || nxk == UsTok.RangeDot || nxk == TokKind.DotDot || nxk == TokKind.DotDotEq || (!p.allowJsx && nxk == TokKind.Lt) || nxk == TokKind.Le || nxk == TokKind.Gt || nxk == TokKind.Ge || nxk == TokKind.KwReturn || nxk == TokKind.KwIf || nxk == TokKind.KwWhile || nxk == TokKind.KwFor || nxk == TokKind.KwConst || nxk == UsTok.KwLet || nxk == UsTok.KwVar || nxk == TokKind.KwFunc || nxk == TokKind.KwClass || nxk == TokKind.KwBreak || nxk == TokKind.KwContinue
+            isNonExprStart = nxk == TokKind.EOF || nxk == TokKind.Semicolon || (nxk == TokKind.Colon && nxT.startByte != t.endByte) || nxk == TokKind.RBrace || nxk == TokKind.RParen || nxk == TokKind.RBracket || nxk == TokKind.Comma || nxk == TokKind.Dot || nxk == TokKind.Eq || nxk == TokKind.Ne || nxk == UsTok.StrictEq || nxk == UsTok.StrictNe || nxk == TokKind.And || nxk == TokKind.Or || nxk == UsTok.Nullish || nxk == TokKind.Star || nxk == TokKind.Slash || nxk == TokKind.Percent || nxk == TokKind.FloorDiv || nxk == TokKind.Pow || nxk == TokKind.Amp || nxk == TokKind.Pipe || nxk == TokKind.Caret || nxk == TokKind.Shl || nxk == TokKind.Shr || nxk == UsTok.UShr || nxk == TokKind.Ushr || nxk == TokKind.PipeFwd || nxk == TokKind.PipeBack || nxk == TokKind.KwAs || nxk == TokKind.KwIs || nxk == TokKind.KwIn || nxk == UsTok.KwInstanceof || nxk == UsTok.RangeDot || nxk == TokKind.DotDot || nxk == TokKind.DotDotEq || (!p.allowJsx && nxk == TokKind.Lt) || nxk == TokKind.Le || nxk == TokKind.Gt || nxk == TokKind.Ge || nxk == TokKind.KwReturn || nxk == TokKind.KwIf || nxk == TokKind.KwWhile || nxk == TokKind.KwFor || nxk == TokKind.KwConst || nxk == UsTok.KwLet || nxk == UsTok.KwVar || nxk == TokKind.KwFunc || nxk == TokKind.KwClass || nxk == TokKind.KwBreak || nxk == TokKind.KwContinue
             if isNonExprStart {
                 p.adv()
                 expr = p.addNode(NodeKind.TryProp, "", "", 0, expr, -1, -1, t)
                 continue
             }
             if nxT.line != t.line {
-                # Distinguish multiline ternary (`cond ?\n expr : alt`) from postfix `?` (`call()?\n nextStmt`)
+                # Distinguish multiline ternary (`cond ?\n expr : alt`, including multiline JSX) from postfix `?` (`call()?\n nextStmt`)
                 stQ = p.save()
                 p.adv()
                 nest = 0
+                jsxNest = 0
                 qDepth = 0
                 branchLine = p.curTok.line
                 hasTernaryColon = false
-                while p.curTok.kind != TokKind.EOF {
-                    qk = p.curTok.kind
-                    if nest == 0 && p.curTok.line != branchLine && qk != TokKind.Colon { break }
-                    if qk == TokKind.LParen || qk == TokKind.LBracket || qk == TokKind.LBrace {
-                        nest += 1
-                    } else if qk == TokKind.RParen || qk == TokKind.RBracket || qk == TokKind.RBrace {
-                        if nest == 0 { break }
-                        nest -= 1
-                    } else if nest == 0 {
-                        if qk == TokKind.Question {
-                            qDepth += 1
-                        } else if qk == TokKind.Colon {
-                            if qDepth == 0 { hasTernaryColon = true; break }
-                            qDepth -= 1
-                        } else if qk == TokKind.Semicolon || qk == TokKind.KwReturn || qk == TokKind.KwWhile || qk == TokKind.KwFor || qk == TokKind.KwFunc || qk == TokKind.KwClass || qk == TokKind.KwConst || qk == UsTok.KwLet || qk == UsTok.KwVar {
-                            break
+                if p.allowJsx && p.curTok.kind == TokKind.Lt {
+                    # Scan across multiline JSX branch (balancing `<...>` / `</...>` / `/>` / `{...}`) to find matching `:`
+                    while p.curTok.kind != TokKind.EOF {
+                        qk = p.curTok.kind
+                        if qk == TokKind.LParen || qk == TokKind.LBracket || qk == TokKind.LBrace {
+                            nest += 1
+                        } else if qk == TokKind.RParen || qk == TokKind.RBracket || qk == TokKind.RBrace {
+                            if nest > 0 { nest -= 1 } else if jsxNest == 0 { break }
+                        } else if nest == 0 && qk == TokKind.Lt {
+                            if p.peekKind() == TokKind.Slash {
+                                if jsxNest > 0 { jsxNest -= 1 }
+                            } else {
+                                jsxNest += 1
+                            }
+                        } else if nest == 0 && qk == TokKind.Slash && p.peekKind() == TokKind.Gt {
+                            if jsxNest > 0 { jsxNest -= 1 }
+                            p.adv()
+                        } else if nest == 0 && jsxNest == 0 {
+                            if qk == TokKind.Question {
+                                qDepth += 1
+                            } else if qk == TokKind.Colon {
+                                if qDepth == 0 { hasTernaryColon = true; break }
+                                qDepth -= 1
+                            } else if qk == TokKind.Semicolon || qk == TokKind.KwReturn || qk == TokKind.KwWhile || qk == TokKind.KwFor || qk == TokKind.KwFunc || qk == TokKind.KwClass || qk == TokKind.KwConst || qk == UsTok.KwLet || qk == UsTok.KwVar {
+                                break
+                            }
                         }
+                        p.adv()
                     }
-                    p.adv()
+                } else {
+                    while p.curTok.kind != TokKind.EOF {
+                        qk = p.curTok.kind
+                        if nest == 0 && p.curTok.line != branchLine && qk != TokKind.Colon { break }
+                        if qk == TokKind.LParen || qk == TokKind.LBracket || qk == TokKind.LBrace {
+                            nest += 1
+                        } else if qk == TokKind.RParen || qk == TokKind.RBracket || qk == TokKind.RBrace {
+                            if nest == 0 { break }
+                            nest -= 1
+                        } else if nest == 0 {
+                            if qk == TokKind.Question {
+                                qDepth += 1
+                            } else if qk == TokKind.Colon {
+                                if qDepth == 0 { hasTernaryColon = true; break }
+                                qDepth -= 1
+                            } else if qk == TokKind.Semicolon || qk == TokKind.KwReturn || qk == TokKind.KwWhile || qk == TokKind.KwFor || qk == TokKind.KwFunc || qk == TokKind.KwClass || qk == TokKind.KwConst || qk == UsTok.KwLet || qk == UsTok.KwVar {
+                                break
+                            }
+                        }
+                        p.adv()
+                    }
                 }
                 p.restore(stQ)
                 if !hasTernaryColon {
@@ -925,7 +958,64 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
     return expr
 }
 
-## Lowers `{expr | trim | upper | lower | rev}` filter chains parsed as bitwise-OR inside template interpolations.
+## Builds a lowered template filter expression matching up's `__upTplFilter` semantics.
+func usBuildTplFilterCall(p: UsParser, lhs: int, fn: str, fargs: List<int>, tok: Tok) -> int {
+    if fn == "trim" || fn == "upper" || fn == "lower" || fn == "reverse" || fn == "rev" {
+        mname = fn
+        if fn == "upper" { mname = "toUpper" }
+        else if fn == "lower" { mname = "toLower" }
+        else if fn == "rev" { mname = "reverse" }
+        return p.addNode(NodeKind.MethodCall, mname, "", 0, lhs, -1, -1, tok)
+    }
+    if fn == "len" {
+        cLen = p.addNode(NodeKind.Call, "len", "", 0, -1, -1, -1, tok)
+        p.pushKid(cLen, lhs); p.pushS(cLen, "")
+        return cLen
+    }
+    if fn == "replace" && len(fargs) >= 2 {
+        mc = p.addNode(NodeKind.MethodCall, "replace", "", 0, lhs, -1, -1, tok)
+        p.pushKid(mc, fargs[0]); p.pushS(mc, "")
+        p.pushKid(mc, fargs[1]); p.pushS(mc, "")
+        return mc
+    }
+    if (fn == "pad_left" || fn == "padLeft") && len(fargs) >= 1 {
+        mc = p.addNode(NodeKind.MethodCall, "padLeft", "", 0, lhs, -1, -1, tok)
+        p.pushKid(mc, fargs[0]); p.pushS(mc, "")
+        if len(fargs) >= 2 { p.pushKid(mc, fargs[1]); p.pushS(mc, "") }
+        else { p.pushKid(mc, p.addNode(NodeKind.StrLit, " ", "", 0, -1, -1, -1, tok)); p.pushS(mc, "") }
+        return mc
+    }
+    if (fn == "pad_right" || fn == "padRight") && len(fargs) >= 1 {
+        mc = p.addNode(NodeKind.MethodCall, "padRight", "", 0, lhs, -1, -1, tok)
+        p.pushKid(mc, fargs[0]); p.pushS(mc, "")
+        if len(fargs) >= 2 { p.pushKid(mc, fargs[1]); p.pushS(mc, "") }
+        else { p.pushKid(mc, p.addNode(NodeKind.StrLit, " ", "", 0, -1, -1, -1, tok)); p.pushS(mc, "") }
+        return mc
+    }
+    if fn == "truncate" && len(fargs) >= 1 {
+        mc = p.addNode(NodeKind.MethodCall, "slice", "", 0, lhs, -1, -1, tok)
+        p.pushKid(mc, p.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, tok)); p.pushS(mc, "")
+        p.pushKid(mc, fargs[0]); p.pushS(mc, "")
+        return mc
+    }
+    if fn == "default" && len(fargs) >= 1 {
+        # `(lhs == "" ? arg0 : lhs)`
+        emptyLit = p.addNode(NodeKind.StrLit, "", "", 0, -1, -1, -1, tok)
+        cond = p.addNode(NodeKind.Binary, "==", "", TokKind.Eq, lhs, emptyLit, -1, tok)
+        return p.addNode(UsNode.Ternary, "", "", 0, cond, fargs[0], lhs, tok)
+    }
+    if fn == "quote" {
+        qLit = p.addNode(NodeKind.StrLit, "\"", "", 0, -1, -1, -1, tok)
+        s1 = p.addNode(NodeKind.Binary, "+", "", TokKind.Plus, qLit, lhs, -1, tok)
+        return p.addNode(NodeKind.Binary, "+", "", TokKind.Plus, s1, qLit, -1, tok)
+    }
+    cidF = p.addNode(NodeKind.Call, fn, "", 0, -1, -1, -1, tok)
+    p.pushKid(cidF, lhs); p.pushS(cidF, "")
+    for fi in range(len(fargs)) { p.pushKid(cidF, fargs[fi]); p.pushS(cidF, "") }
+    return cidF
+}
+
+## Lowers `{expr | trim | upper | replace("a", "b")}` filter chains parsed as bitwise-OR inside template interpolations.
 func usLowerTplFilters(p: UsParser, nid: int) -> int {
     if nid < 0 || nid >= len(p.nodes) { return nid }
     n = p.nodes[nid]
@@ -933,20 +1023,17 @@ func usLowerTplFilters(p: UsParser, nid: int) -> int {
         rn = p.nodes[n.b]
         if rn.kind == NodeKind.Ident {
             fn = rn.s1
-            if fn == "trim" || fn == "upper" || fn == "lower" || fn == "reverse" || fn == "rev" {
-                lhs = usLowerTplFilters(p, n.a)
-                mname = fn
-                if fn == "upper" { mname = "toUpper" }
-                else if fn == "lower" { mname = "toLower" }
-                else if fn == "rev" { mname = "reverse" }
-                return p.addNode(NodeKind.MethodCall, mname, "", 0, lhs, -1, -1, p.prevTok)
-            }
+            isKnown0 = fn == "trim" || fn == "upper" || fn == "lower" || fn == "reverse" || fn == "rev" || fn == "len" || fn == "quote"
             lhs = usLowerTplFilters(p, n.a)
-            if lhs != n.a {
-                cidF = p.addNode(NodeKind.Call, fn, "", 0, -1, -1, -1, p.prevTok)
-                p.pushKid(cidF, lhs)
-                p.pushS(cidF, "")
-                return cidF
+            if isKnown0 || lhs != n.a {
+                return usBuildTplFilterCall(p, lhs, fn, List<int>(), p.prevTok)
+            }
+        } else if rn.kind == NodeKind.Call {
+            fn = rn.s1
+            isKnownCall = fn == "replace" || fn == "pad_left" || fn == "padLeft" || fn == "pad_right" || fn == "padRight" || fn == "truncate" || fn == "default"
+            lhs = usLowerTplFilters(p, n.a)
+            if isKnownCall || lhs != n.a {
+                return usBuildTplFilterCall(p, lhs, fn, rn.kids, p.prevTok)
             }
         }
     }
@@ -987,18 +1074,16 @@ func usParseTemplateLit(p: UsParser, tagExpr: int) -> int {
             ftTok = p.adv()
             fnTok = p.expectIdentName()
             fnName = fnTok.val
-            if fnName == "trim" || fnName == "upper" || fnName == "lower" || fnName == "reverse" || fnName == "rev" {
-                mname = fnName
-                if fnName == "upper" { mname = "toUpper" }
-                else if fnName == "lower" { mname = "toLower" }
-                else if fnName == "rev" { mname = "reverse" }
-                ev = p.addNode(NodeKind.MethodCall, mname, "", 0, ev, -1, -1, fnTok)
-            } else {
-                cidF = p.addNode(NodeKind.Call, fnName, "", 0, -1, -1, -1, ftTok)
-                p.pushKid(cidF, ev)
-                p.pushS(cidF, "")
-                ev = cidF
+            fargs = List<int>()
+            if p.curTok.kind == TokKind.LParen {
+                p.adv()
+                while p.curTok.kind != TokKind.RParen && p.curTok.kind != TokKind.EOF {
+                    fargs.push(p.parseExpr())
+                    if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+                }
+                p.expect(TokKind.RParen)
             }
+            ev = usBuildTplFilterCall(p, ev, fnName, fargs, ftTok)
         }
         # Format specifier `{expr:.2f}` / `{expr:#x}` / `{expr:'>10}` scanned raw up to `}` so `#` or quotes never trigger comments/strings
         if p.curTok.kind == TokKind.Colon {

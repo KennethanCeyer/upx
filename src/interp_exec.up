@@ -302,7 +302,6 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
         return vNil()
     }
     if k == NodeKind.ForStmt {
-        loopEnv = vm.newEnv(envId)
         if n.i1 == 0 {
             st = 0
             if n.a >= 0 { st = vm.evalExpr(n.a, envId).iv }
@@ -319,8 +318,9 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             i = st
             while (step > 0 && i < ed) || (step < 0 && i > ed) {
                 if !vm.tickStep() { break }
-                vm.envDefine(loopEnv, n.s1, vInt(i))
-                vm.execStmt(n.c, loopEnv)
+                iterEnv = vm.newEnv(envId)
+                vm.envDefine(iterEnv, n.s1, vInt(i))
+                vm.execStmt(n.c, iterEnv)
                 if vm.sigKind == 2 { vm.sigKind = 0; break }
                 if vm.sigKind == 3 { vm.sigKind = 0 }
                 if vm.sigKind != 0 { break }
@@ -336,9 +336,10 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                 for si in range(len(origIts)) { snap.push(vClone(origIts[si])) }
                 for i in range(len(snap)) {
                     if !vm.tickStep() { break }
-                    if n.s2 != "" { vm.envDefine(loopEnv, n.s2, vInt(i)) }
-                    vm.envDefine(loopEnv, n.s1, snap[i])
-                    vm.execStmt(n.c, loopEnv)
+                    iterEnv = vm.newEnv(envId)
+                    if n.s2 != "" { vm.envDefine(iterEnv, n.s2, vInt(i)) }
+                    vm.envDefine(iterEnv, n.s1, snap[i])
+                    vm.execStmt(n.c, iterEnv)
                     if vm.sigKind == 2 { vm.sigKind = 0; break }
                     if vm.sigKind == 3 { vm.sigKind = 0 }
                     if vm.sigKind != 0 { break }
@@ -351,9 +352,10 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                     if !vm.tickStep() { break }
                     clen = strings.utf8ByteLen(it.sv.byteAt(bi))
                     if clen < 1 || bi + clen > sn { clen = 1 }
-                    if n.s2 != "" { vm.envDefine(loopEnv, n.s2, vInt(cidx)) }
-                    vm.envDefine(loopEnv, n.s1, vStr(it.sv.readN(bi, clen).toStr()))
-                    vm.execStmt(n.c, loopEnv)
+                    iterEnv = vm.newEnv(envId)
+                    if n.s2 != "" { vm.envDefine(iterEnv, n.s2, vInt(cidx)) }
+                    vm.envDefine(iterEnv, n.s1, vStr(it.sv.readN(bi, clen).toStr()))
+                    vm.execStmt(n.c, iterEnv)
                     if vm.sigKind == 2 { vm.sigKind = 0; break }
                     if vm.sigKind == 3 { vm.sigKind = 0 }
                     if vm.sigKind != 0 { break }
@@ -368,15 +370,16 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                     if !vm.tickStep() { break }
                     key = snapKeys[i]
                     if !ob.vals.has(key) { continue }
+                    iterEnv = vm.newEnv(envId)
                     if n.s2 != "" {
-                        vm.envDefine(loopEnv, n.s2, vStr(key))
-                        vm.envDefine(loopEnv, n.s1, vClone(ob.vals[key]))
+                        vm.envDefine(iterEnv, n.s2, vStr(key))
+                        vm.envDefine(iterEnv, n.s1, vClone(ob.vals[key]))
                     } else if ob.clsName == "Set" {
-                        vm.envDefine(loopEnv, n.s1, vClone(ob.vals[key]))
+                        vm.envDefine(iterEnv, n.s1, vClone(ob.vals[key]))
                     } else {
-                        vm.envDefine(loopEnv, n.s1, vStr(key))
+                        vm.envDefine(iterEnv, n.s1, vStr(key))
                     }
-                    vm.execStmt(n.c, loopEnv)
+                    vm.execStmt(n.c, iterEnv)
                     if vm.sigKind == 2 { vm.sigKind = 0; break }
                     if vm.sigKind == 3 { vm.sigKind = 0 }
                     if vm.sigKind != 0 { break }
@@ -386,7 +389,6 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
         return vNil()
     }
     if k == UsNode.ForOfStmt {
-        loopEnv = vm.newEnv(envId)
         it = vm.evalExpr(n.b, envId)
         if it.kind == ValKind.VList && it.refId >= 0 {
             snapOf = List<UsVal>()
@@ -394,8 +396,78 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             for soi in range(len(origOf)) { snapOf.push(vClone(origOf[soi])) }
             for i in range(len(snapOf)) {
                 if !vm.tickStep() { break }
-                vm.assignPattern(n.a, snapOf[i], loopEnv, true)
-                vm.execStmt(n.c, loopEnv)
+                iterEnv = vm.newEnv(envId)
+                vm.assignPattern(n.a, snapOf[i], iterEnv, true)
+                vm.execStmt(n.c, iterEnv)
+                if vm.sigKind == 2 { vm.sigKind = 0; break }
+                if vm.sigKind == 3 { vm.sigKind = 0 }
+                if vm.sigKind != 0 { break }
+            }
+        } else if it.kind == ValKind.VStr {
+            sn = len(it.sv)
+            bi = 0
+            while bi < sn {
+                if !vm.tickStep() { break }
+                clen = strings.utf8ByteLen(it.sv.byteAt(bi))
+                if clen < 1 || bi + clen > sn { clen = 1 }
+                iterEnv = vm.newEnv(envId)
+                vm.assignPattern(n.a, vStr(it.sv.readN(bi, clen).toStr()), iterEnv, true)
+                vm.execStmt(n.c, iterEnv)
+                if vm.sigKind == 2 { vm.sigKind = 0; break }
+                if vm.sigKind == 3 { vm.sigKind = 0 }
+                if vm.sigKind != 0 { break }
+                bi += clen
+            }
+        } else if it.kind == ValKind.VObj && it.refId >= 0 {
+            ob = vm.objs[it.refId]
+            snapKeys = List<str>()
+            for ski in range(len(ob.keys)) { snapKeys.push(ob.keys[ski]) }
+            for i in range(len(snapKeys)) {
+                if !vm.tickStep() { break }
+                key = snapKeys[i]
+                if !ob.vals.has(key) { continue }
+                iterEnv = vm.newEnv(envId)
+                itemV = vStr(key)
+                if ob.clsName == "Set" {
+                    itemV = vClone(ob.vals[key])
+                } else {
+                    pairId = vm.newList()
+                    if vm.hasError { break }
+                    vm.lists[pairId].items.push(vStr(key))
+                    vm.lists[pairId].items.push(vClone(ob.vals[key]))
+                    itemV = vListRef(pairId)
+                }
+                vm.assignPattern(n.a, itemV, iterEnv, true)
+                vm.execStmt(n.c, iterEnv)
+                if vm.sigKind == 2 { vm.sigKind = 0; break }
+                if vm.sigKind == 3 { vm.sigKind = 0 }
+                if vm.sigKind != 0 { break }
+            }
+        }
+        return vNil()
+    }
+    if k == UsNode.ForInStmt {
+        it = vm.evalExpr(n.b, envId)
+        if it.kind == ValKind.VObj && it.refId >= 0 {
+            ob = vm.objs[it.refId]
+            snapKeys = List<str>()
+            for ski in range(len(ob.keys)) { snapKeys.push(ob.keys[ski]) }
+            for i in range(len(snapKeys)) {
+                if !vm.tickStep() { break }
+                iterEnv = vm.newEnv(envId)
+                vm.assignPattern(n.a, vStr(snapKeys[i]), iterEnv, true)
+                vm.execStmt(n.c, iterEnv)
+                if vm.sigKind == 2 { vm.sigKind = 0; break }
+                if vm.sigKind == 3 { vm.sigKind = 0 }
+                if vm.sigKind != 0 { break }
+            }
+        } else if it.kind == ValKind.VList && it.refId >= 0 {
+            cnt = len(vm.lists[it.refId].items)
+            for i in range(cnt) {
+                if !vm.tickStep() { break }
+                iterEnv = vm.newEnv(envId)
+                vm.assignPattern(n.a, vStr(str(i)), iterEnv, true)
+                vm.execStmt(n.c, iterEnv)
                 if vm.sigKind == 2 { vm.sigKind = 0; break }
                 if vm.sigKind == 3 { vm.sigKind = 0 }
                 if vm.sigKind != 0 { break }
@@ -551,7 +623,7 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
         if n.c >= 0 { return vm.execStmt(n.c, envId) }
         return vNil()
     }
-    if k == NodeKind.WhileStmt || k == UsNode.DoWhileStmt || k == NodeKind.ForStmt || k == UsNode.ForOfStmt || k == UsNode.ForCStyle {
+    if k == NodeKind.WhileStmt || k == UsNode.DoWhileStmt || k == NodeKind.ForStmt || k == UsNode.ForOfStmt || k == UsNode.ForInStmt || k == UsNode.ForCStyle {
         return interpExecLoopStmt(vm, nid, k, envId)
     }
     if k == NodeKind.MatchStmt {

@@ -126,6 +126,121 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
     }
 }
 
+## Formats an integer in base 2/8/16 with optional uppercase hex and alternate prefix.
+func interpIntToBase(v: int, base: int, upper: bool, alt: bool) -> str {
+    neg = v < 0
+    u = v
+    if neg { u = -v }
+    digits = "0123456789abcdef"
+    if upper { digits = "0123456789ABCDEF" }
+    rev = List<int>()
+    if u == 0 {
+        rev.push(48)
+    } else {
+        while u > 0 {
+            rev.push(digits.byteAt(u % base))
+            u = u / base
+        }
+    }
+    sb = StrBuf()
+    if neg { sb.append("-") }
+    if alt {
+        if base == 16 && upper { sb.append("0X") }
+        else if base == 16 { sb.append("0x") }
+        else if base == 2 { sb.append("0b") }
+        else if base == 8 { sb.append("0o") }
+    }
+    i = len(rev) - 1
+    while i >= 0 {
+        sb.appendByte(byte(rev[i]))
+        i -= 1
+    }
+    return sb.str()
+}
+
+## Formats a value with a Python/up-style format specifier (`:.2f`, `:x`, `:#X`, `:b`, `:o`, `:05`, `:>8`, `:<8`, `:^8`).
+func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
+    if !rawSpec.startsWith(":") { return vm.valToStr(val) }
+    spec = rawSpec.readN(1, len(rawSpec) - 1).toStr()
+    if spec == "" { return vm.valToStr(val) }
+    fill = " "
+    align = ""
+    pos = 0
+    sn = len(spec)
+    if sn >= 2 {
+        b1 = spec.byteAt(1)
+        if b1 == 60 || b1 == 62 || b1 == 94 {
+            fill = spec.readN(0, 1).toStr()
+            align = spec.readN(1, 1).toStr()
+            pos = 2
+        }
+    }
+    if align == "" && pos < sn {
+        b0 = spec.byteAt(pos)
+        if b0 == 60 || b0 == 62 || b0 == 94 {
+            align = spec.readN(pos, 1).toStr()
+            pos += 1
+        }
+    }
+    alt = false
+    if pos < sn && spec.byteAt(pos) == 35 { alt = true; pos += 1 }
+    if pos < sn && spec.byteAt(pos) == 48 && align == "" {
+        fill = "0"
+        align = ">"
+        pos += 1
+    }
+    wStart = pos
+    while pos < sn && spec.byteAt(pos) >= 48 && spec.byteAt(pos) <= 57 { pos += 1 }
+    width = 0
+    if pos > wStart { width = spec.readN(wStart, pos - wStart).toStr().toInt() }
+    prec = -1
+    if pos < sn && spec.byteAt(pos) == 46 {
+        pos += 1
+        pStart = pos
+        while pos < sn && spec.byteAt(pos) >= 48 && spec.byteAt(pos) <= 57 { pos += 1 }
+        if pos > pStart { prec = spec.readN(pStart, pos - pStart).toStr().toInt() }
+        else { prec = 0 }
+    }
+    kind = ""
+    if pos < sn { kind = spec.readN(pos, 1).toStr() }
+    out = ""
+    if kind == "f" {
+        pVal = prec
+        if pVal < 0 { pVal = 6 }
+        if pVal > 64 { pVal = 64 }
+        out = vNum(val).toFloat(pVal)
+    } else if kind == "x" {
+        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 16, false, alt)
+    } else if kind == "X" {
+        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 16, true, alt)
+    } else if kind == "b" {
+        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 2, false, alt)
+    } else if kind == "o" {
+        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 8, false, alt)
+    } else {
+        out = vm.valToStr(val)
+    }
+    if width > len(out) {
+        padN = width - len(out)
+        if align == "<" {
+            for _ in range(padN) { out = out + fill }
+        } else if align == "^" {
+            leftN = padN / 2
+            rightN = padN - leftN
+            pL = ""
+            pR = ""
+            for _ in range(leftN) { pL = pL + fill }
+            for _ in range(rightN) { pR = pR + fill }
+            out = pL + out + pR
+        } else {
+            pL = ""
+            for _ in range(padN) { pL = pL + fill }
+            out = pL + out
+        }
+    }
+    return out
+}
+
 ## Dispatches I/O, type conversion, container, and utility built-in functions; sets handled[0]=true on match.
 func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVal>, handled: List<bool>) -> UsVal {
     handled[0] = true
@@ -162,12 +277,7 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
                 while j < n && tmpl.byteAt(j) != 125 { j += 1 }
                 if j < n && argIdx < len(args) {
                     spec = tmpl.readN(i + 1, j - i - 1).toStr()
-                    if spec.startsWith(":.") && spec.endsWith("f") {
-                        prec = spec.readN(2, len(spec) - 3).toStr().toInt()
-                        if prec < 0 { prec = 0 }
-                        if prec > 64 { prec = 64 }
-                        sb.append(vNum(args[argIdx]).toFloat(prec))
-                    } else { sb.append(vm.valToStr(args[argIdx])) }
+                    sb.append(interpFormatWithSpec(vm, args[argIdx], spec))
                     argIdx += 1; i = j + 1; continue
                 }
             }
@@ -181,6 +291,8 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
         if a.kind == ValKind.VList && a.refId >= 0 { return vInt(len(vm.lists[a.refId].items)) }
         if a.kind == ValKind.VObj && a.refId >= 0 { return vInt(len(vm.objs[a.refId].keys)) }
         if a.kind == ValKind.VStr { return vInt(len(a.sv)) }
+        if a.kind == ValKind.VBytes && a.refId >= 0 { return vInt(vm.bytesArena[a.refId].len()) }
+        if a.kind == ValKind.VByteBuf && a.refId >= 0 { return vInt(vm.byteBufArena[a.refId].cap()) }
         return vInt(0)
     }
     if name == "str" && len(args) >= 1 { return vStr(vm.valToStr(args[0])) }
@@ -502,6 +614,9 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         } else if a.kind == ValKind.VObj && a.refId >= 0 {
             if vm.objs[a.refId].frozen || a.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen object") }
             else { vm.objs[a.refId].keys = List<str>(); vm.objs[a.refId].vals = Map<str, UsVal>() }
+        } else if a.kind == ValKind.VByteBuf && a.refId >= 0 {
+            if a.frozen || vm.frozenByteBufs.has(a.refId) { vm.raiseError("E_FROZEN_MUT: cannot clear frozen ByteBuf") }
+            else { vm.byteBufArena[a.refId].clear() }
         }
         return vNil()
     }
@@ -510,6 +625,8 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         if a.frozen { return vBool(true) }
         if a.kind == ValKind.VList && a.refId >= 0 { return vBool(vm.lists[a.refId].frozen) }
         if a.kind == ValKind.VObj && a.refId >= 0 { return vBool(vm.objs[a.refId].frozen) }
+        if a.kind == ValKind.VBytes && a.refId >= 0 { return vBool(vm.frozenBytes.has(a.refId)) }
+        if a.kind == ValKind.VByteBuf && a.refId >= 0 { return vBool(vm.frozenByteBufs.has(a.refId)) }
         return vBool(false)
     }
     if name == "Error" {

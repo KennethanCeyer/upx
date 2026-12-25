@@ -30,7 +30,10 @@ func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str
         if canon == "append_byte" && len(args) >= 1 {
             if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
             if !vm.chargeMemBytes(4) { return vNil() }
-            ob.setKey("_buf", vStr(curS + chr(args[0].iv)))
+            tmpSb = StrBuf()
+            tmpSb.append(curS)
+            tmpSb.appendByte(byte(args[0].iv & 255))
+            ob.setKey("_buf", vStr(tmpSb.str()))
             return recv
         }
         if mname == "str" || canon == "to_str" { return vStr(curS) }
