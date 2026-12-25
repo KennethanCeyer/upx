@@ -451,10 +451,18 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 vm.raiseError("E_SANDBOX_MEM: random.bytes size exceeds maximum (64 MiB)")
                 return vNil()
             }
-            if !vm.chargeMemBytes(nb + 32) { return vNil() }
             if vm.policy.deterministicRng {
+                if vm.policy.maxSteps > 0 && (nb > vm.policy.maxSteps || vm.steps + nb > vm.policy.maxSteps) {
+                    vm.raiseError("E_SANDBOX_FUEL: max steps exceeded (" + str(vm.policy.maxSteps) + ")")
+                    return vNil()
+                }
+                if !vm.chargeMemBytes(nb + 32) { return vNil() }
                 bbR = bytes.alloc(nb)
-                for bi in range(nb) { bbR.set(bi, vm.policy.nextRandInt() & 255) }
+                for bi in range(nb) {
+                    if (bi & 255) == 0 && !vm.tickStep() { return vNil() }
+                    bbR.set(bi, vm.policy.nextRandInt() & 255)
+                }
+                vm.steps += nb
                 return v05PushBytes(vm, bbR)
             }
             return v05PushBytes(vm, random.bytes(nb))
@@ -531,7 +539,15 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         if canon == "read_line" { return vStr(io.readLine()) }
         if canon == "read_all" { return vStr(io.readAll()) }
         if canon == "read_all_bytes" { return v05PushBytes(vm, io.readAllBytes()) }
-        if canon == "read_exact" && len(args) >= 1 { return v05PushBytes(vm, io.readExact(args[0].iv)) }
+        if canon == "read_exact" && len(args) >= 1 {
+            nEx = args[0].iv
+            if nEx < 0 || nEx > 67108864 {
+                vm.raiseError("E_SANDBOX_MEM: io.readExact count out of bounds")
+                return vNil()
+            }
+            if !vm.chargeMemBytes(nEx + 32) { return vNil() }
+            return v05PushBytes(vm, io.readExact(nEx))
+        }
         if canon == "write_bytes" && len(args) >= 1 { return vInt(io.writeBytes(v05AsBytes(vm, args[0]))) }
         if mname == "eprint" || mname == "eprintln" || mname == "flush" {
             if !vm.policy.canCallBuiltin("print") || !vm.policy.canCallBuiltin("eprint") {
@@ -758,7 +774,12 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if mname == "request" && len(args) >= 2 {
             meth = vm.valToStr(args[0])
-            if len(meth) == 0 || meth.contains("\r") || meth.contains("\n") || meth.contains(" ") || meth.contains("\t") {
+            badMeth = len(meth) == 0
+            for mi in range(len(meth)) {
+                mb = meth.byteAt(mi)
+                if mb <= 32 || mb >= 127 { badMeth = true; break }
+            }
+            if badMeth {
                 vm.raiseError("E_HTTP: method contains illegal control or whitespace character")
                 return vNil()
             }
@@ -773,8 +794,19 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 for i in range(len(ob.keys)) {
                     hk = ob.keys[i]
                     hv = vm.valToStr(ob.vals[hk])
-                    if hk.contains("\r") || hk.contains("\n") || hv.contains("\r") || hv.contains("\n") {
-                        vm.raiseError("E_HTTP: header contains illegal CR/LF control character")
+                    badHdr = len(hk) == 0
+                    for hi in range(len(hk)) {
+                        hb = hk.byteAt(hi)
+                        if hb <= 32 || hb >= 127 || hb == 58 { badHdr = true; break }
+                    }
+                    if !badHdr {
+                        for hvi in range(len(hv)) {
+                            hvb = hv.byteAt(hvi)
+                            if (hvb < 32 && hvb != 9) || hvb == 127 { badHdr = true; break }
+                        }
+                    }
+                    if badHdr {
+                        vm.raiseError("E_HTTP: header contains illegal control character")
                         return vNil()
                     }
                     hdrs[hk] = hv
@@ -845,6 +877,14 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         if canon == "sha256_file" && len(args) >= 1 {
             tp = vm.valToStr(args[0])
             if !vm.policy.canAccessPath(tp, false) { vm.raiseError(vm.policy.describePathViolation(tp, false)); return vNil() }
+            if file.isDir(tp) { vm.raiseError("E_CRYPTO: cannot hash directory: " + tp); return vNil() }
+            if file.exists(tp) {
+                fszC = file.size(tp)
+                if fszC > 67108864 || (vm.policy.maxMemoryBytes > 0 && fszC > vm.policy.maxMemoryBytes) {
+                    vm.raiseError("E_SANDBOX_MEM: file size exceeds memory limit")
+                    return vNil()
+                }
+            }
             try { return vStr(crypto.sha256File(tp)) }
             catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
         }
@@ -902,10 +942,18 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
                 vm.raiseError("E_SANDBOX_MEM: crypto.randomBytes size exceeds 64 MiB safety cap")
                 return vNil()
             }
-            if !vm.chargeMemBytes(nbC + 32) { return vNil() }
             if vm.policy.deterministicRng {
+                if vm.policy.maxSteps > 0 && (nbC > vm.policy.maxSteps || vm.steps + nbC > vm.policy.maxSteps) {
+                    vm.raiseError("E_SANDBOX_FUEL: max steps exceeded (" + str(vm.policy.maxSteps) + ")")
+                    return vNil()
+                }
+                if !vm.chargeMemBytes(nbC + 32) { return vNil() }
                 bbC = bytes.alloc(nbC)
-                for bi in range(nbC) { bbC.set(bi, vm.policy.nextRandInt() & 255) }
+                for bi in range(nbC) {
+                    if (bi & 255) == 0 && !vm.tickStep() { return vNil() }
+                    bbC.set(bi, vm.policy.nextRandInt() & 255)
+                }
+                vm.steps += nbC
                 return v05PushBytes(vm, bbC)
             }
             return v05PushBytes(vm, crypto.randomBytes(nbC))
@@ -917,12 +965,21 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
                 vm.raiseError("E_SANDBOX_MEM: crypto.randomHex size exceeds 64 MiB safety cap")
                 return vNil()
             }
-            if !vm.chargeMemBytes(nbH * 2 + 32) { return vNil() }
             if vm.policy.deterministicRng {
+                if vm.policy.maxSteps > 0 && (nbH > vm.policy.maxSteps || vm.steps + nbH > vm.policy.maxSteps) {
+                    vm.raiseError("E_SANDBOX_FUEL: max steps exceeded (" + str(vm.policy.maxSteps) + ")")
+                    return vNil()
+                }
+                if !vm.chargeMemBytes(nbH * 2 + 32) { return vNil() }
                 bbH = bytes.alloc(nbH)
-                for bi in range(nbH) { bbH.set(bi, vm.policy.nextRandInt() & 255) }
+                for bi in range(nbH) {
+                    if (bi & 255) == 0 && !vm.tickStep() { return vNil() }
+                    bbH.set(bi, vm.policy.nextRandInt() & 255)
+                }
+                vm.steps += nbH
                 return vStr(bbH.toHex())
             }
+            if !vm.chargeMemBytes(nbH * 2 + 32) { return vNil() }
             return vStr(crypto.randomHex(nbH))
         }
         return vNil()
@@ -976,21 +1033,39 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         tp = vm.valToStr(args[0])
         isWr = mname == "append" || canon == "append_bytes" || canon == "write_bytes" || canon == "write_hex" || mname == "remove" || canon == "remove_all" || mname == "mkdir" || canon == "mkdir_all" || mname == "rmdir" || mname == "chmod" || mname == "rename" || mname == "symlink"
         if !vm.policy.canAccessPath(tp, isWr) { vm.raiseError(vm.policy.describePathViolation(tp, isWr)); return vNil() }
-        isRdFull = canon == "try_read_all" || canon == "read_hex" || canon == "read_bytes"
+        isRdFull = canon == "try_read_all" || canon == "read_hex" || canon == "read_bytes" || canon == "read_bytes_range"
         if isRdFull && file.exists(tp) {
             if file.isDir(tp) { vm.raiseError("E_FILE: cannot read directory: " + tp); return vNil() }
-            fsz = file.size(tp)
-            if fsz > 67108864 || (vm.policy.maxMemoryBytes > 0 && fsz > vm.policy.maxMemoryBytes) {
-                vm.raiseError("E_SANDBOX_MEM: file size exceeds memory limit")
-                return vNil()
+            if canon != "read_bytes_range" {
+                fsz = file.size(tp)
+                if fsz > 67108864 || (vm.policy.maxMemoryBytes > 0 && fsz > vm.policy.maxMemoryBytes) {
+                    vm.raiseError("E_SANDBOX_MEM: file size exceeds memory limit")
+                    return vNil()
+                }
             }
         }
         try {
             if mname == "append" && len(args) >= 2 { return vInt(file.append(tp, vm.valToStr(args[1]))) }
             if canon == "append_bytes" && len(args) >= 2 { return vInt(file.appendBytes(tp, v05AsBytes(vm, args[1]))) }
-            if canon == "try_read_all" { return vStr(file.tryReadAll(tp)) }
-            if canon == "read_bytes_range" && len(args) >= 3 { return v05PushBytes(vm, file.readBytesRange(tp, args[1].iv, args[2].iv)) }
-            if canon == "read_hex" { return vStr(file.readHex(tp)) }
+            if canon == "try_read_all" {
+                sTr = file.tryReadAll(tp)
+                if !vm.chargeMemBytes(len(sTr) + 16) { return vNil() }
+                return vStr(sTr)
+            }
+            if canon == "read_bytes_range" && len(args) >= 3 {
+                offR = args[1].iv; lenR = args[2].iv
+                if offR < 0 || lenR < 0 || lenR > 67108864 {
+                    vm.raiseError("E_SANDBOX_MEM: readBytesRange offset/length out of bounds")
+                    return vNil()
+                }
+                if !vm.chargeMemBytes(lenR + 32) { return vNil() }
+                return v05PushBytes(vm, file.readBytesRange(tp, offR, lenR))
+            }
+            if canon == "read_hex" {
+                sHx = file.readHex(tp)
+                if !vm.chargeMemBytes(len(sHx) + 16) { return vNil() }
+                return vStr(sHx)
+            }
             if canon == "write_hex" && len(args) >= 2 { return vInt(file.writeHex(tp, vm.valToStr(args[1]))) }
             if canon == "read_bytes" { return v05PushBytes(vm, file.readBytes(tp)) }
             if canon == "write_bytes" && len(args) >= 2 { return vInt(file.writeBytes(tp, v05AsBytes(vm, args[1]))) }

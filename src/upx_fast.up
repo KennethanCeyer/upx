@@ -755,12 +755,14 @@ class FastCompiler {
             if prec < minPrec { break }
             this.nextTok()
             if opTk == FT_AND {
+                if curTy != FTY_BOOL { this.fail(); return false }
                 outR = this.allocReg()
                 _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0)
                 jEnd = this.prog.emit(FOP_JMP_FALSE, outR, 0, 0)
                 rt = this.compileUnary(outR)
                 if rt < 0 { return false }
                 if !this.compileBinRhsRef(outR, rt, outR, prec + 1, false) { return false }
+                if this.lastTy != FTY_BOOL { this.fail(); return false }
                 if this.lastReg != outR { _ = this.prog.emit(FOP_MOV, outR, this.lastReg, 0) }
                 this.prog.rb[jEnd] = len(this.prog.ops)
                 lhsReg = outR
@@ -768,6 +770,7 @@ class FastCompiler {
                 continue
             }
             if opTk == FT_OR {
+                if curTy != FTY_BOOL { this.fail(); return false }
                 outR = this.allocReg()
                 _ = this.prog.emit(FOP_MOV, outR, lhsReg, 0)
                 jRhs = this.prog.emit(FOP_JMP_FALSE, outR, 0, 0)
@@ -776,6 +779,7 @@ class FastCompiler {
                 rt = this.compileUnary(outR)
                 if rt < 0 { return false }
                 if !this.compileBinRhsRef(outR, rt, outR, prec + 1, false) { return false }
+                if this.lastTy != FTY_BOOL { this.fail(); return false }
                 if this.lastReg != outR { _ = this.prog.emit(FOP_MOV, outR, this.lastReg, 0) }
                 this.prog.ra[jEnd] = len(this.prog.ops)
                 lhsReg = outR
@@ -846,6 +850,8 @@ class FastCompiler {
                 resTy = FTY_INT
             } else if opTk == FT_LT || opTk == FT_LE || opTk == FT_GT || opTk == FT_GE || opTk == FT_EQ || opTk == FT_NE {
                 if curTy != rt { this.fail(); return false }
+                if curTy == FTY_LIST_I || curTy == FTY_LIST_F { this.fail(); return false }
+                if curTy == FTY_NIL && opTk != FT_EQ && opTk != FT_NE { this.fail(); return false }
                 if opTk == FT_LT { op = FOP_LT }
                 else if opTk == FT_LE { op = FOP_LE }
                 else if opTk == FT_GT { op = FOP_GT }
@@ -1178,6 +1184,7 @@ class FastCompiler {
             pi = 0
             while !this.failed && this.tok != FT_RPAREN {
                 pname = this.tval
+                if this.findLocalIdx(pname) >= 0 { this.fail(); return this.prog }
                 this.nextTok()
                 if !this.expect(FT_COLON) { return this.prog }
                 _ = this.parseType()
@@ -1528,7 +1535,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_SUB || op == FOP_MUL {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
-            if kb == 1 && kc == 1 {
+            if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
                 if op == FOP_SUB { regsK[ia] = 1; regsI[ia] = regsI[ib] - regsI[ic] }
                 else { regsK[ia] = 1; regsI[ia] = regsI[ib] * regsI[ic] }
             } else if (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
@@ -1618,9 +1625,9 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
             res = false
-            if (kb == 2 || kc == 2) && (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
-                fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+            if (kb == 2 || kc == 2) && (kb == 1 || kb == 2) && (kc == 1 || kc == 2) {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
                 if op == FOP_LT { res = fb < fc }
                 else if op == FOP_LE { res = fb <= fc }
                 else if op == FOP_GT { res = fb > fc }
@@ -1637,9 +1644,29 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                     else if op == FOP_GT { res = cmp > 0 }
                     else { res = cmp >= 0 }
                 }
+            } else if (kb == 5 && kc == 5) && (op == FOP_EQ || op == FOP_NE) {
+                la = intLists[regsI[ib]]; lb = intLists[regsI[ic]]
+                eqL = len(la) == len(lb)
+                if eqL {
+                    for li in range(len(la)) {
+                        if la[li] != lb[li] { eqL = false; break }
+                    }
+                }
+                if op == FOP_EQ { res = eqL } else { res = !eqL }
+            } else if (kb == 6 && kc == 6) && (op == FOP_EQ || op == FOP_NE) {
+                la = fltLists[regsI[ib]]; lb = fltLists[regsI[ic]]
+                eqL = len(la) == len(lb)
+                if eqL {
+                    for li in range(len(la)) {
+                        if la[li] != lb[li] { eqL = false; break }
+                    }
+                }
+                if op == FOP_EQ { res = eqL } else { res = !eqL }
             } else if (op == FOP_EQ || op == FOP_NE) && kb != kc {
                 res = (op == FOP_NE)
-            } else {
+            } else if kb == 0 && kc == 0 && (op == FOP_EQ || op == FOP_NE) {
+                res = (op == FOP_EQ)
+            } else if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
                 vb = regsI[ib]; vc = regsI[ic]
                 if op == FOP_LT { res = vb < vc }
                 else if op == FOP_LE { res = vb <= vc }
@@ -1647,13 +1674,19 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                 else if op == FOP_GE { res = vb >= vc }
                 else if op == FOP_EQ { res = vb == vc }
                 else { res = vb != vc }
+            } else {
+                return "E_TYPE: incomparable operands"
             }
             regsK[ia] = 4
             if res { regsI[ia] = 1 } else { regsI[ia] = 0 }
             continue
         }
         if op >= FOP_BIT_AND && op <= FOP_SHR {
-            ia = fp + a; vb = regsI[fp + b]; vc = regsI[fp + c]
+            ia = fp + a; ib = fp + b; ic = fp + c
+            if (regsK[ib] != 1 && regsK[ib] != 4) || (regsK[ic] != 1 && regsK[ic] != 4) {
+                return "E_TYPE: integer operand required for bitwise operator"
+            }
+            vb = regsI[ib]; vc = regsI[ic]
             regsK[ia] = 1
             if op == FOP_BIT_AND { regsI[ia] = vb & vc }
             else if op == FOP_BIT_OR { regsI[ia] = vb | vc }
@@ -1840,11 +1873,13 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                     if fv == 0.0 { fv = 0.0 } else { fv = -fv }
                 }
                 regsK[ia] = 2; regsF[ia] = fv
-            } else {
+            } else if regsK[ib] == 1 || regsK[ib] == 4 {
                 iv = regsI[ib]
                 if iv == -9223372036854775807 - 1 { iv = -9223372036854775807 - 1 }
                 else if iv < 0 { iv = -iv }
                 regsK[ia] = 1; regsI[ia] = iv
+            } else {
+                return "E_TYPE: numeric operand required for abs()"
             }
             continue
         }
@@ -1859,6 +1894,8 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         }
         if op == FOP_LIST_FILL {
             ia = fp + a; ib = fp + b; ic = fp + c
+            if regsK[ib] != 1 && regsK[ib] != 4 { return "E_TYPE: integer count required for listFill()" }
+            if regsK[ic] != 1 && regsK[ic] != 2 && regsK[ic] != 4 { return "E_TYPE: numeric fill value required for listFill()" }
             cnt = regsI[ib]; if cnt < 0 { cnt = 0 }
             if cnt > 16777216 { return "E_SANDBOX_MEM: listFill size exceeds maximum (16777216)" }
             if maxMem > 0 {
@@ -1879,6 +1916,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         }
         if op == FOP_LIST_GET {
             ia = fp + a; ib = fp + b; ic = fp + c
+            if regsK[ic] != 1 && regsK[ic] != 4 { return "E_TYPE: integer index required" }
             idx = regsI[ic]
             kb = regsK[ib]; lid = regsI[ib]
             if kb == 6 && lid >= 0 && lid < len(fltLists) {
@@ -1896,6 +1934,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         }
         if op == FOP_LIST_SET {
             ia = fp + a; ib = fp + b; ic = fp + c
+            if regsK[ib] != 1 && regsK[ib] != 4 { return "E_TYPE: integer index required" }
             idx = regsI[ib]
             ka = regsK[ia]; lid = regsI[ia]
             if ka == 6 && lid >= 0 && lid < len(fltLists) {

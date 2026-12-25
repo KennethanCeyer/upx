@@ -607,6 +607,7 @@ func usParseForStmt(p: UsParser) -> int {
         p.expect(TokKind.KwIn)
     }
     if iname == "" && p.curTok.kind == TokKind.Ident && p.curTok.val == "range" && p.peekKind() == TokKind.LParen {
+        stRange = p.save()
         p.adv()
         p.adv()
         a1 = p.parseAssignExpr()
@@ -623,10 +624,16 @@ func usParseForStmt(p: UsParser) -> int {
             }
         }
         p.expect(TokKind.RParen)
-        body = p.parseSubStmt()
-        fid = p.addNode(NodeKind.ForStmt, vname, "", 0, startE, endE, body, t)
-        if stepE >= 0 { p.pushKid(fid, stepE) }
-        return fid
+        # If postfix/binary tokens follow `range(...)` (e.g. `range(5).slice(1, 4)`), fall back to general iterable loop
+        nkR = p.curTok.kind
+        if nkR == TokKind.Dot || nkR == TokKind.LBracket || nkR == TokKind.Plus || nkR == UsTok.OptChain {
+            p.restore(stRange)
+        } else {
+            body = p.parseSubStmt()
+            fid = p.addNode(NodeKind.ForStmt, vname, "", 0, startE, endE, body, t)
+            if stepE >= 0 { p.pushKid(fid, stepE) }
+            return fid
+        }
     }
     prevCondF = p.inCondHeader
     p.inCondHeader = true

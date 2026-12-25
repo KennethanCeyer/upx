@@ -174,10 +174,18 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                 vm.raiseError("E_FROZEN_MUT: cannot mutate frozen list")
                 return vNil()
             }
+            if idx.kind != ValKind.VInt && idx.kind != ValKind.VFloat {
+                vm.raiseError("E_TYPE: list index must be int")
+                return vNil()
+            }
             ix = idx.iv
+            if idx.kind == ValKind.VFloat { ix = int(idx.fv) }
             if ix >= 0 && ix < len(lb.items) {
                 if n.i1 == TokKind.Assign { lb.items[ix] = vClone(rhs) }
-                else { lb.items[ix] = vm.applyCompoundOp(n.i1, lb.items[ix], rhs) }
+                else {
+                    nvL = vm.applyCompoundOp(n.i1, lb.items[ix], rhs)
+                    if vm.sigKind == 0 && !vm.hasError { lb.items[ix] = nvL }
+                }
             }
         } else if cont.kind == ValKind.VObj && cont.refId >= 0 {
             ob = vm.objs[cont.refId]
@@ -190,9 +198,18 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             else {
                 cur = vNil()
                 if ob.vals.has(ks) { cur = ob.vals[ks] }
-                ob.setKey(ks, vm.applyCompoundOp(n.i1, cur, rhs))
+                nvO = vm.applyCompoundOp(n.i1, cur, rhs)
+                if vm.sigKind == 0 && !vm.hasError { ob.setKey(ks, nvO) }
             }
         } else if cont.kind == ValKind.VBytes && cont.refId >= 0 {
+            if cont.frozen || vm.frozenBytes.has(cont.refId) {
+                vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Bytes")
+                return vNil()
+            }
+            if idx.kind != ValKind.VInt {
+                vm.raiseError("E_TYPE: Bytes index must be int")
+                return vNil()
+            }
             bLen = vm.bytesArena[cont.refId].len()
             if idx.iv < 0 || idx.iv >= bLen {
                 vm.raiseError("E_BOUNDS: Bytes index out of bounds")
@@ -203,9 +220,17 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             } else {
                 cur = vInt(vm.bytesArena[cont.refId].get(idx.iv))
                 nv = vm.applyCompoundOp(n.i1, cur, rhs)
-                vm.bytesArena[cont.refId].set(idx.iv, nv.iv)
+                if vm.sigKind == 0 && !vm.hasError { vm.bytesArena[cont.refId].set(idx.iv, nv.iv) }
             }
         } else if cont.kind == ValKind.VByteBuf && cont.refId >= 0 {
+            if cont.frozen || vm.frozenByteBufs.has(cont.refId) {
+                vm.raiseError("E_FROZEN_MUT: cannot mutate frozen ByteBuf")
+                return vNil()
+            }
+            if idx.kind != ValKind.VInt {
+                vm.raiseError("E_TYPE: ByteBuf index must be int")
+                return vNil()
+            }
             bbLen = vm.byteBufArena[cont.refId].len()
             if idx.iv < 0 || idx.iv >= bbLen {
                 vm.raiseError("E_BOUNDS: ByteBuf index out of bounds")
@@ -216,9 +241,13 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             } else {
                 cur = vInt(vm.byteBufArena[cont.refId].get(idx.iv))
                 nv = vm.applyCompoundOp(n.i1, cur, rhs)
-                vm.byteBufArena[cont.refId].set(idx.iv, nv.iv)
+                if vm.sigKind == 0 && !vm.hasError { vm.byteBufArena[cont.refId].set(idx.iv, nv.iv) }
             }
         } else if cont.kind == ValKind.VJson && cont.refId >= 0 {
+            if cont.frozen {
+                vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Json")
+                return vNil()
+            }
             jv = vm.jsons[cont.refId]
             ks = vm.valToStr(idx)
             if rhs.kind == ValKind.VStr { jv.setStr(ks, rhs.sv) }
@@ -493,10 +522,12 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
     if k == NodeKind.ThrowStmt {
         ev = vm.evalExpr(n.a, envId)
         if vm.hasError && vm.errMsg.startsWith("E_SANDBOX") { return vNil() }
+        msg = vm.valToStr(ev)
+        if vm.hasError && vm.errMsg.startsWith("E_SANDBOX") { return vNil() }
         vm.sigKind = 4
         vm.sigVal = ev
         vm.hasError = true
-        vm.errMsg = vm.valToStr(ev)
+        vm.errMsg = msg
         return vNil()
     }
     if k == NodeKind.AssertStmt {
@@ -528,6 +559,7 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
     }
     if k == UsNode.SwitchStmt {
         disc = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         matched = false
         for i in range(len(n.kids)) {
             cs = vm.p.nodes[n.kids[i]]
@@ -591,6 +623,7 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
     }
     if k == NodeKind.WithStmt {
         res = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         wenv = vm.newEnv(envId)
         if n.s1 != "" { vm.envDefine(wenv, n.s1, res) }
         out = vm.execStmt(n.b, wenv)
@@ -732,6 +765,7 @@ func interpFreezePattern(vm: UsInterp, pid: int, envId: int) -> nil {
 ## Evals match.
 func interpEvalMatch(vm: UsInterp, n: Node, envId: int) -> UsVal {
     subj = vm.evalExpr(n.a, envId)
+    if vm.sigKind != 0 || vm.hasError { return vNil() }
     for i in range(len(n.kids)) {
         arm = vm.p.nodes[n.kids[i]]
         matched = false
@@ -791,16 +825,30 @@ func interpEvalAccessAndCall(vm: UsInterp, nid: int, k: int, envId: int) -> UsVa
     }
     if k == NodeKind.Index || k == UsNode.OptIndex {
         cont = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         if k == UsNode.OptIndex && cont.kind == ValKind.VNil { return vNil() }
         idx = vm.evalExpr(n.b, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         if cont.kind == ValKind.VList && cont.refId >= 0 {
+            if idx.kind != ValKind.VInt && idx.kind != ValKind.VFloat {
+                vm.raiseError("E_TYPE: list index must be int")
+                return vNil()
+            }
+            ixL = idx.iv
+            if idx.kind == ValKind.VFloat { ixL = int(idx.fv) }
             its = vm.lists[cont.refId].items
-            if idx.iv >= 0 && idx.iv < len(its) { return vClone(its[idx.iv]) }
+            if ixL >= 0 && ixL < len(its) { return vClone(its[ixL]) }
             return vNil()
         }
         if cont.kind == ValKind.VStr {
-            if idx.iv >= 0 && idx.iv < len(cont.sv) {
-                return vStr(cont.sv.readN(idx.iv, 1).toStr())
+            if idx.kind != ValKind.VInt && idx.kind != ValKind.VFloat {
+                vm.raiseError("E_TYPE: string index must be int")
+                return vNil()
+            }
+            ixS = idx.iv
+            if idx.kind == ValKind.VFloat { ixS = int(idx.fv) }
+            if ixS >= 0 && ixS < len(cont.sv) {
+                return vStr(cont.sv.readN(ixS, 1).toStr())
             }
             return vNil()
         }
@@ -811,6 +859,10 @@ func interpEvalAccessAndCall(vm: UsInterp, nid: int, k: int, envId: int) -> UsVa
             }
         }
         if cont.kind == ValKind.VBytes && cont.refId >= 0 {
+            if idx.kind != ValKind.VInt {
+                vm.raiseError("E_TYPE: Bytes index must be int")
+                return vNil()
+            }
             if idx.iv < 0 || idx.iv >= vm.bytesArena[cont.refId].len() {
                 vm.raiseError("E_BOUNDS: Bytes index out of bounds")
                 return vNil()
@@ -818,6 +870,10 @@ func interpEvalAccessAndCall(vm: UsInterp, nid: int, k: int, envId: int) -> UsVa
             return vInt(vm.bytesArena[cont.refId].get(idx.iv))
         }
         if cont.kind == ValKind.VByteBuf && cont.refId >= 0 {
+            if idx.kind != ValKind.VInt {
+                vm.raiseError("E_TYPE: ByteBuf index must be int")
+                return vNil()
+            }
             if idx.iv < 0 || idx.iv >= vm.byteBufArena[cont.refId].len() {
                 vm.raiseError("E_BOUNDS: ByteBuf index out of bounds")
                 return vNil()
@@ -1219,10 +1275,12 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
     }
     if k == UsNode.AssignExpr {
         rhs = vm.evalExpr(n.b, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         ln = vm.p.nodes[n.a]
         if ln.kind == NodeKind.Ident {
             if n.i1 == TokKind.Assign { vm.envSet(envId, ln.s1, rhs); return rhs }
             nv = vm.applyCompoundOp(n.i1, vm.envGet(envId, ln.s1), rhs)
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
             vm.envSet(envId, ln.s1, nv)
             return nv
         }
@@ -1273,8 +1331,12 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
                 vm.objs[cont.refId].setKey(ks, valO)
                 return valO
             } else if cont.kind == ValKind.VBytes && cont.refId >= 0 {
-                if cont.frozen {
+                if cont.frozen || vm.frozenBytes.has(cont.refId) {
                     vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Bytes")
+                    return vNil()
+                }
+                if idx.kind != ValKind.VInt {
+                    vm.raiseError("E_TYPE: Bytes index must be int")
                     return vNil()
                 }
                 bObjA = vm.bytesArena[cont.refId]
@@ -1285,12 +1347,17 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
                 valB = rhs
                 if n.i1 != TokKind.Assign {
                     valB = vm.applyCompoundOp(n.i1, vInt(bObjA.get(idx.iv)), rhs)
+                    if vm.sigKind != 0 || vm.hasError { return vNil() }
                 }
                 bObjA.set(idx.iv, valB.iv)
                 return vInt(valB.iv & 255)
             } else if cont.kind == ValKind.VByteBuf && cont.refId >= 0 {
-                if cont.frozen {
+                if cont.frozen || vm.frozenByteBufs.has(cont.refId) {
                     vm.raiseError("E_FROZEN_MUT: cannot mutate frozen ByteBuf")
+                    return vNil()
+                }
+                if idx.kind != ValKind.VInt {
+                    vm.raiseError("E_TYPE: ByteBuf index must be int")
                     return vNil()
                 }
                 bbObjA = vm.byteBufArena[cont.refId]
@@ -1301,6 +1368,7 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
                 valBb = rhs
                 if n.i1 != TokKind.Assign {
                     valBb = vm.applyCompoundOp(n.i1, vInt(bbObjA.get(idx.iv)), rhs)
+                    if vm.sigKind != 0 || vm.hasError { return vNil() }
                 }
                 bbObjA.set(idx.iv, valBb.iv)
                 return vInt(valBb.iv & 255)
@@ -1962,6 +2030,16 @@ func interpEvalIs(vm: UsInterp, v: UsVal, target: str) -> bool {
     if usIsFloatType(db) { return v.kind == ValKind.VFloat }
     if db == "str" { return v.kind == ValKind.VStr }
     if db == "bool" { return v.kind == ValKind.VBool }
+    if db == "any" || db == "unknown" { return true }
+    if db == "Pipe" { return v.kind == ValKind.VPipe }
+    if db == "Chan" || db.startsWith("Chan<") { return v.kind == ValKind.VChan }
+    if db == "UpFlow" || db.startsWith("UpFlow<") { return v.kind == ValKind.VFlow }
+    if db == "Side" || db.startsWith("Side<") { return v.kind == ValKind.VSide }
+    if db == "FlowGroup" { return v.kind == ValKind.VFlowGroup }
+    if db == "CancelToken" { return v.kind == ValKind.VCancelTok }
+    if db == "ProcessResult" { return v.kind == ValKind.VProcRes }
+    if db == "ChildProcess" { return v.kind == ValKind.VChildProc }
+    if db == "HttpResponse" { return v.kind == ValKind.VHttpResp }
     if db == "Bytes" { return v.kind == ValKind.VBytes }
     if db == "ByteBuf" { return v.kind == ValKind.VByteBuf }
     if db == "Date" { return v.kind == ValKind.VDate }
@@ -1970,7 +2048,10 @@ func interpEvalIs(vm: UsInterp, v: UsVal, target: str) -> bool {
         cn = vm.objs[v.refId].clsName
         if (db == "Map" || db.startsWith("Map<")) && (cn == "" || cn == "Map" || cn == "Object") { return true }
         if (db == "Set" || db.startsWith("Set<")) && cn == "Set" { return true }
-        return vm.isSubclassRuntime(cn, db)
+        baseDb = db
+        ltPos = db.indexOf("<")
+        if ltPos > 0 { baseDb = db.slice(0, ltPos) }
+        return vm.isSubclassRuntime(cn, baseDb)
     }
     return false
 }
@@ -1993,6 +2074,16 @@ func interpEvalCast(vm: UsInterp, v: UsVal, target: str, isSafe: bool) -> UsVal 
     if v.kind == ValKind.VNil {
         if isSafe || dt.endsWith("?") || db == "nil" { return vNil() }
         vm.raiseError("bad cast: cannot cast nil to " + dt)
+        return vNil()
+    }
+    if db == "nil" && v.kind == ValKind.VJson && v.refId >= 0 && vm.jsons[v.refId].kind() == "null" {
+        return vNil()
+    }
+    if db == "any" || db == "unknown" { return v }
+    if db == "Pipe" || db == "Chan" || db.startsWith("Chan<") || db == "UpFlow" || db.startsWith("UpFlow<") || db == "Side" || db.startsWith("Side<") || db == "FlowGroup" || db == "CancelToken" || db == "ProcessResult" || db == "ChildProcess" || db == "HttpResponse" {
+        if interpEvalIs(vm, v, db) { return v }
+        if isSafe { return vNil() }
+        vm.raiseError("bad cast: cannot cast value to " + db)
         return vNil()
     }
     # Check outer container prefixes BEFORE function arrow check so `List<(int) -> int>` casts as List!

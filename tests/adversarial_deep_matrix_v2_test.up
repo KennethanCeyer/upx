@@ -1,0 +1,1546 @@
+# Aggressive Deep Adversarial Hardening Matrix v2 (`upx`)
+# Attacks ALL 4 requested durability domains across UsLexer, UsParser, UsTypeChecker,
+# UsInterp (fast-path AND pure AST mode), BcCompiler/BcVM, FastVM, x86-64 JIT, ARM64 JIT,
+# JitModule, SandboxPolicy, StudioExtensionBridge, and impure environment errors:
+#   1. Syntax & Grammar Ambiguities: TryProp `?` before `**`/`&`/`??`/`===`/`..`, `for x in range(5).slice(1,4)`,
+#      `type Box<T>= List<T>` without whitespace, deeply nested expressions/types/JSX, malformed tokens.
+#   2. Stack / Buffer / Memory / Step-Budget Overflows & JIT Machine-Code Safety:
+#      x86-64 JIT prologue hoisting SIGSEGV when non-list param overwritten by listFill,
+#      cross-function jump rejection & non-entry fallthrough safety epilogue in crafted BcChunk,
+#      x86-64 & ARM64 ForStep INT64_MAX wrap-around preservation, bcCallHook OOB guard,
+#      list.extend exponential blowup & listFill/random.bytes/crypto.randomBytes step-budget DoS,
+#      bcVmValStr huge list formatting step/memory cap, rotateLeft/rotateRight shift masking.
+#   3. Types, Boxing/Unboxing, Inheritance, Casting, Immutability & 4-Way Engine Parity:
+#      JitModule.callInt1/callInt2 signature & bool normalization, FastVM list handle-ID comparison & `&&`/`||` type soundness
+#      & duplicate param rejection & crafted FastProg tag checks, BcVM ForStep/Neg/BitAnd/Ret list formatting,
+#      E_DEOPT fallback on listFill(3, "hi"), frozen immutability on Bytes/ByteBuf/Json/StrBuf/list.sort,
+#      non-integer indexing rejection on List/Bytes/ByteBuf, Set.union type validation,
+#      runtime `is`/`as` on any/unknown/Chan/Pipe/generic classes/json null, compound assign error preservation,
+#      64-bit int & string assertLt/assertGt/assertLe/assertGe precision.
+#   4. Impure Environment & Sandbox Escapes:
+#      ThrowStmt list formatting & E_SANDBOX_FUEL non-swallowing, WithStmt/Match/Switch/AssignExpr abort after E_SANDBOX,
+#      IPv6 `0::7f00:1`/`0:0::a9fe:a9fe` SSRF filter blocking, HTTP header control-char & `:` smuggling,
+#      crypto.sha256File directory & memory-limit rejection, file.readBytesRange directory/bounds/memory checks,
+#      io.readExact negative/huge count rejection, StudioExtensionBridge malformed JSON & NUL entry safety.
+
+import c
+import file
+import os
+import time
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import usParseSource, usParseSourceWithOpts from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import UsInterp, usSafeFloatToInt, usFloorInt, usCeilInt from interp
+import BcChunk, BcOp, BcHostContext, bcCompileProgram, bcRun, bcRunResult, bcCallHook, bcValidateChunk from bytecode
+import jitCompileModule, jitRunDirect, jitRunWithDeoptFallback from jit
+import jitIsX64Linux from jit_runtime
+import JitAsmArm64, jitArm64EmitLeafChunk from jit_emit_arm64
+import fastCompileUp, fastRunVm, fastValidateProg, fastFloatMod, fastValStrFull, FastProg, FOP_LOAD_STR, FOP_LOAD_INT, FOP_LOAD_FLOAT, FOP_LOAD_BOOL, FOP_LOAD_NIL, FOP_MOV, FOP_ADD, FOP_SUB, FOP_MUL, FOP_DIV, FOP_FLOOR_DIV, FOP_MOD, FOP_NEG, FOP_NOT, FOP_ADD_IMM, FOP_SUB_IMM, FOP_LT, FOP_LE, FOP_GT, FOP_GE, FOP_EQ, FOP_NE, FOP_JMP, FOP_JMP_FALSE, FOP_FOR_STEP, FOP_CALL, FOP_PRINT, FOP_BIT_AND, FOP_BIT_OR, FOP_BIT_XOR, FOP_SHL, FOP_SHR, FOP_ABS, FOP_STR_LEN, FOP_HALT, FOP_LIST_FILL, FOP_LIST_GET, FOP_LIST_SET from upx_fast
+import upxTcExtractHex64, upxTcComputeFileSha256, upxTcFetchText, upxTcCopyFile, upxTcDownloadFile, upxTcRemoveTree from toolchain
+import upxReplHandleLine, upxCmdRepl from cli
+import StudioExtensionBridge, studioDefaultLimits from studio_bridge
+
+## Runs source in UsInterp with pure AST interpretation (disableFastPath = true).
+func v2RunAst(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
+    vm = UsInterp(src, fname, pol)
+    vm.disableFastPath = true
+    vm.runProgram()
+    return vm
+}
+
+## Runs source in UsInterp with default fast-path dispatch (JIT -> BcVM -> AST).
+func v2RunDefault(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
+    vm = UsInterp(src, fname, pol)
+    vm.runProgram()
+    return vm
+}
+
+test "adversarial upx v2 syntax: TryProp binary ops, range().slice() loop, generic >= delimiter, ambiguous forms" {
+    # 1. Postfix `?` (TryProp) before `**`, `&`, `|`, `^`, `<<`, `>>`, `??`, `===`, `!==`
+    tryBinSrc = """
+func f(x: int) -> int { return x }
+func main() {
+    a = f(2)? ** 3
+    b = f(5)? & 3
+    c = f(4)? | 1
+    d = f(7)? ^ 2
+    e = f(1)? << 3
+    g = f(16)? >> 2
+    h = f(9)? ?? 0
+    print(a, b, c, d, e, g, h)
+}
+"""
+    pTB = usParseSource(tryBinSrc, "try_bin_v2.up")
+    assertEq(len(pTB.errs), 0)
+    vmTB = v2RunAst(tryBinSrc, "try_bin_v2.up", sandboxTrusted())
+    assertFalse(vmTB.hasError)
+    assertEq(vmTB.outputs[0], "8 1 5 5 8 4 9")
+
+    # 2. `for x in range(5).slice(1, 4)` parses and executes as general iterable loop
+    rangePostSrc = """
+func main() {
+    acc = 0
+    for x in range(5).slice(1, 4) {
+        acc = acc * 10 + x
+    }
+    print(acc)
+}
+"""
+    pRP = usParseSource(rangePostSrc, "range_postfix.up")
+    assertEq(len(pRP.errs), 0)
+    vmRP = v2RunAst(rangePostSrc, "range_postfix.up", sandboxTrusted())
+    assertFalse(vmRP.hasError)
+    assertEq(vmRP.outputs[0], "123")
+
+    # 3. `type Box<T>= List<T>` without whitespace between `>` and `=` parses cleanly
+    pGe = usParseSource("type Box<T>= List<T>\nfunc main() { print(1) }\n", "type_ge_delim.up")
+    assertEq(len(pGe.errs), 0)
+
+    # 4. Deeply nested generic type args and malformed inputs never crash parser
+    sbG = StrBuf()
+    sbG.append("func f(x: ")
+    for i in range(40) { sbG.append("List<") }
+    sbG.append("int")
+    for i in range(40) { sbG.append(">") }
+    sbG.append(") -> int { return 0 }\n")
+    pDeepG = usParseSource(sbG.str(), "deep_gen.up")
+    assertEq(len(pDeepG.errs), 0)
+}
+
+test "adversarial upx v2 overflow, JIT safety & DoS: prologue hoist SIGSEGV, cross-fn jmp, ForStep INT64_MAX, bcCallHook OOB, extend/RNG fuel" {
+    # 1. CRITICAL: x86-64 JIT prologue MUST NOT dereference non-list param overwritten by listFill!
+    hoistSrc = """
+func boom(x: int) -> int {
+    x = listFill(4, 42)
+    return x[0] + x[1]
+}
+func main() {
+    print(boom(12345))
+}
+"""
+    pH = usParseSource(hoistSrc, "jit_hoist_crash.up")
+    assertEq(len(pH.errs), 0)
+    bcH = bcCompileProgram(pH, "jit_hoist_crash.up")
+    assertTrue(bcH.ok)
+    outsH = List<str>()
+    assertEq(bcRun(bcH, sandboxTrusted(), outsH), "")
+    assertEq(outsH[0], "84")
+    if jitIsX64Linux() {
+        outsJH = List<str>()
+        rJH = jitRunWithDeoptFallback(bcH, sandboxTrusted(), outsJH)
+        assertEq(rJH.err, "")
+        assertEq(outsJH[0], "84")
+    }
+
+    # 2. CRITICAL: crafted BcChunk with cross-function Jmp and non-entry function lacking Ret
+    chCross = BcChunk()
+    chCross.ok = true
+    chCross.fnEntry.push(0); chCross.fnFrame.push(4); chCross.fnArity.push(0); chCross.fnNames.push("no_ret")
+    chCross.entryPc = 1; chCross.entryFrame = 4
+    chCross.emit(BcOp.LoadInt, 0, 7, 0)
+    chCross.emit(BcOp.Call, 0, 0, 0)
+    chCross.emit(BcOp.Jmp, 0, 0, 0)
+    chCross.emit(BcOp.Halt, 0, 0, 0)
+    if jitIsX64Linux() {
+        outsCr = List<str>()
+        rCr = jitRunDirect(chCross, sandboxStrict(), outsCr)
+        assertFalse(rCr.supported)
+    }
+
+    # Non-entry function falling off end without Ret (no cross-function jump) must safely return 0
+    chFall = BcChunk()
+    chFall.ok = true
+    chFall.fnEntry.push(0); chFall.fnFrame.push(4); chFall.fnArity.push(0); chFall.fnNames.push("falloff")
+    chFall.entryPc = 1; chFall.entryFrame = 4
+    chFall.emit(BcOp.LoadInt, 0, 7, 0)
+    chFall.emit(BcOp.Call, 0, 0, 0)
+    chFall.emit(BcOp.Print, 0, 1, 0)
+    chFall.emit(BcOp.Halt, 0, 0, 0)
+    if jitIsX64Linux() {
+        outsFl = List<str>()
+        rFl = jitRunDirect(chFall, sandboxTrusted(), outsFl)
+        if rFl.supported {
+            assertEq(rFl.err, "")
+            assertEq(outsFl[0], "0")
+        }
+    }
+
+    # 3. x86-64 JIT ForStep INT64_MAX wrap-around MUST preserve 9223372036854775807 (not -9223372036854775808!)
+    wrapPresSrc = """
+func main() {
+    i = 0
+    for i in range(0, 10) {
+        i = 9223372036854775807
+    }
+    print(i)
+}
+"""
+    pWP = usParseSource(wrapPresSrc, "forstep_preserve.up")
+    bcWP = bcCompileProgram(pWP, "forstep_preserve.up")
+    outsBcWP = List<str>()
+    assertEq(bcRun(bcWP, sandboxTrusted(), outsBcWP), "")
+    assertEq(outsBcWP[0], "9223372036854775807")
+    if jitIsX64Linux() {
+        outsJWP = List<str>()
+        rJWP = jitRunWithDeoptFallback(bcWP, sandboxTrusted(), outsJWP)
+        assertEq(rJWP.err, "")
+        assertEq(outsJWP[0], "9223372036854775807")
+    }
+
+    # 4. ARM64 ForStep encoder emits ADDS + B.VS overflow guard cleanly
+    chA64 = BcChunk()
+    chA64.ok = true
+    chA64.emit(BcOp.LoadInt, 0, 9223372036854775807, 0)
+    chA64.emit(BcOp.LoadInt, 1, 10, 0)
+    chA64.emit(BcOp.ForStep, 0, 1, 2)
+    chA64.emit(BcOp.Ret, 0, 0, 0)
+    bufA64 = c.alloc(1024)
+    asmA64 = JitAsmArm64(bufA64.ptr(), 1024)
+    assertTrue(jitArm64EmitLeafChunk(chA64, 0, len(chA64.ops), asmA64))
+    assertFalse(asmA64.overflow)
+    assertTrue(asmA64.pos >= 24)
+
+    # 5. bcCallHook OOB guard on crafted BcChunk with bogus fnIds index
+    chBadHook = BcChunk()
+    chBadHook.ok = true
+    chBadHook.fnIds["hook"] = 99
+    resHook = bcCallHook(chBadHook, "hook", List<str>(), sandboxStrict(), BcHostContext(), List<str>())
+    assertFalse(resHook.ok)
+    assertTrue(resHook.error.contains("E_INVALID_BYTECODE"))
+
+    # 6. Exponential list.extend blowup & listFill & deterministic RNG fuel enforcement under sandboxStrict()
+    polFuel = sandboxStrict()
+    polFuel.maxSteps = 500
+    vmExt = v2RunAst("""
+func main() {
+    xs = [1]
+    for i in range(28) { xs.extend(xs) }
+}
+""", "extend_dos.up", polFuel)
+    assertTrue(vmExt.hasError)
+    assertTrue(vmExt.errMsg.startsWith("E_SANDBOX"))
+
+    vmLf = v2RunAst("func main() { xs = listFill(50000, 0); print(len(xs)) }\n", "listfill_dos.up", polFuel)
+    assertTrue(vmLf.hasError)
+    assertTrue(vmLf.errMsg.startsWith("E_SANDBOX"))
+
+    polDet = sandboxStrict()
+    polDet.deterministicRng = true
+    polDet.maxSteps = 200
+    vmRnd = v2RunAst("func main() { _ = random.bytes(50000) }\n", "rnd_dos.up", polDet)
+    assertTrue(vmRnd.hasError)
+    assertTrue(vmRnd.errMsg.startsWith("E_SANDBOX"))
+
+    vmCrnd = v2RunAst("func main() { _ = crypto.randomBytes(50000) }\n", "crnd_dos.up", polDet)
+    assertTrue(vmCrnd.hasError)
+    assertTrue(vmCrnd.errMsg.startsWith("E_SANDBOX"))
+
+    # 7. rotateLeft / rotateRight with out-of-range shift counts must mask safely (never UB)
+    vmRot = v2RunAst("""
+func main() {
+    x = 1
+    print(x.rotateLeft(65), x.rotateLeft(-1), x.rotateRight(65))
+}
+""", "rot_mask.up", sandboxTrusted())
+    assertFalse(vmRot.hasError)
+    assertEq(vmRot.outputs[0], "2 -9223372036854775808 -9223372036854775808")
+}
+
+test "adversarial upx v2 types, boxing/unboxing, casting, FastVM/BcVM/JIT soundness & frozen immutability" {
+    # 1. JitModule.callInt2 signature mismatch & bool arg normalization
+    if jitIsX64Linux() {
+        pJ2 = usParseSource("""
+func addF(a: float, b: float) -> float { return a + b }
+func isTrue(b: bool) -> int { if b == true { return 1 }; return 0 }
+func addI(a: int, b: int) -> int { return a + b }
+""", "jit_call2_sig.up")
+        bcJ2 = bcCompileProgram(pJ2, "jit_call2_sig.up")
+        jm2 = jitCompileModule(bcJ2, sandboxStrict(), List<str>())
+        assertTrue(jm2.supported)
+        _ = jm2.callInt2("addF", 10, 20)
+        assertTrue(jm2.lastErr.contains("E_JIT_TYPE"))
+        assertEq(jm2.callInt2("addI", 19, 23), 42)
+        assertEq(jm2.lastErr, "")
+        assertEq(jm2.callInt1("isTrue", 42), 1)
+        assertEq(jm2.lastErr, "")
+        jm2.close()
+    }
+
+    # 2. FastVM list equality MUST NOT compare raw handle IDs; ordered list cmp rejected; `&&`/`||` soundness; dup params
+    listEqSrc = """
+func main() {
+    a = listFill(3, 1)
+    b = listFill(3, 1)
+    print(a == b, a != b)
+}
+"""
+    fpLE = fastCompileUp(listEqSrc)
+    # FastCompiler cleanly declines list equality so BcVM/UsInterp handles it properly
+    assertFalse(fpLE.ok)
+    vmLE = v2RunDefault(listEqSrc, "list_eq.up", sandboxTrusted())
+    assertFalse(vmLE.hasError)
+    assertEq(vmLE.outputs[0], "true false")
+
+    # FastCompiler rejects non-bool `&&` / `||` lying as FTY_BOOL
+    fpOr = fastCompileUp("func idB(b: bool) -> bool { return b }\nfunc main() { x = 1 || 2; print(idB(x)) }\n")
+    assertFalse(fpOr.ok)
+
+    # FastCompiler rejects duplicate parameter names
+    fpDup = fastCompileUp("func f(x: int, x: int) -> int { return x }\nfunc main() { print(f(1, 2)) }\n")
+    assertFalse(fpDup.ok)
+
+    # Crafted FastProg passing str to FOP_BIT_AND or FOP_ABS must return E_TYPE (never read stale regsI!)
+    badFp = FastProg()
+    badFp.ok = true
+    badFp.entryFrame = 4
+    sIdx = len(badFp.sconsts); badFp.sconsts.push("not_an_int")
+    _ = badFp.emit(FOP_LOAD_STR, 0, sIdx, 0)
+    _ = badFp.emit(FOP_LOAD_INT, 1, 7, 0)
+    _ = badFp.emit(FOP_BIT_AND, 2, 0, 1)
+    _ = badFp.emit(FOP_HALT, 0, 0, 0)
+    errBadFp = fastRunVm(badFp, sandboxStrict(), List<str>())
+    assertTrue(errBadFp.contains("E_TYPE"))
+
+    badFp2 = FastProg()
+    badFp2.ok = true
+    badFp2.entryFrame = 4
+    sIdx2 = len(badFp2.sconsts); badFp2.sconsts.push("bad")
+    _ = badFp2.emit(FOP_LOAD_STR, 0, sIdx2, 0)
+    _ = badFp2.emit(FOP_ABS, 1, 0, 0)
+    _ = badFp2.emit(FOP_HALT, 0, 0, 0)
+    errBadFp2 = fastRunVm(badFp2, sandboxStrict(), List<str>())
+    assertTrue(errBadFp2.contains("E_TYPE"))
+
+    # 3. E_DEOPT fallback: `listFill(3, "hi")` works seamlessly in default UsInterp (no raw E_DEOPT crash!)
+    vmDeopt = v2RunDefault("""
+func main() {
+    xs = listFill(3, "hi")
+    print(len(xs), xs[0], xs[2])
+}
+""", "deopt_listfill.up", sandboxTrusted())
+    assertFalse(vmDeopt.hasError)
+    assertEq(vmDeopt.outputs[0], "3 hi hi")
+
+    # 4. BcVM type checks: ForStep on non-int, Neg on str, BitAnd on float
+    chBadNeg = BcChunk(); chBadNeg.ok = true; chBadNeg.entryFrame = 4
+    chBadNeg.sconsts.push("abc")
+    chBadNeg.emit(BcOp.LoadStr, 0, 0, 0)
+    chBadNeg.emit(BcOp.Neg, 1, 0, 0)
+    chBadNeg.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcRun(chBadNeg, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    chBadStep = BcChunk(); chBadStep.ok = true; chBadStep.entryFrame = 4
+    chBadStep.fconsts.push(1.5); chBadStep.fconsts.push(4.5)
+    chBadStep.emit(BcOp.LoadFloat, 0, 0, 0)
+    chBadStep.emit(BcOp.LoadFloat, 1, 1, 0)
+    chBadStep.emit(BcOp.ForStep, 0, 1, 2)
+    chBadStep.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcRun(chBadStep, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    # 5. Frozen immutability across IndexAssign, AssignExpr alias, StrBuf, Json, and list.sort comparator freeze
+    vmFrzIdxB = v2RunAst("func main() { b = bytes.alloc(4); freeze b; b[0] = 99 }\n", "frz_b_idx.up", sandboxTrusted())
+    assertTrue(vmFrzIdxB.hasError && vmFrzIdxB.errMsg.contains("E_FROZEN_MUT"))
+
+    vmFrzIdxBb = v2RunAst("func main() { bb = bytes.buf(4); bb.push(1); freeze bb; bb[0] = 99 }\n", "frz_bb_idx.up", sandboxTrusted())
+    assertTrue(vmFrzIdxBb.hasError && vmFrzIdxBb.errMsg.contains("E_FROZEN_MUT"))
+
+    vmFrzAlias = v2RunAst("func main() { b = bytes.alloc(4); b2 = b; freeze b; _ = (b2[0] = 99) }\n", "frz_b_alias.up", sandboxTrusted())
+    assertTrue(vmFrzAlias.hasError && vmFrzAlias.errMsg.contains("E_FROZEN_MUT"))
+
+    vmFrzSb = v2RunAst("func main() { sb = StrBuf(); freeze sb; sb.append(\"x\") }\n", "frz_sb.up", sandboxTrusted())
+    assertTrue(vmFrzSb.hasError && vmFrzSb.errMsg.contains("E_FROZEN_MUT"))
+
+    vmFrzJson = v2RunAst("func main() { j = json.parse('{\"a\":1}'); freeze j; j[\"a\"] = 2 }\n", "frz_json.up", sandboxTrusted())
+    assertTrue(vmFrzJson.hasError && vmFrzJson.errMsg.contains("E_FROZEN_MUT"))
+
+    vmFrzSort = v2RunAst("""
+func main() {
+    xs = [3, 1, 2]
+    xs.sort(func(a: int, b: int) -> int {
+        freeze xs
+        return a - b
+    })
+}
+""", "frz_sort_cmp.up", sandboxTrusted())
+    assertTrue(vmFrzSort.hasError && vmFrzSort.errMsg.contains("E_FROZEN_MUT"))
+
+    # 6. Non-integer indexing on List / Bytes / ByteBuf raises E_TYPE instead of silently reading/writing index 0
+    vmBadIdx1 = v2RunAst("func main() { xs = [10, 20]; xs[\"bad\"] = 99 }\n", "bad_idx_assign.up", sandboxTrusted())
+    assertTrue(vmBadIdx1.hasError && vmBadIdx1.errMsg.contains("E_TYPE"))
+    vmBadIdx2 = v2RunAst("func main() { xs = [10, 20]; _ = xs[nil] }\n", "bad_idx_read.up", sandboxTrusted())
+    assertTrue(vmBadIdx2.hasError && vmBadIdx2.errMsg.contains("E_TYPE"))
+    vmBadIdx3 = v2RunAst("func main() { b = bytes.alloc(4); _ = b[\"x\"] }\n", "bad_b_idx.up", sandboxTrusted())
+    assertTrue(vmBadIdx3.hasError && vmBadIdx3.errMsg.contains("E_TYPE"))
+
+    # 7. Set.union rejects non-Set objects (e.g. Map or Regex), runtime `is`/`as` handles Chan/any/generic/json null
+    vmBadSet = v2RunAst("func main() { s = Set<int>(); _ = s.union({a: 1}) }\n", "bad_set_union.up", sandboxTrusted())
+    assertTrue(vmBadSet.hasError && vmBadSet.errMsg.contains("E_TYPE"))
+
+    vmIsCast = v2RunAst("""
+class Box<T> { val: T }
+func main() {
+    ch = chan.new()
+    jNull = json.parse("null")
+    bx = Box(10)
+    print(
+        42 is any,
+        ch is Chan,
+        (ch as Chan) is Chan,
+        (jNull as nil) == nil,
+        bx is Box<int>
+    )
+}
+""", "is_cast_v2.up", sandboxTrusted())
+    assertFalse(vmIsCast.hasError)
+    assertEq(vmIsCast.outputs[0], "true true true true true")
+
+    # 8. 64-bit int & string precision in assertLt / assertGt / assertLe / assertGe + compound assign error preservation
+    vmPrec = v2RunAst("""
+func main() {
+    assertLt(9007199254740992, 9007199254740993)
+    assertGt(9007199254740993, 9007199254740992)
+    assertLt("alpha", "beta")
+    assertGe("beta", "alpha")
+    xs = [10]
+    try { xs[0] /= 0 } catch e {}
+    print(xs[0])
+}
+""", "assert_prec.up", sandboxTrusted())
+    assertFalse(vmPrec.hasError)
+    assertEq(vmPrec.outputs[0], "10")
+}
+
+test "adversarial upx v2 impure & sandbox: ThrowStmt fuel/msg, With/Match/Switch abort, IPv6 SSRF, HTTP ctrl, FS/Bridge" {
+    # 1. ThrowStmt preserves list/object message (not "[..., ...]") and never swallows E_SANDBOX_FUEL
+    vmTh = v2RunAst("""
+func main() {
+    msg = ""
+    try {
+        throw [1, 2, 3]
+    } catch e {
+        msg = str(e)
+    }
+    print(msg)
+}
+""", "throw_list_msg.up", sandboxTrusted())
+    assertFalse(vmTh.hasError)
+    assertEq(vmTh.outputs[0], "[1, 2, 3]")
+
+    # 2. WithStmt / Match / Switch MUST NOT execute body/arm when condition/resource triggers E_SANDBOX!
+    vmWith = v2RunAst("""
+func main() {
+    with file.readAll("/etc/passwd") as x {
+        print("WITH_BODY_RAN")
+    }
+}
+""", "with_sandbox.up", sandboxStrict())
+    assertTrue(vmWith.hasError && vmWith.errMsg.startsWith("E_SANDBOX"))
+    assertEq(len(vmWith.outputs), 0)
+
+    vmMatch = v2RunAst("""
+func main() {
+    match file.readAll("/etc/passwd") {
+        _ => print("MATCH_ARM_RAN")
+    }
+}
+""", "match_sandbox.up", sandboxStrict())
+    assertTrue(vmMatch.hasError && vmMatch.errMsg.startsWith("E_SANDBOX"))
+    assertEq(len(vmMatch.outputs), 0)
+
+    vmSw = v2RunAst("""
+func main() {
+    switch (file.readAll("/etc/passwd")) {
+        default: print("SWITCH_DEF_RAN")
+    }
+}
+""", "switch_sandbox.up", sandboxStrict())
+    assertTrue(vmSw.hasError && vmSw.errMsg.startsWith("E_SANDBOX"))
+    assertEq(len(vmSw.outputs), 0)
+
+    # 3. IPv6 leading-zero IPv4-compatible/mapped SSRF bypasses MUST be blocked
+    polNet = sandboxStrict()
+    polNet.allowNet = true
+    assertFalse(polNet.canAccessNet("http://[0::7f00:1]/"))
+    assertFalse(polNet.canAccessNet("http://[0:0::a9fe:a9fe]/latest/meta-data/"))
+    assertFalse(polNet.canAccessNet("http://[0::0ffff:7f00:1]/"))
+    assertFalse(polNet.canAccessNet("http://[::7f00:1]/"))
+
+    # 4. HTTP header control-char and colon-in-header-name smuggling MUST be rejected
+    vmHdr1 = v2RunAst("""
+func main() {
+    _ = http.request("GET", "http://127.0.0.1:1/", {"X-Bad:Injected": "1"}, "", 200)
+}
+""", "http_hdr_colon.up", sandboxTrusted())
+    assertTrue(vmHdr1.hasError && vmHdr1.errMsg.contains("E_HTTP"))
+
+    vmHdr2 = v2RunAst("""
+func main() {
+    _ = http.request("GET", "http://127.0.0.1:1/", {"X-Test": "ok\\x00evil"}, "", 200)
+}
+""", "http_hdr_nul.up", sandboxTrusted())
+    assertTrue(vmHdr2.hasError && vmHdr2.errMsg.contains("E_HTTP"))
+
+    # 5. crypto.sha256File on directory & file.readBytesRange on directory/negative count & io.readExact negative
+    tmpBase = "/tmp"
+    if os.platform() == "windows" && os.env("TEMP") != "" { tmpBase = os.env("TEMP") }
+    tmpDir = tmpBase + "/upx_v2_impure_" + str(time.nowUs())
+    _ = file.mkdirAll(tmpDir + "/sub")
+    _ = file.writeAll(tmpDir + "/data.bin", "0123456789")
+
+    polFs = sandboxStrict()
+    polFs.allowFs = true
+    polFs.allowedFsRoots.push(tmpDir)
+    polFs.maxMemoryBytes = 65536
+
+    vmShaDir = v2RunAst("func main() { _ = crypto.sha256File(\"" + tmpDir + "/sub\") }\n", "sha_dir.up", polFs)
+    assertTrue(vmShaDir.hasError && vmShaDir.errMsg.contains("E_CRYPTO"))
+
+    vmRngDir = v2RunAst("func main() { _ = file.readBytesRange(\"" + tmpDir + "/sub\", 0, 4) }\n", "rng_dir.up", polFs)
+    assertTrue(vmRngDir.hasError && vmRngDir.errMsg.contains("E_FILE"))
+
+    vmRngNeg = v2RunAst("func main() { _ = file.readBytesRange(\"" + tmpDir + "/data.bin\", -1, 4) }\n", "rng_neg.up", polFs)
+    assertTrue(vmRngNeg.hasError && vmRngNeg.errMsg.contains("E_SANDBOX_MEM"))
+
+    vmIoNeg = v2RunAst("func main() { _ = io.readExact(-5) }\n", "io_neg.up", polFs)
+    assertTrue(vmIoNeg.hasError && vmIoNeg.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 6. StudioExtensionBridge malformed manifest JSON & NUL entry must return clean compileError (never uncaught crash!)
+    br = StudioExtensionBridge(studioDefaultLimits())
+    badExt = br.registerFromManifestJson("{not valid json!!!", "func onOpen() {}")
+    assertFalse(badExt.compiled)
+    assertTrue(badExt.compileError.contains("E_EXT_MANIFEST"))
+
+    _ = file.writeAll(tmpDir + "/extension.json", "{broken json")
+    badDirExt = br.registerFromDir(tmpDir)
+    assertFalse(badDirExt.compiled)
+    assertTrue(badDirExt.compileError.contains("E_EXT_MANIFEST"))
+
+    _ = file.removeAll(tmpDir)
+}
+
+test "adversarial upx v2 coverage: FastVM validator/ops, runtime is/as, parser edge forms, stdlib bounds & toolchain helpers" {
+    # 1. fastValStrFull + fastFloatMod + fastValidateProg + fastRunVm error/edge branches
+    iLists = List<List<int>>(); iLists.push([1, 2, 3])
+    fLists = List<List<float>>(); fLists.push([1.5, 2.5])
+    assertEq(fastValStrFull(5, 0, 0.0, "", iLists, fLists), "[1, 2, 3]")
+    assertEq(fastValStrFull(6, 0, 0.0, "", iLists, fLists), "[1.5, 2.5]")
+    assertEq(fastValStrFull(4, 0, 0.0, "", iLists, fLists), "false")
+    assertEq(fastValStrFull(7, 0, 0.0, "", iLists, fLists), "<list>")
+
+    infV = 1.0 / 0.0
+    nanV = 0.0 / 0.0
+    assertTrue(fastFloatMod(infV, 2.0) != fastFloatMod(infV, 2.0))
+    assertTrue(fastFloatMod(1.0, nanV) != fastFloatMod(1.0, nanV))
+    assertEq(fastFloatMod(0.0, infV), 0.0)
+    assertEq(fastFloatMod(-1.0, infV), infV)
+    assertEq(fastFloatMod(1.0, infV), 1.0)
+    assertEq(fastFloatMod(-1.0, 3.0), 2.0)
+
+    # fastValidateProg rejection matrix
+    fpEmpty = FastProg(); assertTrue(fastValidateProg(fpEmpty).contains("E_INVALID_BYTECODE"))
+    fpBadEp = FastProg(); _ = fpBadEp.emit(FOP_HALT, 0, 0, 0); fpBadEp.entryPc = 5
+    assertTrue(fastValidateProg(fpBadEp).contains("E_INVALID_BYTECODE"))
+    fpBadFr = FastProg(); _ = fpBadFr.emit(FOP_HALT, 0, 0, 0); fpBadFr.entryFrame = -1
+    assertTrue(fastValidateProg(fpBadFr).contains("E_INVALID_BYTECODE"))
+    fpBadFnTbl = FastProg(); _ = fpBadFnTbl.emit(FOP_HALT, 0, 0, 0); fpBadFnTbl.fnEntry.push(0)
+    assertTrue(fastValidateProg(fpBadFnTbl).contains("E_INVALID_BYTECODE"))
+    fpBadFnEnt = FastProg(); _ = fpBadFnEnt.emit(FOP_HALT, 0, 0, 0)
+    fpBadFnEnt.fnEntry.push(9); fpBadFnEnt.fnFrame.push(2); fpBadFnEnt.fnArity.push(0)
+    assertTrue(fastValidateProg(fpBadFnEnt).contains("E_INVALID_BYTECODE"))
+    fpBadFnAr = FastProg(); _ = fpBadFnAr.emit(FOP_HALT, 0, 0, 0)
+    fpBadFnAr.fnEntry.push(0); fpBadFnAr.fnFrame.push(2); fpBadFnAr.fnArity.push(300)
+    assertTrue(fastValidateProg(fpBadFnAr).contains("E_INVALID_BYTECODE"))
+    fpBadFnFr = FastProg(); _ = fpBadFnFr.emit(FOP_HALT, 0, 0, 0)
+    fpBadFnFr.fnEntry.push(0); fpBadFnFr.fnFrame.push(0); fpBadFnFr.fnArity.push(1)
+    assertTrue(fastValidateProg(fpBadFnFr).contains("E_INVALID_BYTECODE"))
+
+    badOpsSpec = [
+        [38, 0, 0, 0],
+        [FOP_LOAD_INT, -1, 0, 0],
+        [FOP_MOV, 0, -1, 0],
+        [FOP_ADD, 0, -1, 0],
+        [FOP_JMP, 99, 0, 0],
+        [FOP_JMP_FALSE, 0, 99, 0],
+        [FOP_FOR_STEP, 0, 1, 99],
+        [FOP_LOAD_FLOAT, 0, 5, 0],
+        [FOP_LOAD_STR, 0, 5, 0],
+        [FOP_CALL, 0, 5, 0],
+        [FOP_PRINT, 0, 300, 0],
+    ]
+    for bs in badOpsSpec {
+        fpB = FastProg()
+        _ = fpB.emit(bs[0], bs[1], bs[2], bs[3])
+        assertTrue(fastValidateProg(fpB).contains("E_INVALID_BYTECODE"))
+    }
+
+    # fastRunVm arithmetic/type/budget error paths
+    polTiny = sandboxStrict(); polTiny.maxMemoryBytes = 16
+    fpTiny = FastProg(); _ = fpTiny.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpTiny, polTiny, List<str>()).contains("E_SANDBOX_MEM"))
+
+    # FOP_ADD_IMM string concat + non-numeric + FOP_SUB_IMM non-numeric + FOP_ADD/SUB/DIV/MOD/NEG errors
+    fpS1 = FastProg(); fpS1.sconsts.push("hi")
+    _ = fpS1.emit(FOP_LOAD_STR, 0, 0, 0); _ = fpS1.emit(FOP_ADD_IMM, 1, 0, 5); _ = fpS1.emit(FOP_HALT, 0, 0, 0)
+    assertEq(fastRunVm(fpS1, sandboxStrict(), List<str>()), "")
+
+    fpN1 = FastProg(); _ = fpN1.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpN1.emit(FOP_ADD_IMM, 1, 0, 1); _ = fpN1.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpN1, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    fpN2 = FastProg(); _ = fpN2.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpN2.emit(FOP_SUB_IMM, 1, 0, 1); _ = fpN2.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpN2, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    fpN3 = FastProg(); _ = fpN3.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpN3.emit(FOP_ADD, 1, 0, 0); _ = fpN3.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpN3, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    fpN4 = FastProg(); _ = fpN4.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpN4.emit(FOP_SUB, 1, 0, 0); _ = fpN4.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpN4, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    fpN5 = FastProg(); _ = fpN5.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpN5.emit(FOP_DIV, 1, 0, 0); _ = fpN5.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpN5, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    fpN6 = FastProg(); _ = fpN6.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpN6.emit(FOP_MOD, 1, 0, 0); _ = fpN6.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpN6, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    fpN7 = FastProg(); _ = fpN7.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpN7.emit(FOP_NEG, 1, 0, 0); _ = fpN7.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpN7, sandboxStrict(), List<str>()).contains("E_TYPE"))
+
+    # FastVM int64 min floor_div/mod, float floor_div/mod, string+list concat
+    fpEdge = FastProg()
+    fpEdge.fconsts.push(-7.5); fpEdge.fconsts.push(2.0); fpEdge.sconsts.push("L=")
+    _ = fpEdge.emit(FOP_LOAD_INT, 0, -9223372036854775807 - 1, 0)
+    _ = fpEdge.emit(FOP_LOAD_INT, 1, -1, 0)
+    _ = fpEdge.emit(FOP_FLOOR_DIV, 2, 0, 1)
+    _ = fpEdge.emit(FOP_MOD, 3, 0, 1)
+    _ = fpEdge.emit(FOP_LOAD_FLOAT, 4, 0, 0)
+    _ = fpEdge.emit(FOP_LOAD_FLOAT, 5, 1, 0)
+    _ = fpEdge.emit(FOP_FLOOR_DIV, 6, 4, 5)
+    _ = fpEdge.emit(FOP_MOD, 7, 4, 5)
+    _ = fpEdge.emit(FOP_LOAD_INT, 8, 2, 0)
+    _ = fpEdge.emit(FOP_LIST_FILL, 9, 8, 1)
+    _ = fpEdge.emit(FOP_LOAD_STR, 10, 0, 0)
+    _ = fpEdge.emit(FOP_ADD, 11, 10, 9)
+    _ = fpEdge.emit(FOP_NOT, 12, 11, 0)
+    _ = fpEdge.emit(FOP_HALT, 0, 0, 0)
+    assertEq(fastRunVm(fpEdge, sandboxTrusted(), List<str>()), "")
+
+    # 2. Runtime `is` / `as` / `as?` full matrix across Json, number, List, Map, Set, fn, tuple, FlowGroup, CancelToken, Bytes, ByteBuf, Date
+    vmCastCov = v2RunAst("""
+func add1(x: int) -> int { return x + 1 }
+func main() {
+    jInt = json.parse("42")
+    jFlt = json.parse("3.5")
+    jStr = json.parse('"hi"')
+    jBool = json.parse("true")
+    jArr = json.parse("[1,2]")
+    jObj = json.parse('{"a":1}')
+    s = Set<int>(); s.add(1)
+    m = {"k": 1}
+    b = bytes.fromStr("ab")
+    bb = bytes.buf(4)
+    dt = date.fromUnix(1700000000)
+    ct = chan.cancelToken()
+    fg = chan.flowGroup()
+    t = (1, 2)
+    print(
+        jInt is int, jFlt is float, jStr is str, jBool is bool, jArr is List<int>, jObj is Map<str, int>,
+        (jInt as number), (jFlt as number), ("x" as? number) == nil,
+        (jArr as List<int>) is List<int>, (1 as? List<int>) == nil,
+        (jObj as Map<str, int>) is Map<str, int>, (m as Map<str, int>) is Map<str, int>, (1 as? Map<str, int>) == nil,
+        (s as Set<int>) is Set<int>, (1 as? Set<int>) == nil,
+        (add1 as (int) -> int) is any, (1 as? (int) -> int) == nil,
+        (t as (int, int)) is List<int>, (1 as? (int, int)) == nil,
+        b is Bytes, bb is ByteBuf, dt is Date, ct is CancelToken, fg is FlowGroup,
+        (1 as? CancelToken) == nil, (1 as? int | str) is int, (true as? int | str) == nil
+    )
+    errs = 0
+    try { _ = "x" as number } catch e { errs += 1 }
+    try { _ = 1 as List<int> } catch e { errs += 1 }
+    try { _ = 1 as Map<str, int> } catch e { errs += 1 }
+    try { _ = 1 as Set<int> } catch e { errs += 1 }
+    try { _ = 1 as (int) -> int } catch e { errs += 1 }
+    try { _ = 1 as (int, int) } catch e { errs += 1 }
+    try { _ = 1 as CancelToken } catch e { errs += 1 }
+    try { _ = true as int | str } catch e { errs += 1 }
+    try { _ = nil as int } catch e { errs += 1 }
+    print(errs)
+}
+""", "cast_cov_v2.up", sandboxTrusted())
+    assertFalse(vmCastCov.hasError)
+    assertEq(vmCastCov.outputs[1], "9")
+
+    # 3. Parser multiline ternary vs TryProp, template filters `{x=}`, `{x | trim | upper | lower | rev}`, alias imports
+    pParseCov = usParseSource("""
+import foo as f1, bar as f2 from some_mod
+func shout(s: str) -> str { return s + "!" }
+func ok(x: int) -> int { return x }
+func main() {
+    a = true ?
+        10 : 20
+    b = ok(5)?
+    c = b + a
+    name = "  hi  "
+    t1 = `{name=}`
+    t2 = `{name | trim | upper | lower | rev}`
+    t3 = `{name | trim | shout}`
+    print(c, t1, t2, t3)
+}
+""", "parse_cov_v2.up")
+    assertEq(len(pParseCov.errs), 0)
+    vmParseCov = v2RunAst("""
+func shout(s: str) -> str { return s + "!" }
+func ok(x: int) -> int { return x }
+func main() {
+    a = true ?
+        10 : 20
+    b = ok(5)?
+    c = b + a
+    name = "  hi  "
+    t1 = `{name=}`
+    t2 = `{name | trim | upper | lower | rev}`
+    t3 = `{name | trim | shout}`
+    print(c, t1, t2, t3)
+}
+""", "parse_cov_run_v2.up", sandboxTrusted())
+    assertFalse(vmParseCov.hasError)
+    assertEq(vmParseCov.outputs[0], "15 name=  hi   ih hi!")
+
+    # 4. interp_mod / builtins_map / builtins_v05 edge & error branches
+    # E_SANDBOX_MEM budget rejections must abort and cannot be swallowed by try/catch
+    memAbortSnippets = [
+        "func main() { try { _ = range(-9223372036854775800, 9223372036854775800, 1) } catch e { print(e) } }",
+        "func main() { try { _ = range(9223372036854775800, -9223372036854775800, -1) } catch e { print(e) } }",
+        "func main() { try { _ = range(0, 20000000, 1) } catch e { print(e) } }",
+        "func main() { try { _ = crypto.pbkdf2Sha256(bytes.fromStr(\"p\"), bytes.fromStr(\"s\"), 1, 100000000) } catch e { print(e) } }",
+        "func main() { try { _ = crypto.randomBytes(100000000) } catch e { print(e) } }",
+        "func main() { try { _ = crypto.randomHex(50000000) } catch e { print(e) } }",
+    ]
+    for msnip in memAbortSnippets {
+        vmMem = v2RunAst(msnip, "mem_abort_v2.up", sandboxTrusted())
+        assertTrue(vmMem.hasError)
+        assertTrue(vmMem.errMsg.contains("E_SANDBOX_MEM"))
+    }
+    vmStdCov = v2RunAst("""
+func main() {
+    print(len(range(10, 0, -3)), len(range(5, -5, -9223372036854775807 - 1)))
+    errs = 0
+    try { assertLt(5, 3) } catch e { errs += 1 }
+    try { assertGt(3, 5) } catch e { errs += 1 }
+    try { assertLe(5, 3) } catch e { errs += 1 }
+    try { assertGe(3, 5) } catch e { errs += 1 }
+    try { assertLt(5.0, 3.0) } catch e { errs += 1 }
+    try { assertGt(3.0, 5.0) } catch e { errs += 1 }
+    try { assertLe(5.0, 3.0) } catch e { errs += 1 }
+    try { assertGe(3.0, 5.0) } catch e { errs += 1 }
+    try { assertLt("z", "a") } catch e { errs += 1 }
+    try { assertGt("a", "z") } catch e { errs += 1 }
+    try { assertLe("z", "a") } catch e { errs += 1 }
+    try { assertGe("a", "z") } catch e { errs += 1 }
+    s = Set<int>(); s.add(1); s.add(2); _ = s.delete(1); _ = s.delete(99); s2 = s.clone(); _ = s.toList(); s.clear()
+    try { _ = s2.intersect({a: 1}) } catch e { errs += 1 }
+    try { _ = s2.diff({a: 1}) } catch e { errs += 1 }
+    try { _ = crypto.pbkdf2Sha256(bytes.fromStr("p"), bytes.fromStr("s"), 0, 16) } catch e { errs += 1 }
+    try { _ = crypto.b64Dec("!!!") } catch e { errs += 1 }
+    try { _ = crypto.hexDec("zz") } catch e { errs += 1 }
+    l1 = [1, 2]; freeze l1
+    try { _ = copy(l1, [3, 4]) } catch e { errs += 1 }
+    o1 = {a: 1}; o2 = copy(o1)
+    assertEq(o2.a, 1)
+    print(Math.abs(-0.0), Math.abs(-9223372036854775807 - 1), errs)
+}
+""", "std_cov_v2.up", sandboxTrusted())
+    assertFalse(vmStdCov.hasError)
+    assertTrue(vmStdCov.outputs[1].endsWith("16"))
+
+    # 5. Toolchain helper coverage (upxTcExtractHex64, upxTcComputeFileSha256, upxTcFetchText, upxTcCopyFile, upxTcDownloadFile)
+    hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assertEq(upxTcExtractHex64(hex64 + "  upx.tar.gz\n"), hex64)
+    assertEq(upxTcExtractHex64(hex64 + "\n"), hex64)
+    assertEq(upxTcExtractHex64("not-a-hash"), "")
+    tmpBase2 = "/tmp"
+    if os.platform() == "windows" && os.env("TEMP") != "" { tmpBase2 = os.env("TEMP") }
+    tcDir = tmpBase2 + "/upx_tc_cov_" + str(time.nowUs())
+    _ = file.mkdirAll(tcDir)
+    tcSrc = tcDir + "/a.txt"
+    tcDst = tcDir + "/b.txt"
+    _ = file.writeAll(tcSrc, "hello_tc")
+    assertEq(len(upxTcComputeFileSha256(tcSrc)), 64)
+    assertEq(upxTcComputeFileSha256(tcDir), "")
+    assertEq(upxTcFetchText("file://" + tcSrc), "hello_tc")
+    assertEq(upxTcFetchText(tcSrc), "hello_tc")
+    assertTrue(upxTcDownloadFile("file://" + tcSrc, tcDst))
+    assertEq(file.readAll(tcDst), "hello_tc")
+    assertFalse(upxTcCopyFile("", tcDst))
+    assertFalse(upxTcDownloadFile("", tcDst))
+    _ = file.removeAll(tcDir)
+}
+
+test "adversarial upx v2 deep branch coverage: casts, ranges, AssignExpr, FastVM ops, float-to-int, v0.5 crypto/os" {
+    # 1. interp.up float-to-int edge helpers (NaN, +-Inf, overflow, fractional)
+    nanV = 0.0 / 0.0
+    posInf = 1.0 / 0.0
+    negInf = -1.0 / 0.0
+    assertEq(usSafeFloatToInt(nanV), 0)
+    assertEq(usSafeFloatToInt(posInf), 0)
+    assertEq(usSafeFloatToInt(1e30), 9223372036854775807)
+    assertEq(usSafeFloatToInt(-1e30), -9223372036854775807 - 1)
+    assertEq(usSafeFloatToInt(42.9), 42)
+    assertEq(usFloorInt(nanV), 0)
+    assertEq(usFloorInt(posInf), 0)
+    assertEq(usFloorInt(1e30), 9223372036854775807)
+    assertEq(usFloorInt(-1e30), -9223372036854775807 - 1)
+    assertEq(usFloorInt(-2.3), -3)
+    assertEq(usFloorInt(2.3), 2)
+    assertEq(usCeilInt(nanV), 0)
+    assertEq(usCeilInt(negInf), 0)
+    assertEq(usCeilInt(1e30), 9223372036854775807)
+    assertEq(usCeilInt(-1e30), -9223372036854775807 - 1)
+    assertEq(usCeilInt(2.3), 3)
+    assertEq(usCeilInt(-2.3), -2)
+
+    # 2. interp_exec.up: exhaustive as / as? casts, RangeExpr, AssignExpr, and frozen mutations
+    vmDeep = v2RunAst("""
+class MyBox {
+    v: int
+    func init(v: int) { this.v = v }
+}
+func main() {
+    # Float / Int width casts + safe/unsafe failures
+    assertTrue(("bad" as? float) == nil)
+    assertTrue(([1] as? float) == nil)
+    assertTrue((1e30 as? int) == nil)
+    assertTrue(("bad" as? int) == nil)
+    assertTrue(([1] as? int) == nil)
+    assertEq(true as int, 1)
+    assertEq(false as int, 0)
+    assertEq("42" as int, 42)
+    assertEq(257 as uint8, 1)
+    assertEq(257 as byte, 1)
+    assertEq(65537 as uint16, 1)
+    assertEq(4294967297 as uint32, 1)
+    assertEq(17 as uint4, 1)
+    assertEq(15 as int4, -1)
+    assertEq(255 as int8, -1)
+    assertEq(65535 as int16, -1)
+    assertEq(4294967295 as int32, -1)
+    assertEq(123 as str, "123")
+    assertEq("ok" as str, "ok")
+    assertEq(1 as bool, true)
+    assertEq(0 as bool, false)
+    assertTrue((1 as? Json) == nil)
+    assertTrue((1 as? Bytes) == nil)
+    assertTrue((1 as? ByteBuf) == nil)
+    assertTrue((1 as? Date) == nil)
+    assertTrue((1 as? MyBox) == nil)
+    bx = MyBox(7)
+    assertEq((bx as MyBox).v, 7)
+    j = json.parse("1")
+    assertTrue((j as Json) is Json)
+    b = bytes.fromStr("a")
+    assertTrue((b as Bytes) is Bytes)
+    bb = bytes.buf(2)
+    assertTrue((bb as ByteBuf) is ByteBuf)
+    dt = date.fromUnix(1700000000)
+    assertTrue((dt as Date) is Date)
+    errs = 0
+    try { _ = "bad" as float } catch e { errs += 1 }
+    try { _ = [1] as float } catch e { errs += 1 }
+    try { _ = 1e30 as int } catch e { errs += 1 }
+    try { _ = "bad" as int } catch e { errs += 1 }
+    try { _ = [1] as int } catch e { errs += 1 }
+    try { _ = 1 as Json } catch e { errs += 1 }
+    try { _ = 1 as Bytes } catch e { errs += 1 }
+    try { _ = 1 as ByteBuf } catch e { errs += 1 }
+    try { _ = 1 as Date } catch e { errs += 1 }
+    try { _ = 1 as MyBox } catch e { errs += 1 }
+
+    # RangeExpr inclusive & exclusive
+    r1 = 1..4
+    r2 = 1..=4
+    assertEq(len(r1), 3)
+    assertEq(len(r2), 4)
+
+    # AssignExpr on Ident, Field, and frozen Field/Index
+    x = 1
+    y = (x = 5)
+    z = (x += 3)
+    assertEq(y, 5)
+    assertEq(z, 8)
+    _ = (bx.v = 10)
+    _ = (bx.v += 5)
+    assertEq(bx.v, 15)
+    freeze bx
+    try { _ = (bx.v = 99) } catch e { errs += 1 }
+    fl = [1, 2]
+    freeze fl
+    try { _ = (fl[0] = 9) } catch e { errs += 1 }
+    print(errs)
+}
+""", "deep_cov_v2.up", sandboxTrusted())
+    assertFalse(vmDeep.hasError)
+    assertEq(vmDeep.outputs[0], "12")
+
+    # RangeExpr overflow aborts with E_SANDBOX_MEM
+    vmRng1 = v2RunAst("func main() { _ = 0..=9223372036854775807 }", "rng1.up", sandboxTrusted())
+    assertTrue(vmRng1.hasError && vmRng1.errMsg.contains("E_SANDBOX_MEM"))
+    vmRng2 = v2RunAst("func main() { _ = -9223372036854775800..9223372036854775800 }", "rng2.up", sandboxTrusted())
+    assertTrue(vmRng2.hasError && vmRng2.errMsg.contains("E_SANDBOX_MEM"))
+
+    # 3. upx_fast.up: comparison ops, bitwise ops, abs, strLen, listFill, listGet, listSet, step budgets
+    fpOps = FastProg()
+    fpOps.fconsts.push(1.5); fpOps.fconsts.push(2.5); fpOps.fconsts.push(-0.0); fpOps.fconsts.push(-3.5)
+    fpOps.sconsts.push("apple"); fpOps.sconsts.push("banana")
+    _ = fpOps.emit(FOP_LOAD_FLOAT, 0, 0, 0)
+    _ = fpOps.emit(FOP_LOAD_FLOAT, 1, 1, 0)
+    _ = fpOps.emit(FOP_LT, 2, 0, 1); _ = fpOps.emit(FOP_LE, 2, 0, 1); _ = fpOps.emit(FOP_GT, 2, 0, 1)
+    _ = fpOps.emit(FOP_GE, 2, 0, 1); _ = fpOps.emit(FOP_EQ, 2, 0, 1); _ = fpOps.emit(FOP_NE, 2, 0, 1)
+    _ = fpOps.emit(FOP_LOAD_STR, 3, 0, 0); _ = fpOps.emit(FOP_LOAD_STR, 4, 1, 0)
+    _ = fpOps.emit(FOP_LT, 2, 3, 4); _ = fpOps.emit(FOP_LE, 2, 3, 4); _ = fpOps.emit(FOP_GT, 2, 3, 4)
+    _ = fpOps.emit(FOP_GE, 2, 3, 4); _ = fpOps.emit(FOP_EQ, 2, 3, 4); _ = fpOps.emit(FOP_NE, 2, 3, 4)
+    _ = fpOps.emit(FOP_LOAD_INT, 5, 3, 0); _ = fpOps.emit(FOP_LOAD_INT, 6, 7, 0)
+    _ = fpOps.emit(FOP_LIST_FILL, 7, 5, 6); _ = fpOps.emit(FOP_LIST_FILL, 8, 5, 6)
+    _ = fpOps.emit(FOP_EQ, 2, 7, 8); _ = fpOps.emit(FOP_NE, 2, 7, 8)
+    _ = fpOps.emit(FOP_LOAD_INT, 9, 0, 0); _ = fpOps.emit(FOP_LOAD_INT, 10, 99, 0)
+    _ = fpOps.emit(FOP_LIST_SET, 8, 9, 10)
+    _ = fpOps.emit(FOP_EQ, 2, 7, 8); _ = fpOps.emit(FOP_NE, 2, 7, 8)
+    _ = fpOps.emit(FOP_LIST_GET, 11, 8, 9)
+    _ = fpOps.emit(FOP_LIST_SET, 8, 9, 0)
+    _ = fpOps.emit(FOP_LIST_FILL, 12, 5, 0); _ = fpOps.emit(FOP_LIST_FILL, 13, 5, 0)
+    _ = fpOps.emit(FOP_EQ, 2, 12, 13); _ = fpOps.emit(FOP_NE, 2, 12, 13)
+    _ = fpOps.emit(FOP_LIST_SET, 13, 9, 1); _ = fpOps.emit(FOP_LIST_SET, 13, 9, 6)
+    _ = fpOps.emit(FOP_EQ, 2, 12, 13); _ = fpOps.emit(FOP_LIST_GET, 14, 13, 9)
+    _ = fpOps.emit(FOP_LOAD_NIL, 15, 0, 0); _ = fpOps.emit(FOP_EQ, 2, 15, 15); _ = fpOps.emit(FOP_NE, 2, 15, 5)
+    _ = fpOps.emit(FOP_BIT_AND, 16, 5, 6); _ = fpOps.emit(FOP_BIT_OR, 16, 5, 6)
+    _ = fpOps.emit(FOP_BIT_XOR, 16, 5, 6); _ = fpOps.emit(FOP_SHL, 16, 5, 6); _ = fpOps.emit(FOP_SHR, 16, 6, 5)
+    _ = fpOps.emit(FOP_LOAD_FLOAT, 17, 2, 0); _ = fpOps.emit(FOP_ABS, 18, 17, 0)
+    _ = fpOps.emit(FOP_LOAD_FLOAT, 19, 3, 0); _ = fpOps.emit(FOP_ABS, 18, 19, 0)
+    _ = fpOps.emit(FOP_LOAD_INT, 20, -9223372036854775807 - 1, 0); _ = fpOps.emit(FOP_ABS, 18, 20, 0)
+    _ = fpOps.emit(FOP_LOAD_INT, 21, -42, 0); _ = fpOps.emit(FOP_ABS, 18, 21, 0)
+    _ = fpOps.emit(FOP_STR_LEN, 22, 3, 0); _ = fpOps.emit(FOP_STR_LEN, 22, 7, 0)
+    _ = fpOps.emit(FOP_STR_LEN, 22, 12, 0); _ = fpOps.emit(FOP_STR_LEN, 22, 15, 0)
+    _ = fpOps.emit(FOP_HALT, 0, 0, 0)
+    assertEq(fastRunVm(fpOps, sandboxTrusted(), List<str>()), "")
+
+    # FastVM error paths: incomparable, non-int bitwise, abs(str), listFill errors, listGet/listSet OOB & type errors
+    fpErr1 = FastProg(); _ = fpErr1.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpErr1.emit(FOP_LT, 1, 0, 0); _ = fpErr1.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr1, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr2 = FastProg(); _ = fpErr2.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpErr2.emit(FOP_BIT_AND, 1, 0, 0); _ = fpErr2.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr2, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr3 = FastProg(); _ = fpErr3.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpErr3.emit(FOP_ABS, 1, 0, 0); _ = fpErr3.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr3, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr4 = FastProg(); _ = fpErr4.emit(FOP_LOAD_NIL, 0, 0, 0); _ = fpErr4.emit(FOP_LIST_FILL, 1, 0, 0); _ = fpErr4.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr4, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr5 = FastProg(); _ = fpErr5.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr5.emit(FOP_LOAD_NIL, 1, 0, 0); _ = fpErr5.emit(FOP_LIST_FILL, 2, 0, 1); _ = fpErr5.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr5, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr6 = FastProg(); _ = fpErr6.emit(FOP_LOAD_INT, 0, 20000000, 0); _ = fpErr6.emit(FOP_LOAD_INT, 1, 1, 0); _ = fpErr6.emit(FOP_LIST_FILL, 2, 0, 1); _ = fpErr6.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr6, sandboxTrusted(), List<str>()).contains("E_SANDBOX_MEM"))
+    fpErr7 = FastProg(); _ = fpErr7.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr7.emit(FOP_LIST_FILL, 1, 0, 0); _ = fpErr7.emit(FOP_LOAD_NIL, 2, 0, 0); _ = fpErr7.emit(FOP_LIST_GET, 3, 1, 2); _ = fpErr7.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr7, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr8 = FastProg(); _ = fpErr8.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr8.emit(FOP_LIST_FILL, 1, 0, 0); _ = fpErr8.emit(FOP_LOAD_INT, 2, 9, 0); _ = fpErr8.emit(FOP_LIST_GET, 3, 1, 2); _ = fpErr8.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr8, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+    fpErr9 = FastProg(); _ = fpErr9.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr9.emit(FOP_LIST_GET, 1, 0, 0); _ = fpErr9.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr9, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+    fpErr10 = FastProg(); _ = fpErr10.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr10.emit(FOP_LIST_FILL, 1, 0, 0); _ = fpErr10.emit(FOP_LOAD_NIL, 2, 0, 0); _ = fpErr10.emit(FOP_LIST_SET, 1, 2, 0); _ = fpErr10.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr10, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr11 = FastProg(); fpErr11.fconsts.push(1e30)
+    _ = fpErr11.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr11.emit(FOP_LIST_FILL, 1, 0, 0); _ = fpErr11.emit(FOP_LOAD_INT, 2, 0, 0); _ = fpErr11.emit(FOP_LOAD_FLOAT, 3, 0, 0); _ = fpErr11.emit(FOP_LIST_SET, 1, 2, 3); _ = fpErr11.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr11, sandboxTrusted(), List<str>()).contains("E_OVERFLOW"))
+    fpErr12 = FastProg(); _ = fpErr12.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr12.emit(FOP_LIST_FILL, 1, 0, 0); _ = fpErr12.emit(FOP_LOAD_INT, 2, 0, 0); _ = fpErr12.emit(FOP_LOAD_NIL, 3, 0, 0); _ = fpErr12.emit(FOP_LIST_SET, 1, 2, 3); _ = fpErr12.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr12, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr13 = FastProg(); fpErr13.fconsts.push(1.0)
+    _ = fpErr13.emit(FOP_LOAD_INT, 0, 2, 0); _ = fpErr13.emit(FOP_LOAD_FLOAT, 1, 0, 0); _ = fpErr13.emit(FOP_LIST_FILL, 2, 0, 1); _ = fpErr13.emit(FOP_LOAD_INT, 3, 0, 0); _ = fpErr13.emit(FOP_LOAD_NIL, 4, 0, 0); _ = fpErr13.emit(FOP_LIST_SET, 2, 3, 4); _ = fpErr13.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr13, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    fpErr14 = FastProg(); _ = fpErr14.emit(FOP_LOAD_INT, 0, 0, 0); _ = fpErr14.emit(FOP_LIST_SET, 0, 0, 0); _ = fpErr14.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpErr14, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+
+    # 4. builtins_v05.up: crypto Bytes-first suite + OsMod full suite + deterministicRng budget
+    vmV05 = v2RunAst("""
+func main() {
+    b = bytes.fromStr("hello")
+    assertEq(crypto.sha1HexBytes(b), "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d")
+    assertEq(crypto.sha1Bytes(b).len(), 20)
+    assertEq(crypto.md5HexBytes(b), "5d41402abc4b2a76b9719d911017c592")
+    assertEq(crypto.md5Bytes(b).len(), 16)
+    assertTrue(crypto.constEqBytes(b, bytes.fromStr("hello")))
+    assertFalse(crypto.constEqBytes(b, bytes.fromStr("world")))
+    k = bytes.alloc(32)
+    n = bytes.alloc(12)
+    ct = crypto.chacha20XorBytes(k, n, 1, b)
+    pt = crypto.chacha20XorBytes(k, n, 1, ct)
+    assertEq(pt.toStr(), "hello")
+    aad = bytes.fromStr("aad")
+    sealed = crypto.aeadSealBytes(k, n, aad, b)
+    assertTrue(crypto.aeadVerifyBytes(k, n, aad, sealed))
+    opened = crypto.aeadOpenBytes(k, n, aad, sealed)
+    assertEq(opened.toStr(), "hello")
+    assertTrue(len(os.platform()) > 0)
+    assertTrue(len(os.arch()) > 0)
+    assertTrue(os.pid() > 0)
+    _ = os.homeDir()
+    _ = os.lookPath("sh")
+    _ = os.setEnv("UPX_COV_ENV_TEST", "ok")
+    assertTrue(os.hasEnv("UPX_COV_ENV_TEST"))
+    _ = os.unsetEnv("UPX_COV_ENV_TEST")
+    _ = os.hostname()
+    assertTrue(os.ppid() >= 0)
+    assertTrue(os.cpuCount() >= 1)
+    assertTrue(os.rssBytes() >= 0)
+    assertTrue(len(os.args()) >= 0)
+    print("v05_ok")
+}
+""", "v05_cov_v2.up", sandboxTrusted())
+    assertFalse(vmV05.hasError)
+    assertEq(vmV05.outputs[0], "v05_ok")
+
+    polDet = sandboxStrict(); polDet.deterministicRng = true; polDet.maxSteps = 500
+    vmDetOk = v2RunAst("func main() { b = crypto.randomBytes(16); h = crypto.randomHex(8); print(b.len(), len(h)) }", "det_ok.up", polDet)
+    assertFalse(vmDetOk.hasError)
+    assertEq(vmDetOk.outputs[0], "16 16")
+    vmDetFail = v2RunAst("func main() { _ = crypto.randomBytes(1000) }", "det_fail.up", polDet)
+    assertTrue(vmDetFail.hasError && vmDetFail.errMsg.contains("E_SANDBOX_FUEL"))
+    vmExitBlock = v2RunAst("func main() { os.exit(0) }", "exit_blk.up", sandboxStrict())
+    assertTrue(vmExitBlock.hasError && vmExitBlock.errMsg.contains("E_SANDBOX"))
+
+    # 5. sandbox.up URL/scheme/port checks + upx_parser_expr.up nesting/tuple-dot/generic-trailing + bc_vm.up list/bit ops
+    polNet = sandboxStrict(); polNet.allowNet = true
+    assertFalse(polNet.canAccessNet(""))
+    assertFalse(polNet.canAccessNet("ftp://example.com/a"))
+    assertFalse(polNet.canAccessNet("file:/etc/passwd"))
+    assertFalse(polNet.canAccessNet("javascript:alert(1)"))
+    assertFalse(polNet.canAccessNet("example.com:abc/path"))
+    assertTrue(polNet.canAccessNet("example.com:8080/path"))
+
+    # Parser nesting limits (await / down / unary / binary) + tuple chained dot index + generic trailing calls
+    deepUnary = StrBuf(); deepAwait = StrBuf(); deepDown = StrBuf(); deepBin = StrBuf()
+    deepUnary.append("func main() { x = ")
+    deepAwait.append("func main() { x = ")
+    deepDown.append("func main() { x = ")
+    deepBin.append("func main() { x = 1")
+    for di in range(270) {
+        deepUnary.append("!")
+        deepAwait.append("await ")
+        deepDown.append("down ")
+        deepBin.append(" ** 2")
+    }
+    deepUnary.append("true }"); deepAwait.append("1 }"); deepDown.append("1 }"); deepBin.append(" }")
+    assertTrue(len(usParseSource(deepUnary.str(), "du.up").errs) > 0)
+    assertTrue(len(usParseSource(deepAwait.str(), "da.up").errs) > 0)
+    assertTrue(len(usParseSource(deepDown.str(), "dd.up").errs) > 0)
+    assertTrue(len(usParseSource(deepBin.str(), "db.up").errs) > 0)
+
+    pGenTrail = usParseSource("""
+func main() {
+    t = ((10, 20), (30, 40))
+    v = t.0.1
+    _ = fn<int>(1) { x => x }
+    _ = obj.m<int>(1) { x => x }
+    _ = (getFn())<int>(1) { x => x }
+    _ = (getFn())(1) { x => x }
+}
+""", "gen_trail.up")
+    assertEq(len(pGenTrail.errs), 0)
+
+    # BcVM: BitAnd/BitOr/BitXor/Shl/Shr, ListGet on str/float-idx/OOB, ListPush on float list & errors
+    chBc = BcChunk()
+    chBc.entryPc = 0; chBc.entryFrame = 8
+    chBc.sconsts.push("hello")
+    chBc.fconsts.push(1.0); chBc.fconsts.push(0.0 / 0.0)
+    _ = chBc.emit(BcOp.LoadInt, 0, 12, 0)
+    _ = chBc.emit(BcOp.LoadInt, 1, 5, 0)
+    _ = chBc.emit(BcOp.BitAnd, 2, 0, 1)
+    _ = chBc.emit(BcOp.BitOr, 2, 0, 1)
+    _ = chBc.emit(BcOp.BitXor, 2, 0, 1)
+    _ = chBc.emit(BcOp.Shl, 2, 0, 1)
+    _ = chBc.emit(BcOp.Shr, 2, 0, 1)
+    _ = chBc.emit(BcOp.LoadStr, 3, 0, 0)
+    _ = chBc.emit(BcOp.LoadInt, 4, -1, 0)
+    _ = chBc.emit(BcOp.ListGet, 5, 3, 4)
+    _ = chBc.emit(BcOp.LoadFloat, 6, 0, 0)
+    _ = chBc.emit(BcOp.ListGet, 5, 3, 6)
+    _ = chBc.emit(BcOp.ListNew, 7, 1, 0)
+    _ = chBc.emit(BcOp.ListPush, 7, 6, 0)
+    _ = chBc.emit(BcOp.ListPush, 7, 1, 0)
+    _ = chBc.emit(BcOp.ListGet, 5, 7, 6)
+    _ = chBc.emit(BcOp.Halt, 0, 0, 0)
+    assertEq(bcRun(chBc, sandboxTrusted(), List<str>()), "")
+
+    chBcErr1 = BcChunk(); chBcErr1.entryPc = 0; chBcErr1.entryFrame = 4
+    _ = chBcErr1.emit(BcOp.LoadNil, 0, 0, 0); _ = chBcErr1.emit(BcOp.BitAnd, 1, 0, 0); _ = chBcErr1.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcRun(chBcErr1, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    chBcErr2 = BcChunk(); chBcErr2.entryPc = 0; chBcErr2.entryFrame = 4; chBcErr2.sconsts.push("hi")
+    _ = chBcErr2.emit(BcOp.LoadStr, 0, 0, 0); _ = chBcErr2.emit(BcOp.LoadInt, 1, 9, 0); _ = chBcErr2.emit(BcOp.ListGet, 2, 0, 1); _ = chBcErr2.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcRun(chBcErr2, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+    chBcErr3 = BcChunk(); chBcErr3.entryPc = 0; chBcErr3.entryFrame = 4
+    _ = chBcErr3.emit(BcOp.LoadInt, 0, 1, 0); _ = chBcErr3.emit(BcOp.ListPush, 0, 0, 0); _ = chBcErr3.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcRun(chBcErr3, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+
+    # 6. upx_types.up union assignability, container/alias/Json/nil casts + builtins_map.up NetMod & CryptoMod
+    chkTypes = usCheckProgram(usParseSource("""
+type Theme = "light" | "dark"
+type Level = 0 | 1 | 2
+type MyInt = int
+class BaseA { v: int }
+class SubA extends BaseA { w: int }
+class OtherA { z: int }
+func takeStr(s: str) -> str { return s }
+func takeNum(n: number) -> number { return n }
+func main() {
+    th: Theme = "light"
+    _ = takeStr(th)
+    lv: Level = 1
+    _ = takeNum(lv)
+    _ = nil as int?
+    _ = 1 as MyInt
+    xs = [1, 2]
+    _ = xs as Span<int>
+    a = SubA()
+    _ = a as BaseA
+    b = BaseA()
+    _ = b as? SubA
+    j = json.parse("1")
+    _ = j as int
+}
+""", "type_cov_v2.up"), TypeRegistry())
+    assertEq(len(chkTypes), 0)
+    chkBadCasts = usCheckProgram(usParseSource("""
+class BaseB { v: int }
+class OtherB { z: int }
+func main() {
+    _ = nil as int
+    j = json.parse("1")
+    _ = j as List<int>
+    xs: List<str> = ["a"]
+    _ = xs as List<int>
+    b = BaseB()
+    _ = b as OtherB
+}
+""", "type_bad_casts_v2.up"), TypeRegistry())
+    assertTrue(len(chkBadCasts) >= 3)
+
+    vmNet = v2RunAst("""
+func main() {
+    assertTrue(net.canConnect("example.com"))
+    _ = net.resolve("localhost")
+    _ = net.connect("example.com")
+    assertEq(crypto.sha1B64("hello"), "qvTGHdzF6KLavt4PO0gs2a6pQ00=")
+    assertTrue(crypto.constEq("abc", "abc"))
+    print("net_ok")
+}
+""", "net_cov_v2.up", sandboxTrusted())
+    assertFalse(vmNet.hasError)
+    assertEq(vmNet.outputs[0], "net_ok")
+    vmNetNoArg = v2RunAst("func main() { _ = net.connect() }", "net_noarg.up", sandboxTrusted())
+    assertTrue(vmNetNoArg.hasError && vmNetNoArg.errMsg.contains("E_SANDBOX"))
+
+    # 7. interp_mod.up assertion/expect error paths + builtins_v05.up strings.levenshtein/repeat/join + date/random/compress/encoding edges
+    vmAssertErrs = v2RunAst("""
+func main() {
+    errs = 0
+    try { _ = expect(nil) } catch e { errs += 1 }
+    try { _ = expect(nil, "custom_nil") } catch e { errs += 1 }
+    assertEq(expect(42), 42)
+    assertEq(unwrapOr(nil, 7), 7)
+    assertEq(unwrapOr(9, 7), 9)
+    assertTrue(isSome(1))
+    assertFalse(isSome(nil))
+    try { assert(false) } catch e { errs += 1 }
+    try { assert(false, "custom_assert") } catch e { errs += 1 }
+    try { assertEq(1, 2) } catch e { errs += 1 }
+    try { assertNe(1, 1) } catch e { errs += 1 }
+    try { assertTrue(false) } catch e { errs += 1 }
+    try { assertFalse(true) } catch e { errs += 1 }
+    assertEq(strings.fromCodePoint(65), "A")
+    assertEq(strings.utf8ByteLen(65), 1)
+    assertEq(strings.charWidth(65), 1)
+    assertEq(strings.levenshtein("kitten", "sitting"), 3)
+    assertTrue(strings.fnv1a64("hello") != 0)
+    assertEq(strings.repeat("ab", 3), "ababab")
+    assertEq(strings.repeat("ab", -1), "")
+    assertEq(strings.join(["a", "b", "c"], "-"), "a-b-c")
+    print(errs)
+}
+""", "assert_errs_v2.up", sandboxTrusted())
+    assertFalse(vmAssertErrs.hasError)
+    assertEq(vmAssertErrs.outputs[0], "7")
+
+    # strings.repeat & levenshtein sandbox memory/step caps
+    vmRepCap = v2RunAst("func main() { _ = strings.repeat(\"abcd\", 10000000) }", "rep_cap.up", sandboxTrusted())
+    assertTrue(vmRepCap.hasError && vmRepCap.errMsg.contains("E_SANDBOX_MEM"))
+    polLev = sandboxStrict(); polLev.maxSteps = 50
+    vmLevCap = v2RunAst("func main() { s = strings.repeat(\"a\", 100); _ = strings.levenshtein(s, strings.repeat(\"b\", 100)) }", "lev_cap.up", polLev)
+    assertTrue(vmLevCap.hasError && vmLevCap.errMsg.contains("E_SANDBOX"))
+
+    # Additional ByteBuf / Bytes / Date / Random / Math / Compress / Encoding / Json / Path branches in builtins_v05
+    vmMoreV05 = v2RunAst("""
+func main() {
+    bb = bytes.buf(8)
+    bb.push(65); bb.pushU16Le(0x0201); bb.pushU16Be(0x0304)
+    bb.pushU32Le(0x04030201); bb.pushU32Be(0x01020304)
+    bb.pushI64Le(123456789); bb.pushI64Be(987654321)
+    bb.pushF32Le(1.5); bb.pushF32Be(2.5); bb.pushF64Le(3.25); bb.pushF64Be(4.75)
+    bb.pushStr("hi"); bb.pushBytes(bytes.fromStr("!"))
+    b = bb.toBytes()
+    assertTrue(b.len() > 20)
+    assertEq(b.get(0), 65)
+    assertEq(b.readU16Le(1), 0x0201)
+    assertEq(b.readU16Be(3), 0x0304)
+    assertEq(b.readU32Le(5), 0x04030201)
+    assertEq(b.readU32Be(9), 0x01020304)
+    assertEq(b.readI64Le(13), 123456789)
+    assertEq(b.readI64Be(21), 987654321)
+    assertEq(b.readF32Le(29), 1.5)
+    assertEq(b.readF32Be(33), 2.5)
+    assertEq(b.readF64Le(37), 3.25)
+    assertEq(b.readF64Be(45), 4.75)
+    b2 = bytes.alloc(32)
+    b2.writeU16Le(0, 0x1234); assertEq(b2.readU16Le(0), 0x1234)
+    b2.writeU16Be(2, 0x5678); assertEq(b2.readU16Be(2), 0x5678)
+    b2.writeU32Le(4, 0x11223344); assertEq(b2.readU32Le(4), 0x11223344)
+    b2.writeU32Be(8, 0x55667788); assertEq(b2.readU32Be(8), 0x55667788)
+    b2.writeI64Le(12, 12345); assertEq(b2.readI64Le(12), 12345)
+    b2.writeI64Be(20, 67890); assertEq(b2.readI64Be(20), 67890)
+    b2.writeF32Le(0, 1.5); b2.writeF32Be(4, 2.5)
+    b2.writeF64Le(8, 3.25); b2.writeF64Be(16, 4.75)
+    b2.fill(0xaa)
+    assertEq(b2.get(0), 0xaa)
+    assertTrue(b2.equals(b2.slice(0, 32)))
+    assertEq(bytes.concat(bytes.fromStr("a"), bytes.fromStr("b")).toStr(), "ab")
+    assertEq(bytes.fromStr("a").concat(bytes.fromStr("b")).toStr(), "ab")
+    assertEq(bytes.fromStr("a").xor(bytes.fromStr("a")).get(0), 0)
+    assertEq(math.bitsToFloat(math.floatToBits(3.5)), 3.5)
+    assertEq(math.bitsToF32(math.f32ToBits(1.5)), 1.5)
+    assertEq(math.clamp(5, 0, 3), 3.0)
+    assertTrue(math.isFinite(1.0))
+    assertTrue(math.isNaN(math.sqrt(-1.0)))
+    assertTrue(math.isInf(1e308 * 10.0))
+    assertEq(json.quote("hello"), '"hello"')
+    dt = date.of(2026, 12, 25, 10, 20, 30)
+    assertEq(dt.year(), 2026); assertEq(dt.month(), 12); assertEq(dt.day(), 25)
+    assertEq(dt.hour(), 10); assertEq(dt.minute(), 20); assertEq(dt.second(), 30)
+    assertTrue(dt.weekday() >= 0)
+    assertTrue(len(dt.iso()) >= 19)
+    assertEq(dt.formatDate(), "2026-12-25")
+    assertEq(dt.formatTime(), "10:20:30")
+    assertTrue(date.now().unix() > 0)
+    dtP = date.parseIso("2026-12-25T10:20:30Z")
+    assertEq(dtP.year(), 2026)
+    random.seed(42)
+    _ = random.int(); _ = random.range(1, 10); _ = random.float(); _ = random.bool(); _ = random.bytes(8)
+    # Bytes/ByteBuf edge slices, toHex, clear, get, set, toStr, OOB
+    b3 = bytes.fromStr("abcd")
+    assertEq(b3.toHex(), "61626364")
+    assertEq(b3.slice(-2, 99).toStr(), "abcd")
+    assertEq(b3.slice(3, 1).len(), 0)
+    b3.set(0, 65)
+    assertEq(b3.get(0), 65)
+    bb2 = bytes.buf(4)
+    bb2.pushStr("xy")
+    assertEq(bb2.get(0), 120)
+    bb2.set(0, 88)
+    assertEq(bb2.toStr(), "Xy")
+    bb2.clear()
+    assertEq(bb2.len(), 0)
+    errsB = 0
+    try { _ = b3.get(99) } catch e { errsB += 1 }
+    try { _ = b3.set(99, 1) } catch e { errsB += 1 }
+    try { _ = bb2.get(99) } catch e { errsB += 1 }
+    try { _ = bb2.set(99, 1) } catch e { errsB += 1 }
+    assertEq(errsB, 4)
+    print("more_v05_ok")
+}
+""", "more_v05_cov.up", sandboxTrusted())
+    assertFalse(vmMoreV05.hasError)
+    assertEq(vmMoreV05.outputs[0], "more_v05_ok")
+
+    # 8. CLI REPL :type / :load / bad-flag branches + toolchain removeTree
+    rDecls = List<str>()
+    rStmts = List<str>()
+    polR = sandboxTrusted()
+    assertTrue(upxReplHandleLine(":type true", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type 42", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type 3.5", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type \"hi\"", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type [1, 2]", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type {a: 1}", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type nil", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type (", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":type (1 / 0)", rDecls, rStmts, polR))
+    assertTrue(upxReplHandleLine(":load /etc/passwd", rDecls, rStmts, sandboxStrict()))
+    assertEq(upxCmdRepl(["upx", "repl", "--bad-flag"], true), 1)
+    rmDirT = "/tmp/upx_rm_cov_" + str(time.nowUs())
+    if os.platform() == "windows" && os.env("TEMP") != "" { rmDirT = os.env("TEMP") + "/upx_rm_cov_" + str(time.nowUs()) }
+    _ = file.mkdirAll(rmDirT)
+    _ = file.writeAll(rmDirT + "/x.txt", "1")
+    upxTcRemoveTree(rmDirT)
+    assertFalse(file.exists(rmDirT))
+
+    # 9. Final branch coverage sweep: template `= | filters`, set/computed-map literals, satisfies,
+    #    PipeExpr non-fn, dbg/cap/freeze/int builtins, BcOp.Nullish & ForStep float/error & maxTimeMs
+    vmFinal = v2RunAst("""
+func shout(s: str) -> str { return s + "!" }
+func main() {
+    name = "  Ab  "
+    t = `{name= | trim | upper | lower | rev | shout}`
+    assertEq(t, "name=ba!")
+    s1 = {-1, -2}
+    m1 = {(1 + 1): "two"}
+    v = true ? (false ? 1 : 2) : 3
+    assertEq(v, 2)
+    _ = 1 |> 9
+    assertEq(dbg(42), 42)
+    assertEq(cap([1, 2]), 2)
+    assertEq(cap({a: 1}), 1)
+    assertEq(cap("hi"), 2)
+    assertEq(cap(1), 0)
+    assertEq(int("42"), 42)
+    assertEq(int(3.9), 3)
+    _ = freeze([1])
+    _ = freeze({a: 1})
+    _ = freeze(bytes.fromStr("a"))
+    _ = freeze(bytes.buf(2))
+    assertEq(len(s1), 2)
+    assertEq(m1["2"], "two")
+    print("final_ok")
+}
+""", "final_cov_v2.up", sandboxTrusted())
+    assertFalse(vmFinal.hasError)
+    assertEq(vmFinal.outputs[1], "final_ok")
+
+    # Module parse error path in interp_mod
+    badModDir = "/tmp/upx_badmod_" + str(time.nowUs())
+    if os.platform() == "windows" && os.env("TEMP") != "" { badModDir = os.env("TEMP") + "/upx_badmod_" + str(time.nowUs()) }
+    _ = file.mkdirAll(badModDir)
+    _ = file.writeAll(badModDir + "/broken_mod.up", "func ( {")
+    vmBadMod = v2RunAst("import x from \"./broken_mod.up\"\nfunc main() { print(1) }", badModDir + "/main.up", sandboxTrusted())
+    assertTrue(vmBadMod.hasError)
+    _ = file.removeAll(badModDir)
+
+    # BcVM: Nullish (nil & non-nil), ForStep float bound & non-numeric bound error, maxTimeMs timeout
+    chN = BcChunk(); chN.entryPc = 0; chN.entryFrame = 6; chN.fconsts.push(2.5)
+    _ = chN.emit(BcOp.LoadNil, 0, 0, 0)
+    _ = chN.emit(BcOp.LoadInt, 1, 7, 0)
+    _ = chN.emit(BcOp.Nullish, 2, 0, 1)
+    _ = chN.emit(BcOp.Nullish, 2, 1, 0)
+    _ = chN.emit(BcOp.LoadInt, 3, 0, 0)
+    _ = chN.emit(BcOp.LoadFloat, 4, 0, 0)
+    _ = chN.emit(BcOp.ForStep, 3, 4, 6)
+    _ = chN.emit(BcOp.Halt, 0, 0, 0)
+    assertEq(bcRun(chN, sandboxTrusted(), List<str>()), "")
+
+    chForErr = BcChunk(); chForErr.entryPc = 0; chForErr.entryFrame = 4
+    _ = chForErr.emit(BcOp.LoadInt, 0, 0, 0)
+    _ = chForErr.emit(BcOp.LoadNil, 1, 0, 0)
+    _ = chForErr.emit(BcOp.ForStep, 0, 1, 2)
+    _ = chForErr.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcRun(chForErr, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+
+    chTime = BcChunk(); chTime.entryPc = 0; chTime.entryFrame = 2
+    _ = chTime.emit(BcOp.Jmp, 0, 0, 0)
+    polTime = sandboxTrusted(); polTime.maxSteps = 0; polTime.maxTimeMs = 2
+    assertTrue(bcRun(chTime, polTime, List<str>()).contains("E_SANDBOX_TIME"))
+
+    # 10. Parser stmt multi-return / if-ternary / nesting limit + FastVM reg growth & string mem cap
+    pStmtCov = usParseSource("""
+func pair() -> (int, int) { return 1, 2 }
+func main() {
+    a = true
+    if a ? true : false { print(1) }
+}
+""", "stmt_cov_v2.up")
+    assertEq(len(pStmtCov.errs), 0)
+    deepBlk = StrBuf()
+    deepBlk.append("func main() ")
+    for _ in range(270) { deepBlk.append("{ ") }
+    deepBlk.append("x = 1 ")
+    for _ in range(270) { deepBlk.append("} ") }
+    assertTrue(len(usParseSource(deepBlk.str(), "deep_blk.up").errs) > 0)
+
+    # FastVM void return + register file growth + FOP_ADD_IMM / FOP_ADD string mem budget
+    _ = fastCompileUp("func noop() { return }\nfunc main() { noop() }\n")
+    fpGrow = FastProg(); fpGrow.entryFrame = 4
+    _ = fpGrow.emit(FOP_LOAD_INT, 300, 42, 0)
+    _ = fpGrow.emit(FOP_HALT, 0, 0, 0)
+    assertEq(fastRunVm(fpGrow, sandboxTrusted(), List<str>()), "")
+    polStrMem = sandboxStrict(); polStrMem.maxMemoryBytes = 10000
+    fpStrCap1 = FastProg(); fpStrCap1.sconsts.push("x".repeat(9500))
+    _ = fpStrCap1.emit(FOP_LOAD_STR, 0, 0, 0)
+    _ = fpStrCap1.emit(FOP_ADD_IMM, 1, 0, 12345)
+    _ = fpStrCap1.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpStrCap1, polStrMem, List<str>()).contains("E_SANDBOX_MEM"))
+    fpStrCap2 = FastProg(); fpStrCap2.sconsts.push("x".repeat(5000))
+    _ = fpStrCap2.emit(FOP_LOAD_STR, 0, 0, 0)
+    _ = fpStrCap2.emit(FOP_ADD, 1, 0, 0)
+    _ = fpStrCap2.emit(FOP_HALT, 0, 0, 0)
+    assertTrue(fastRunVm(fpStrCap2, polStrMem, List<str>()).contains("E_SANDBOX_MEM"))
+
+    # 11. builtins_v05 remaining stdlib coverage (io, chan, encoding, compress, file, date, random, path)
+    vmStdAll = v2RunAst("""
+func main() {
+    io.flush()
+    _ = io.stdinReady(0)
+    c = chan.new()
+    _ = chan.send(c, 42)
+    assertEq(chan.recv(c), 42)
+    _ = chan.close(c)
+    assertTrue(chan.isClosed(c))
+    b = bytes.fromStr("hello world!")
+    u64 = encoding.base64UrlEncodeBytes(b)
+    assertEq(encoding.base64UrlDecodeBytes(u64).toStr(), "hello world!")
+    assertEq(encoding.urlDecode(encoding.urlEncode("a b&c=1")), "a b&c=1")
+    assertEq(encoding.htmlUnescape(encoding.htmlEscape("<b>&</b>")), "<b>&</b>")
+    assertEq(encoding.utf8Len("hello"), 5)
+    hx = encoding.hexEncodeBytes(b)
+    assertEq(encoding.hexDecodeBytes(hx).toStr(), "hello world!")
+    assertTrue(compress.crc32("hello") != 0)
+    assertEq(compress.crc32Bytes(b), compress.crc32("hello world!"))
+    assertTrue(compress.adler32("hello") != 0)
+    assertEq(compress.adler32Bytes(b), compress.adler32("hello world!"))
+    assertTrue(compress.xxhash64("hello") != 0)
+    assertEq(compress.xxhash64Bytes(b), compress.xxhash64("hello world!"))
+    gz = compress.gzipCompressBytes(b)
+    assertEq(compress.gzipDecompress(gz).toStr(), "hello world!")
+    zl = compress.zlibCompressBytes(b)
+    assertEq(compress.zlibDecompress(zl).toStr(), "hello world!")
+    assertEq(path.base("/a/b/c.up"), "c.up")
+    assertEq(path.dir("/a/b/c.up"), "/a/b")
+    assertEq(path.ext("/a/b/c.up"), ".up")
+    assertTrue(path.isAbs("/a/b"))
+    assertEq(path.join("a", "b"), "a/b")
+    _ = file.listDir(".")
+    print("std_all_ok")
+}
+""", "std_all_v2.up", sandboxTrusted())
+    assertFalse(vmStdAll.hasError)
+    assertEq(vmStdAll.outputs[0], "std_all_ok")
+
+    vmIoStrict = v2RunAst("func main() { io.eprint(\"a\"); io.eprintln(\"b\"); io.flush() }", "io_strict.up", sandboxStrict())
+    assertFalse(vmIoStrict.hasError)
+    assertEq(len(vmIoStrict.outputs), 2)
+
+    # ARM64 JIT assembler overflow/bounds edge branches
+    bufA64 = c.alloc(64)
+    a64 = JitAsmArm64(bufA64.ptr(), 8)
+    _ = a64.subRI(0, 1, 5000)
+    assertTrue(a64.overflow)
+    a64b = JitAsmArm64(bufA64.ptr(), 16)
+    _ = a64b.bRel(99999999)
+    assertTrue(a64b.overflow)
+    a64c = JitAsmArm64(bufA64.ptr(), 16)
+    _ = a64c.bCond(0, 99999999)
+    assertTrue(a64c.overflow)
+    a64d = JitAsmArm64(bufA64.ptr(), 2)
+    _ = a64d.emit32(0)
+    assertTrue(a64d.overflow)
+    assertFalse(jitArm64EmitLeafChunk(BcChunk(), -1, 0, JitAsmArm64(bufA64.ptr(), 64)))
+
+    # 12. interp_exec.up record cast, float %/inf/zero, float // & //=, &&=/||=/??=, optional methods
+    vmOps2 = v2RunAst("""
+func main() {
+    o = {a: 1}
+    assertTrue((o as record).a == 1)
+    assertTrue((1 as? record) == nil)
+    infV = 1e308 * 10.0
+    assertEq(0.0 % infV, 0.0)
+    assertEq(1.0 % infV, 1.0)
+    assertEq(-1.0 % infV, infV)
+    assertTrue(math.isNaN(infV % 2.0))
+    assertEq(5.5 // 2.0, 2.0)
+    f = 5.5
+    f //= 2.0
+    assertEq(f, 2.0)
+    b1 = true; b1 &&= false; assertFalse(b1)
+    b1 ||= true; assertTrue(b1)
+    nv = nil; nv ??= 9; assertEq(nv, 9)
+    nv ??= 10; assertEq(nv, 9)
+    assertTrue(nil.isNil())
+    assertFalse(nil.isSome())
+    assertEq(nil.unwrapOr(7), 7)
+    assertEq((42).unwrapOr(7), 42)
+    assertEq((42).expect(), 42)
+    errs = 0
+    try { _ = 1 as record } catch e { errs += 1 }
+    try { _ = 1.5 % 0.0 } catch e { errs += 1 }
+    try { _ = 5.5 // 0.0 } catch e { errs += 1 }
+    try { f //= 0.0 } catch e { errs += 1 }
+    try { _ = nil.expect() } catch e { errs += 1 }
+    try { _ = nil.expect("boom") } catch e { errs += 1 }
+    print(errs)
+}
+""", "ops2_cov_v2.up", sandboxTrusted())
+    assertFalse(vmOps2.hasError)
+    assertEq(vmOps2.outputs[0], "6")
+
+    # 13. Extra cross-platform margin (~40 lines): StrSpan methods, file v0.5 ops, compress/encoding error branches
+    tmpFileV2 = "/tmp/upx_v2_fops_" + str(time.nowUs())
+    if os.platform() == "windows" && os.env("TEMP") != "" { tmpFileV2 = os.env("TEMP") + "/upx_v2_fops_" + str(time.nowUs()) }
+    vmMargin = v2RunAst("""
+func main() {
+    sp = "abcdef".readN(1, 4)
+    assertEq(sp.len(), 4)
+    assertEq(sp.toStr(), "bcde")
+    assertEq(sp.byteAt(0), 98)
+    sp2 = sp.readN(1, 2)
+    assertEq(sp2.toStr(), "cd")
+    errs = 0
+    try { _ = compress.gzipDecompress(bytes.fromStr("not_gzip")) } catch e { errs += 1 }
+    try { _ = compress.zlibDecompress(bytes.fromStr("not_zlib")) } catch e { errs += 1 }
+    try { _ = encoding.base64DecodeBytes("!!!") } catch e { errs += 1 }
+    try { _ = encoding.hexDecodeBytes("zz") } catch e { errs += 1 }
+    try { _ = date.parseIso("not-a-date") } catch e { errs += 1 }
+    print(errs)
+}
+""", "margin_cov_v2.up", sandboxTrusted())
+    assertFalse(vmMargin.hasError)
+    assertTrue(vmMargin.outputs[0].toInt() >= 2)
+    _ = file.mkdirAll(tmpFileV2)
+    fA = tmpFileV2 + "/a.txt"
+    fB = tmpFileV2 + "/b.txt"
+    vmFileOps = v2RunAst("func main() {\n" +
+        "file.writeAll(\"" + fA.replace("\\", "/") + "\", \"hi\")\n" +
+        "file.append(\"" + fA.replace("\\", "/") + "\", \"!\")\n" +
+        "assertEq(file.readAll(\"" + fA.replace("\\", "/") + "\"), \"hi!\")\n" +
+        "assertTrue(file.copy(\"" + fA.replace("\\", "/") + "\", \"" + fB.replace("\\", "/") + "\"))\n" +
+        "assertFalse(file.isSymlink(\"" + fB.replace("\\", "/") + "\"))\n" +
+        "_ = file.size(\"" + fB.replace("\\", "/") + "\")\n" +
+        "if os.platform() != \"windows\" { _ = file.chmod(\"" + fB.replace("\\", "/") + "\", 0o644) }\n" +
+        "assertTrue(file.removeAll(\"" + tmpFileV2.replace("\\", "/") + "\"))\n" +
+        "print(\"fops_ok\")\n" +
+        "}\n", "fops_cov_v2.up", sandboxTrusted())
+    assertFalse(vmFileOps.hasError)
+    assertEq(vmFileOps.outputs[0], "fops_ok")
+
+    # 14. interp_mod.up downAll, string min/max/clamp, float sign/clamp, deterministic clockMs/randInt/randFloat
+    polDet2 = sandboxTrusted()
+    polDet2.deterministicClock = true
+    polDet2.deterministicRng = true
+    vmModExtra = v2RunAst("""
+func dbl(x: int) -> int { return x * 2 }
+func main() {
+    f1 = up dbl(3)
+    f2 = up dbl(4)
+    rs = downAll([f1, f2])
+    assertEq(rs[0] + rs[1], 14)
+    assertEq(min("b", "a"), "a")
+    assertEq(max("b", "a"), "b")
+    assertEq(clamp("0", "a", "z"), "a")
+    assertEq(clamp("zz", "a", "z"), "z")
+    assertEq(clamp("m", "a", "z"), "m")
+    assertEq(clamp(-1.5, 0.0, 1.0), 0.0)
+    assertEq(clamp(2.5, 0.0, 1.0), 1.0)
+    assertEq(clamp(0.5, 0.0, 1.0), 0.5)
+    assertEq(sign(-5), -1); assertEq(sign(5), 1); assertEq(sign(0), 0)
+    assertEq(sign(-1.5), -1.0); assertEq(sign(1.5), 1.0); assertEq(sign(0.0), 0.0)
+    _ = clockMs(); _ = randInt(); _ = randFloat()
+    _ = time.nowNs(); _ = time.nowMs(); _ = time.nowUs()
+    assertTrue(isFinite(1.0)); assertTrue(isNan(math.sqrt(-1.0))); assertTrue(isInf(1e308 * 10.0)); assertTrue(isNil(nil))
+    assertEq(typeof(42), "int")
+    print("mod_extra_ok")
+}
+""", "mod_extra_v2.up", polDet2)
+    assertFalse(vmModExtra.hasError)
+    assertEq(vmModExtra.outputs[0], "mod_extra_ok")
+
+    # Parser satisfies + generic field call + cond trailing lambda
+    pSat = usParseSource("func main() { x = 1 satisfies int; if obj.filter(1) { a => a > 0 } { print(x) } }", "sat_v2.up")
+    assertEq(len(pSat.errs), 0)
+}

@@ -210,10 +210,18 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
             vm.raiseError("E_SANDBOX_MEM: listFill size exceeds maximum (16777216)")
             return vNil()
         }
+        if vm.policy.maxSteps > 0 && (cnt > vm.policy.maxSteps || vm.steps + cnt > vm.policy.maxSteps) {
+            vm.raiseError("E_SANDBOX_FUEL: max steps exceeded (" + str(vm.policy.maxSteps) + ")")
+            return vNil()
+        }
         if !vm.chargeMemBytes(cnt * 32 + 64) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(cnt) { vm.lists[lid].items.push(vClone(args[1])) }
+        vm.steps += cnt
+        for i in range(cnt) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            vm.lists[lid].items.push(vClone(args[1]))
+        }
         return vListRef(lid)
     }
     if canon == "format_float" && len(args) >= 2 {
@@ -382,19 +390,35 @@ func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsV
         if vIsTruthy(args[0]) { vm.raiseError("E_ASSERT: assertFalse failed") }; return vNil()
     }
     if canon == "assert_lt" && len(args) >= 2 {
-        if !(vNum(args[0]) < vNum(args[1])) { vm.raiseError("E_ASSERT: assertLt failed: " + vm.valToStr(args[0]) + " >= " + vm.valToStr(args[1])) }
+        okLt = false
+        if args[0].kind == ValKind.VInt && args[1].kind == ValKind.VInt { okLt = args[0].iv < args[1].iv }
+        else if args[0].kind == ValKind.VStr && args[1].kind == ValKind.VStr { okLt = args[0].sv < args[1].sv }
+        else { okLt = vNum(args[0]) < vNum(args[1]) }
+        if !okLt { vm.raiseError("E_ASSERT: assertLt failed: " + vm.valToStr(args[0]) + " >= " + vm.valToStr(args[1])) }
         return vNil()
     }
     if canon == "assert_gt" && len(args) >= 2 {
-        if !(vNum(args[0]) > vNum(args[1])) { vm.raiseError("E_ASSERT: assertGt failed: " + vm.valToStr(args[0]) + " <= " + vm.valToStr(args[1])) }
+        okGt = false
+        if args[0].kind == ValKind.VInt && args[1].kind == ValKind.VInt { okGt = args[0].iv > args[1].iv }
+        else if args[0].kind == ValKind.VStr && args[1].kind == ValKind.VStr { okGt = args[0].sv > args[1].sv }
+        else { okGt = vNum(args[0]) > vNum(args[1]) }
+        if !okGt { vm.raiseError("E_ASSERT: assertGt failed: " + vm.valToStr(args[0]) + " <= " + vm.valToStr(args[1])) }
         return vNil()
     }
     if canon == "assert_le" && len(args) >= 2 {
-        if !(vNum(args[0]) <= vNum(args[1])) { vm.raiseError("E_ASSERT: assertLe failed: " + vm.valToStr(args[0]) + " > " + vm.valToStr(args[1])) }
+        okLe = false
+        if args[0].kind == ValKind.VInt && args[1].kind == ValKind.VInt { okLe = args[0].iv <= args[1].iv }
+        else if args[0].kind == ValKind.VStr && args[1].kind == ValKind.VStr { okLe = args[0].sv <= args[1].sv }
+        else { okLe = vNum(args[0]) <= vNum(args[1]) }
+        if !okLe { vm.raiseError("E_ASSERT: assertLe failed: " + vm.valToStr(args[0]) + " > " + vm.valToStr(args[1])) }
         return vNil()
     }
     if canon == "assert_ge" && len(args) >= 2 {
-        if !(vNum(args[0]) >= vNum(args[1])) { vm.raiseError("E_ASSERT: assertGe failed: " + vm.valToStr(args[0]) + " < " + vm.valToStr(args[1])) }
+        okGe = false
+        if args[0].kind == ValKind.VInt && args[1].kind == ValKind.VInt { okGe = args[0].iv >= args[1].iv }
+        else if args[0].kind == ValKind.VStr && args[1].kind == ValKind.VStr { okGe = args[0].sv >= args[1].sv }
+        else { okGe = vNum(args[0]) >= vNum(args[1]) }
+        if !okGe { vm.raiseError("E_ASSERT: assertGe failed: " + vm.valToStr(args[0]) + " < " + vm.valToStr(args[1])) }
         return vNil()
     }
     if name == "panic" || name == "fail" || name == "todo" || name == "unreachable" {

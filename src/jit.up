@@ -335,14 +335,16 @@ class JitModule {
         this.lastErr = ""
         off = this.resolveOff(name, 1)
         if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
-        if this.lastFnP0 == JT_FLT || this.lastFnRet == JT_FLT {
+        if (this.lastFnP0 != JT_INT && this.lastFnP0 != JT_BOOL) || (this.lastFnRet != JT_INT && this.lastFnRet != JT_BOOL) {
             this.lastErr = "E_JIT_TYPE: int/float signature mismatch for " + name; return 0
         }
-        return this.callRaw1(name, arg0)
+        v0 = arg0
+        if this.lastFnP0 == JT_BOOL && v0 != 0 { v0 = 1 }
+        return this.callRaw1(name, v0)
     }
 
-    ## Invokes a 2-arg compiled function.
-    func callInt2(name: str, arg0: int, arg1: int) -> int {
+    ## Low-level 2-arg JIT call (caller must validate signature).
+    func callRaw2(name: str, arg0: int, arg1: int) -> int {
         this.lastErr = ""
         off = this.resolveOff(name, 2)
         if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
@@ -354,6 +356,24 @@ class JitModule {
         rc = int(this.ctx.readI64(24))
         if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0 }
         return res
+    }
+
+    ## Invokes a 2-arg compiled function.
+    func callInt2(name: str, arg0: int, arg1: int) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 2)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        p0 = this.fnParam0Ty[name]
+        p1 = 0
+        if this.fnParam1Ty.has(name) { p1 = this.fnParam1Ty[name] }
+        if (p0 != JT_INT && p0 != JT_BOOL) || (p1 != JT_INT && p1 != JT_BOOL) || (this.lastFnRet != JT_INT && this.lastFnRet != JT_BOOL) {
+            this.lastErr = "E_JIT_TYPE: int/float signature mismatch for " + name; return 0
+        }
+        v0 = arg0
+        if p0 == JT_BOOL && v0 != 0 { v0 = 1 }
+        v1 = arg1
+        if p1 == JT_BOOL && v1 != 0 { v1 = 1 }
+        return this.callRaw2(name, v0, v1)
     }
 
     ## Invokes a 1-float-arg compiled function.

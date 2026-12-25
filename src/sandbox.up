@@ -201,6 +201,17 @@ func sandboxIsPrivateHost(host: str) -> bool {
         if len(normParts) >= 2 && normParts[0] == "100" && (normParts[1] == "" || (len(normParts) >= 4 && normParts[1] == "0" && normParts[2] == "0" && normParts[3] == "0")) { return true }
         if len(normParts) >= 1 && (normParts[0] == "2002" || normParts[0].startsWith("ff")) { return true }
         if h.startsWith("::") && nonZeroCnt <= 2 { return true }
+        # IPv4-compatible / IPv4-mapped IPv6 with leading zero hextets (e.g. `0::7f00:1`, `0:0::a9fe:a9fe`, `0::0ffff:7f00:1`)
+        if h.contains("::") {
+            allLeadZero = true
+            for ni in range(len(normParts)) {
+                if normParts[ni] == "" { break }
+                if normParts[ni] != "0" { allLeadZero = false; break }
+            }
+            if allLeadZero && (nonZeroCnt <= 2 || (nonZeroCnt <= 3 && len(normParts) >= 3 && normParts[len(normParts) - 3] == "ffff")) {
+                return true
+            }
+        }
         if len(normParts) == 8 && normParts[0] == "0" && normParts[1] == "0" && normParts[2] == "0" && normParts[3] == "0" && normParts[4] == "0" && normParts[5] == "0" { return true }
         return false
     }

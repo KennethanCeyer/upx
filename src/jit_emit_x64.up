@@ -165,7 +165,7 @@ func jitX64EmitPrologue(jc: JitCompiler, fn: JitFuncInfo) -> nil {
             jc.asm.movAbs(fn.magicRegs[mi], mg.m)
         }
     }
-    if fn.hoistListVreg >= 0 && fn.hoistListVreg < fn.arity && fn.hoistListPtrReg >= 0 {
+    if fn.hoistListVreg >= 0 && fn.hoistListVreg < fn.arity && fn.hoistListPtrReg >= 0 && (fn.paramTy[fn.hoistListVreg] == JT_LIST_I || fn.paramTy[fn.hoistListVreg] == JT_LIST_F) {
         gLst = jc.loadGpr(fn, fn.hoistListVreg, RAX)
         jc.asm.movRM(fn.hoistListPtrReg, gLst, 0)
         if fn.hoistListLenReg >= 0 {
@@ -755,10 +755,9 @@ func jitX64EmitFunc(jc: JitCompiler, fi: int) -> nil {
             jc.asm.patchRel32(st.brOffs[bi], st.pcOff[rel])
         }
     }
-    if fi == jc.entryFi {
-        jc.asm.movRI(RAX, 0)
-        jc.emitEpilogue(fn)
-    }
+    # Safety fallthrough epilogue for every function so crafted non-entry functions without trailing Ret cannot fall through
+    jc.asm.movRI(RAX, 0)
+    jc.emitEpilogue(fn)
 }
 
 ## Updates state to emit trap stub.

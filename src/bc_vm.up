@@ -206,9 +206,19 @@ func bcVmValStr(st: BcVmState, idx: int) -> str {
     k = st.regsK[idx]
     if k == 5 {
         lst = st.intLists[st.regsI[idx]]
+        ln = len(lst)
+        if st.maxMem > 0 && (ln > st.maxMem / 3 || st.memBytes + ln * 3 > st.maxMem) {
+            st.fail(st.pc, "E_SANDBOX_MEM: memory budget exceeded (" + str(st.maxMem) + " bytes)")
+            return ""
+        }
+        if st.maxSteps > 0 && (ln > st.maxSteps || st.steps + ln > st.maxSteps) {
+            st.fail(st.pc, "E_SANDBOX_FUEL: max steps exceeded (" + str(st.maxSteps) + ")")
+            return ""
+        }
+        st.steps += ln
         sb = StrBuf()
         sb.append("[")
-        for i in range(len(lst)) {
+        for i in range(ln) {
             if i > 0 { sb.append(", ") }
             sb.append(str(lst[i]))
         }
@@ -217,9 +227,19 @@ func bcVmValStr(st: BcVmState, idx: int) -> str {
     }
     if k == 6 {
         lst = st.fltLists[st.regsI[idx]]
+        ln = len(lst)
+        if st.maxMem > 0 && (ln > st.maxMem / 3 || st.memBytes + ln * 3 > st.maxMem) {
+            st.fail(st.pc, "E_SANDBOX_MEM: memory budget exceeded (" + str(st.maxMem) + " bytes)")
+            return ""
+        }
+        if st.maxSteps > 0 && (ln > st.maxSteps || st.steps + ln > st.maxSteps) {
+            st.fail(st.pc, "E_SANDBOX_FUEL: max steps exceeded (" + str(st.maxSteps) + ")")
+            return ""
+        }
+        st.steps += ln
         sb = StrBuf()
         sb.append("[")
-        for i in range(len(lst)) {
+        for i in range(ln) {
             if i > 0 { sb.append(", ") }
             sb.append(str(lst[i]))
         }
@@ -445,7 +465,7 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
     } else if op == BcOp.Neg {
         if regsK[ib] == 1 || regsK[ib] == 4 { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
         else if regsK[ib] == 2 { regsK[ia] = 2; regsF[ia] = -regsF[ib] }
-        else { regsK[ia] = 1; regsI[ia] = 0 }
+        else { st.fail(curPc, "E_TYPE: non-numeric operand in negation"); return false }
         return true
     } else if op == BcOp.Not {
         tr = bcVmTruthy(st, ib)
@@ -453,9 +473,11 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         if tr { regsI[ia] = 0 } else { regsI[ia] = 1 }
         return true
     } else if op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor || op == BcOp.Shl || op == BcOp.Shr {
-        bi = 0; ci = 0
-        if regsK[ib] == 1 || regsK[ib] == 4 { bi = regsI[ib] }
-        if regsK[ic] == 1 || regsK[ic] == 4 { ci = regsI[ic] }
+        if (regsK[ib] != 1 && regsK[ib] != 4) || (regsK[ic] != 1 && regsK[ic] != 4) {
+            st.fail(curPc, "E_TYPE: integer operand required for bitwise operator")
+            return false
+        }
+        bi = regsI[ib]; ci = regsI[ic]
         regsK[ia] = 1
         if op == BcOp.BitAnd { regsI[ia] = bi & ci }
         else if op == BcOp.BitOr { regsI[ia] = bi | ci }
@@ -521,7 +543,8 @@ func bcVmExecCall(st: BcVmState, ch: BcChunk, pol: SandboxPolicy, op: int, a: in
             st.retKind = rk
             st.retInt = st.regsI[ia]
             st.retFloat = st.regsF[ia]
-            st.retStr = bcValStr(rk, st.regsI[ia], st.regsF[ia], st.regsS[ia])
+            st.retStr = bcVmValStr(st, ia)
+            if st.failed { return false }
             st.done = true
             return true
         }
@@ -546,7 +569,8 @@ func bcVmExecCall(st: BcVmState, ch: BcChunk, pol: SandboxPolicy, op: int, a: in
         for hai in range(hArgc) {
             idx = st.fp + c + hai
             if !st.ensureReg(idx, curPc) { return false }
-            hArgs.push(bcValStr(st.regsK[idx], st.regsI[idx], st.regsF[idx], st.regsS[idx]))
+            hArgs.push(bcVmValStr(st, idx))
+            if st.failed { return false }
         }
         resStr = st.hostBox[0].invoke(hName, hArgs)
         if st.hostBox[0].lastErr != "" {
@@ -591,6 +615,7 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
             idx = fp + a + pi
             if !st.ensureReg(idx, curPc) { return false }
             sb.append(bcVmValStr(st, idx))
+            if st.failed { return false }
         }
         line = sb.str()
         if !st.chargeMem(len(line) + 16, curPc) { return false }
@@ -598,6 +623,7 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
         return true
     } else if op == BcOp.ToStr {
         sv = bcVmValStr(st, ib)
+        if st.failed { return false }
         if !st.chargeMem(len(sv) + 16, curPc) { return false }
         regsS[ia] = sv; regsK[ia] = 3
         return true
@@ -888,15 +914,23 @@ func bcVmExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int
         }
         if op == BcOp.ForStep {
             ia = st.fp + a; ib = st.fp + b
+            ka = st.regsK[ia]
+            if ka != 1 && ka != 4 {
+                st.fail(curPc, "E_TYPE: integer loop counter required for ForStep")
+                break
+            }
             if st.regsI[ia] == 9223372036854775807 { continue }
             nv = st.regsI[ia] + 1
-            if st.regsK[ia] == 3 { st.regsS[ia] = "" }
             st.regsK[ia] = 1
             st.regsI[ia] = nv
             kb = st.regsK[ib]
             keepGoing = false
             if kb == 1 || kb == 4 { keepGoing = nv < st.regsI[ib] }
             else if kb == 2 { keepGoing = float(nv) < st.regsF[ib] }
+            else {
+                st.fail(curPc, "E_TYPE: numeric loop bound required for ForStep")
+                break
+            }
             if keepGoing {
                 if !st.chargeBackedge(c, curPc, pol) { break }
                 st.pc = c

@@ -935,16 +935,20 @@ class UsInterp {
                     if jr.err != "" { this.raiseError(jr.err) }
                     return vNil()
                 }
-                bcRes = bcRunResult(bc, this.policy, this.outputs)
-                if !bcRes.ok {
-                    this.curLine = bcRes.errLine
-                    this.raiseError(bcRes.error)
-                    if len(bcRes.errStack) > 0 {
-                        this.errStack = bcRes.errStack
-                        if bcRes.errLine > 0 { this.errLine = bcRes.errLine }
+                bcOuts = List<str>()
+                bcRes = bcRunResult(bc, this.policy, bcOuts)
+                if bcRes.ok || !bcRes.error.startsWith("E_DEOPT:") || len(bcOuts) > 0 {
+                    for oi in range(len(bcOuts)) { this.outputs.push(bcOuts[oi]) }
+                    if !bcRes.ok {
+                        this.curLine = bcRes.errLine
+                        this.raiseError(bcRes.error)
+                        if len(bcRes.errStack) > 0 {
+                            this.errStack = bcRes.errStack
+                            if bcRes.errLine > 0 { this.errLine = bcRes.errLine }
+                        }
                     }
+                    return vNil()
                 }
-                return vNil()
             }
         }
         last = vNil()
@@ -1149,13 +1153,13 @@ class UpEngine {
                 p0 = this.jitMod.fnParam0Ty[fnName]
                 a0 = args[0]
                 if p0 == JT_INT && a0.kind == ValKind.VInt {
-                    raw = this.jitMod.callInt1(fnName, a0.iv)
+                    raw = this.jitMod.callRaw1(fnName, a0.iv)
                     if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
                     return this.wrapJitRet(rt, raw)
                 }
                 if p0 == JT_BOOL && a0.kind == ValKind.VBool {
                     bv = 0; if a0.bv { bv = 1 }
-                    raw = this.jitMod.callInt1(fnName, bv)
+                    raw = this.jitMod.callRaw1(fnName, bv)
                     if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
                     return this.wrapJitRet(rt, raw)
                 }
@@ -1177,7 +1181,7 @@ class UpEngine {
                     if p0 == JT_FLT { r0 = this.jitMod.floatToBits(a0.fv) }
                     r1 = a1.iv
                     if p1 == JT_FLT { r1 = this.jitMod.floatToBits(a1.fv) }
-                    raw = this.jitMod.callInt2(fnName, r0, r1)
+                    raw = this.jitMod.callRaw2(fnName, r0, r1)
                     if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
                     return this.wrapJitRet(rt, raw)
                 }

@@ -615,10 +615,7 @@ func upxTcFetchText(url: str) -> str {
 ## Performs copy file and returns bool.
 func upxTcCopyFile(srcPath: str, destPath: str) -> bool {
     if srcPath == "" || destPath == "" || !file.exists(srcPath) || file.isDir(srcPath) { return false }
-    if os.platform() == "windows" {
-        return process.exec("copy /Y \"" + srcPath.replace("/", "\\") + "\" \"" + destPath.replace("/", "\\") + "\" >NUL 2>&1") == 0 && file.exists(destPath)
-    }
-    return process.exec("cp -f " + upxTcShellQuote(srcPath) + " " + upxTcShellQuote(destPath) + " >/dev/null 2>&1") == 0 && file.exists(destPath)
+    return file.copy(srcPath, destPath) && file.exists(destPath)
 }
 
 ## Performs download file and returns bool.
@@ -637,11 +634,7 @@ func upxTcDownloadFile(url: str, destPath: str) -> bool {
 ## Performs remove tree.
 func upxTcRemoveTree(dirPath: str) -> nil {
     if dirPath == "" || !file.exists(dirPath) { return }
-    if os.platform() == "windows" {
-        _ = process.exec("rmdir /S /Q \"" + dirPath.replace("/", "\\") + "\" >NUL 2>&1")
-    } else {
-        _ = process.exec("rm -rf " + upxTcShellQuote(dirPath))
-    }
+    _ = file.removeAll(dirPath)
 }
 
 ## Performs extract archive and returns bool.
@@ -689,7 +682,7 @@ func upxTcAtomicPlaceBin(srcBin: str, destPath: str, osName: str) -> bool {
     staged = destPath + ".new." + str(os.pid())
     if !upxTcCopyFile(srcBin, staged) { return false }
     if osName != "windows" {
-        _ = process.exec("chmod +x " + upxTcShellQuote(staged))
+        _ = file.chmod(staged, 0o755)
         if !file.rename(staged, destPath) {
             _ = file.remove(staged)
             return false

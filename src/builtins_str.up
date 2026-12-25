@@ -203,8 +203,8 @@ func builtinCallNumMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             if canon == "count_ones" { return vInt(recv.iv.countOnes()) }
             if canon == "leading_zeros" { return vInt(recv.iv.leadingZeros()) }
             if canon == "trailing_zeros" { return vInt(recv.iv.trailingZeros()) }
-            if canon == "rotate_left" && len(args) >= 1 { return vInt(recv.iv.rotateLeft(args[0].iv)) }
-            if canon == "rotate_right" && len(args) >= 1 { return vInt(recv.iv.rotateRight(args[0].iv)) }
+            if canon == "rotate_left" && len(args) >= 1 { return vInt(recv.iv.rotateLeft(args[0].iv & 63)) }
+            if canon == "rotate_right" && len(args) >= 1 { return vInt(recv.iv.rotateRight(args[0].iv & 63)) }
             if canon == "swap_bytes" { return vInt(recv.iv.swapBytes()) }
         }
         if canon == "to_str" || mname == "toString" { return vStr(vm.valToStr(recv)) }

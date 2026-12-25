@@ -157,6 +157,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot reverse frozen list"); return vNil() }
         lo = 0; hi = len(lb.items) - 1
         while lo < hi {
+            if (lo & 255) == 0 && !vm.tickStep() { return vNil() }
             tmp = vClone(lb.items[lo]); lb.items[lo] = vClone(lb.items[hi]); lb.items[hi] = tmp
             lo += 1; hi -= 1
         }
@@ -195,6 +196,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
             }
             snap[sj + 1] = keyV; si += 1
         }
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot sort frozen list"); return vNil() }
         lb.items = snap
         return vNil()
     }
@@ -202,18 +204,37 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         if !vm.chargeMemBytes(len(lb.items) * 32 + 64) { return vNil() }
         outId = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(len(lb.items)) { vm.lists[outId].items.push(vClone(lb.items[i])) }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            vm.lists[outId].items.push(vClone(lb.items[i]))
+        }
         return vListRef(outId)
     }
     if canon == "index_of" && len(args) >= 1 {
-        for i in range(len(lb.items)) { if vm.valEq(lb.items[i], args[0]) { return vInt(i) } }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            if vm.valEq(lb.items[i], args[0]) { return vInt(i) }
+        }
         return vInt(-1)
     }
     if mname == "extend" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot extend frozen list"); return vNil() }
         src = vm.lists[args[0].refId].items
-        if !vm.chargeMemBytes(len(src) * 32) { return vNil() }
-        for i in range(len(src)) { lb.items.push(vClone(src[i])) }
+        srcLen = len(src)
+        if srcLen > 16777216 || len(lb.items) + srcLen > 16777216 {
+            vm.raiseError("E_SANDBOX_MEM: list.extend size exceeds maximum (16777216)")
+            return vNil()
+        }
+        if vm.policy.maxSteps > 0 && (srcLen > vm.policy.maxSteps || vm.steps + srcLen > vm.policy.maxSteps) {
+            vm.raiseError("E_SANDBOX_FUEL: max steps exceeded (" + str(vm.policy.maxSteps) + ")")
+            return vNil()
+        }
+        if !vm.chargeMemBytes(srcLen * 32) { return vNil() }
+        vm.steps += srcLen
+        for i in range(srcLen) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            lb.items.push(vClone(src[i]))
+        }
         return vNil()
     }
     if mname == "sum" {

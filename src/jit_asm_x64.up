@@ -353,7 +353,7 @@ class JitAsm {
             return
         }
         scratch = RCX
-        if dst == RCX { scratch = R11 }
+        if dst == RCX { scratch = RDX }
         this.movAbs(scratch, imm)
         op = 0x01
         if ext == 1 { op = 0x09 }

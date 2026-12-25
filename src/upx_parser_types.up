@@ -104,7 +104,7 @@ func usParseTypeArgList(p: UsParser) -> str {
     sb = StrBuf()
     sb.append("<")
     idx = 0
-    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ushr && p.curTok.kind != TokKind.Ge && p.curTok.kind != TokKind.EOF {
+    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ushr && p.curTok.kind != TokKind.Ge && p.curTok.kind != TokKind.ShrAssign && p.curTok.kind != UsTok.UShrAssign && p.curTok.kind != TokKind.UshrAssign && p.curTok.kind != TokKind.EOF {
         taB = p.curTok.startByte
         if idx > 0 { sb.append(", ") }
         sb.append(p.parseTypeExpr())
@@ -122,7 +122,7 @@ func usParseTypeParamDecls(p: UsParser) -> List<str> {
     res = List<str>()
     if p.curTok.kind != TokKind.Lt { return res }
     p.adv()
-    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ushr && p.curTok.kind != TokKind.EOF {
+    while p.curTok.kind != TokKind.Gt && p.curTok.kind != TokKind.Shr && p.curTok.kind != UsTok.UShr && p.curTok.kind != TokKind.Ushr && p.curTok.kind != TokKind.Ge && p.curTok.kind != TokKind.ShrAssign && p.curTok.kind != UsTok.UShrAssign && p.curTok.kind != TokKind.UshrAssign && p.curTok.kind != TokKind.EOF {
         tp = p.expectIdentName().val
         if p.curTok.kind == TokKind.KwExtends || p.curTok.kind == TokKind.Colon {
             p.adv()

@@ -264,8 +264,14 @@ class StudioExtensionBridge {
 
     ## Updates state to register from manifest json.
     func registerFromManifestJson(manifestJson: str, source: str) -> StudioExtension {
-        obj = json.parse(manifestJson)
-        if obj.kind() != "object" {
+        obj = json.object()
+        parseOk = true
+        try {
+            obj = json.parse(manifestJson)
+        } catch e {
+            parseOk = false
+        }
+        if !parseOk || obj.kind() != "object" {
             bad = StudioExtension("", "", "", "")
             bad.compileError = "E_EXT_MANIFEST: manifest must be a JSON object"
             return bad
@@ -300,16 +306,29 @@ class StudioExtensionBridge {
             bad.compileError = "E_EXT_MANIFEST: missing extension.json in " + extDir
             return bad
         }
+        if file.size(mfPath) > 1048576 {
+            bad = StudioExtension("", "", "", mfPath)
+            bad.compileError = "E_SANDBOX_MEM: extension.json exceeds 1 MiB limit"
+            return bad
+        }
         raw = file.readAll(mfPath)
-        obj = json.parse(raw)
-        if obj.kind() != "object" {
+        obj = json.object()
+        parseOk = true
+        try {
+            obj = json.parse(raw)
+        } catch e {
+            parseOk = false
+        }
+        if !parseOk || obj.kind() != "object" {
             bad = StudioExtension("", "", "", mfPath)
             bad.compileError = "E_EXT_MANIFEST: invalid JSON object in " + mfPath
             return bad
         }
         entry = obj.get("entry").asStr().trim()
         if entry == "" { entry = "main.up" }
-        if path.isAbs(entry) || entry.contains("..") || entry.contains("\\") {
+        hasNulEntry = false
+        for ni in range(len(entry)) { if entry.byteAt(ni) == 0 { hasNulEntry = true; break } }
+        if hasNulEntry || path.isAbs(entry) || entry.contains("..") || entry.contains("\\") {
             bad = StudioExtension("", "", "", entry)
             bad.compileError = "E_SANDBOX: extension entry path traversal rejected: " + entry
             return bad

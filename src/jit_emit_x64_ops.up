@@ -140,11 +140,12 @@ func jitX64EmitLoadAndStep(jc: JitCompiler, st: JitEmitState, op: int, a: int, b
 
     if op == BcOp.ForStep {
         ga = jc.loadGpr(st.fn, a, RAX)
-        jc.asm.incR(ga)
+        if ga != RAX { jc.asm.movRR(RAX, ga) }
+        jc.asm.incR(RAX)
         jOv = jc.asm.jccRel32(JCC_O)
-        jc.finishGpr(st.fn, a, ga)
+        jc.storeGpr(st.fn, a, RAX)
         gb = jc.loadGpr(st.fn, b, RCX)
-        jc.asm.cmpRR(ga, gb)
+        jc.asm.cmpRR(RAX, gb)
         if jc.hasSteps {
             jDone = jc.asm.jccRel32(JCC_GE)
             jc.asm.decR(R15)

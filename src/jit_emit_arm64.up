@@ -22,6 +22,7 @@ const A64_SP = 31
 # AArch64 condition codes (for B.cond / CSET)
 const A64_EQ = 0
 const A64_NE = 1
+const A64_VS = 6
 const A64_GE = 10
 const A64_LT = 11
 const A64_GT = 12
@@ -124,6 +125,12 @@ class JitAsmArm64 {
     func addRI(rd: int, rn: int, imm12: int) -> int {
         if imm12 < 0 || imm12 > 4095 { this.overflow = true; return this.pos }
         return this.emit32(0x91000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31))
+    }
+
+    ## Emits 64-bit flag-setting immediate addition `ADDS Xd, Xn, #imm12`.
+    func addsRI(rd: int, rn: int, imm12: int) -> int {
+        if imm12 < 0 || imm12 > 4095 { this.overflow = true; return this.pos }
+        return this.emit32(0xB1000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31))
     }
 
     ## Emits 64-bit immediate subtraction `SUB Xd, Xn, #imm12`.
@@ -266,9 +273,12 @@ func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm
         } else if op == BcOp.JmpFalse {
             brOffs.push(asm.cbz(a, 0)); brTgts.push(b)
         } else if op == BcOp.ForStep {
-            asm.addRI(a, a, 1)
+            asm.addsRI(16, a, 1)
+            ovBr = asm.bCond(A64_VS, 0)
+            asm.movRR(a, 16)
             asm.cmpRR(a, b)
             brOffs.push(asm.bCond(A64_LT, 0)); brTgts.push(cOp)
+            asm.patchBranch(ovBr, asm.pos)
         } else if op == BcOp.Ret {
             if a != A64_X0 { asm.movRR(A64_X0, a) }
             asm.ldpPost(A64_FP, A64_LR)

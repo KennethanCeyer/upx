@@ -584,8 +584,15 @@ func bcCallHook(ch: BcChunk, fnName: str, args: List<str>, pol: SandboxPolicy, h
         return BcExecResult(false, 0, 0, 0.0, "", "E_HOOK_MISSING: hook function '" + fnName + "' is not defined", 0, 0, 0)
     }
     fid = ch.fnIds[fnName]
+    if fid < 0 || fid >= len(ch.fnArity) || fid >= len(ch.fnEntry) || fid >= len(ch.fnFrame) {
+        return BcExecResult(false, 0, 0, 0.0, "", "E_INVALID_BYTECODE: hook function index out of bounds", 0, 0, 0)
+    }
+    vErr = bcValidateChunk(ch, ch.fnEntry[fid])
+    if vErr != "" {
+        return BcExecResult(false, 0, 0, 0.0, "", vErr, 0, 0, 0)
+    }
     arity = ch.fnArity[fid]
-    if arity > 2 {
+    if arity < 0 || arity > 2 {
         return BcExecResult(false, 0, 0, 0.0, "", "E_HOOK_ARITY: hook '" + fnName + "' expects at most 2 parameters, got " + str(arity), 0, 0, 0)
     }
     callArgs = List<str>()

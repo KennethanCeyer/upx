@@ -21,19 +21,24 @@ func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str
         curS = ""
         if ob.vals.has("_buf") { curS = ob.vals["_buf"].sv }
         if mname == "append" && len(args) >= 1 {
+            if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
             addS = vm.valToStr(args[0])
             if !vm.chargeMemBytes(len(addS) + 16) { return vNil() }
             ob.setKey("_buf", vStr(curS + addS))
             return recv
         }
         if canon == "append_byte" && len(args) >= 1 {
+            if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
             if !vm.chargeMemBytes(4) { return vNil() }
             ob.setKey("_buf", vStr(curS + chr(args[0].iv)))
             return recv
         }
         if mname == "str" || canon == "to_str" { return vStr(curS) }
         if mname == "len" { return vInt(len(curS)) }
-        if mname == "clear" { ob.setKey("_buf", vStr("")); return vNil() }
+        if mname == "clear" {
+            if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen StrBuf"); return vNil() }
+            ob.setKey("_buf", vStr("")); return vNil()
+        }
     }
     if ob.clsName == "Error" {
         ec = -1; em = ""
@@ -162,17 +167,19 @@ func builtinCallSetMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, c
         return vNil()
     }
     if mname == "union" && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        other = vm.objs[args[0].refId]
+        if other.clsName != "Set" { vm.raiseError("E_TYPE: Set.union expects a Set"); return vNil() }
         nidS = vm.newObj("Set")
         if vm.hasError { return vNil() }
         for ki in range(len(ob.keys)) { kk = ob.keys[ki]; vm.objs[nidS].setKey(kk, ob.vals[kk]) }
-        other = vm.objs[args[0].refId]
         for ki in range(len(other.keys)) { kk = other.keys[ki]; vm.objs[nidS].setKey(kk, other.vals[kk]) }
         return vObjRef(nidS, "Set")
     }
     if mname == "intersect" && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        other = vm.objs[args[0].refId]
+        if other.clsName != "Set" { vm.raiseError("E_TYPE: Set.intersect expects a Set"); return vNil() }
         nidS = vm.newObj("Set")
         if vm.hasError { return vNil() }
-        other = vm.objs[args[0].refId]
         for ki in range(len(ob.keys)) {
             kk = ob.keys[ki]
             if other.vals.has(kk) { vm.objs[nidS].setKey(kk, ob.vals[kk]) }
@@ -180,9 +187,10 @@ func builtinCallSetMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, c
         return vObjRef(nidS, "Set")
     }
     if (mname == "diff" || mname == "difference") && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        other = vm.objs[args[0].refId]
+        if other.clsName != "Set" { vm.raiseError("E_TYPE: Set.diff expects a Set"); return vNil() }
         nidS = vm.newObj("Set")
         if vm.hasError { return vNil() }
-        other = vm.objs[args[0].refId]
         for ki in range(len(ob.keys)) {
             kk = ob.keys[ki]
             if !other.vals.has(kk) { vm.objs[nidS].setKey(kk, ob.vals[kk]) }

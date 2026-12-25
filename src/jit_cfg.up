@@ -445,17 +445,20 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
             if op == BcOp.Call && (b < 0 || b >= len(jc.funcs) || c < 0 || c + jc.funcs[b].arity > frame) { return false }
             if op == BcOp.Halt { fallthrough = false; continue }
             if op == BcOp.Jmp {
+                if a < fn.startPc || a > fn.endPc { return false }
                 jitCfgMergeTarget(fn, a, tgtSlot, tgtState, tgtReached, curTy)
                 fallthrough = false
                 continue
             }
             if op == BcOp.ForStep {
+                if c < fn.startPc || c > fn.endPc { return false }
                 if recordNow && (curTy[a] != JT_INT || curTy[b] != JT_INT) { return false }
                 if recordNow { jc.markRegClass(fn, a, JT_INT); jc.markRegClass(fn, b, JT_INT) }
                 jitCfgMergeTarget(fn, c, tgtSlot, tgtState, tgtReached, curTy)
                 continue
             }
             if op == BcOp.JmpFalse {
+                if b < fn.startPc || b > fn.endPc { return false }
                 ta = curTy[a]
                 if recordNow && jc.isBadRead(ta) { return false }
                 if ta == JT_STR { fn.isLeaf = false; if recordNow { jc.markFltAtCall(fn, curTy) } }
@@ -613,6 +616,10 @@ func jitCfgComputeLiveness(jc: JitCompiler, fi: int) -> nil {
             }
             rel -= 1
         }
+    }
+    if changed {
+        fn.hasLiveness = false
+        return
     }
 
     across = 0

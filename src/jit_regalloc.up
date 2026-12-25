@@ -3,7 +3,7 @@
 
 import BcOp from bytecode
 import RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 from jit_asm_x64
-import JitFuncInfo from jit_cfg
+import JitFuncInfo, JT_LIST_I, JT_LIST_F from jit_cfg
 import JitCompiler from jit
 
 ## Mutable pool cursors used during register allocation for a single function.
@@ -183,6 +183,9 @@ func jitRaHoistInvariants(jc: JitCompiler, fn: JitFuncInfo, pools: JitRaPools) -
     bestLst = -1; bestLstUses = 0
     if !hasAnyListPush {
         for r in range(fn.frame) {
+            if r < fn.arity && fn.paramTy[r] != JT_LIST_I && fn.paramTy[r] != JT_LIST_F {
+                continue
+            }
             if listUses[r] > bestLstUses && listBad[r] == 0 { bestLst = r; bestLstUses = listUses[r] }
         }
     }
