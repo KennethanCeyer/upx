@@ -413,7 +413,17 @@ jobs:
             --sellerId $SellerId `
             --clientId $env:AZURE_AD_APPLICATION_CLIENT_ID `
             --clientSecret $env:AZURE_AD_APPLICATION_SECRET
-          msstore publish $Msix.FullName -id $env:MSSTORE_PRODUCT_ID
+          $ErrorActionPreference = "Continue"
+          $pubOut = (& msstore publish $Msix.FullName -id $env:MSSTORE_PRODUCT_ID 2>&1 | Tee-Object -Variable _pubLines | Out-String)
+          $pubExit = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+          if ($pubExit -ne 0) {
+            if ($pubOut -match "must be uniquely identified by their full names") {
+              Write-Host "Package version is already published in Microsoft Store; skipping duplicate Store submission."
+              exit 0
+            }
+            throw "msstore publish failed with exit code $pubExit"
+          }
 
   publish-release:
     needs: [build-binaries, package-macos-dmg, package-windows-msi]
