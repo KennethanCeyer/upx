@@ -152,6 +152,10 @@ lineA```
     assert(len(ds) == 0)
     vm = runV05Ok(src, "v05_syn.up")
     assert(len(vm.outputs) == 1 && vm.outputs[0] == "SYNTAX_OK")
+    # CRLF normalization inside triple-backtick template literals (cross-OS Windows/Unix parity)
+    crlfSrc = "func main() {\n    s = ```a\r\nb```\n    assert s == \"a\\nb\"\n    print(\"CRLF_OK\")\n}\n"
+    vmCrlf = runV05Ok(crlfSrc, "v05_crlf.up")
+    assert(len(vmCrlf.outputs) == 1 && vmCrlf.outputs[0] == "CRLF_OK")
 }
 
 test "upx v0.5.0 language parity: class defaults, named args, var globals, List.sort(cmp), mutable closures, @embed" {

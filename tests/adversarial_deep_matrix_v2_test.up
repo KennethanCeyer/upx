@@ -483,7 +483,7 @@ func main() {
 
     # 5. crypto.sha256File on directory & file.readBytesRange on directory/negative count & io.readExact negative
     tmpBase = "/tmp"
-    if os.platform() == "windows" && os.env("TEMP") != "" { tmpBase = os.env("TEMP") }
+    if os.platform() == "windows" && os.env("TEMP") != "" { tmpBase = os.env("TEMP").replace("\\", "/") }
     tmpDir = tmpBase + "/upx_v2_impure_" + str(time.nowUs())
     _ = file.mkdirAll(tmpDir + "/sub")
     _ = file.writeAll(tmpDir + "/data.bin", "0123456789")
@@ -758,7 +758,7 @@ func main() {
     assertEq(upxTcExtractHex64(hex64 + "\n"), hex64)
     assertEq(upxTcExtractHex64("not-a-hash"), "")
     tmpBase2 = "/tmp"
-    if os.platform() == "windows" && os.env("TEMP") != "" { tmpBase2 = os.env("TEMP") }
+    if os.platform() == "windows" && os.env("TEMP") != "" { tmpBase2 = os.env("TEMP").replace("\\", "/") }
     tcDir = tmpBase2 + "/upx_tc_cov_" + str(time.nowUs())
     _ = file.mkdirAll(tcDir)
     tcSrc = tcDir + "/a.txt"

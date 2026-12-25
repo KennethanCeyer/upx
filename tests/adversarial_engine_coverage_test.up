@@ -3,6 +3,7 @@
 # UsParser, UsTypeChecker, CLI/REPL, and v0.5.0 stdlib modules under strict & trusted sandboxes.
 
 import file
+import os
 import time
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import usParseSource, usParseSourceWithOpts from upx_parser
@@ -274,9 +275,13 @@ func main() {
     assertEq(vmBytesOob.outputs[0], "6")
 
     # 4. ChildProcess negative/oversized read clamping + WithStmt auto-close
+    echoArgv = "[\"/bin/echo\", \"hello_pipe\"]"
+    if os.platform() == "windows" {
+        echoArgv = "[\"cmd.exe\", \"/c\", \"echo\", \"hello_pipe\"]"
+    }
     vmProc = engRunVm("""
 func main() {
-    with process.spawn(["/bin/echo", "hello_pipe"], "") as ch {
+    with process.spawn(""" + echoArgv + """, "") as ch {
         out = ch.read(64)
         err = ch.readStderr(-5)
         rc = ch.wait()

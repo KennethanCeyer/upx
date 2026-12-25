@@ -537,6 +537,7 @@ class UsTypeChecker {
         if (e == "number" && usIsNumericType(a)) || (a == "number" && usIsNumericType(e)) { return true }
         if this.webJsCompat && usIsNumericType(e) && usIsNumericType(a) { return true }
         if usIsIntType(e) && usIsIntType(a) { return true }
+        if (usIsIntType(e) && this.enums.has(a)) || (this.enums.has(e) && usIsIntType(a)) { return true }
         if usIsFloatType(e) && usIsFloatType(a) { return true }
         if (usIsIntType(e) && usIsFloatType(a)) || (usIsFloatType(e) && usIsIntType(a)) { return false }
         if e == "Json" || a == "Json" { return e == a }

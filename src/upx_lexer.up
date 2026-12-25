@@ -439,6 +439,12 @@ class UsScanner {
                 if isHead { k = UsTok.TmplHead }
                 return Tok(k, sb.str(), sl, sc, st, this.pos, this.file)
             }
+            if c == 13 && this.peekByte(1) == 10 {
+                this.advByte()
+                this.advByte()
+                sb.appendByte(byte(10))
+                continue
+            }
             if c == 92 && !curTriple {
                 this.advByte()
                 this.decodeEscape(sb)
