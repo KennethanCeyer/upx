@@ -130,6 +130,7 @@ class UsParser {
     emptyS: List<str>
     emptyT: List<str>
     allowJsx: bool
+    hasJsDialect: bool
     hasFatArrow: bool
     hasPeek: bool
     peekTokCache: Tok
@@ -168,6 +169,7 @@ class UsParser {
         this.emptyS = List<str>()
         this.emptyT = List<str>()
         this.allowJsx = false
+        this.hasJsDialect = false
         this.hasFatArrow = src.contains("=>")
         this.hasPeek = false
         this.peekTokCache = this.prevTok

@@ -8,6 +8,7 @@ import json
 import crypto
 import net
 import math
+import UsNode, usFlagStatic from upx_ast
 import upxCanonBuiltin from upx_types
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vFlowRef, vJsonRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usPow, usFloorInt, usCeilInt, UsObjBox, UsFuncBox, UsFlowBox, UsInterp from interp
 import builtinCallStrMethod, builtinCallNumMethod from builtins_str
@@ -148,13 +149,13 @@ func builtinCallSetMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, c
     if (mname == "add" || mname == "insert") && len(args) >= 1 {
         if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Set"); return vNil() }
         if !vm.chargeMemBytes(32) { return vNil() }
-        ob.setKey(vm.valToStr(args[0]), args[0])
+        ob.setKey(vm.setKeyForVal(args[0]), args[0])
         return vNil()
     }
-    if (mname == "has" || mname == "contains") && len(args) >= 1 { return vBool(ob.vals.has(vm.valToStr(args[0]))) }
+    if (mname == "has" || mname == "contains") && len(args) >= 1 { return vBool(ob.vals.has(vm.setKeyForVal(args[0]))) }
     if (mname == "delete" || mname == "remove") && len(args) >= 1 {
         if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Set"); return vBool(false) }
-        dk = vm.valToStr(args[0])
+        dk = vm.setKeyForVal(args[0])
         if !ob.vals.has(dk) { return vBool(false) }
         ob.vals.delete(dk)
         nks = List<str>()
@@ -358,6 +359,17 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
             }
             return vNil()
         }
+        if canon == "sleep_sec" && len(args) >= 1 {
+            if !vm.policy.deterministicClock {
+                if !vm.policy.allowThreads {
+                    vm.raiseError("E_SANDBOX: time.sleepSec is disallowed in sandboxed mode")
+                    return vNil()
+                }
+                msS = int(vNum(args[0]) * 1000.0)
+                if msS > 0 { time.sleepMs(msS) }
+            }
+            return vNil()
+        }
     }
     if ob.clsName == "JSON" {
         if mname == "parse" && len(args) >= 1 {
@@ -382,7 +394,7 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         for ri in range(len(args)) { rargs.push(args[ri]) }
         return v05CallModMethod(vm, "Regex", mname, canon, rargs)
     }
-    if ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" {
+    if ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" {
         return v05CallModMethod(vm, ob.clsName, mname, canon, args)
     }
     return vNil()
@@ -453,7 +465,50 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             return builtinCallCoreObjTypes(vm, recv, ob, mname, canon, args)
         }
         if ob.clsName == "Set" { return builtinCallSetMethod(vm, recv, ob, mname, canon, args) }
-        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" {
+        if ob.clsName == "UpQueryGroup" {
+            itemsVal = vNil()
+            if ob.vals.has("__items") { itemsVal = ob.vals["__items"] }
+            if mname == "items" { return vClone(itemsVal) }
+            if itemsVal.kind == ValKind.VList && itemsVal.refId >= 0 {
+                its = vm.lists[itemsVal.refId].items
+                if mname == "count" {
+                    if len(args) == 0 { return vInt(len(its)) }
+                    cntG = 0
+                    for gi in range(len(its)) {
+                        if args[0].kind == ValKind.VFunc && vIsTruthy(vm.invokeFunc(args[0].refId, [its[gi]], vNil())) { cntG += 1 }
+                    }
+                    return vInt(cntG)
+                }
+                if mname == "sum" || mname == "avg" || mname == "min" || mname == "max" {
+                    if len(its) == 0 { return vFloat(0.0) }
+                    allInt = true
+                    sumF = 0.0
+                    sumI = 0
+                    bestF = 0.0
+                    bestI = 0
+                    for gi in range(len(its)) {
+                        ivG = its[gi]
+                        if len(args) >= 1 && args[0].kind == ValKind.VFunc { ivG = vm.invokeFunc(args[0].refId, [its[gi]], vNil()) }
+                        if ivG.kind != ValKind.VInt { allInt = false }
+                        nvG = vNum(ivG)
+                        sumF += nvG
+                        if ivG.kind == ValKind.VInt { sumI += ivG.iv }
+                        if gi == 0 { bestF = nvG; bestI = ivG.iv }
+                        else if mname == "min" && nvG < bestF { bestF = nvG; bestI = ivG.iv }
+                        else if mname == "max" && nvG > bestF { bestF = nvG; bestI = ivG.iv }
+                    }
+                    if mname == "avg" { return vFloat(sumF / float(len(its))) }
+                    if mname == "sum" {
+                        if allInt { return vInt(sumI) }
+                        return vFloat(sumF)
+                    }
+                    if allInt { return vInt(bestI) }
+                    return vFloat(bestF)
+                }
+            }
+            return vNil()
+        }
+        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" {
             return builtinCallStdMod(vm, ob, mname, canon, args)
         }
         mid = vm.findClassMethod(ob.clsName, mname)
@@ -607,6 +662,24 @@ func builtinCallMethod(vm: UsInterp, recv: UsVal, mname: str, args: List<UsVal>)
     canon = upxCanonBuiltin(mname)
     rkey = vm.valTypeName(recv) + "." + mname
     if vm.recvFuncs.has(rkey) { return vm.invokeFunc(vm.recvFuncs[rkey], args, recv) }
+    if recv.kind == ValKind.VFunc && vm.clsDecls.has(recv.sv) {
+        clsN = recv.sv
+        curC = clsN
+        for _ in range(64) {
+            if !vm.clsDecls.has(curC) { break }
+            cn = vm.p.nodes[vm.clsDecls[curC]]
+            for ci in range(len(cn.kids)) {
+                cm = vm.p.nodes[cn.kids[ci]]
+                if cm.kind == UsNode.ClassMethod && cm.s1 == mname && (cm.i1 & usFlagStatic()) != 0 {
+                    fidS = len(vm.funcs)
+                    vm.funcs.push(UsFuncBox(cn.kids[ci], 0, mname, curC))
+                    return vm.invokeFunc(fidS, args, recv)
+                }
+            }
+            if cn.s2 == "" { break }
+            curC = cn.s2
+        }
+    }
     if canon == "is_nil" { return vBool(recv.kind == ValKind.VNil) }
     if canon == "is_some" { return vBool(recv.kind != ValKind.VNil) }
     if canon == "unwrap_or" && len(args) >= 1 {

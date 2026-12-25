@@ -20,6 +20,8 @@ import compress
 import toml
 import yaml
 import csv
+import jsonl
+import ini
 import regex
 import UsInterp, UsVal, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vNum, vClone from interp
 import upxCanonBuiltin from upx_types
@@ -538,6 +540,17 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "read_line" { return vStr(io.readLine()) }
         if canon == "read_all" { return vStr(io.readAll()) }
+        if canon == "read_byte" {
+            if !vm.policy.allowFs { vm.raiseError(vm.policy.describeViolation("io:readByte")); return vNil() }
+            return vInt(io.readByte())
+        }
+        if mname == "print" && len(args) >= 1 {
+            if !vm.policy.canCallBuiltin("print") { vm.raiseError(vm.policy.describeViolation("io:print")); return vNil() }
+            msgP = vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(msgP) + 16) { return vNil() }
+            vm.outputs.push(msgP)
+            return vNil()
+        }
         if canon == "read_all_bytes" { return v05PushBytes(vm, io.readAllBytes()) }
         if canon == "read_exact" && len(args) >= 1 {
             nEx = args[0].iv
@@ -605,15 +618,34 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         try {
             if canon == "base64_encode_bytes" && len(args) >= 1 { return vStr(encoding.base64EncodeBytes(v05AsBytes(vm, args[0]))) }
             if canon == "base64_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base64DecodeBytes(vm.valToStr(args[0]))) }
+            if (canon == "b64_enc" || canon == "base64_encode") && len(args) >= 1 { return vStr(encoding.base64Encode(vm.valToStr(args[0]))) }
+            if (canon == "b64_dec" || canon == "base64_decode") && len(args) >= 1 { return vStr(encoding.base64Decode(vm.valToStr(args[0]))) }
             if canon == "base64_url_encode_bytes" && len(args) >= 1 { return vStr(encoding.base64UrlEncodeBytes(v05AsBytes(vm, args[0]))) }
             if canon == "base64_url_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base64UrlDecodeBytes(vm.valToStr(args[0]))) }
+            if canon == "base64_url_encode" && len(args) >= 1 { return vStr(encoding.base64UrlEncode(vm.valToStr(args[0]))) }
+            if canon == "base64_url_decode" && len(args) >= 1 { return vStr(encoding.base64UrlDecode(vm.valToStr(args[0]))) }
+            if canon == "base32_encode" && len(args) >= 1 { return vStr(encoding.base32Encode(vm.valToStr(args[0]))) }
+            if canon == "base32_decode" && len(args) >= 1 { return vStr(encoding.base32Decode(vm.valToStr(args[0]))) }
+            if canon == "base32_encode_bytes" && len(args) >= 1 { return vStr(encoding.base32EncodeBytes(v05AsBytes(vm, args[0]))) }
+            if canon == "base32_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base32DecodeBytes(vm.valToStr(args[0]))) }
+            if canon == "base58_encode" && len(args) >= 1 { return vStr(encoding.base58Encode(vm.valToStr(args[0]))) }
+            if canon == "base58_decode" && len(args) >= 1 { return vStr(encoding.base58Decode(vm.valToStr(args[0]))) }
+            if canon == "base58_encode_bytes" && len(args) >= 1 { return vStr(encoding.base58EncodeBytes(v05AsBytes(vm, args[0]))) }
+            if canon == "base58_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base58DecodeBytes(vm.valToStr(args[0]))) }
             if canon == "url_encode" && len(args) >= 1 { return vStr(encoding.urlEncode(vm.valToStr(args[0]))) }
             if canon == "url_decode" && len(args) >= 1 { return vStr(encoding.urlDecode(vm.valToStr(args[0]))) }
             if canon == "html_escape" && len(args) >= 1 { return vStr(encoding.htmlEscape(vm.valToStr(args[0]))) }
             if canon == "html_unescape" && len(args) >= 1 { return vStr(encoding.htmlUnescape(vm.valToStr(args[0]))) }
             if canon == "utf8_len" && len(args) >= 1 { return vInt(encoding.utf8Len(vm.valToStr(args[0]))) }
+            if canon == "utf8_valid" && len(args) >= 1 { return vBool(encoding.utf8Valid(vm.valToStr(args[0]))) }
             if canon == "hex_encode_bytes" && len(args) >= 1 { return vStr(encoding.hexEncodeBytes(v05AsBytes(vm, args[0]))) }
             if canon == "hex_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.hexDecodeBytes(vm.valToStr(args[0]))) }
+            if (canon == "hex_enc" || canon == "hex_encode") && len(args) >= 1 { return vStr(encoding.hexEncode(vm.valToStr(args[0]))) }
+            if (canon == "hex_dec" || canon == "hex_decode") && len(args) >= 1 { return vStr(encoding.hexDecode(vm.valToStr(args[0]))) }
+            if canon == "varint_encode" && len(args) >= 1 { return v05PushBytes(vm, encoding.varintEncode(args[0].iv)) }
+            if canon == "varint_decode" && len(args) >= 1 { return vInt(encoding.varintDecode(v05AsBytes(vm, args[0]))) }
+            if canon == "zigzag_encode" && len(args) >= 1 { return vInt(encoding.zigzagEncode(args[0].iv)) }
+            if canon == "zigzag_decode" && len(args) >= 1 { return vInt(encoding.zigzagDecode(args[0].iv)) }
         } catch e {
             vm.raiseError("E_ENCODING: " + str(e))
             return vNil()
@@ -673,9 +705,57 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             return vObjRef(oid, "Regex")
         }
         try {
-            if canon == "is_match" && len(args) >= 2 { return vBool(regex.compile(vm.valToStr(args[0])).isMatch(vm.valToStr(args[1]))) }
+            if (canon == "is_match" || mname == "match") && len(args) >= 2 { return vBool(regex.compile(vm.valToStr(args[0])).isMatch(vm.valToStr(args[1]))) }
             if mname == "find" && len(args) >= 2 { return vStr(regex.compile(vm.valToStr(args[0])).find(vm.valToStr(args[1]))) }
+            if canon == "find_all" && len(args) >= 2 {
+                reA = regex.compile(vm.valToStr(args[0]))
+                txtA = vm.valToStr(args[1])
+                lidA = vm.newList()
+                if vm.hasError { return vNil() }
+                posA = 0
+                while posA <= len(txtA) {
+                    subA = txtA.readN(posA, len(txtA) - posA).toStr()
+                    idxA = reA.findIndex(subA)
+                    if idxA < 0 { break }
+                    mA = reA.find(subA)
+                    vm.lists[lidA].items.push(vStr(mA))
+                    advA = len(mA)
+                    if advA <= 0 { advA = 1 }
+                    posA += idxA + advA
+                }
+                return vListRef(lidA)
+            }
+            if mname == "replace" && len(args) >= 3 {
+                reR = regex.compile(vm.valToStr(args[0]))
+                txtR = vm.valToStr(args[1])
+                repR = vm.valToStr(args[2])
+                idxR = reR.findIndex(txtR)
+                if idxR < 0 { return vStr(txtR) }
+                mR = reR.find(txtR)
+                return vStr(txtR.slice(0, idxR) + repR + txtR.slice(idxR + len(mR), len(txtR)))
+            }
             if canon == "replace_all" && len(args) >= 3 { return vStr(regex.compile(vm.valToStr(args[0])).replaceAll(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
+            if mname == "split" && len(args) >= 2 {
+                reS = regex.compile(vm.valToStr(args[0]))
+                txtS = vm.valToStr(args[1])
+                lidS = vm.newList()
+                if vm.hasError { return vNil() }
+                posS = 0
+                while posS <= len(txtS) {
+                    subS = txtS.readN(posS, len(txtS) - posS).toStr()
+                    idxS = reS.findIndex(subS)
+                    if idxS < 0 {
+                        vm.lists[lidS].items.push(vStr(subS))
+                        break
+                    }
+                    vm.lists[lidS].items.push(vStr(subS.readN(0, idxS).toStr()))
+                    mS = reS.find(subS)
+                    advS = len(mS)
+                    if advS <= 0 { advS = 1 }
+                    posS += idxS + advS
+                }
+                return vListRef(lidS)
+            }
         } catch e {
             vm.raiseError("E_REGEX: " + str(e))
             return vNil()
@@ -727,6 +807,49 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             vm.raiseError("E_CSV: " + str(e))
             return vNil()
         }
+        return vNil()
+    }
+    if clsName == "JsonlMod" {
+        try {
+            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(jsonl.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(jsonl.stringify(vm.jsons[args[0].refId])) }
+        } catch e {
+            vm.raiseError("E_JSONL: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "IniMod" {
+        try {
+            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(ini.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(ini.stringify(vm.jsons[args[0].refId])) }
+        } catch e {
+            vm.raiseError("E_INI: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "LogMod" {
+        if (mname == "info" || mname == "warn" || mname == "error" || mname == "debug") && len(args) >= 1 {
+            if !vm.policy.canCallBuiltin("print") { vm.raiseError(vm.policy.describeViolation("log:" + mname)); return vNil() }
+            msgL = "[" + mname.toUpper() + "] " + vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(msgL) + 16) { return vNil() }
+            vm.outputs.push(msgL)
+        }
+        return vNil()
+    }
+    if clsName == "CancelMod" {
+        if mname == "new" { return vCancelTokRef(vm.newCancelToken()) }
+        if (mname == "cancel" || mname == "trigger") && len(args) >= 1 && args[0].kind == ValKind.VCancelTok { return v05CallHandleMethod(vm, args[0], "trigger", "trigger", List<UsVal>()) }
+        if canon == "is_cancelled" && len(args) >= 1 && args[0].kind == ValKind.VCancelTok { return v05CallHandleMethod(vm, args[0], "isCancelled", "is_cancelled", List<UsVal>()) }
+        return vNil()
+    }
+    if clsName == "PipeMod" {
+        if mname == "new" { return vChanRef(vm.newPipe()) }
+        if mname == "send" && len(args) >= 2 && args[0].kind == ValKind.VChan { return v05CallHandleMethod(vm, args[0], "send", "send", [args[1]]) }
+        if mname == "recv" && len(args) >= 1 && args[0].kind == ValKind.VChan { return v05CallHandleMethod(vm, args[0], "recv", "recv", List<UsVal>()) }
+        if mname == "close" && len(args) >= 1 && args[0].kind == ValKind.VChan { return v05CallHandleMethod(vm, args[0], "close", "close", List<UsVal>()) }
+        if canon == "is_closed" && len(args) >= 1 && args[0].kind == ValKind.VChan { return v05CallHandleMethod(vm, args[0], "isClosed", "is_closed", List<UsVal>()) }
         return vNil()
     }
     if clsName == "ProcessMod" {
@@ -931,6 +1054,26 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
             try { return vBool(crypto.aeadVerifyBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), v05AsBytes(vm, args[2]), v05AsBytes(vm, args[3]))) }
             catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
         }
+        if canon == "chacha20_xor" && len(args) >= 4 {
+            try { return vStr(crypto.chacha20Xor(vm.valToStr(args[0]), vm.valToStr(args[1]), args[2].iv, vm.valToStr(args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "chacha20_hex" && len(args) >= 4 {
+            try { return vStr(crypto.chacha20Hex(vm.valToStr(args[0]), vm.valToStr(args[1]), args[2].iv, vm.valToStr(args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "aead_seal" && len(args) >= 4 {
+            try { return vStr(crypto.aeadSeal(vm.valToStr(args[0]), vm.valToStr(args[1]), vm.valToStr(args[2]), vm.valToStr(args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "aead_verify" && len(args) >= 4 {
+            try { return vBool(crypto.aeadVerify(vm.valToStr(args[0]), vm.valToStr(args[1]), vm.valToStr(args[2]), vm.valToStr(args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
+        if canon == "aead_open" && len(args) >= 4 {
+            try { return vStr(crypto.aeadOpen(vm.valToStr(args[0]), vm.valToStr(args[1]), vm.valToStr(args[2]), vm.valToStr(args[3]))) }
+            catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
+        }
         if canon == "aead_open_bytes" && len(args) >= 4 {
             try { return v05PushBytes(vm, crypto.aeadOpenBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), v05AsBytes(vm, args[2]), v05AsBytes(vm, args[3]))) }
             catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
@@ -1004,7 +1147,22 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         if mname == "log2" && len(args) >= 1 { return vFloat(math.log2(vNum(args[0]))) }
         if mname == "log10" && len(args) >= 1 { return vFloat(math.log10(vNum(args[0]))) }
         if mname == "pi" { return vFloat(math.pi()) }
+        if mname == "tau" { return vFloat(math.pi() * 2.0) }
         if mname == "e" { return vFloat(math.e()) }
+        if mname == "sinh" && len(args) >= 1 { xv = vNum(args[0]); return vFloat((math.exp(xv) - math.exp(-xv)) * 0.5) }
+        if mname == "cosh" && len(args) >= 1 { xv = vNum(args[0]); return vFloat((math.exp(xv) + math.exp(-xv)) * 0.5) }
+        if mname == "cbrt" && len(args) >= 1 {
+            xv = vNum(args[0])
+            if xv == 0.0 { return vFloat(0.0) }
+            if xv < 0.0 { return vFloat(-math.pow(-xv, 1.0 / 3.0)) }
+            return vFloat(math.pow(xv, 1.0 / 3.0))
+        }
+        if mname == "sign" && len(args) >= 1 {
+            xv = vNum(args[0])
+            if xv > 0.0 { return vFloat(1.0) }
+            if xv < 0.0 { return vFloat(-1.0) }
+            return vFloat(0.0)
+        }
         if mname == "round" && len(args) >= 1 { return vFloat(math.round(vNum(args[0]))) }
         if mname == "trunc" && len(args) >= 1 { return vFloat(math.trunc(vNum(args[0]))) }
         if mname == "clamp" && len(args) >= 3 { return vFloat(math.clamp(vNum(args[0]), vNum(args[1]), vNum(args[2]))) }
@@ -1031,7 +1189,7 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         }
         if len(args) < 1 { return vNil() }
         tp = vm.valToStr(args[0])
-        isWr = mname == "append" || canon == "append_bytes" || canon == "write_bytes" || canon == "write_hex" || mname == "remove" || canon == "remove_all" || mname == "mkdir" || canon == "mkdir_all" || mname == "rmdir" || mname == "chmod" || mname == "rename" || mname == "symlink"
+        isWr = mname == "append" || canon == "append_bytes" || canon == "write_bytes" || canon == "write_hex" || mname == "remove" || canon == "remove_all" || mname == "mkdir" || canon == "mkdir_all" || mname == "rmdir" || mname == "chmod" || canon == "set_mtime" || mname == "rename" || mname == "symlink"
         if !vm.policy.canAccessPath(tp, isWr) { vm.raiseError(vm.policy.describePathViolation(tp, isWr)); return vNil() }
         isRdFull = canon == "try_read_all" || canon == "read_hex" || canon == "read_bytes" || canon == "read_bytes_range"
         if isRdFull && file.exists(tp) {
@@ -1087,7 +1245,10 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
             if canon == "is_dir" { return vBool(file.isDir(tp)) }
             if canon == "is_file" { return vBool(file.isFile(tp)) }
             if canon == "is_symlink" { return vBool(file.isSymlink(tp)) }
-            if mname == "size" { return vInt(file.size(tp)) }
+            if mname == "size" || canon == "file_size" { return vInt(file.size(tp)) }
+            if mname == "mode" { return vInt(file.mode(tp)) }
+            if mname == "mtime" { return vInt(file.mtime(tp)) }
+            if canon == "set_mtime" && len(args) >= 2 { return vBool(file.setMtime(tp, args[1].iv)) }
             if mname == "chmod" && len(args) >= 2 { return vBool(file.chmod(tp, args[1].iv)) }
             if mname == "symlink" && len(args) >= 2 {
                 dst = vm.valToStr(args[1])

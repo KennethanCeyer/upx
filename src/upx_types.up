@@ -7,7 +7,7 @@ import TokKind from token
 import NodeKind, Node from ast
 import Diag, diagSuggest, diagDedup from diag
 import UsTok from upx_tok
-import UsNode, usFlagRecv, usFlagAsync, usFlagSide from upx_ast
+import UsNode, usFlagRecv, usFlagAsync, usFlagSide, usFlagPrivate, usFlagProtected from upx_ast
 import UsParser from upx_parser
 import TypeRegistry, TypeSymbol from upx_d_type
 
@@ -205,6 +205,7 @@ class UsTypeChecker {
     # Classes / interfaces / enums / type aliases
     clsFields: Map<str, str>
     clsMethods: Map<str, str>
+    clsMemberVis: Map<str, str>
     clsParents: Map<str, str>
     clsIfaces: Map<str, List<str>>
     ifaces: Map<str, int>
@@ -213,6 +214,7 @@ class UsTypeChecker {
     # Imported symbol -> "modSpec::origName"
     importedSyms: Map<str, str>
     curFnRet: str
+    curClsName: str
     strictNoAny: bool
     webJsCompat: bool
     assignDepth: int
@@ -238,6 +240,7 @@ class UsTypeChecker {
         this.recvMethods = Map<str, str>()
         this.clsFields = Map<str, str>()
         this.clsMethods = Map<str, str>()
+        this.clsMemberVis = Map<str, str>()
         this.clsParents = Map<str, str>()
         this.clsIfaces = Map<str, List<str>>()
         this.ifaces = Map<str, int>()
@@ -245,6 +248,7 @@ class UsTypeChecker {
         this.typeAliases = Map<str, str>()
         this.importedSyms = Map<str, str>()
         this.curFnRet = ""
+        this.curClsName = ""
         this.strictNoAny = true
         this.webJsCompat = !p.sc.file.endsWith(".up")
         this.assignDepth = 0
@@ -890,11 +894,15 @@ class UsTypeChecker {
                 if m.kind == UsNode.ClassField {
                     this.rejectAnyType(m.s2, m)
                     this.clsFields[n.s1 + "." + m.s1] = usNormalizeType(m.s2)
+                    if (m.i1 & usFlagPrivate()) != 0 { this.clsMemberVis[n.s1 + "." + m.s1] = "priv" }
+                    else if (m.i1 & usFlagProtected()) != 0 { this.clsMemberVis[n.s1 + "." + m.s1] = "prot" }
                 } else if m.kind == UsNode.ClassMethod {
                     this.rejectAnyType(m.s2, m)
                     rt = usNormalizeType(m.s2)
                     if rt == "" { rt = "unknown" }
                     this.clsMethods[n.s1 + "." + m.s1] = rt
+                    if (m.i1 & usFlagPrivate()) != 0 { this.clsMemberVis[n.s1 + "." + m.s1] = "priv" }
+                    else if (m.i1 & usFlagProtected()) != 0 { this.clsMemberVis[n.s1 + "." + m.s1] = "prot" }
                     for pi in range(len(m.tlist)) {
                         this.rejectAnyType(m.tlist[pi], m)
                     }
@@ -1071,6 +1079,7 @@ class UsTypeChecker {
             for _ in range(64) {
                 fk = curClsFA + "." + n.s1
                 if this.clsFields.has(fk) {
+                    this.checkMemberVis(curClsFA, n.s1, n)
                     ft = this.clsFields[fk]
                     if ft != "" && ft != "unknown" && !this.isAssignable(ft, valT) {
                         this.addErr("E_TYPE_MISMATCH", "field '" + n.s1 + "' of '" + objT + "' expects " + ft + ", got " + valT, "", n)
@@ -1255,11 +1264,33 @@ class UsTypeChecker {
         }
     }
 
+    ## Enforces `priv` and `prot` class member visibility (matching native up v0.5.1).
+    func checkMemberVis(clsName: str, memberName: str, nd: Node) -> nil {
+        if len(this.clsMemberVis) == 0 { return }
+        cur = clsName
+        for _ in range(64) {
+            vk = cur + "." + memberName
+            if this.clsMemberVis.has(vk) {
+                vis = this.clsMemberVis[vk]
+                if vis == "priv" && this.curClsName != cur {
+                    this.addErr("E_PRIVATE_MEMBER", "cannot access private member '" + cur + "." + memberName + "'", "private members can only be accessed inside class '" + cur + "'", nd)
+                } else if vis == "prot" && this.curClsName != cur && !this.isSubclass(this.curClsName, cur) {
+                    this.addErr("E_PRIVATE_MEMBER", "cannot access protected member '" + cur + "." + memberName + "'", "protected members can only be accessed inside '" + cur + "' or its subclasses", nd)
+                }
+                return
+            }
+            if !this.clsParents.has(cur) || this.clsParents[cur] == "" { break }
+            cur = this.clsParents[cur]
+        }
+    }
+
     ## Checks func body.
     func checkFuncBody(fn: Node, ownerCls: str) -> nil {
         if fn.a < 0 { return }
         prevRet = this.curFnRet
+        prevCls = this.curClsName
         this.curFnRet = usNormalizeType(fn.s2)
+        if ownerCls != "" { this.curClsName = ownerCls }
         this.pushScope()
         if ownerCls != "" {
             this.bindVar("this", ownerCls)
@@ -1284,6 +1315,7 @@ class UsTypeChecker {
         this.checkStmt(fn.a)
         this.popScope()
         this.curFnRet = prevRet
+        this.curClsName = prevCls
     }
 
     ## Updates state to bind pattern.
@@ -1427,6 +1459,13 @@ class UsTypeChecker {
             if !this.webJsCompat && lb != "number" && rb != "number" {
                 if (usIsIntType(lb) && usIsFloatType(rb)) || (usIsFloatType(lb) && usIsIntType(rb)) {
                     this.addErr("E_TYPE_MISMATCH", "cannot mix " + lt + " and " + rt + " without explicit cast", "cast explicitly with `as float` or `as int`", n)
+                }
+                if op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge {
+                    lOrd = usIsIntType(lb) || usIsFloatType(lb) || lb == "str" || lb == "StrSpan" || lb == "unknown" || lb == "any" || lb == ""
+                    rOrd = usIsIntType(rb) || usIsFloatType(rb) || rb == "str" || rb == "StrSpan" || rb == "unknown" || rb == "any" || rb == ""
+                    if !lOrd || !rOrd || ((lb == "str" || lb == "StrSpan") != (rb == "str" || rb == "StrSpan") && lb != "unknown" && rb != "unknown" && lb != "any" && rb != "any" && lb != "" && rb != "") {
+                        this.addErr("E_TYPE_MISMATCH", "cannot compare " + lt + " and " + rt + " with ordered operator", "ordered comparisons require matching numeric or string types", n)
+                    }
                 }
             }
             if op == TokKind.Eq || op == TokKind.Ne || op == UsTok.StrictEq || op == UsTok.StrictNe || op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge || op == UsTok.KwInstanceof || op == TokKind.KwIn {
@@ -1782,7 +1821,10 @@ class UsTypeChecker {
             curClsM = recvT
             for _ in range(64) {
                 ckm = curClsM + "." + mname
-                if this.clsMethods.has(ckm) { return this.clsMethods[ckm] }
+                if this.clsMethods.has(ckm) {
+                    this.checkMemberVis(curClsM, mname, n)
+                    return this.clsMethods[ckm]
+                }
                 if !this.clsParents.has(curClsM) || this.clsParents[curClsM] == "" { break }
                 curClsM = this.clsParents[curClsM]
             }
@@ -2007,6 +2049,7 @@ class UsTypeChecker {
             for _ in range(64) {
                 fkey = curClsF + "." + n.s1
                 if this.clsFields.has(fkey) {
+                    this.checkMemberVis(curClsF, n.s1, n)
                     ft = this.clsFields[fkey]
                     if k == UsNode.OptField { return ft + "?" }
                     return ft
@@ -2045,6 +2088,20 @@ class UsTypeChecker {
             srcT = this.checkExpr(n.a)
             this.pushScope()
             this.bindVar(n.s1, usListElemType(srcT))
+            for ei in range(len(n.slist)) {
+                ek = n.slist[ei]
+                eaIdx = 3 + ei * 2
+                if ek.startsWith("join:") || ek.startsWith("left_join:") || ek.startsWith("cross_join:") {
+                    colP = ek.indexOf(":")
+                    jv = ek.readN(colP + 1, len(ek) - colP - 1).toStr()
+                    jt = "unknown"
+                    if eaIdx < len(n.kids) && n.kids[eaIdx] >= 0 { jt = usListElemType(this.checkExpr(n.kids[eaIdx])) }
+                    this.bindVar(jv, jt)
+                } else if ek.startsWith("group:") {
+                    gv = ek.readN(6, len(ek) - 6).toStr()
+                    this.bindVar(gv, "unknown")
+                }
+            }
             if n.b >= 0 { this.checkExpr(n.b) }
             for ki in range(len(n.kids)) {
                 if n.kids[ki] >= 0 { this.checkExpr(n.kids[ki]) }

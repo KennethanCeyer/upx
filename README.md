@@ -39,7 +39,7 @@ Install with `wget` or pin a release version:
 
 ```bash
 wget -qO- https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | UPX_VERSION=v0.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | UPX_VERSION=v0.2.1 sh
 ```
 
 Upgrade, pin versions per project, or configure your shell (see [`docs/UPGRADING.md`](./docs/UPGRADING.md)):
@@ -47,15 +47,15 @@ Upgrade, pin versions per project, or configure your shell (see [`docs/UPGRADING
 ```bash
 upx upgrade --check
 upx upgrade
-upx pin 0.2.0
+upx pin 0.2.1
 eval "$(upx env --export)"
 ```
 
-Build manually from source with standalone [`up` v0.5.0](https://uplang.dev) (no Zig or external LLVM toolchain required):
+Build manually from source with standalone [`up` v0.5.1](https://uplang.dev) (no Zig or external LLVM toolchain required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.5.0/install.sh | UP_VERSION=v0.5.0 sh
-git clone --depth 1 --branch v0.5.0 https://github.com/KennethanCeyer/up.git
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.5.1/install.sh | UP_VERSION=v0.5.1 sh
+git clone --depth 1 --branch v0.5.1 https://github.com/KennethanCeyer/up.git
 git clone https://github.com/KennethanCeyer/upx.git
 cd upx
 UP_PATH=src:../up/src up build -O3 -o ~/.local/bin/upx src/main.up

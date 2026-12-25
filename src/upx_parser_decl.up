@@ -4,7 +4,7 @@ import TokKind, Tok from token
 import NodeKind, Node from ast
 import Diag, diagDedup from diag
 import UsTok, usIsIdentLike, usIsAssignOp from upx_tok
-import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
+import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagProtected, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
 import UsParser from upx_parser
 
 ## Parses program.
@@ -251,15 +251,18 @@ func usParseImport(p: UsParser) -> int {
     isTypeOnly = false
     if p.curTok.kind == TokKind.KwType && (p.peekKind() == TokKind.LBrace || usIsIdentLike(p.peekKind()) || p.peekKind() == TokKind.Star) {
         isTypeOnly = true
+        p.hasJsDialect = true
         p.adv()
     }
     # Side-effect import `import './styles.css'`
     if p.curTok.kind == TokKind.Str {
+        p.hasJsDialect = true
         modStr = p.adv().val
         return p.addNode(UsNode.UsImportDecl, modStr, "side", 0, -1, -1, -1, t0)
     }
     # Namespace import `import * as ns from 'mod'`
     if p.curTok.kind == TokKind.Star {
+        p.hasJsDialect = true
         p.adv()
         p.expect(TokKind.KwAs)
         ns = p.expectIdentName().val
@@ -271,6 +274,7 @@ func usParseImport(p: UsParser) -> int {
     }
     # Named ESM import `import { a, b as c, type D } from 'mod'`
     if p.curTok.kind == TokKind.LBrace {
+        p.hasJsDialect = true
         nid = p.addNode(UsNode.UsImportDecl, "", "named", 0, -1, -1, -1, t0)
         if isTypeOnly { p.nodes[nid].i1 = 1 }
         p.parseImportNamedList(nid)
@@ -282,6 +286,7 @@ func usParseImport(p: UsParser) -> int {
     first = p.expectIdentName().val
     # `import Default, { ... } from 'mod'`
     if p.curTok.kind == TokKind.Comma && p.peekKind() == TokKind.LBrace {
+        p.hasJsDialect = true
         p.adv()
         nid = p.addNode(UsNode.UsImportDecl, "", "def:" + first, 0, -1, -1, -1, t0)
         if isTypeOnly { p.nodes[nid].i1 = 1 }
@@ -292,6 +297,7 @@ func usParseImport(p: UsParser) -> int {
     }
     # `import Default, * as ns from 'mod'`
     if p.curTok.kind == TokKind.Comma && p.peekKind() == TokKind.Star {
+        p.hasJsDialect = true
         p.adv()
         p.adv()
         p.expect(TokKind.KwAs)
@@ -416,6 +422,7 @@ func usParseModuleSpec(p: UsParser) -> str {
 
 ## Parses export.
 func usParseExport(p: UsParser, anns: List<int>) -> int {
+    p.hasJsDialect = true
     t0 = p.expect(UsTok.KwExport)
     # `export default ...`
     if p.curTok.kind == UsTok.KwDefault {
@@ -582,6 +589,19 @@ func usParseInterface(p: UsParser, isExp: bool) -> int {
             if p.curTok.kind == TokKind.Comma || p.curTok.kind == TokKind.Semicolon { p.adv() }
             continue
         }
+        if p.curTok.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) {
+            p.adv()
+            anameI = p.expectIdentName().val
+            atyI = ""
+            if p.curTok.kind == TokKind.Assign {
+                p.adv()
+                atyI = p.parseTypeExpr()
+            }
+            p.pushS(iid, "type:" + anameI)
+            p.pushT(iid, atyI)
+            if p.curTok.kind == TokKind.Comma || p.curTok.kind == TokKind.Semicolon { p.adv() }
+            continue
+        }
         if p.curTok.kind == TokKind.KwFunc { p.adv() }
         mname = ""
         if p.curTok.kind == TokKind.Str { mname = p.adv().val }
@@ -710,10 +730,12 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
         while true {
             mk = p.cur().kind
             if mk == UsTok.KwStatic { mflags = mflags | usFlagStatic(); p.adv(); continue }
-            if mk == UsTok.KwPublic || mk == UsTok.KwProtected || mk == UsTok.KwOverride || mk == TokKind.KwVirtual || mk == TokKind.KwAbstract { p.adv(); continue }
+            if mk == UsTok.KwPublic || mk == UsTok.KwOverride || mk == TokKind.KwVirtual || mk == TokKind.KwAbstract { p.adv(); continue }
+            if mk == UsTok.KwProtected { mflags = mflags | usFlagProtected(); p.adv(); continue }
             if mk == UsTok.KwPrivate { mflags = mflags | usFlagPrivate(); p.adv(); continue }
             if mk == TokKind.Ident && (p.curTok.val == "pub" || p.curTok.val == "priv" || p.curTok.val == "prot") && p.peekKind() != TokKind.Colon && p.peekKind() != TokKind.LParen && p.peekKind() != TokKind.Assign {
                 if p.curTok.val == "priv" { mflags = mflags | usFlagPrivate() }
+                if p.curTok.val == "prot" { mflags = mflags | usFlagProtected() }
                 p.adv()
                 continue
             }
@@ -721,6 +743,18 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
             if mk == UsTok.KwAsync { mflags = mflags | usFlagAsync(); p.adv(); continue }
             if mk == TokKind.KwSide { mflags = mflags | usFlagSide(); p.adv(); continue }
             break
+        }
+        if p.curTok.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) {
+            p.adv()
+            anameC = p.expectIdentName().val
+            atyC = ""
+            if p.curTok.kind == TokKind.Assign {
+                p.adv()
+                atyC = p.parseTypeExpr()
+            }
+            p.pushS(cid, "type:" + anameC)
+            p.pushT(cid, atyC)
+            continue
         }
         isFuncKw = false
         if p.curTok.kind == TokKind.KwFunc {
@@ -938,7 +972,11 @@ func usParseFuncDecl(p: UsParser, clsName: str, isExp: bool) -> int {
         et = p.adv()
         ev = p.parseAssignExpr()
         blk = p.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, et)
-        p.pushKid(blk, p.addNode(NodeKind.ReturnStmt, "", "", 0, ev, -1, -1, et))
+        if p.nodes[fid].s2 == "nil" {
+            p.pushKid(blk, p.addNode(NodeKind.ExprStmt, "", "", 0, ev, -1, -1, et))
+        } else {
+            p.pushKid(blk, p.addNode(NodeKind.ReturnStmt, "", "", 0, ev, -1, -1, et))
+        }
         p.nodes[fid].a = blk
         return fid
     }
@@ -1035,6 +1073,7 @@ func usParseDestructPat(p: UsParser) -> int {
 func usParseVarDecl(p: UsParser, isExp: bool) -> int {
     t0 = p.adv()
     kind = t0.val
+    if kind == "let" { p.hasJsDialect = true }
     ef = 0
     if isExp { ef = 1 }
     pat = p.parseDestructPat()

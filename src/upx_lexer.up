@@ -17,6 +17,42 @@ func usIsIdentPart(b: int) -> bool {
     return lexIsAlnum(b) || b == 36
 }
 
+## Returns true if a 0x/0b/0o literal string overflows UINT64_MAX.
+func usBasedOverflowsU64(raw: str, base: int) -> bool {
+    n = len(raw)
+    i = 2
+    while i < n && (raw.byteAt(i) == 48 || raw.byteAt(i) == 95) { i += 1 }
+    digs = 0
+    firstB = 0
+    while i < n {
+        b = raw.byteAt(i)
+        if b != 95 {
+            if digs == 0 { firstB = b }
+            digs += 1
+        }
+        i += 1
+    }
+    if base == 16 { return digs > 16 }
+    if base == 2 { return digs > 64 }
+    if base == 8 {
+        if digs > 22 { return true }
+        if digs == 22 && firstB > 49 { return true }
+    }
+    return false
+}
+
+## Returns true if an unsigned decimal string exceeds UINT64_MAX (18446744073709551615).
+func usIntOverflowsU64(decStr: str) -> bool {
+    n = len(decStr)
+    i = 0
+    while i < n && decStr.byteAt(i) == 48 { i += 1 }
+    rem = n - i
+    if rem < 20 { return false }
+    if rem > 20 { return true }
+    trimmed = decStr.slice(i, n)
+    return trimmed > "18446744073709551615"
+}
+
 ## Represents us scanner state and operations.
 class UsScanner {
     src: str
@@ -307,7 +343,13 @@ class UsScanner {
                 }
                 if this.peekByte(0) == 92 {
                     this.advByte()
-                    this.decodeEscape(sb)
+                    nb3 = this.peekByte(0)
+                    if this.isUpMode && nb3 != 110 && nb3 != 114 && nb3 != 116 && nb3 != 92 && nb3 != 34 && nb3 != 39 && nb3 != 48 && nb3 != 120 && nb3 != 117 {
+                        sb.appendByte(byte(92))
+                        if this.pos < this.n { sb.appendByte(byte(this.advByte())) }
+                    } else {
+                        this.decodeEscape(sb)
+                    }
                 } else {
                     sb.appendByte(byte(this.advByte()))
                 }
@@ -543,6 +585,9 @@ class UsScanner {
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
+                if this.isUpMode && usBasedOverflowsU64(raw, 16) {
+                    this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
+                }
                 return Tok(TokKind.Int, lexParseBased(raw, 16), sl, sc, st, this.pos, this.file)
             }
             if nx == 98 || nx == 66 {
@@ -563,6 +608,9 @@ class UsScanner {
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
+                if this.isUpMode && usBasedOverflowsU64(raw, 2) {
+                    this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
+                }
                 return Tok(TokKind.Int, lexParseBased(raw, 2), sl, sc, st, this.pos, this.file)
             }
             if nx == 111 || nx == 79 {
@@ -583,6 +631,9 @@ class UsScanner {
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
+                if this.isUpMode && usBasedOverflowsU64(raw, 8) {
+                    this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
+                }
                 return Tok(TokKind.Int, lexParseBased(raw, 8), sl, sc, st, this.pos, this.file)
             }
         }
@@ -649,10 +700,19 @@ class UsScanner {
                 return Tok(TokKind.Float, "0.0", sl, sc, st, this.pos, this.file)
             }
         }
+        if this.isUpMode && this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) {
+            while this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) { this.advByte() }
+            this.diags.push(Diag("E_INVALID_NUMBER", "invalid trailing characters in numeric literal", "separate numeric literals and identifiers with a space or operator", this.file, sl, sc, st, this.pos))
+            if isFloat { return Tok(TokKind.Float, "0.0", sl, sc, st, this.pos, this.file) }
+            return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+        }
         rawNum = this.src.slice(st, this.pos)
         if hasUs { rawNum = lexStripUnderscores(rawNum) }
         if isFloat {
             return Tok(TokKind.Float, rawNum, sl, sc, st, this.pos, this.file)
+        }
+        if this.isUpMode && usIntOverflowsU64(rawNum) {
+            this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
         }
         return Tok(TokKind.Int, rawNum, sl, sc, st, this.pos, this.file)
     }
@@ -803,6 +863,13 @@ class UsScanner {
         st = this.pos
         b = this.src.byteAt(this.pos)
 
+        # Deprecated Python-style f"..." / f"""...""" in .up mode (matches up E_DEPRECATED_FSTRING)
+        if this.isUpMode && b == 102 && st + 1 < this.n && this.src.byteAt(st + 1) == 34 {
+            this.advByte()
+            this.diags.push(Diag("E_DEPRECATED_FSTRING", "f-strings (f\"...\") are deprecated in up", "use backtick template strings (`...{expr}...`) instead", this.file, sl, sc, st, st + 2))
+            return this.scanString(34)
+        }
+
         # Byte (`b'a'`) and Unicode codepoint (`c'한'`) literals (identical across .up and .upx)
         if (b == 98 || b == 99) && st + 1 < this.n && this.src.byteAt(st + 1) == 39 {
             return this.scanByteOrCharLit(b == 98)
@@ -837,7 +904,7 @@ class UsScanner {
         lk = this.lastKind
         prevWasWs = st > 0 && (this.src.byteAt(st - 1) == 32 || this.src.byteAt(st - 1) == 9 || this.src.byteAt(st - 1) == 10 || this.src.byteAt(st - 1) == 13)
         prevIsExprEnd = !prevWasWs && (lk == TokKind.Ident || lk == TokKind.Int || lk == TokKind.Float || lk == TokKind.RParen || lk == TokKind.RBracket)
-        if (b >= 48 && b <= 57) || (b == 46 && !prevIsExprEnd && lexIsDigit(this.peekByte(1))) {
+        if (b >= 48 && b <= 57) || (!this.isUpMode && b == 46 && !prevIsExprEnd && lexIsDigit(this.peekByte(1))) {
             return this.scanNumber()
         }
 

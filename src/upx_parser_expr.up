@@ -1053,63 +1053,69 @@ func usParseTemplateLit(p: UsParser, tagExpr: int) -> int {
     p.pushS(tid, t0.val)
     p.adv()
     while true {
-        exprStart = p.curTok.startByte
-        ev = p.parseExpr()
-        # Debug suffix `{expr=}` appends `expr=` to the preceding chunk
-        if p.curTok.kind == TokKind.Assign {
-            nxEq = p.peekKind()
-            if nxEq == TokKind.RBrace || nxEq == TokKind.Colon || nxEq == TokKind.Pipe {
-                exprEnd = p.prevTok.endByte
-                if exprEnd > exprStart && exprStart >= 0 && exprEnd <= len(p.sc.src) {
-                    rawExpr = p.sc.src.readN(exprStart, exprEnd - exprStart).toStr().trim()
-                    lastIdx = len(p.nodes[tid].slist) - 1
-                    p.nodes[tid].slist[lastIdx] = p.nodes[tid].slist[lastIdx] + rawExpr + "="
+        ev = -1
+        if p.curTok.kind == TokKind.RBrace {
+            p.addErr("E_EMPTY_INTERP", "empty interpolation '{}' in template string", "provide an expression inside '{...}' or escape braces as '{{}}'", p.curTok)
+            ev = p.addNode(NodeKind.StrLit, "", "", 0, -1, -1, -1, p.curTok)
+        } else {
+            exprStart = p.curTok.startByte
+            ev = p.parseExpr()
+            # Debug suffix `{expr=}` appends `expr=` to the preceding chunk
+            if p.curTok.kind == TokKind.Assign {
+                nxEq = p.peekKind()
+                if nxEq == TokKind.RBrace || nxEq == TokKind.Colon || nxEq == TokKind.Pipe {
+                    exprEnd = p.prevTok.endByte
+                    if exprEnd > exprStart && exprStart >= 0 && exprEnd <= len(p.sc.src) {
+                        rawExpr = p.sc.src.readN(exprStart, exprEnd - exprStart).toStr().trim()
+                        lastIdx = len(p.nodes[tid].slist) - 1
+                        p.nodes[tid].slist[lastIdx] = p.nodes[tid].slist[lastIdx] + rawExpr + "="
+                    }
+                    p.adv()
                 }
-                p.adv()
             }
-        }
-        # Lower `{expr | trim | upper}` filter chains (whether parsed via Binary Pipe or after `=`)
-        ev = usLowerTplFilters(p, ev)
-        while p.curTok.kind == TokKind.Pipe {
-            ftTok = p.adv()
-            fnTok = p.expectIdentName()
-            fnName = fnTok.val
-            fargs = List<int>()
-            if p.curTok.kind == TokKind.LParen {
-                p.adv()
-                while p.curTok.kind != TokKind.RParen && p.curTok.kind != TokKind.EOF {
-                    fargs.push(p.parseExpr())
-                    if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+            # Lower `{expr | trim | upper}` filter chains (whether parsed via Binary Pipe or after `=`)
+            ev = usLowerTplFilters(p, ev)
+            while p.curTok.kind == TokKind.Pipe {
+                ftTok = p.adv()
+                fnTok = p.expectIdentName()
+                fnName = fnTok.val
+                fargs = List<int>()
+                if p.curTok.kind == TokKind.LParen {
+                    p.adv()
+                    while p.curTok.kind != TokKind.RParen && p.curTok.kind != TokKind.EOF {
+                        fargs.push(p.parseExpr())
+                        if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
+                    }
+                    p.expect(TokKind.RParen)
                 }
-                p.expect(TokKind.RParen)
+                ev = usBuildTplFilterCall(p, ev, fnName, fargs, ftTok)
             }
-            ev = usBuildTplFilterCall(p, ev, fnName, fargs, ftTok)
-        }
-        # Format specifier `{expr:.2f}` / `{expr:#x}` / `{expr:'>10}` scanned raw up to `}` so `#` or quotes never trigger comments/strings
-        if p.curTok.kind == TokKind.Colon {
-            colTok = p.cur()
-            specStart = colTok.endByte
-            posR = specStart
-            srcN = p.sc.n
-            while posR < srcN {
-                rb = p.sc.src.byteAt(posR)
-                if rb == 125 || rb == 10 || rb == 13 { break }
-                posR += 1
+            # Format specifier `{expr:.2f}` / `{expr:#x}` / `{expr:'>10}` scanned raw up to `}` so `#` or quotes never trigger comments/strings
+            if p.curTok.kind == TokKind.Colon {
+                colTok = p.cur()
+                specStart = colTok.endByte
+                posR = specStart
+                srcN = p.sc.n
+                while posR < srcN {
+                    rb = p.sc.src.byteAt(posR)
+                    if rb == 125 || rb == 10 || rb == 13 { break }
+                    posR += 1
+                }
+                specStr = ""
+                if posR > specStart && specStart >= 0 && posR <= srcN {
+                    specStr = p.sc.src.readN(specStart, posR - specStart).toStr()
+                }
+                p.sc.pos = posR
+                p.hasPeek = false
+                p.curTok = p.sc.nextTok()
+                fmtCall = p.addNode(NodeKind.Call, "format", "", 0, -1, -1, -1, colTok)
+                fmtLit = p.addNode(NodeKind.StrLit, "{:" + specStr + "}", "", 0, -1, -1, -1, colTok)
+                p.pushKid(fmtCall, fmtLit)
+                p.pushS(fmtCall, "")
+                p.pushKid(fmtCall, ev)
+                p.pushS(fmtCall, "")
+                ev = fmtCall
             }
-            specStr = ""
-            if posR > specStart && specStart >= 0 && posR <= srcN {
-                specStr = p.sc.src.readN(specStart, posR - specStart).toStr()
-            }
-            p.sc.pos = posR
-            p.hasPeek = false
-            p.curTok = p.sc.nextTok()
-            fmtCall = p.addNode(NodeKind.Call, "format", "", 0, -1, -1, -1, colTok)
-            fmtLit = p.addNode(NodeKind.StrLit, "{:" + specStr + "}", "", 0, -1, -1, -1, colTok)
-            p.pushKid(fmtCall, fmtLit)
-            p.pushS(fmtCall, "")
-            p.pushKid(fmtCall, ev)
-            p.pushS(fmtCall, "")
-            ev = fmtCall
         }
         p.pushKid(tid, ev)
         if p.curTok.kind != TokKind.RBrace {
@@ -1354,7 +1360,8 @@ func usParsePrimaryIdent(p: UsParser, t: Tok) -> int {
     return p.addNode(NodeKind.Ident, t.val, "", 0, -1, -1, -1, t)
 }
 
-## Parses a SQL-like upquery expression `from x in xs [where ...] [orderby ...] [skip ...] [take ...] select ...`.
+## Parses a SQL-like upquery expression with full v0.5 clauses:
+## `from x in xs [join/left join/cross join ...] [where ...] [group/groupby ... into g] [having ...] [orderby k1 asc, k2 desc] [skip ...] [take ...] select [distinct] ...`.
 func usParsePrimaryUpQuery(p: UsParser, t: Tok) -> int {
     p.adv()
     vname = p.expectIdentName().val
@@ -1365,26 +1372,126 @@ func usParsePrimaryUpQuery(p: UsParser, t: Tok) -> int {
     orderDir = "asc"
     skipE = -1
     takeE = -1
+    isDistinct = 0
+    extKinds = List<str>()
+    extMeta = List<str>()
+    extA = List<int>()
+    extB = List<int>()
+    # Optional joins (`join`, `left join`, `cross join`, or secondary `from`)
+    while true {
+        if p.curTok.kind == TokKind.Ident && p.curTok.val == "join" {
+            p.adv()
+            jvar = p.expectIdentName().val
+            p.expect(TokKind.KwIn)
+            jsrc = p.parseAssignExpr()
+            jon = -1
+            if p.curTok.kind == TokKind.Ident && p.curTok.val == "on" {
+                p.adv()
+                jon = p.parseAssignExpr()
+            }
+            extKinds.push("join:" + jvar)
+            extMeta.push("inner")
+            extA.push(jsrc)
+            extB.push(jon)
+            continue
+        }
+        if p.curTok.kind == TokKind.Ident && (p.curTok.val == "left" || p.curTok.val == "cross") && p.peekKind() == TokKind.Ident {
+            jMode = p.adv().val
+            if p.curTok.kind == TokKind.Ident && p.curTok.val == "join" { p.adv() }
+            jvar = p.expectIdentName().val
+            p.expect(TokKind.KwIn)
+            jsrc = p.parseAssignExpr()
+            jon = -1
+            if jMode == "left" && p.curTok.kind == TokKind.Ident && p.curTok.val == "on" {
+                p.adv()
+                jon = p.parseAssignExpr()
+            }
+            extKinds.push(jMode + "_join:" + jvar)
+            extMeta.push(jMode)
+            extA.push(jsrc)
+            extB.push(jon)
+            continue
+        }
+        if p.curTok.kind == TokKind.KwFrom {
+            p.adv()
+            jvar = p.expectIdentName().val
+            p.expect(TokKind.KwIn)
+            jsrc = p.parseAssignExpr()
+            extKinds.push("cross_join:" + jvar)
+            extMeta.push("cross")
+            extA.push(jsrc)
+            extB.push(-1)
+            continue
+        }
+        break
+    }
     if p.curTok.kind == TokKind.KwWhere { p.adv(); whereE = p.parseAssignExpr() }
+    # Optional `group <elem> by <key> into <gvar>` or `groupby <key> into <gvar>`
+    if p.curTok.kind == TokKind.Ident && (p.curTok.val == "group" || p.curTok.val == "groupby") {
+        isGrpBy = p.adv().val == "groupby"
+        gElem = -1
+        if !isGrpBy {
+            gElem = p.parseAssignExpr()
+            if p.curTok.kind == TokKind.Ident && p.curTok.val == "by" { p.adv() }
+        }
+        gKey = p.parseAssignExpr()
+        gVar = "g"
+        if p.curTok.kind == TokKind.Ident && p.curTok.val == "into" {
+            p.adv()
+            gVar = p.expectIdentName().val
+        }
+        extKinds.push("group:" + gVar)
+        extMeta.push("")
+        extA.push(gElem)
+        extB.push(gKey)
+    }
+    if p.curTok.kind == TokKind.Ident && p.curTok.val == "having" {
+        p.adv()
+        havE = p.parseAssignExpr()
+        extKinds.push("having")
+        extMeta.push("")
+        extA.push(havE)
+        extB.push(-1)
+    }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "orderby" {
         p.adv()
         orderE = p.parseAssignExpr()
         if p.curTok.kind == TokKind.Ident && (p.curTok.val == "asc" || p.curTok.val == "desc") {
             orderDir = p.adv().val
         }
+        while p.curTok.kind == TokKind.Comma {
+            p.adv()
+            ok2 = p.parseAssignExpr()
+            od2 = "asc"
+            if p.curTok.kind == TokKind.Ident && (p.curTok.val == "asc" || p.curTok.val == "desc") {
+                od2 = p.adv().val
+            }
+            extKinds.push("order:" + od2)
+            extMeta.push(od2)
+            extA.push(ok2)
+            extB.push(-1)
+        }
     }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "skip" { p.adv(); skipE = p.parseAssignExpr() }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "take" { p.adv(); takeE = p.parseAssignExpr() }
+    if p.curTok.kind == TokKind.Ident && p.curTok.val == "distinct" { p.adv(); isDistinct = 1 }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "select" {
         p.adv()
+        if p.curTok.kind == TokKind.Ident && p.curTok.val == "distinct" { p.adv(); isDistinct = 1 }
     } else {
         p.addErr("E_PARSE", "expected 'select' in upquery expression", "", p.curTok)
     }
     selE = p.parseAssignExpr()
-    qid = p.addNode(NodeKind.UpQuery, vname, orderDir, 0, srcE, whereE, selE, t)
+    qid = p.addNode(NodeKind.UpQuery, vname, orderDir, isDistinct, srcE, whereE, selE, t)
     p.pushKid(qid, orderE)
     p.pushKid(qid, skipE)
     p.pushKid(qid, takeE)
+    for ei in range(len(extKinds)) {
+        p.pushS(qid, extKinds[ei])
+        p.pushT(qid, extMeta[ei])
+        p.pushKid(qid, extA[ei])
+        p.pushKid(qid, extB[ei])
+    }
     return qid
 }
 
@@ -1542,11 +1649,13 @@ func usParsePrimary(p: UsParser) -> int {
 func usParseObjectLit(p: UsParser) -> int {
     t0 = p.expect(TokKind.LBrace)
     oid = p.addNode(UsNode.ObjLit, "", "", 0, -1, -1, -1, t0)
+    hasKv = false
     while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
         objBefore = p.curTok.startByte
         pt = p.cur()
         # Spread `{ ...obj }`
         if pt.kind == TokKind.Ellipsis {
+            hasKv = true
             p.adv()
             se = p.parseAssignExpr()
             pid = p.addNode(UsNode.ObjProp, "", "spread", 0, -1, se, -1, pt)
@@ -1571,6 +1680,7 @@ func usParseObjectLit(p: UsParser) -> int {
         }
         # Computed key `{ [expr]: val }` or `{ [expr]() {} }`
         if p.curTok.kind == TokKind.LBracket {
+            hasKv = true
             p.adv()
             ke = p.parseAssignExpr()
             p.expect(TokKind.RBracket)
@@ -1597,6 +1707,7 @@ func usParseObjectLit(p: UsParser) -> int {
         if p.curTok.kind == TokKind.LParen {
             ke = p.parseAssignExpr()
             if p.curTok.kind == TokKind.Colon {
+                hasKv = true
                 p.adv()
                 ve = p.parseAssignExpr()
                 pid = p.addNode(UsNode.ObjProp, "", "computed", 0, ke, ve, -1, pt)
@@ -1610,8 +1721,9 @@ func usParseObjectLit(p: UsParser) -> int {
             if p.curTok.startByte == objBefore && p.curTok.kind != TokKind.EOF { p.adv() }
             continue
         }
-        # Non-key expression set literal element (e.g. `{ -1, -2 }`, `{ true, false }`)
-        if mflags == 0 && !usIsIdentLike(p.curTok.kind) && p.curTok.kind != TokKind.Str && p.curTok.kind != TokKind.Int && p.curTok.kind != TokKind.Float {
+        # Non-key expression set literal element (e.g. `{ -1, -2 }`, `{ true, false, nil }`)
+        isLitKw = p.curTok.kind == TokKind.KwTrue || p.curTok.kind == TokKind.KwFalse || p.curTok.kind == TokKind.KwNil
+        if mflags == 0 && ((!usIsIdentLike(p.curTok.kind) && p.curTok.kind != TokKind.Str && p.curTok.kind != TokKind.Int && p.curTok.kind != TokKind.Float) || (isLitKw && p.peekKind() != TokKind.Colon)) {
             keUp = p.parseAssignExpr()
             if p.curTok.kind == TokKind.Colon {
                 p.adv()
@@ -1643,6 +1755,7 @@ func usParseObjectLit(p: UsParser) -> int {
         }
         # Object method shorthand `{ foo(x) { ... } }`
         if p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Lt {
+            hasKv = true
             if p.curTok.kind == TokKind.Lt { p.parseTypeParamDecls() }
             mid = p.addNode(UsNode.ClassMethod, keyVal, "", mflags, -1, -1, -1, pt)
             p.parseParamList(mid)
@@ -1654,6 +1767,7 @@ func usParseObjectLit(p: UsParser) -> int {
             pid = p.addNode(UsNode.ObjProp, keyVal, "method", mflags, -1, mid, -1, pt)
             p.pushKid(oid, pid)
         } else if p.curTok.kind == TokKind.Colon {
+            hasKv = true
             p.adv()
             ve = p.parseAssignExpr()
             pkind = "kv"
@@ -1675,7 +1789,7 @@ func usParseObjectLit(p: UsParser) -> int {
             pid = p.addNode(UsNode.ObjProp, "", "set_elem", 0, ve, ve, -1, keyTok)
             p.pushKid(oid, pid)
         } else {
-            # Shorthand property `{ a }` -> `{ a: a }`
+            # Shorthand property `{ a }` -> `{ a: a }` (converted to set_elem below for pure native .up Set literals)
             ve = p.addNode(NodeKind.Ident, keyVal, "", 0, -1, -1, -1, pt)
             pid = p.addNode(UsNode.ObjProp, keyVal, "shorthand", 0, -1, ve, -1, pt)
             p.pushKid(oid, pid)
@@ -1684,5 +1798,18 @@ func usParseObjectLit(p: UsParser) -> int {
         if p.curTok.startByte == objBefore && p.curTok.kind != TokKind.EOF { p.adv() }
     }
     p.expect(TokKind.RBrace)
+    # In pure native .up files (without JS/TS module dialect), `{ a, b }` with no `k: v` properties is a Set literal
+    if !hasKv && p.sc.isUpMode && !p.hasJsDialect && len(p.nodes[oid].kids) > 0 {
+        p.nodes[oid].i1 = 1
+        for ki in range(len(p.nodes[oid].kids)) {
+            kid = p.nodes[oid].kids[ki]
+            if p.nodes[kid].s2 == "shorthand" {
+                p.nodes[kid].s2 = "set_elem"
+                p.nodes[kid].a = p.nodes[kid].b
+            }
+        }
+    } else if hasKv {
+        p.nodes[oid].i1 = 0
+    }
     return oid
 }

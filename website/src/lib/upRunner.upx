@@ -952,8 +952,8 @@ export func runUpInBrowser(source, options) {
         return res
     }
 
-    const __upList = (...items) => items.slice()
-    const __upSet = (...items) => new Set(items)
+    func __upList(...items) { return items.slice() }
+    func __upSet(...items) { return new Set(items) }
     const __upMap = () => {
         const store = Object.create(null)
         return new Proxy(store, {
@@ -1029,7 +1029,7 @@ export func runUpInBrowser(source, options) {
         if ctor && typeof ctor === "function" { return val instanceof ctor }
         return false
     }
-    const print = (...args) => {
+    func print(...args) {
         logs.push(args.map((v) => v === null || v === undefined ? "nil" : String(v)).join(" "))
     }
     const eprint = print

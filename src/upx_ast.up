@@ -99,3 +99,5 @@ func usFlagExport() -> int { return 256 }
 func usFlagSide() -> int { return 512 }
 ## Performs flag recv and returns int.
 func usFlagRecv() -> int { return 1024 }
+## Performs flag protected and returns int.
+func usFlagProtected() -> int { return 2048 }

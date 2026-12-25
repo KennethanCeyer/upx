@@ -1,0 +1,314 @@
+# v0.5.1 Spec Parity & Cross-Engine Differential Test Suite (`up` native == `upx` interpreter)
+# Verifies lexer, parser, typechecker, visibility, Set key tagging, contextual JS/TS keywords in .up mode,
+# extended UpQuery (join, left join, cross join, group by, having, multi-orderby, distinct),
+# static/get/set class members, extended format specs, and v0.5.1 stdlib parity.
+
+import file
+import os
+import process
+import SandboxPolicy, sandboxTrusted from sandbox
+import UsScanner from upx_lexer
+import usParseSource from upx_parser
+import usCheckProgram from upx_types
+import TypeRegistry from upx_d_type
+import UsInterp from interp
+
+## Runs upx interpreter on `src` and returns joined stdout lines.
+func runUpxOut(src: str, fname: str) -> str {
+    pol = sandboxTrusted()
+    pol.allowJit = false
+    vm = UsInterp(src, fname, pol)
+    vm.disableFastPath = true
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    return vm.outputs.join("\n")
+}
+
+## Parses and typechecks `src` via upx and returns diagnostic error codes.
+func runUpxDiags(src: str, fname: str) -> List<str> {
+    p = usParseSource(src, fname)
+    codes = List<str>()
+    for i in range(len(p.diags)) { codes.push(p.diags[i].code) }
+    if len(codes) > 0 { return codes }
+    ds = usCheckProgram(p, TypeRegistry())
+    for i in range(len(ds)) { codes.push(ds[i].code) }
+    return codes
+}
+
+## Returns true if `want` appears in diagnostic code list `codes`.
+func hasCode(codes: List<str>, want: str) -> bool {
+    for i in range(len(codes)) {
+        if codes[i] == want { return true }
+    }
+    return false
+}
+
+test "v0.5.1 parity: lexer overflow, trailing ident, deprecated f-string, triple-quote unknown escape, empty interp" {
+    # 64-bit overflow in .up mode
+    c1 = runUpxDiags("x = 18446744073709551616\n", "ovf.up")
+    assertTrue(hasCode(c1, "E_INT_OVERFLOW"))
+    c2 = runUpxDiags("x = 0x10000000000000000\n", "ovfh.up")
+    assertTrue(hasCode(c2, "E_INT_OVERFLOW"))
+    c3 = runUpxDiags("x = 0b10000000000000000000000000000000000000000000000000000000000000000\n", "ovfb.up")
+    assertTrue(hasCode(c3, "E_INT_OVERFLOW"))
+    c4 = runUpxDiags("x = 0o2000000000000000000000\n", "ovfo.up")
+    assertTrue(hasCode(c4, "E_INT_OVERFLOW"))
+
+    # Trailing identifier on number
+    c5 = runUpxDiags("x = 123abc\n", "trail.up")
+    assertTrue(hasCode(c5, "E_INVALID_NUMBER"))
+
+    # Deprecated f"..." in .up mode
+    c6 = runUpxDiags("s = f\"hi\"\n", "fstr.up")
+    assertTrue(hasCode(c6, "E_DEPRECATED_FSTRING"))
+
+    # Empty template interpolation {}
+    c7 = runUpxDiags("s = `a{}b`\n", "emp.up")
+    assertTrue(hasCode(c7, "E_EMPTY_INTERP"))
+
+    # Unknown escape in triple-quoted string preserved in .up mode
+    outT = runUpxOut("s = \"\"\"a\\qb\"\"\"\nprint(s)\n", "tq.up")
+    assertEq(outT, "a\\qb")
+}
+
+test "v0.5.1 parity: contextual JS/TS keywords as .up identifiers, Set literals {a, b}, and Set key tagging" {
+    src = """
+default = 10
+get = 20
+set = 30
+of = 40
+case = 50
+default += 5
+print(default + get + set + of + case)
+
+a = 1
+b = 2
+s = {a, b}
+print(s.len(), s.has(1), s.has(2), s.has("1"))
+s.add("1")
+print(s.len(), s.has(1), s.has("1"))
+"""
+    out = runUpxOut(src, "ctx.up")
+    assertEq(out, "155\n2 true true false\n3 true true")
+}
+
+test "v0.5.1 parity: class visibility pub/priv/prot, associated types, and static/get/set runtime" {
+    d1 = runUpxDiags("class A { priv x: int = 1 }\nfunc main() { a = A(); print(a.x) }\n", "vis1.up")
+    assertTrue(hasCode(d1, "E_PRIVATE_MEMBER"))
+    d2 = runUpxDiags("class A { priv x: int = 1 }\nfunc main() { a = A(); a.x = 2 }\n", "vis2.up")
+    assertTrue(hasCode(d2, "E_PRIVATE_MEMBER"))
+    d3 = runUpxDiags("class A { priv func f() -> int { return 1 } }\nfunc main() { a = A(); print(a.f()) }\n", "vis3.up")
+    assertTrue(hasCode(d3, "E_PRIVATE_MEMBER"))
+    d4 = runUpxDiags("class A { prot x: int = 1 }\nfunc main() { a = A(); print(a.x) }\n", "vis4.up")
+    assertTrue(hasCode(d4, "E_PRIVATE_MEMBER"))
+    d5 = runUpxDiags("func main() { b = true < \"x\"; print(b) }\n", "ord.up")
+    assertTrue(hasCode(d5, "E_TYPE_MISMATCH"))
+
+    # Valid subclass protected access + associated type + nil arrow fn
+    dOk = runUpxDiags("""
+interface Container {
+    type Item
+    func size() -> int
+}
+class Base {
+    prot val: int = 10
+    priv pin: int = 7
+    func getPin() -> int { return this.pin }
+}
+class Sub extends Base {
+    type Item = int
+    func bump() -> int { this.val = this.val + 1; return this.val }
+}
+func logIt(x: int) -> nil => print(x)
+""", "vis_ok.up")
+    assertEq(len(dOk), 0)
+
+    # Static fields/methods + inheritance + get/set accessors (incl. compound assign) in interpreter
+    srcSt = """
+class BaseC {
+    static tag: str = "B"
+    static func getTag() -> str { return BaseC.tag }
+}
+class Counter extends BaseC {
+    static count: int = 5
+    static func inc(n: int) -> int {
+        Counter.count += n
+        return Counter.count
+    }
+    _v: int = 10
+    get value() -> int { return this._v * 2 }
+    set value(nv: int) { this._v = nv }
+}
+print(Counter.count, Counter.inc(3), Counter.count, Counter.tag, Counter.getTag())
+c = Counter()
+print(c.value)
+c.value = 21
+print(c.value)
+c.value += 1
+print(c.value)
+"""
+    assertEq(runUpxOut(srcSt, "static_gs.upx"), "5 8 8 B B\n20\n42\n86")
+}
+
+test "v0.5.1 parity: extended UpQuery (join, left join, cross join, group by, having, multi-orderby, distinct)" {
+    src = """
+class User { id: int; name: str; dept: str; score: int }
+class Role { uid: int; title: str }
+users = [
+    User(1, "Ada", "eng", 90),
+    User(2, "Bob", "eng", 90),
+    User(3, "Cy", "ops", 70),
+    User(4, "Dan", "eng", 80)
+]
+roles = [Role(1, "lead"), Role(2, "dev")]
+
+qJoin = from u in users join r in roles on u.id == r.uid orderby u.id asc select u.name + ":" + r.title
+print(qJoin.join(","))
+
+qLeft = from u in users left join r in roles on u.id == r.uid where u.id <= 3 select u.name + ":" + (r == nil ? "none" : r.title)
+print(qLeft.join(","))
+
+qGrp = from u in users groupby u.dept into g having g.count() >= 2 select g.key + "=" + str(g.count()) + ":" + str(g.count((x) => x.score >= 90)) + ":" + str(g.items().len()) + ":" + str(g.sum((x) => x.score)) + ":" + str(g.min((x) => x.score)) + ":" + str(g.max((x) => x.score)) + ":" + str(int(g.avg((x) => x.score)))
+print(qGrp.join(","))
+
+qGrp2 = from u in users group u.score by u.dept into g orderby g.key asc select g.key + ":" + str(g.sum())
+print(qGrp2.join(","))
+
+qCross = from a in [1, 2] cross join b in ["x", "y"] select str(a) + b
+print(qCross.join(","))
+
+qFrom2 = from a in [1, 2] from b in [10, 20] skip 1 take 2 select a + b
+print(qFrom2.join(","))
+
+qOrd = from u in users where u.dept == "eng" orderby u.score desc, u.name asc select u.name
+print(qOrd.join(","))
+
+qDist = from u in users select distinct u.dept
+print(qDist.join(","))
+"""
+    out = runUpxOut(src, "uq.up")
+    assertEq(out, "Ada:lead,Bob:dev\nAda:lead,Bob:dev,Cy:none\neng=3:2:3:260:80:90:86\neng:260,ops:70\n1x,1y,2x,2y\n21,12\nAda,Bob,Dan\neng,ops")
+}
+
+test "v0.5.1 parity: extended format specs and v0.5.1 stdlib (file.mode/mtime, encoding, regex, crypto, jsonl, ini, math, log, cancel, pipe)" {
+    td = file.tempDir() + "/upx_v051_parity_" + str(os.pid())
+    _ = file.mkdirAll(td)
+    p = td + "/f.txt"
+    _ = file.writeAll(p, "hi")
+
+    src = """
+import file
+import math
+import encoding
+import regex
+import crypto
+import jsonl
+import ini
+import log
+import cancel
+import pipe
+import time
+
+import io
+import bytes
+
+n = 42
+neg = -42
+big = 1234567
+f = 1234.5
+nf = -0.05
+s = "hello"
+print(`{n:b}|{n:o}|{n:05d}|{n:+d}|{n: d}|{neg:+d}|{big:,d}|{neg:+06d}`)
+print(`{n:>6}|{n:<6}|{n:^6}|{n:*>5}|{f:,.2f}|{f:+9.2f}|{f:09.2f}|{f:.2e}|{nf:.2E}|{s:.3}|{s:<7}|{s:^7}`)
+print(math.tau() > 6.28, math.cbrt(27.0) > 2.99, math.cbrt(0.0), math.cbrt(-8.0) < -1.99, math.sign(-5.0), math.sign(5.0), math.sign(0.0), math.sinh(0.0), math.cosh(0.0))
+print(encoding.base64Decode(encoding.base64Encode("upx")), encoding.base64UrlDecode(encoding.base64UrlEncode("a+b/c")), encoding.hexDecode(encoding.hexEncode("ab")), encoding.utf8Valid("한글"))
+bOk = bytes.fromStr("ok")
+print(encoding.base32Decode(encoding.base32Encode("ok")), encoding.base32DecodeBytes(encoding.base32EncodeBytes(bOk)).toStr(), encoding.base58Decode(encoding.base58Encode("ok")), encoding.base58DecodeBytes(encoding.base58EncodeBytes(bOk)).toStr())
+print(encoding.zigzagDecode(encoding.zigzagEncode(-7)), encoding.varintDecode(encoding.varintEncode(300)))
+print(regex.match("[0-9]+", "a123b"), regex.findAll("[0-9]+", "a12b34").join(","), regex.replace("[0-9]+", "a12b34", "X"), regex.replace("[0-9]+", "abc", "X"), regex.split("[,;]", "a,b;c").join("|"))
+k32 = "01234567890123456789012345678901"
+n12 = "012345678901"
+ct = crypto.aeadSeal(k32, n12, "ad", "68656c6c6f")
+print(crypto.aeadVerify(k32, n12, "ad", ct), crypto.aeadOpen(k32, n12, "ad", ct), len(crypto.chacha20Hex(k32, n12, 1, "abcd")) > 0, crypto.chacha20Xor(k32, n12, 1, crypto.chacha20Xor(k32, n12, 1, "hi")))
+jl = jsonl.parse("{\\"a\\":1}\\n{\\"a\\":2}\\n")
+print(jl.len(), len(jsonl.stringify(jl)) > 0)
+inJ = ini.parse("[sec]\\nk = v\\n")
+print(inJ.get("sec").get("k").asStr(), len(ini.stringify(inJ)) > 0)
+log.info("ready")
+log.warn("w")
+log.error("e")
+log.debug("d")
+io.print("iop")
+tok = cancel.new()
+cancel.cancel(tok)
+print(cancel.isCancelled(tok))
+pp = pipe.new()
+pipe.send(pp, 77)
+print(pipe.recv(pp))
+pipe.close(pp)
+print(pipe.isClosed(pp))
+stMix = {1, 1.5, true, false, nil, "1"}
+print(stMix.len(), stMix.has(1.5), stMix.has(true), stMix.has(nil))
+time.sleepSec(0)
+"""
+    out = runUpxOut(src, "std.up")
+    lines = out.split("\n")
+    assertEq(lines[0], "101010|52|00042|+42| 42|-42|1,234,567|-00042")
+    assertEq(lines[1], "    42|42    |  42  |***42|1,234.50| +1234.50|001234.50|1.23e+03|-5.00E-02|hel|hello  | hello ")
+    assertEq(lines[2], "true true 0 true -1 1 0 0 1")
+    assertEq(lines[3], "upx a+b/c ab true")
+    assertEq(lines[4], "ok ok ok ok")
+    assertEq(lines[5], "-7 300")
+    assertEq(lines[6], "true 12,34 aXb34 abc a|b|c")
+    assertEq(lines[7], "true 68656c6c6f true hi")
+    assertEq(lines[8], "2 true")
+    assertEq(lines[9], "v true")
+    assertEq(lines[10], "[INFO] ready")
+    assertEq(lines[11], "[WARN] w")
+    assertEq(lines[12], "[ERROR] e")
+    assertEq(lines[13], "[DEBUG] d")
+    assertEq(lines[14], "iop")
+    assertEq(lines[15], "true")
+    assertEq(lines[16], "77")
+    assertEq(lines[17], "true")
+    assertEq(lines[18], "6 true true true")
+
+    # Verify file.mode / file.mtime / file.setMtime via upx
+    fSrc = "import file\np = \"" + p.replace("\\", "/") + "\"\nprint(file.fileSize(p), file.mode(p) >= 0, file.setMtime(p, 1700000000), file.mtime(p))\n"
+    assertEq(runUpxOut(fSrc, "fstat.up"), "2 true true 1700000000")
+    _ = file.removeAll(td)
+}
+
+test "v0.5.1 cross-repo differential: native up == upx identical stdout" {
+    upBin = os.lookPath("up")
+    if upBin == "" { return }
+    prog = """
+func main() {
+    print(2 ** 3 ** 2, 2 * 3 ** 2, -2 ** 2)
+    acc = 0
+    for i in 1..5 { acc += i }
+    inc = 0
+    for j in 1..=5 { inc += j }
+    print(acc, inc)
+    n = 42
+    big = 1234567
+    f = 1234.5
+    s = "hello"
+    print(`{n:b}|{n:o}|{n:05d}|{n:+d}|{big:,d}|{f:,.2f}|{s:.3}`)
+    a = 10
+    b = 20
+    st = {a, b}
+    print(st.len(), st.has(10), st.has(30))
+}
+"""
+    td = file.tempDir() + "/upx_diff_native_" + str(os.pid())
+    _ = file.mkdirAll(td)
+    srcPath = td + "/prog.up"
+    _ = file.writeAll(srcPath, prog)
+    rUp = process.run([upBin, "run", srcPath], td, "", 30000)
+    assertEq(rUp.code(), 0)
+    upOut = rUp.stdout().trim().replace("\r\n", "\n")
+    upxOut = runUpxOut(prog, srcPath)
+    assertEq(upxOut, upOut)
+    _ = file.removeAll(td)
+}

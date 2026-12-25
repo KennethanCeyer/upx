@@ -275,6 +275,12 @@ func usParseStmt(p: UsParser) -> int {
 ## Inner statement dispatcher invoked under the parser nesting depth guard.
 func usParseStmtInner(p: UsParser, t: Tok) -> int {
     if t.kind == TokKind.Ident { return usParseIdentStmt(p, t) }
+    if p.sc.isUpMode && usIsIdentLike(t.kind) && t.kind != TokKind.Ident {
+        pkU = p.peekKind()
+        if pkU == TokKind.Assign || pkU == TokKind.Comma || usIsAssignOp(pkU) || (pkU == TokKind.Colon && t.kind != UsTok.KwDefault) {
+            return usParseIdentStmt(p, t)
+        }
+    }
     ctrl = usParseControlStmt(p, t)
     if ctrl >= 0 { return ctrl }
     if t.kind == TokKind.LBrace { return p.parseBlock(1) }

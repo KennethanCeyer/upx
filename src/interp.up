@@ -392,6 +392,7 @@ class UsInterp {
     recvFuncs: Map<str, int>
     # Class declarations: clsName -> nodeId
     clsDecls: Map<str, int>
+    staticObjs: Map<str, int>
     # Host callbacks for game engine embedding: name -> hostId
     hostFns: Map<str, int>
     hostLog: List<str>
@@ -461,6 +462,7 @@ class UsInterp {
         this.frozenByteBufs = Map<int, bool>()
         this.recvFuncs = Map<str, int>()
         this.clsDecls = Map<str, int>()
+        this.staticObjs = Map<str, int>()
         this.hostFns = Map<str, int>()
         this.hostLog = List<str>()
         this.outputs = List<str>()
@@ -535,6 +537,21 @@ class UsInterp {
         this.envDefine(0, "csv", vObjRef(this.newObj("CsvMod"), "CsvMod"))
         this.envDefine(0, "io", vObjRef(this.newObj("IoMod"), "IoMod"))
         this.envDefine(0, "regex", vObjRef(this.newObj("RegexMod"), "RegexMod"))
+        this.envDefine(0, "jsonl", vObjRef(this.newObj("JsonlMod"), "JsonlMod"))
+        this.envDefine(0, "ini", vObjRef(this.newObj("IniMod"), "IniMod"))
+        this.envDefine(0, "log", vObjRef(this.newObj("LogMod"), "LogMod"))
+        this.envDefine(0, "cancel", vObjRef(this.newObj("CancelMod"), "CancelMod"))
+        this.envDefine(0, "pipe", vObjRef(this.newObj("PipeMod"), "PipeMod"))
+    }
+
+    ## Returns a type-tagged key string for Set elements so `1` and `"1"` never collide.
+    func setKeyForVal(v: UsVal) -> str {
+        if v.kind == ValKind.VInt { return "i:" + str(v.iv) }
+        if v.kind == ValKind.VFloat { return "f:" + str(v.fv) }
+        if v.kind == ValKind.VStr { return "s:" + v.sv }
+        if v.kind == ValKind.VBool { if v.bv { return "b:1" }; return "b:0" }
+        if v.kind == ValKind.VNil { return "n:nil" }
+        return "o:" + this.valToStr(v)
     }
 
     ## Allocates a new Pipe/Chan box and returns its arena id.

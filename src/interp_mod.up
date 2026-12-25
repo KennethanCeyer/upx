@@ -158,7 +158,19 @@ func interpIntToBase(v: int, base: int, upper: bool, alt: bool) -> str {
     return sb.str()
 }
 
-## Formats a value with a Python/up-style format specifier (`:.2f`, `:x`, `:#X`, `:b`, `:o`, `:05`, `:>8`, `:<8`, `:^8`).
+## Inserts ASCII comma thousands separators into a decimal digit string.
+func interpFmtGroupCommas(digits: str) -> str {
+    n = len(digits)
+    if n <= 3 { return digits }
+    sb = StrBuf()
+    for i in range(n) {
+        if i > 0 && ((n - i) % 3) == 0 { sb.appendByte(byte(44)) }
+        sb.appendByte(byte(digits.byteAt(i)))
+    }
+    return sb.str()
+}
+
+## Formats a value with full up v0.5.1 / Python-style format specifiers (`:.2f`, `:,.2f`, `:x`, `:#X`, `:b`, `:o`, `:05d`, `:+d`, `: d`, `:,d`, `:.2e`, `:.2E`, `:>8`, `:<8`, `:^8`, `:.3`).
 func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
     if !rawSpec.startsWith(":") { return vm.valToStr(val) }
     spec = rawSpec.readN(1, len(rawSpec) - 1).toStr()
@@ -182,9 +194,16 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
             pos += 1
         }
     }
+    signCh = ""
+    if pos < sn && (spec.byteAt(pos) == 43 || spec.byteAt(pos) == 45 || spec.byteAt(pos) == 32) {
+        signCh = spec.readN(pos, 1).toStr()
+        pos += 1
+    }
     alt = false
     if pos < sn && spec.byteAt(pos) == 35 { alt = true; pos += 1 }
+    zeroPad = false
     if pos < sn && spec.byteAt(pos) == 48 && align == "" {
+        zeroPad = true
         fill = "0"
         align = ">"
         pos += 1
@@ -193,6 +212,8 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
     while pos < sn && spec.byteAt(pos) >= 48 && spec.byteAt(pos) <= 57 { pos += 1 }
     width = 0
     if pos > wStart { width = spec.readN(wStart, pos - wStart).toStr().toInt() }
+    useComma = false
+    if pos < sn && spec.byteAt(pos) == 44 { useComma = true; pos += 1 }
     prec = -1
     if pos < sn && spec.byteAt(pos) == 46 {
         pos += 1
@@ -204,11 +225,42 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
     kind = ""
     if pos < sn { kind = spec.readN(pos, 1).toStr() }
     out = ""
-    if kind == "f" {
+    prefix = ""
+    isNum = val.kind == ValKind.VInt || val.kind == ValKind.VFloat
+    if kind == "f" || kind == "F" {
         pVal = prec
         if pVal < 0 { pVal = 6 }
         if pVal > 64 { pVal = 64 }
-        out = vNum(val).toFloat(pVal)
+        nv = vNum(val)
+        if nv < 0.0 { prefix = "-"; nv = -nv }
+        else if signCh == "+" { prefix = "+" }
+        else if signCh == " " { prefix = " " }
+        out = nv.toFloat(pVal)
+        if useComma {
+            dot = out.indexOf(".")
+            if dot >= 0 { out = interpFmtGroupCommas(out.slice(0, dot)) + out.slice(dot, len(out)) }
+            else { out = interpFmtGroupCommas(out) }
+        }
+    } else if kind == "e" || kind == "E" {
+        pVal = prec
+        if pVal < 0 { pVal = 6 }
+        if pVal > 64 { pVal = 64 }
+        nv = vNum(val)
+        if nv < 0.0 { prefix = "-"; nv = -nv }
+        else if signCh == "+" { prefix = "+" }
+        else if signCh == " " { prefix = " " }
+        exp = 0
+        mant = nv
+        if mant > 0.0 && mant == mant && (mant - mant) == 0.0 {
+            while mant >= 10.0 { mant = mant / 10.0; exp += 1 }
+            while mant < 1.0 { mant = mant * 10.0; exp -= 1 }
+        }
+        eSign = "+"
+        eMag = exp
+        if eMag < 0 { eSign = "-"; eMag = -eMag }
+        eStr = str(eMag)
+        if len(eStr) == 1 { eStr = "0" + eStr }
+        out = mant.toFloat(pVal) + kind + eSign + eStr
     } else if kind == "x" {
         out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 16, false, alt)
     } else if kind == "X" {
@@ -217,12 +269,31 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
         out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 2, false, alt)
     } else if kind == "o" {
         out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 8, false, alt)
+    } else if kind == "d" || (isNum && (signCh != "" || useComma || zeroPad)) {
+        iv = interpSafeFloatToInt(vNum(val))
+        if iv < 0 { prefix = "-"; out = str(0 - iv) }
+        else {
+            if signCh == "+" { prefix = "+" }
+            else if signCh == " " { prefix = " " }
+            out = str(iv)
+        }
+        if useComma { out = interpFmtGroupCommas(out) }
     } else {
         out = vm.valToStr(val)
+        if prec >= 0 && !isNum && prec < len(out) {
+            out = out.slice(0, prec)
+        }
     }
+    if zeroPad && prefix != "" && width > len(prefix) + len(out) {
+        padN = width - len(prefix) - len(out)
+        pL = ""
+        for _ in range(padN) { pL = pL + "0" }
+        return prefix + pL + out
+    }
+    out = prefix + out
     if width > len(out) {
         padN = width - len(out)
-        if align == "<" {
+        if align == "<" || (align == "" && !isNum) {
             for _ in range(padN) { out = out + fill }
         } else if align == "^" {
             leftN = padN / 2
