@@ -414,11 +414,12 @@ jobs:
             --clientId $env:AZURE_AD_APPLICATION_CLIENT_ID `
             --clientSecret $env:AZURE_AD_APPLICATION_SECRET
           $ErrorActionPreference = "Continue"
-          $pubOut = (& msstore publish $Msix.FullName -id $env:MSSTORE_PRODUCT_ID 2>&1 | Tee-Object -Variable _pubLines | Out-String)
+          $pubOut = (& msstore publish $Msix.FullName -id $env:MSSTORE_PRODUCT_ID 2>&1 | Out-String)
           $pubExit = $LASTEXITCODE
           $ErrorActionPreference = "Stop"
+          Write-Host $pubOut
           if ($pubExit -ne 0) {
-            if ($pubOut -match "must be uniquely identified by their full names") {
+            if ($pubOut -match "uniquely identified" -or $pubOut -match "two packages") {
               Write-Host "Package version is already published in Microsoft Store; skipping duplicate Store submission."
               exit 0
             }
