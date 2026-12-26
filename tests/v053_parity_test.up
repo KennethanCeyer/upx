@@ -1,0 +1,320 @@
+# Comprehensive up v0.5.3 <-> upx v0.2.3 syntax, semantics, and stdlib parity test suite.
+
+import UsInterp from interp
+import sandboxStrict, sandboxTrusted from sandbox
+import usParseSource from upx_parser
+import usCheckProgram from upx_types
+import TypeRegistry from upx_d_type
+import UsScanner from upx_lexer
+import TokKind from token
+import bcCompileProgram, bcRun from bytecode
+
+## Runs source in UsInterp under strict or trusted sandbox policy.
+func v053Run(src: str, fname: str, trusted: bool) -> UsInterp {
+    pol = sandboxStrict()
+    if trusted { pol = sandboxTrusted() }
+    vm = UsInterp(src, fname, pol)
+    vm.runProgram()
+    return vm
+}
+
+test "v0.5.3 parity: unary plus preserves int across interp and bytecode VM, enum unary +, INT64_MIN" {
+    src = """
+enum PosE {
+    A = +1,
+    B,
+    C = +10,
+    Min = -9223372036854775808
+}
+func calc(x: int) -> int {
+    return +x + (+5)
+}
+func main() {
+    a = +42
+    b = +(-7)
+    c = +3.5
+    print(typeof(a), a, b, c, calc(7), int(PosE.A), int(PosE.B), int(PosE.C))
+    m = -9223372036854775808
+    print(m < 0)
+}
+"""
+    vm = v053Run(src, "unary_plus.up", false)
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "int 42 -7 3.5 12 1 2 10")
+    assertEq(vm.outputs[1], "true")
+
+    # Bytecode VM also compiles unary +
+    bcSrc = "func f(x: int) -> int { return +x + (+10) }\nprint(f(32))\n"
+    p = usParseSource(bcSrc, "unary_plus_bc.up")
+    ch = bcCompileProgram(p, "unary_plus_bc.up")
+    assertTrue(ch.ok)
+    bcOuts = List<str>()
+    errBc = bcRun(ch, sandboxStrict(), bcOuts)
+    assertEq(errBc, "")
+    assertEq(bcOuts[0], "42")
+}
+
+test "v0.5.3 parity: block @c.extern, interface default bodies, generic multi-bounds, and Set compound elements" {
+    src = """
+@c.extern(lib = "libc.so.6") {
+    pub func abs(x: int) -> int
+    @c.extern(sym = "strlen")
+    func myLen(s: str) -> int
+}
+interface Printable {
+    func show() -> str => "ok"
+}
+func keep<T: Printable + Printable>(x: T) -> T {
+    return x
+}
+x = 10
+y = 20
+s = { x + 1, y * 2, x + 1 }
+print(s.len(), s.has(11), s.has(40))
+"""
+    p = usParseSource(src, "decl_set_parity.up")
+    assertEq(len(p.errs), 0)
+    vm = v053Run(src, "decl_set_parity.up", false)
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "2 true true")
+}
+
+test "v0.5.3 parity: template filter precedence, non-string filter coercion, and format spec float/INT64_MIN fixes" {
+    src = """
+opt: str? = nil
+flag = false
+print(`{opt ?? "hello" | upper}`)
+print(`{flag ? "a" : "  hi  " | trim | upper}`)
+print(`{42 | padLeft(5, "0")}`)
+print(`{42 | upper}`)
+print(`{3.5:06}`)
+print(`{3.5:+}`)
+print(`{1234.5:,}`)
+print(`{3.14159:.2}`)
+mn = -9223372036854775808
+print(`{mn:x}`, `{mn:d}`)
+infV = 1e308 * 10.0
+nanV = infV - infV
+print(nanV.isNaN(), infV.isInf(), (1.5).isFinite())
+"""
+    vm = v053Run(src, "fmt_tpl_parity.up", false)
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "HELLO")
+    assertEq(vm.outputs[1], "HI")
+    assertEq(vm.outputs[2], "00042")
+    assertEq(vm.outputs[3], "42")
+    assertEq(vm.outputs[4], "0003.5")
+    assertEq(vm.outputs[5], "+3.5")
+    assertEq(vm.outputs[6], "1,234.5")
+    assertEq(vm.outputs[7], "3.14")
+    assertEq(vm.outputs[8], "-8000000000000000 -9223372036854775808")
+    assertEq(vm.outputs[9], "true true true")
+}
+
+test "v0.5.3 parity: lexer 1e_5 consumption and based overflow produces 0" {
+    sc1 = UsScanner("x = 1e_5\ny = 1\n", "bad_exp.up")
+    hasStray = false
+    while true {
+        tk = sc1.nextTok()
+        if tk.val == "_5" { hasStray = true }
+        if tk.kind == TokKind.EOF { break }
+    }
+    assertTrue(len(sc1.diags) > 0)
+    assertFalse(hasStray)
+
+    sc2 = UsScanner("x = 0x10000000000000000\n", "hex_ovf.up")
+    seenZero = false
+    while true {
+        tk2 = sc2.nextTok()
+        if tk2.kind == TokKind.Int && tk2.val == "0" { seenZero = true }
+        if tk2.kind == TokKind.EOF { break }
+    }
+    assertTrue(len(sc2.diags) > 0)
+    assertTrue(seenZero)
+}
+
+test "v0.5.3 parity: stdlib crypto, compress bounded, encoding, json.escape, strings UTF-8, csv/jsonl, file.copyDir, process, http.requestTls" {
+    src = """
+import crypto
+import bytes
+import compress
+import encoding
+import json
+import strings
+import csv
+import jsonl
+import file
+import os
+import process
+import http
+
+# crypto HMAC-SHA1 & HKDF-SHA256
+mac = crypto.hmacSha1HexBytes(bytes.fromStr("Jefe"), bytes.fromStr("what do ya want for nothing?"))
+print(mac)
+ikm = bytes.fromHex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+salt = bytes.fromHex("000102030405060708090a0b0c")
+info = bytes.fromHex("f0f1f2f3f4f5f6f7f8f9")
+okm = crypto.hkdfSha256(ikm, salt, info, 42)
+print(okm.toHex())
+
+# compress bounded & deflate/inflate
+payload = bytes.fromStr("AAAA".repeat(100))
+rawDef = compress.deflateBytes(payload, 6)
+zlibDef = compress.zlibCompressBytes(payload)
+gzipDef = compress.gzipCompressBytes(payload)
+print(compress.inflate(rawDef).len(), compress.inflateBounded(rawDef, 400).len(), compress.zlibDecompressBounded(zlibDef, 400).len(), compress.gzipDecompressBounded(gzipDef, 400).len())
+threw = false
+try { _ = compress.zlibDecompressBounded(zlibDef, 50) } catch e { threw = true }
+print(threw)
+
+# encoding utf8Sanitize, query, utf16le, latin1
+b = bytes.alloc(4)
+b.set(0, 65); b.set(1, 255); b.set(2, 66); b.set(3, 67)
+clean = encoding.utf8Sanitize(b.toStr())
+print(encoding.utf8Valid(clean), clean.startsWith("A"), clean.endsWith("BC"))
+qp = encoding.queryParse("a=1&b=two")
+print(qp.get("a").asStr(), encoding.utf16LeDecode(encoding.utf16LeEncode("hi")), encoding.latin1Decode(encoding.latin1Encode("ok")))
+
+# json.escape
+print(json.escape("a\\\"b\\\\c\\n"))
+
+# strings UTF-8 stepping & width
+s = "A한🚀B"
+print(strings.utf8Next(s, 1), strings.utf8Prev(s, 8), strings.displayWidth(s), strings.truncateWidth(s, 3))
+
+# csv & jsonl
+recs = csv.parseRecords("k,v\\nx,1\\n")
+typed = csv.parseTyped("k,v\\nx,42\\n")
+print(recs.len(), typed.len(), jsonl.count("{\\\"a\\\":1}\\n{\\\"a\\\":2}\\n"))
+
+# file.copyDir
+base = file.tempDir() + "/upx_v053_copy_" + str(os.pid())
+_ = file.removeAll(base)
+_ = file.mkdirAll(base + "/src/sub")
+_ = file.writeAll(base + "/src/sub/a.txt", "ok-copy")
+print(file.copyDir(base + "/src", base + "/dst"), file.readAll(base + "/dst/sub/a.txt"))
+_ = file.removeAll(base)
+
+# process.runEnv, spawnEnv, runInherit, spawnDetached
+envMap = { "UPX_V053_K": "val053" }
+argv = ["sh", "-c", "printf '%s' \\"$UPX_V053_K\\""]
+okArgv = ["sh", "-c", "exit 0"]
+if os.platform() == "windows" {
+    argv = ["cmd.exe", "/d", "/c", "echo %UPX_V053_K%"]
+    okArgv = ["cmd.exe", "/d", "/c", "exit /b 0"]
+}
+r = process.runEnv(argv, "", envMap, "", 10000)
+cp = process.spawnEnv(argv, "", envMap)
+cp.closeStdin()
+co = cp.read(4096)
+crc = cp.wait()
+cp.close()
+inhRc = process.runInherit(okArgv, "", envMap)
+detPid = process.spawnDetached(okArgv, "", envMap)
+print(r.code(), r.stdout().trim().contains("val053"), crc, co.trim().contains("val053"), inhRc, detPid > 0)
+
+# http.requestTls fail-closed
+hr = http.requestTls("GET", "https://127.0.0.1:1/", {}, "", 500, "/nonexistent/ca.pem", "", "")
+print(hr.status())
+"""
+    p = usParseSource(src, "stdlib_v053.up")
+    assertEq(len(p.errs), 0)
+    tcDiags = usCheckProgram(p, TypeRegistry())
+    assertEq(len(tcDiags), 0)
+    vm = v053Run(src, "stdlib_v053.up", true)
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79")
+    assertEq(vm.outputs[1], "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+    assertEq(vm.outputs[2], "400 400 400 400")
+    assertEq(vm.outputs[3], "true")
+    assertEq(vm.outputs[4], "true true true")
+    assertEq(vm.outputs[5], "1 hi ok")
+    assertEq(vm.outputs[6], "a\\\"b\\\\c\\n")
+    assertEq(vm.outputs[7], "4 4 6 A한")
+    assertEq(vm.outputs[8], "1 1 2")
+    assertEq(vm.outputs[9], "true ok-copy")
+    assertEq(vm.outputs[10], "0 true 0 true 0 true")
+    assertEq(vm.outputs[11], "0")
+}
+
+test "v0.5.3 parity: error paths, sandbox guards, and edge branches across parser, format, and stdlib" {
+    # 1. @c.extern block with sibling annotation, inner @c.extern, and malformed non-func token
+    pBad = usParseSource("@deprecated\n@c.extern(lib = \"libc\") {\n  @inline\n  @c.extern(sym = \"x\")\n  priv func f1() -> int\n  badTok\n}\ninterface I2 { func b() -> int { return 1 } }\n", "cext_edge.up")
+    assertTrue(len(pBad.errs) > 0)
+
+    # 2. Based binary/octal overflow + INT64_MIN format in binary/octal/hex/comma/sign
+    scB = UsScanner("x = 0b10000000000000000000000000000000000000000000000000000000000000000\ny = 0o2000000000000000000000\n", "bin_oct_ovf.up")
+    while true {
+        tk = scB.nextTok()
+        if tk.kind == TokKind.EOF { break }
+    }
+    assertTrue(len(scB.diags) >= 2)
+
+    fmtEdge = """
+mn = -9223372036854775808
+print(`{mn:o}`, `{mn:b}`, `{mn:#X}`, `{1234.5:+,}`, `{-3.5:06}`, `{3.5: }`)
+func addBang(s: str) -> str { return s + "!" }
+opt: str? = nil
+print(`{opt ?? "hi" | upper | addBang}`)
+"""
+    vmF = v053Run(fmtEdge, "fmt_edge.up", false)
+    assertFalse(vmF.hasError)
+    assertTrue(vmF.outputs[0].contains("-1000000000000000000000"))
+    assertEq(vmF.outputs[1], "HI!")
+
+    # 3. Stdlib edge/error branches: hmacSha1Bytes, hkdfSha256 invalid len, queryStringify, bounded compress errors, process no-env, sandbox denials
+    stdEdge = """
+import crypto
+import bytes
+import compress
+import encoding
+import json
+import process
+import http
+import file
+import os
+
+assertEq(crypto.hmacSha1Bytes(bytes.fromStr("k"), bytes.fromStr("m")).len(), 20)
+assertEq(crypto.hkdfSha256(bytes.fromStr("k"), bytes.alloc(0), bytes.alloc(0), 9000).len(), 0)
+jo = json.object()
+jo.setStr("k", "v")
+assertEq(encoding.queryStringify(jo), "k=v")
+
+payload = bytes.fromStr("AAAA".repeat(100))
+rawDef = compress.deflateBytes(payload)
+gzDef = compress.gzipCompressBytes(payload)
+e1 = false
+try { _ = compress.inflateBounded(rawDef, 10) } catch e { e1 = true }
+e2 = false
+try { _ = compress.gzipDecompressBounded(gzDef, 10) } catch e { e2 = true }
+assertTrue(e1 && e2)
+
+okArgv = ["sh", "-c", "exit 0"]
+if os.platform() == "windows" { okArgv = ["cmd.exe", "/d", "/c", "exit /b 0"] }
+assertEq(process.runInherit(okArgv), 0)
+assertTrue(process.spawnDetached(okArgv) > 0)
+print("EDGE_OK")
+"""
+    vmE = v053Run(stdEdge, "std_edge.up", true)
+    assertFalse(vmE.hasError)
+    assertEq(vmE.outputs[0], "EDGE_OK")
+
+    # 4. Sandbox denial on file.copyDir dst and http.requestTls CA/cert/key paths
+    polDeny = sandboxTrusted()
+    polDeny.allowedFsRoots = ["/tmp/only_allowed_v053"]
+    vmDeny1 = UsInterp("import file\n_ = file.copyDir(\"/tmp/only_allowed_v053/a\", \"/etc/nope\")\n", "deny_cp.up", polDeny)
+    vmDeny1.runProgram()
+    assertTrue(vmDeny1.hasError)
+
+    vmDeny2 = UsInterp("import http\n_ = http.requestTls(\"GET\", \"https://127.0.0.1:1/\", {}, \"\", 100, \"/etc/nope\", \"\", \"\")\n", "deny_ca.up", polDeny)
+    vmDeny2.runProgram()
+    assertTrue(vmDeny2.hasError)
+
+    vmDeny3 = UsInterp("import http\n_ = http.requestTls(\"GET\", \"https://127.0.0.1:1/\", {}, \"\", 100, \"\", \"/etc/nope\", \"\")\n", "deny_cert.up", polDeny)
+    vmDeny3.runProgram()
+    assertTrue(vmDeny3.hasError)
+
+    vmDeny4 = UsInterp("import http\n_ = http.requestTls(\"GET\", \"https://127.0.0.1:1/\", {}, \"\", 100, \"\", \"\", \"/etc/nope\")\n", "deny_key.up", polDeny)
+    vmDeny4.runProgram()
+    assertTrue(vmDeny4.hasError)
+}

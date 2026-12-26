@@ -129,12 +129,23 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
 ## Formats an integer in base 2/8/16 with optional uppercase hex and alternate prefix.
 func interpIntToBase(v: int, base: int, upper: bool, alt: bool) -> str {
     neg = v < 0
+    isMin = v == (-9223372036854775807 - 1)
     u = v
-    if neg { u = -v }
+    if neg && !isMin { u = -v }
     digits = "0123456789abcdef"
     if upper { digits = "0123456789ABCDEF" }
     rev = List<int>()
-    if u == 0 {
+    if isMin {
+        # Exact magnitude 2^63 without signed overflow
+        rem0 = (9223372036854775807 % base) + 1
+        carry = rem0 / base
+        rev.push(digits.byteAt(rem0 % base))
+        u = (9223372036854775807 / base) + carry
+        while u > 0 {
+            rev.push(digits.byteAt(u % base))
+            u = u / base
+        }
+    } else if u == 0 {
         rev.push(48)
     } else {
         while u > 0 {
@@ -266,8 +277,12 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
         out = mantOut + kind + eSign + eStr
     } else if kind == "x" || kind == "X" || kind == "b" || kind == "o" {
         iv = interpSafeFloatToInt(vNum(val))
+        isMinV = iv == (-9223372036854775807 - 1)
         magIv = iv
-        if iv < 0 { prefix = "-"; magIv = 0 - iv }
+        if iv < 0 {
+            prefix = "-"
+            if !isMinV { magIv = 0 - iv }
+        }
         else if signCh == "+" { prefix = "+" }
         else if signCh == " " { prefix = " " }
         if alt {
@@ -278,16 +293,41 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
         }
         baseN = 16
         if kind == "b" { baseN = 2 } else if kind == "o" { baseN = 8 }
-        out = interpIntToBase(magIv, baseN, kind == "X", false)
-    } else if kind == "d" || (isNum && (signCh != "" || useComma || zeroPad)) {
+        if isMinV {
+            sMin = interpIntToBase(iv, baseN, kind == "X", false)
+            if sMin.startsWith("-") { out = sMin.slice(1, len(sMin)) } else { out = sMin }
+        } else {
+            out = interpIntToBase(magIv, baseN, kind == "X", false)
+        }
+    } else if kind == "d" || (val.kind == ValKind.VInt && (signCh != "" || useComma || zeroPad)) {
         iv = interpSafeFloatToInt(vNum(val))
-        if iv < 0 { prefix = "-"; out = str(0 - iv) }
+        if iv == (-9223372036854775807 - 1) {
+            prefix = "-"
+            out = "9223372036854775808"
+        } else if iv < 0 { prefix = "-"; out = str(0 - iv) }
         else {
             if signCh == "+" { prefix = "+" }
             else if signCh == " " { prefix = " " }
             out = str(iv)
         }
         if useComma { out = interpFmtGroupCommas(out) }
+    } else if val.kind == ValKind.VFloat && (signCh != "" || useComma || zeroPad || prec >= 0) {
+        nv = vNum(val)
+        if nv < 0.0 { prefix = "-"; nv = -nv }
+        else if signCh == "+" { prefix = "+" }
+        else if signCh == " " { prefix = " " }
+        if prec >= 0 {
+            pVal = prec
+            if pVal > 64 { pVal = 64 }
+            out = nv.toFloat(pVal)
+        } else {
+            out = vm.valToStr(vFloat(nv))
+        }
+        if useComma {
+            dot = out.indexOf(".")
+            if dot >= 0 { out = interpFmtGroupCommas(out.slice(0, dot)) + out.slice(dot, len(out)) }
+            else { out = interpFmtGroupCommas(out) }
+        }
     } else {
         out = vm.valToStr(val)
         if prec >= 0 && !isNum && prec < len(out) {

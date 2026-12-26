@@ -1,6 +1,7 @@
 # upx builtins submodule: shared String & Numeric methods for Interpreter and Bytecode VM.
 
 import bytes
+import math
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vNum, UsInterp from interp
 import v05PushBytes from builtins_v05
 
@@ -208,6 +209,9 @@ func builtinCallNumMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             if canon == "swap_bytes" { return vInt(recv.iv.swapBytes()) }
         }
         if canon == "to_str" || mname == "toString" { return vStr(vm.valToStr(recv)) }
+        if canon == "is_nan" { return vBool(math.isNaN(vNum(recv))) }
+        if canon == "is_inf" { return vBool(math.isInf(vNum(recv))) }
+        if canon == "is_finite" { return vBool(math.isFinite(vNum(recv))) }
         if canon == "to_float" {
             if len(args) >= 1 {
                 precN = args[0].iv

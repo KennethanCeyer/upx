@@ -428,6 +428,11 @@ func usParseUnary(p: UsParser) -> int {
     }
     t = p.curTok
     if tk == TokKind.Minus || tk == TokKind.Plus || tk == TokKind.Bang || tk == TokKind.Tilde || tk == UsTok.KwTypeof || tk == UsTok.KwDelete || tk == UsTok.KwVoid || tk == UsTok.Inc || tk == UsTok.Dec {
+        if tk == TokKind.Minus && p.peekKind() == TokKind.Int && p.peekTok().val == "9223372036854775808" {
+            p.advance()
+            p.advance()
+            return p.addNode(NodeKind.IntLit, "-9223372036854775808", "", 0, -1, -1, -1, t)
+        }
         if p.depth > 256 {
             p.addErr("E_NESTING_LIMIT", "unary operator nesting depth exceeds limit (256)", "flatten deeply nested unary expressions", t)
             p.advance()
@@ -990,58 +995,60 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
 
 ## Builds a lowered template filter expression matching up's `__upTplFilter` semantics.
 func usBuildTplFilterCall(p: UsParser, lhs: int, fn: str, fargs: List<int>, tok: Tok) -> int {
+    strLhs = p.addNode(NodeKind.Call, "str", "", 0, -1, -1, -1, tok)
+    p.pushKid(strLhs, lhs); p.pushS(strLhs, "")
     if fn == "trim" || fn == "upper" || fn == "lower" || fn == "reverse" || fn == "rev" {
         mname = fn
         if fn == "upper" { mname = "toUpper" }
         else if fn == "lower" { mname = "toLower" }
         else if fn == "rev" { mname = "reverse" }
-        return p.addNode(NodeKind.MethodCall, mname, "", 0, lhs, -1, -1, tok)
+        return p.addNode(NodeKind.MethodCall, mname, "", 0, strLhs, -1, -1, tok)
     }
     if fn == "len" {
         cLen = p.addNode(NodeKind.Call, "len", "", 0, -1, -1, -1, tok)
-        p.pushKid(cLen, lhs); p.pushS(cLen, "")
+        p.pushKid(cLen, strLhs); p.pushS(cLen, "")
         return cLen
     }
     if fn == "replace" && len(fargs) >= 2 {
-        mc = p.addNode(NodeKind.MethodCall, "replace", "", 0, lhs, -1, -1, tok)
+        mc = p.addNode(NodeKind.MethodCall, "replace", "", 0, strLhs, -1, -1, tok)
         p.pushKid(mc, fargs[0]); p.pushS(mc, "")
         p.pushKid(mc, fargs[1]); p.pushS(mc, "")
         return mc
     }
     if (fn == "pad_left" || fn == "padLeft") && len(fargs) >= 1 {
-        mc = p.addNode(NodeKind.MethodCall, "padLeft", "", 0, lhs, -1, -1, tok)
+        mc = p.addNode(NodeKind.MethodCall, "padLeft", "", 0, strLhs, -1, -1, tok)
         p.pushKid(mc, fargs[0]); p.pushS(mc, "")
         if len(fargs) >= 2 { p.pushKid(mc, fargs[1]); p.pushS(mc, "") }
         else { p.pushKid(mc, p.addNode(NodeKind.StrLit, " ", "", 0, -1, -1, -1, tok)); p.pushS(mc, "") }
         return mc
     }
     if (fn == "pad_right" || fn == "padRight") && len(fargs) >= 1 {
-        mc = p.addNode(NodeKind.MethodCall, "padRight", "", 0, lhs, -1, -1, tok)
+        mc = p.addNode(NodeKind.MethodCall, "padRight", "", 0, strLhs, -1, -1, tok)
         p.pushKid(mc, fargs[0]); p.pushS(mc, "")
         if len(fargs) >= 2 { p.pushKid(mc, fargs[1]); p.pushS(mc, "") }
         else { p.pushKid(mc, p.addNode(NodeKind.StrLit, " ", "", 0, -1, -1, -1, tok)); p.pushS(mc, "") }
         return mc
     }
     if fn == "truncate" && len(fargs) >= 1 {
-        mc = p.addNode(NodeKind.MethodCall, "slice", "", 0, lhs, -1, -1, tok)
+        mc = p.addNode(NodeKind.MethodCall, "slice", "", 0, strLhs, -1, -1, tok)
         p.pushKid(mc, p.addNode(NodeKind.IntLit, "0", "", 0, -1, -1, -1, tok)); p.pushS(mc, "")
         p.pushKid(mc, fargs[0]); p.pushS(mc, "")
         return mc
     }
     if fn == "default" && len(fargs) >= 1 {
-        # `(lhs == "" ? arg0 : lhs)`
+        # `(str(lhs) == "" ? arg0 : str(lhs))`
         emptyLit = p.addNode(NodeKind.StrLit, "", "", 0, -1, -1, -1, tok)
-        cond = p.addNode(NodeKind.Binary, "==", "", TokKind.Eq, lhs, emptyLit, -1, tok)
-        return p.addNode(UsNode.Ternary, "", "", 0, cond, fargs[0], lhs, tok)
+        cond = p.addNode(NodeKind.Binary, "==", "", TokKind.Eq, strLhs, emptyLit, -1, tok)
+        return p.addNode(UsNode.Ternary, "", "", 0, cond, fargs[0], strLhs, tok)
     }
     if fn == "repeat" && len(fargs) >= 1 {
-        mc = p.addNode(NodeKind.MethodCall, "repeat", "", 0, lhs, -1, -1, tok)
+        mc = p.addNode(NodeKind.MethodCall, "repeat", "", 0, strLhs, -1, -1, tok)
         p.pushKid(mc, fargs[0]); p.pushS(mc, "")
         return mc
     }
     if fn == "quote" {
         qLit = p.addNode(NodeKind.StrLit, "\"", "", 0, -1, -1, -1, tok)
-        s1 = p.addNode(NodeKind.Binary, "+", "", TokKind.Plus, qLit, lhs, -1, tok)
+        s1 = p.addNode(NodeKind.Binary, "+", "", TokKind.Plus, qLit, strLhs, -1, tok)
         return p.addNode(NodeKind.Binary, "+", "", TokKind.Plus, s1, qLit, -1, tok)
     }
     cidF = p.addNode(NodeKind.Call, fn, "", 0, -1, -1, -1, tok)
@@ -1050,10 +1057,75 @@ func usBuildTplFilterCall(p: UsParser, lhs: int, fn: str, fargs: List<int>, tok:
     return cidF
 }
 
+## Returns true when `nid` is a recognized built-in template filter identifier or call.
+func usIsKnownTplFilterNode(p: UsParser, nid: int) -> bool {
+    if nid < 0 || nid >= len(p.nodes) { return false }
+    rn = p.nodes[nid]
+    if rn.kind == NodeKind.Ident {
+        fn = rn.s1
+        return fn == "trim" || fn == "upper" || fn == "lower" || fn == "reverse" || fn == "rev" || fn == "len" || fn == "quote"
+    }
+    if rn.kind == NodeKind.Call {
+        fn = rn.s1
+        return fn == "replace" || fn == "pad_left" || fn == "padLeft" || fn == "pad_right" || fn == "padRight" || fn == "truncate" || fn == "default" || fn == "repeat"
+    }
+    return false
+}
+
+## Peels trailing bitwise-OR template filters off an expression and records them in order.
+func usPeelTplFilterChain(p: UsParser, nid: int, filtersOut: List<int>) -> int {
+    if nid < 0 || nid >= len(p.nodes) { return nid }
+    n = p.nodes[nid]
+    if n.kind == NodeKind.Binary && n.i1 == TokKind.Pipe && n.b >= 0 {
+        if usIsKnownTplFilterNode(p, n.b) {
+            base = usPeelTplFilterChain(p, n.a, filtersOut)
+            filtersOut.push(n.b)
+            return base
+        }
+        subFilters = List<int>()
+        base2 = usPeelTplFilterChain(p, n.a, subFilters)
+        if len(subFilters) > 0 {
+            for si in range(len(subFilters)) { filtersOut.push(subFilters[si]) }
+            filtersOut.push(n.b)
+            return base2
+        }
+    }
+    return nid
+}
+
 ## Lowers `{expr | trim | upper | replace("a", "b")}` filter chains parsed as bitwise-OR inside template interpolations.
 func usLowerTplFilters(p: UsParser, nid: int) -> int {
     if nid < 0 || nid >= len(p.nodes) { return nid }
     n = p.nodes[nid]
+    # Lift trailing filter chains from lower-precedence `??`, `||`, `&&`, and ternary `?:` so `{a ?? b | upper}` means `(a ?? b) | upper`
+    if n.kind == NodeKind.Binary && (n.i1 == UsTok.Nullish || n.i1 == TokKind.QuestionQuestion || n.i1 == TokKind.Or || n.i1 == TokKind.And || n.i1 == TokKind.QuestionColon) && n.b >= 0 {
+        lifted = List<int>()
+        newRhs = usPeelTplFilterChain(p, n.b, lifted)
+        if len(lifted) > 0 {
+            p.nodes[nid].b = newRhs
+            cur = nid
+            for li in range(len(lifted)) {
+                fnNode = p.nodes[lifted[li]]
+                if fnNode.kind == NodeKind.Call { cur = usBuildTplFilterCall(p, cur, fnNode.s1, fnNode.kids, p.prevTok) }
+                else { cur = usBuildTplFilterCall(p, cur, fnNode.s1, List<int>(), p.prevTok) }
+            }
+            return cur
+        }
+    }
+    if n.kind == UsNode.Ternary && n.c >= 0 {
+        liftedT = List<int>()
+        newElse = usPeelTplFilterChain(p, n.c, liftedT)
+        if len(liftedT) > 0 {
+            p.nodes[nid].c = newElse
+            curT = nid
+            for li in range(len(liftedT)) {
+                fnNodeT = p.nodes[liftedT[li]]
+                if fnNodeT.kind == NodeKind.Call { curT = usBuildTplFilterCall(p, curT, fnNodeT.s1, fnNodeT.kids, p.prevTok) }
+                else { curT = usBuildTplFilterCall(p, curT, fnNodeT.s1, List<int>(), p.prevTok) }
+            }
+            return curT
+        }
+    }
     if n.kind == NodeKind.Binary && n.i1 == TokKind.Pipe && n.b >= 0 {
         rn = p.nodes[n.b]
         if rn.kind == NodeKind.Ident {
@@ -1772,9 +1844,11 @@ func usParseObjectLit(p: UsParser) -> int {
             if p.curTok.startByte == objBefore && p.curTok.kind != TokKind.EOF { p.adv() }
             continue
         }
-        # Non-key expression set literal element (e.g. `{ -1, -2 }`, `{ true, false, nil }`)
+        # Non-key expression set literal element (e.g. `{ -1, -2 }`, `{ true, false, nil }`, `{ x + 1, y * 2 }`)
         isLitKw = p.curTok.kind == TokKind.KwTrue || p.curTok.kind == TokKind.KwFalse || p.curTok.kind == TokKind.KwNil
-        if mflags == 0 && ((!usIsIdentLike(p.curTok.kind) && p.curTok.kind != TokKind.Str && p.curTok.kind != TokKind.Int && p.curTok.kind != TokKind.Float) || (isLitKw && p.peekKind() != TokKind.Colon)) {
+        nkObj = p.peekKind()
+        isCompoundElem = (p.curTok.kind == TokKind.Str || p.curTok.kind == TokKind.Int || p.curTok.kind == TokKind.Float || usIsIdentLike(p.curTok.kind)) && nkObj != TokKind.Colon && nkObj != TokKind.Comma && nkObj != TokKind.RBrace && nkObj != TokKind.LParen && nkObj != TokKind.Lt
+        if mflags == 0 && ((!usIsIdentLike(p.curTok.kind) && p.curTok.kind != TokKind.Str && p.curTok.kind != TokKind.Int && p.curTok.kind != TokKind.Float) || (isLitKw && nkObj != TokKind.Colon) || isCompoundElem) {
             keUp = p.parseAssignExpr()
             if p.curTok.kind == TokKind.Colon {
                 p.adv()

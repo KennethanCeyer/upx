@@ -1847,13 +1847,13 @@ class UsTypeChecker {
             } else if modIdent == "date" {
                 return "Date"
             } else if modIdent == "process" {
-                if mname == "run" { return "ProcessResult" }
-                if mname == "spawn" { return "ChildProcess" }
-                if mname == "exec" { return "int" }
+                if mname == "run" || canon == "run_env" { return "ProcessResult" }
+                if mname == "spawn" || canon == "spawn_env" { return "ChildProcess" }
+                if mname == "exec" || canon == "run_inherit" || canon == "spawn_detached" || canon == "spawn_bg" || canon == "kill_group" { return "int" }
                 if mname == "capture" { return "str" }
             } else if modIdent == "http" {
                 if mname == "bind" { return "HttpServer" }
-                if mname == "request" || mname == "get" || mname == "post" || canon == "get_url" || canon == "post_url" || canon == "make_response" { return "HttpResponse" }
+                if mname == "request" || canon == "request_tls" || mname == "get" || mname == "post" || canon == "get_url" || canon == "post_url" || canon == "make_response" { return "HttpResponse" }
             } else if modIdent == "chan" {
                 if mname == "new" { return "Chan" }
                 if canon == "is_closed" { return "bool" }
@@ -1862,6 +1862,7 @@ class UsTypeChecker {
             } else if modIdent == "regex" {
                 if mname == "compile" { return "Regex" }
                 if canon == "is_match" { return "bool" }
+                if canon == "find_all" || mname == "split" { return "List<str>" }
                 return "str"
             } else if modIdent == "random" {
                 if mname == "bytes" { return "Bytes" }
@@ -1870,19 +1871,20 @@ class UsTypeChecker {
                 if mname == "seed" { return "nil" }
                 return "int"
             } else if modIdent == "strings" {
-                if canon == "utf8_byte_len" || canon == "char_width" || mname == "levenshtein" || mname == "fnv1a64" { return "int" }
+                if canon == "utf8_byte_len" || canon == "char_width" || canon == "utf8_prev" || canon == "utf8_next" || canon == "display_width" || mname == "levenshtein" || mname == "fnv1a64" { return "int" }
                 return "str"
             } else if modIdent == "path" {
                 if canon == "is_abs" { return "bool" }
                 return "str"
             } else if modIdent == "crypto" {
                 if canon == "const_eq" || canon == "aead_verify" || canon == "const_eq_bytes" || canon == "aead_verify_bytes" { return "bool" }
-                if canon.endsWith("_bytes") || canon == "pbkdf2_sha256" || canon == "random_bytes" {
+                if canon.endsWith("_bytes") || canon == "pbkdf2_sha256" || canon == "hkdf_sha256" || canon == "random_bytes" {
                     if canon.contains("_hex_") { return "str" }
                     return "Bytes"
                 }
                 return "str"
             } else if modIdent == "encoding" {
+                if canon == "query_parse" { return "Json" }
                 if canon.endsWith("_decode_bytes") || canon == "utf16_le_encode" || canon == "latin1_encode" || canon == "varint_encode" { return "Bytes" }
                 if canon == "utf8_len" || canon == "varint_decode" || canon == "zigzag_encode" || canon == "zigzag_decode" { return "int" }
                 if canon == "utf8_valid" { return "bool" }
@@ -1897,7 +1899,7 @@ class UsTypeChecker {
                 if canon == "read_all" || canon == "try_read_all" || canon == "temp_dir" || canon == "read_link" || canon == "read_hex" { return "str" }
                 if canon == "read_bytes" || canon == "read_bytes_range" { return "Bytes" }
                 if canon == "list_dir" { return "List<str>" }
-                if canon == "write_all" || canon == "write_bytes" || canon == "write_hex" || canon == "append" || canon == "append_bytes" || canon == "size" { return "int" }
+                if canon == "write_all" || canon == "write_bytes" || canon == "write_ptr" || canon == "write_hex" || canon == "write_byte_list" || canon == "append" || canon == "append_bytes" || canon == "size" || canon == "file_size" || mname == "mode" || mname == "mtime" { return "int" }
                 return "bool"
             } else if modIdent == "os" {
                 if canon == "pid" || canon == "ppid" || canon == "cpu_count" || canon == "rss_bytes" { return "int" }
@@ -1906,7 +1908,7 @@ class UsTypeChecker {
                 if mname == "exit" { return "nil" }
                 return "str"
             } else if modIdent == "time" {
-                if canon == "sleep_ms" || canon == "sleep_us" { return "nil" }
+                if canon == "sleep_ms" || canon == "sleep_us" || canon == "sleep_sec" { return "nil" }
                 return "int"
             } else if modIdent == "io" {
                 if canon == "read_all" || canon == "read_line" { return "str" }
@@ -1923,9 +1925,13 @@ class UsTypeChecker {
                 if canon == "is_nan" || canon == "is_inf" || canon == "is_finite" { return "bool" }
                 if canon == "float_to_bits" || canon == "f32_to_bits" { return "int" }
                 return "float"
-            } else if modIdent == "toml" || modIdent == "yaml" || modIdent == "csv" {
+            } else if modIdent == "toml" || modIdent == "yaml" || modIdent == "csv" || modIdent == "jsonl" || modIdent == "ini" {
+                if canon == "count" { return "int" }
                 if canon == "stringify" || canon == "stringify_tsv" { return "str" }
                 return "Json"
+            } else if modIdent == "json" {
+                if mname == "parse" || mname == "object" || mname == "array" { return "Json" }
+                if mname == "stringify" || mname == "quote" || mname == "escape" { return "str" }
             }
             if recvT == "str" && canon == "read_n" { return "StrSpan" }
             if recvT == "str" && canon == "to_bytes" { return "Bytes" }

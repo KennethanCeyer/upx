@@ -1342,7 +1342,10 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
             }
             return vFloat(-vNum(sub))
         }
-        if n.i1 == TokKind.Plus { return vFloat(vNum(sub)) }
+        if n.i1 == TokKind.Plus {
+            if sub.kind == ValKind.VInt { return sub }
+            return vFloat(vNum(sub))
+        }
         if n.i1 == TokKind.Bang { return vBool(!vIsTruthy(sub)) }
         if n.i1 == TokKind.Tilde { return vInt(~sub.iv) }
         if n.i1 == UsTok.KwTypeof { return vStr(vm.valTypeName(sub)) }

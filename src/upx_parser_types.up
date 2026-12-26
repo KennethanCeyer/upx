@@ -126,7 +126,12 @@ func usParseTypeParamDecls(p: UsParser) -> List<str> {
         tp = p.expectIdentName().val
         if p.curTok.kind == TokKind.KwExtends || p.curTok.kind == TokKind.Colon {
             p.adv()
-            tp = tp + " extends " + p.parseTypeExpr()
+            boundStr = p.parseTypeExpr()
+            while p.curTok.kind == TokKind.Plus {
+                p.adv()
+                boundStr = boundStr + " + " + p.parseTypeExpr()
+            }
+            tp = tp + " extends " + boundStr
         }
         if p.curTok.kind == TokKind.Assign {
             p.adv()

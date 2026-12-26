@@ -10,7 +10,7 @@ import json
 import process
 import crypto
 
-const UPX_CURRENT_VERSION = "0.2.2"
+const UPX_CURRENT_VERSION = "0.2.3"
 const UPX_DEFAULT_REPO = "KennethanCeyer/upx"
 
 ## Represents upx resolved version state and operations.

@@ -131,6 +131,57 @@ func usAttachAnnotations(p: UsParser, anns: List<int>, kind: str, owner: str, ta
 func usParseTopLevel(p: UsParser, testIdx: int) -> int {
     anns = p.parseAnnotations()
     t = p.cur()
+    if len(anns) > 0 && t.kind == TokKind.LBrace {
+        blockCExtern = -1
+        for ai in range(len(anns)) {
+            if p.nodes[anns[ai]].s1 == "c.extern" { blockCExtern = anns[ai] }
+        }
+        if blockCExtern >= 0 {
+            p.adv()
+            blkOut = p.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, t)
+            while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
+                p.skipSemi()
+                if p.curTok.kind == TokKind.RBrace || p.curTok.kind == TokKind.EOF { break }
+                innerAnns = p.parseAnnotations()
+                if p.curTok.kind == TokKind.Ident && (p.curTok.val == "pub" || p.curTok.val == "priv" || p.curTok.val == "prot") && p.peekKind() == TokKind.KwFunc {
+                    p.adv()
+                }
+                if p.curTok.kind != TokKind.KwFunc {
+                    p.addErr("E_PARSE", "expected 'func' inside @c.extern block", "declare C extern functions inside @c.extern(...) { ... }", p.curTok)
+                    p.adv()
+                    continue
+                }
+                fid = p.parseFuncDecl("", false)
+                bn = p.nodes[blockCExtern]
+                mergedId = p.addNode(NodeKind.AnnotationDecl, "c.extern", "", 0, -1, -1, -1, t)
+                for bk in range(len(bn.slist)) {
+                    p.pushS(mergedId, bn.slist[bk])
+                    p.pushT(mergedId, bn.tlist[bk])
+                }
+                fnAnns = List<int>()
+                for bai in range(len(anns)) {
+                    if anns[bai] != blockCExtern { fnAnns.push(anns[bai]) }
+                }
+                for iai in range(len(innerAnns)) {
+                    ian = p.nodes[innerAnns[iai]]
+                    if ian.s1 == "c.extern" {
+                        for ik in range(len(ian.slist)) {
+                            p.pushS(mergedId, ian.slist[ik])
+                            p.pushT(mergedId, ian.tlist[ik])
+                        }
+                    } else {
+                        fnAnns.push(innerAnns[iai])
+                    }
+                }
+                fnAnns.push(mergedId)
+                p.funcs.push(fid)
+                p.attachAnnotations(fnAnns, "func", "", p.nodes[fid].s1, p.nodes[fid].s2)
+                p.pushKid(blkOut, fid)
+            }
+            p.expect(TokKind.RBrace)
+            return blkOut
+        }
+    }
     if t.kind == TokKind.KwImport && p.peekKind() != TokKind.LParen && p.peekKind() != TokKind.Dot {
         iid = p.parseImport()
         p.imports.push(iid)
@@ -611,6 +662,12 @@ func usParseInterface(p: UsParser, isExp: bool) -> int {
         if p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Lt {
             if p.curTok.kind == TokKind.Lt { p.parseTypeParamDecls() }
             sig = p.parseFnSigType(TokKind.Colon)
+            if p.curTok.kind == TokKind.FatArrow {
+                p.adv()
+                _ = p.parseAssignExpr()
+            } else if p.curTok.kind == TokKind.LBrace {
+                _ = p.parseBlock(0)
+            }
             p.pushS(iid, mname + opt)
             p.pushT(iid, sig)
         } else if p.curTok.kind == TokKind.Colon {
@@ -652,10 +709,16 @@ func usParseEnum(p: UsParser) -> int {
                 mval = p.adv().val
             } else if p.curTok.kind == TokKind.Minus {
                 p.adv()
-                nextV = 0 - p.adv().val.toInt()
+                negTok = p.adv()
+                if negTok.val == "9223372036854775808" {
+                    nextV = -9223372036854775807 - 1
+                } else {
+                    nextV = 0 - negTok.val.toInt()
+                }
                 mval = str(nextV)
                 nextV += 1
             } else {
+                if p.curTok.kind == TokKind.Plus { p.adv() }
                 nextV = p.adv().val.toInt()
                 mval = str(nextV)
                 nextV += 1

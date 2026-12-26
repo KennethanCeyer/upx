@@ -359,6 +359,7 @@ class BcCompiler {
         }
         if k == NodeKind.Unary {
             if !this.compileExpr(n.a, dst) { return false }
+            if n.i1 == TokKind.Plus { return true }
             if n.i1 == TokKind.Minus { this.chunk.emit(BcOp.Neg, dst, dst, 0); return true }
             if n.i1 == TokKind.Bang { this.chunk.emit(BcOp.Not, dst, dst, 0); return true }
             this.failed = true

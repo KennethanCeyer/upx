@@ -648,6 +648,7 @@ class UsScanner {
                 raw = this.sliceRaw(st, this.pos)
                 if this.isUpMode && usBasedOverflowsU64(raw, 16) {
                     this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 return Tok(TokKind.Int, lexParseBased(raw, 16), sl, sc, st, this.pos, this.file)
             }
@@ -671,6 +672,7 @@ class UsScanner {
                 raw = this.sliceRaw(st, this.pos)
                 if this.isUpMode && usBasedOverflowsU64(raw, 2) {
                     this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 return Tok(TokKind.Int, lexParseBased(raw, 2), sl, sc, st, this.pos, this.file)
             }
@@ -694,6 +696,7 @@ class UsScanner {
                 raw = this.sliceRaw(st, this.pos)
                 if this.isUpMode && usBasedOverflowsU64(raw, 8) {
                     this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 return Tok(TokKind.Int, lexParseBased(raw, 8), sl, sc, st, this.pos, this.file)
             }
@@ -757,6 +760,9 @@ class UsScanner {
                 isFloat = true
                 this.advByte()
                 if nx1 == 43 || nx1 == 45 { this.advByte() }
+                while this.pos < this.n && (lexIsDigit(this.src.byteAt(this.pos)) || this.src.byteAt(this.pos) == 95) {
+                    this.advByte()
+                }
                 this.diags.push(Diag("E_INVALID_NUMBER", "malformed float exponent in numeric literal", "add exponent digits after 'e'/'E' (e.g. 1e5 or 1e-3)", this.file, sl, sc, st, this.pos))
                 return Tok(TokKind.Float, "0.0", sl, sc, st, this.pos, this.file)
             }
