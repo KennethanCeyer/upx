@@ -312,3 +312,100 @@ func main() {
     assertEq(upxOut, upOut)
     _ = file.removeAll(td)
 }
+
+test "v0.5.2 parity: TryProp single-line, # format, brace escape, filters, \\e, float overflow, and 3-way VM/JIT" {
+    # Float literal overflow diagnostic in .up mode (exact boundary, leading zeros, positive/negative exp)
+    cOvf = runUpxDiags("x = 1e309\n", "fovf.up")
+    assertTrue(hasCode(cOvf, "E_INVALID_NUMBER"))
+    cOvf2 = runUpxDiags("x = 1.7976931348623158e+308\n", "fovf2.up")
+    assertTrue(hasCode(cOvf2, "E_INVALID_NUMBER"))
+    cOkF = runUpxDiags("x = 1.7976931348623156e308\ny = 0.0001e-10\nz = 0.0\n", "fok.up")
+    assertEq(len(cOkF), 0)
+
+    # Single-line TryProp before +, -, ?., ?: plus same-line ternary preserved (including nested/parens)
+    trySrc = """
+func maybe(v: int) -> int? {
+    if v < 0 { return nil }
+    return v
+}
+func calcAdd(x: int) -> int? { return maybe(x)? + 1 }
+func calcSub(x: int) -> int? { return maybe(x)? - 1 }
+func calcSubParen(x: int) -> int? { return (maybe(x)? - (1 + 1)) }
+func calcChain(x: int) -> int? { return maybe(x)? + maybe(x + 1)? }
+func calcElvis(x: int) -> int? { return (maybe(x)? ?: 99) }
+func ternNeg(c: bool) -> int { return c ? -1 : 2 }
+func ternNested(a: bool, b: bool) -> int { return a ? -(b ? 1 : 2) : 3 }
+print(calcAdd(5), calcAdd(-1), calcSub(5), calcSub(-1), calcSubParen(5), calcChain(3), calcElvis(7), ternNeg(true), ternNeg(false), ternNested(true, true))
+"""
+    assertEq(runUpxOut(trySrc, "try_sl.up"), "6 nil 4 nil 3 7 7 -1 2 -1")
+
+    # Format # alternate form, zero-pad, brace escaping, :spec | filter(args), | repeat, \e in triple quotes
+    fmtSrc = """
+n = 255
+small = 15
+neg = -15
+word = "hi"
+esc = \"\"\"\\e[0m\"\"\"
+print(`{n:#x}|{n:#X}|{small:#06x}|{neg:#06x}|{small:+#x}|{small: #x}|{5:#b}|{63:#o}`)
+print(format("{{}} {:#x} {:#06X}", 255, 15))
+print(`{42.0:#.0f}|{1000.0:#.0e}|{255:x | upper}|{255:#x | upper | padLeft(6, "_")}|{word | repeat(3)}`)
+print(esc.byteAt(0), len(esc))
+"""
+    fmtOut = runUpxOut(fmtSrc, "fmt_v052.up").split("\n")
+    assertEq(fmtOut[0], "0xff|0XFF|0x000f|-0x00f|+0xf| 0xf|0b101|0o77")
+    assertEq(fmtOut[1], "{} 0xff 0X000F")
+    assertEq(fmtOut[2], "42.|1.e+03|FF|__0XFF|hihihi")
+    assertEq(fmtOut[3], "27 4")
+
+    # 3-way Bytecode VM + Interpreter + JIT fallback parity for string repeat, **, >>>, //=, .., ..=
+    vmSrc = """
+func main() {
+    s = "ab" * 3
+    s2 = 2 * "xy"
+    s0 = "ab" * -1
+    p = 3 ** 38
+    pf = 2.0 ** 3.0
+    pn = 2 ** -1
+    q = 2
+    q **= 10
+    u = (-1) >>> 60
+    u0 = 7 >>> 0
+    v = -16
+    v >>>= 60
+    fd = 17
+    fd //= 5
+    acc = 0
+    for i in 1..5 { acc += i }
+    inc = 0
+    for j in 1..=5 { inc += j }
+    print(s, s2, len(s0), p, pf, pn, q, u, u0, v, fd, acc, inc)
+}
+"""
+    pVm = usParseSource(vmSrc, "vm_v052.up")
+    assertEq(len(pVm.errs), 0)
+    outI = runUpxOut(vmSrc, "vm_v052.up")
+    assertEq(outI, "ababab xyxy 0 1350851717672992089 8 0.5 1024 15 7 15 3 10 15")
+    # Default fast-path execution (Bytecode VM + JIT) must match interpreter identically
+    vmFast = UsInterp(vmSrc, "vm_v052.up", sandboxTrusted())
+    vmFast.runProgram()
+    assertFalse(vmFast.hasError)
+    assertEq(vmFast.outputs.join("\n"), outI)
+
+    # Edge cases: interpreter break/continue on range-lit loop, 2*str negative/oom, VM error guards
+    edgeSrc = """
+s = 0
+for i in 0..10 {
+    if i == 2 { continue }
+    if i == 6 { break }
+    s += i
+}
+print(s, (-2) * "z")
+"""
+    assertEq(runUpxOut(edgeSrc, "edge_v052.up"), "13 ")
+    vmOom = UsInterp("s = \"abcd\" * 30000000\nprint(s)", "oom_s.up", sandboxTrusted())
+    vmOom.runProgram()
+    assertTrue(vmOom.hasError)
+    vmBadPow = UsInterp("func main() { x = \"a\" ** 2; print(x) }", "bad_pow.up", sandboxTrusted())
+    vmBadPow.runProgram()
+    assertTrue(vmBadPow.hasError)
+}

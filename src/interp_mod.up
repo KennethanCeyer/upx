@@ -236,6 +236,7 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
         else if signCh == "+" { prefix = "+" }
         else if signCh == " " { prefix = " " }
         out = nv.toFloat(pVal)
+        if alt && pVal == 0 && out.indexOf(".") < 0 { out = out + "." }
         if useComma {
             dot = out.indexOf(".")
             if dot >= 0 { out = interpFmtGroupCommas(out.slice(0, dot)) + out.slice(dot, len(out)) }
@@ -260,15 +261,24 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
         if eMag < 0 { eSign = "-"; eMag = -eMag }
         eStr = str(eMag)
         if len(eStr) == 1 { eStr = "0" + eStr }
-        out = mant.toFloat(pVal) + kind + eSign + eStr
-    } else if kind == "x" {
-        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 16, false, alt)
-    } else if kind == "X" {
-        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 16, true, alt)
-    } else if kind == "b" {
-        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 2, false, alt)
-    } else if kind == "o" {
-        out = interpIntToBase(interpSafeFloatToInt(vNum(val)), 8, false, alt)
+        mantOut = mant.toFloat(pVal)
+        if alt && pVal == 0 && mantOut.indexOf(".") < 0 { mantOut = mantOut + "." }
+        out = mantOut + kind + eSign + eStr
+    } else if kind == "x" || kind == "X" || kind == "b" || kind == "o" {
+        iv = interpSafeFloatToInt(vNum(val))
+        magIv = iv
+        if iv < 0 { prefix = "-"; magIv = 0 - iv }
+        else if signCh == "+" { prefix = "+" }
+        else if signCh == " " { prefix = " " }
+        if alt {
+            if kind == "x" { prefix = prefix + "0x" }
+            else if kind == "X" { prefix = prefix + "0X" }
+            else if kind == "b" { prefix = prefix + "0b" }
+            else { prefix = prefix + "0o" }
+        }
+        baseN = 16
+        if kind == "b" { baseN = 2 } else if kind == "o" { baseN = 8 }
+        out = interpIntToBase(magIv, baseN, kind == "X", false)
     } else if kind == "d" || (isNum && (signCh != "" || useComma || zeroPad)) {
         iv = interpSafeFloatToInt(vNum(val))
         if iv < 0 { prefix = "-"; out = str(0 - iv) }
@@ -343,7 +353,11 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
     if name == "format" && len(args) >= 1 {
         tmpl = vm.valToStr(args[0]); sb = StrBuf(); argIdx = 1; i = 0; n = len(tmpl)
         while i < n {
-            if tmpl.byteAt(i) == 123 {
+            ch = tmpl.byteAt(i)
+            if ch == 123 {
+                if i + 1 < n && tmpl.byteAt(i + 1) == 123 {
+                    sb.appendByte(byte(123)); i += 2; continue
+                }
                 j = i + 1
                 while j < n && tmpl.byteAt(j) != 125 { j += 1 }
                 if j < n && argIdx < len(args) {
@@ -352,7 +366,10 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
                     argIdx += 1; i = j + 1; continue
                 }
             }
-            sb.appendByte(byte(tmpl.byteAt(i))); i += 1
+            if ch == 125 && i + 1 < n && tmpl.byteAt(i + 1) == 125 {
+                sb.appendByte(byte(125)); i += 2; continue
+            }
+            sb.appendByte(byte(ch)); i += 1
         }
         return vStr(sb.str())
     }

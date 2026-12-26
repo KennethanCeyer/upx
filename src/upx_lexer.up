@@ -53,6 +53,67 @@ func usIntOverflowsU64(decStr: str) -> bool {
     return trimmed > "18446744073709551615"
 }
 
+## Returns true if a decimal float literal overflows IEEE-754 float64 max (~1.7976931348623157e308).
+func usFloatOverflowsF64(raw: str) -> bool {
+    n = len(raw)
+    i = 0
+    sawDot = false
+    seenNonZero = false
+    mantExp = -1
+    sigDigits = StrBuf()
+    while i < n {
+        b = raw.byteAt(i)
+        if b == 101 || b == 69 { break }
+        if b == 46 {
+            sawDot = true
+        } else if b >= 48 && b <= 57 {
+            if !seenNonZero {
+                if b != 48 {
+                    seenNonZero = true
+                    sigDigits.appendByte(byte(b))
+                    if !sawDot { mantExp = 0 }
+                } else if sawDot {
+                    mantExp -= 1
+                }
+            } else {
+                if !sawDot { mantExp += 1 }
+                if sigDigits.len() < 18 { sigDigits.appendByte(byte(b)) }
+            }
+        }
+        i += 1
+    }
+    if !seenNonZero { return false }
+    explicitExp = 0
+    if i < n && (raw.byteAt(i) == 101 || raw.byteAt(i) == 69) {
+        i += 1
+        isNeg = false
+        if i < n && raw.byteAt(i) == 45 { isNeg = true; i += 1 }
+        else if i < n && raw.byteAt(i) == 43 { i += 1 }
+        ev = 0
+        while i < n {
+            eb = raw.byteAt(i)
+            if eb >= 48 && eb <= 57 {
+                if ev < 1000000 { ev = ev * 10 + (eb - 48) }
+            }
+            i += 1
+        }
+        if isNeg { explicitExp = 0 - ev } else { explicitExp = ev }
+    }
+    effExp = mantExp + explicitExp
+    if effExp > 308 { return true }
+    if effExp < 308 { return false }
+    sig = sigDigits.str()
+    lim = "17976931348623157"
+    for k in range(len(lim)) {
+        a = 48
+        if k < len(sig) { a = sig.byteAt(k) }
+        c = lim.byteAt(k)
+        if a < c { return false }
+        if a > c { return true }
+    }
+    return false
+}
+
 ## Represents us scanner state and operations.
 class UsScanner {
     src: str
@@ -344,7 +405,7 @@ class UsScanner {
                 if this.peekByte(0) == 92 {
                     this.advByte()
                     nb3 = this.peekByte(0)
-                    if this.isUpMode && nb3 != 110 && nb3 != 114 && nb3 != 116 && nb3 != 92 && nb3 != 34 && nb3 != 39 && nb3 != 48 && nb3 != 120 && nb3 != 117 {
+                    if this.isUpMode && nb3 != 110 && nb3 != 114 && nb3 != 116 && nb3 != 92 && nb3 != 34 && nb3 != 39 && nb3 != 48 && nb3 != 101 && nb3 != 120 && nb3 != 117 {
                         sb.appendByte(byte(92))
                         if this.pos < this.n { sb.appendByte(byte(this.advByte())) }
                     } else {
@@ -709,6 +770,9 @@ class UsScanner {
         rawNum = this.src.slice(st, this.pos)
         if hasUs { rawNum = lexStripUnderscores(rawNum) }
         if isFloat {
+            if this.isUpMode && usFloatOverflowsF64(rawNum) {
+                this.diags.push(Diag("E_INVALID_NUMBER", "floating-point literal exceeds 64-bit IEEE-754 finite range", "use a smaller exponent or math.inf()", this.file, sl, sc, st, this.pos))
+            }
             return Tok(TokKind.Float, rawNum, sl, sc, st, this.pos, this.file)
         }
         if this.isUpMode && usIntOverflowsU64(rawNum) {

@@ -355,6 +355,30 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                 i += step
             }
         } else {
+            # Fast zero-allocation counter loop for `for x in a..b` and `for x in a..=b`
+            if n.a >= 0 && n.a < len(vm.p.nodes) && vm.p.nodes[n.a].kind == UsNode.RangeExpr {
+                rn = vm.p.nodes[n.a]
+                lo = vm.evalExpr(rn.a, envId).iv
+                hi = vm.evalExpr(rn.b, envId).iv
+                if vm.sigKind != 0 || vm.hasError { return vNil() }
+                incl = rn.i1 == 1
+                ri = lo
+                ridx = 0
+                while (incl && ri <= hi) || (!incl && ri < hi) {
+                    if !vm.tickStep() { break }
+                    iterEnv = vm.newEnv(envId)
+                    if n.s2 != "" { vm.envDefine(iterEnv, n.s2, vInt(ridx)) }
+                    vm.envDefine(iterEnv, n.s1, vInt(ri))
+                    vm.execStmt(n.c, iterEnv)
+                    if vm.sigKind == 2 { vm.sigKind = 0; break }
+                    if vm.sigKind == 3 { vm.sigKind = 0 }
+                    if vm.sigKind != 0 { break }
+                    if ri == 9223372036854775807 { break }
+                    ri += 1
+                    ridx += 1
+                }
+                return vNil()
+            }
             it = vm.evalExpr(n.a, envId)
             if it.kind == ValKind.VList && it.refId >= 0 {
                 snap = List<UsVal>()
@@ -1517,7 +1541,7 @@ func interpEvalArithOp(vm: UsInterp, op: int, lv: UsVal, rv: UsVal, exactIntDiv:
         return vFloat(vNum(lv) - vNum(rv))
     }
     if op == TokKind.Star || op == TokKind.MulAssign {
-        if op == TokKind.Star && lv.kind == ValKind.VStr && rv.kind == ValKind.VInt {
+        if (op == TokKind.Star || op == TokKind.MulAssign) && lv.kind == ValKind.VStr && rv.kind == ValKind.VInt {
             rcnt = rv.iv
             if rcnt < 0 { rcnt = 0 }
             if len(lv.sv) > 0 && (rcnt > 67108864 || rcnt > 67108864 / len(lv.sv)) {
@@ -1526,6 +1550,16 @@ func interpEvalArithOp(vm: UsInterp, op: int, lv: UsVal, rv: UsVal, exactIntDiv:
             }
             if rcnt > 0 && !vm.chargeMemBytes(len(lv.sv) * rcnt + 16) { return vNil() }
             return vStr(lv.sv.repeat(rcnt))
+        }
+        if op == TokKind.Star && lv.kind == ValKind.VInt && rv.kind == ValKind.VStr {
+            rcnt = lv.iv
+            if rcnt < 0 { rcnt = 0 }
+            if len(rv.sv) > 0 && (rcnt > 67108864 || rcnt > 67108864 / len(rv.sv)) {
+                vm.raiseError("E_SANDBOX_MEM: string repeat exceeds maximum size (64 MiB)")
+                return vNil()
+            }
+            if rcnt > 0 && !vm.chargeMemBytes(len(rv.sv) * rcnt + 16) { return vNil() }
+            return vStr(rv.sv.repeat(rcnt))
         }
         if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt { return vInt(lv.iv * rv.iv) }
         return vFloat(vNum(lv) * vNum(rv))
@@ -1642,8 +1676,18 @@ func interpEvalBinary(vm: UsInterp, n: Node, envId: int) -> UsVal {
         return vFloat(float(usFloorInt(vNum(lv) / d)))
     }
     if op == TokKind.Pow {
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 {
+            bP = lv.iv
+            eP = rv.iv
+            rP = 1
+            while eP > 0 {
+                if (eP & 1) == 1 { rP = rP * bP }
+                eP = eP >> 1
+                if eP > 0 { bP = bP * bP }
+            }
+            return vInt(rP)
+        }
         res = usPow(vNum(lv), vNum(rv))
-        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 && isFinite(res) && res >= -9223372036854775808.0 && res < 9223372036854775808.0 { return vInt(int(res)) }
         return vFloat(res)
     }
     if op == TokKind.Lt || op == TokKind.Le || op == TokKind.Gt || op == TokKind.Ge {
@@ -1681,8 +1725,18 @@ func interpApplyCompoundOp(vm: UsInterp, op: int, cur: UsVal, rhs: UsVal) -> UsV
         return vInt(((cur.iv >> 1) & 9223372036854775807) >> (sh - 1))
     }
     if op == UsTok.PowAssign || op == TokKind.PowAssign {
+        if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt && rhs.iv >= 0 {
+            bP = cur.iv
+            eP = rhs.iv
+            rP = 1
+            while eP > 0 {
+                if (eP & 1) == 1 { rP = rP * bP }
+                eP = eP >> 1
+                if eP > 0 { bP = bP * bP }
+            }
+            return vInt(rP)
+        }
         res = usPow(vNum(cur), vNum(rhs))
-        if cur.kind == ValKind.VInt && rhs.kind == ValKind.VInt && rhs.iv >= 0 && isFinite(res) && res >= -9223372036854775808.0 && res < 9223372036854775808.0 { return vInt(int(res)) }
         return vFloat(res)
     }
     if op == UsTok.FloorDivAssign || op == TokKind.FloorDivAssign {

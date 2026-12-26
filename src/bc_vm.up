@@ -4,7 +4,7 @@
 
 import time
 import SandboxPolicy from sandbox
-import BcOp, BcChunk, BcHostContext, BcExecResult, bcValStr, bcFloorDiv, bcFloatMod, bcCmpFallback, bcValidateChunk, bcFailResult, bcFailAt, bcErrMem, bcErrStep, bcErrTime from bytecode
+import BcOp, BcChunk, BcHostContext, BcExecResult, bcValStr, bcFloorDiv, bcFloatMod, bcPowI64, bcCmpFallback, bcValidateChunk, bcFailResult, bcFailAt, bcErrMem, bcErrStep, bcErrTime from bytecode
 import upxStrContains, upxStrStartsWith, upxStrEndsWith, upxStrTrim from builtins_str
 
 ## Mutable runtime state for an active Bytecode VM execution.
@@ -306,6 +306,22 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         return true
     } else if op == BcOp.Sub || op == BcOp.Mul {
         kb = regsK[ib]; kc = regsK[ic]
+        if op == BcOp.Mul && ((kb == 3 && (kc == 1 || kc == 4)) || ((kb == 1 || kb == 4) && kc == 3)) {
+            repStr = regsS[ib]
+            repCnt = regsI[ic]
+            if kb != 3 {
+                repStr = regsS[ic]
+                repCnt = regsI[ib]
+            }
+            if repCnt < 0 { repCnt = 0 }
+            if len(repStr) > 0 && (repCnt > 67108864 || repCnt > 67108864 / len(repStr)) {
+                st.fail(curPc, "E_SANDBOX_MEM: string repeat exceeds maximum size (64 MiB)")
+                return false
+            }
+            if repCnt > 0 && !st.chargeMem(len(repStr) * repCnt + 16, curPc) { return false }
+            regsK[ia] = 3; regsS[ia] = repStr.repeat(repCnt)
+            return true
+        }
         if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
             if regsK[ia] == 3 { regsS[ia] = "" }
             regsK[ia] = 1
@@ -472,7 +488,7 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         regsK[ia] = 4
         if tr { regsI[ia] = 0 } else { regsI[ia] = 1 }
         return true
-    } else if op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor || op == BcOp.Shl || op == BcOp.Shr {
+    } else if op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor || op == BcOp.Shl || op == BcOp.Shr || op == BcOp.Ushr {
         if (regsK[ib] != 1 && regsK[ib] != 4) || (regsK[ic] != 1 && regsK[ic] != 4) {
             st.fail(curPc, "E_TYPE: integer operand required for bitwise operator")
             return false
@@ -483,7 +499,28 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         else if op == BcOp.BitOr { regsI[ia] = bi | ci }
         else if op == BcOp.BitXor { regsI[ia] = bi ^ ci }
         else if op == BcOp.Shl { regsI[ia] = bi << (ci & 63) }
-        else { regsI[ia] = bi >> (ci & 63) }
+        else if op == BcOp.Shr { regsI[ia] = bi >> (ci & 63) }
+        else {
+            sh = ci & 63
+            if sh == 0 { regsI[ia] = bi }
+            else { regsI[ia] = ((bi >> 1) & 9223372036854775807) >> (sh - 1) }
+        }
+        return true
+    } else if op == BcOp.Pow {
+        kb = regsK[ib]; kc = regsK[ic]
+        if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+            st.fail(curPc, "E_TYPE: numeric operands required for exponentiation")
+            return false
+        }
+        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) && regsI[ic] >= 0 {
+            if regsK[ia] == 3 { regsS[ia] = "" }
+            regsK[ia] = 1; regsI[ia] = bcPowI64(regsI[ib], regsI[ic])
+            return true
+        }
+        fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+        if regsK[ia] == 3 { regsS[ia] = "" }
+        regsK[ia] = 2; regsF[ia] = pow(fb, fc)
         return true
     } else if op == BcOp.Nullish {
         src = ic

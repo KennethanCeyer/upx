@@ -437,7 +437,7 @@ func jitCfgAnalyzeFuncFlow(jc: JitCompiler, fi: int, isFinal: bool) -> bool {
             }
             if !fallthrough { continue }
             op = jc.ch.ops[pc]; a = jc.ch.ra[pc]; b = jc.ch.rb[pc]; c = jc.ch.rc[pc]
-            if op == BcOp.Nullish || op == BcOp.HostCall || op == BcOp.StrContains || op == BcOp.StrStartsWith || op == BcOp.StrEndsWith || op == BcOp.StrTrim { return false }
+            if op == BcOp.Nullish || op == BcOp.HostCall || op == BcOp.StrContains || op == BcOp.StrStartsWith || op == BcOp.StrEndsWith || op == BcOp.StrTrim || op == BcOp.Pow || op == BcOp.Ushr { return false }
             if op != BcOp.Halt && op != BcOp.Jmp && (a < 0 || a >= frame) { return false }
             if (op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.ForStep || op == BcOp.Neg || op == BcOp.Not || op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat || op == BcOp.Abs || op == BcOp.StrLen || op == BcOp.ListPush) && (b < 0 || b >= frame) { return false }
             if ((op >= BcOp.Add && op <= BcOp.Mod) || (op >= BcOp.Lt && op <= BcOp.Shr) || op == BcOp.ListGet || op == BcOp.ListSet || op == BcOp.ListFill) && (b < 0 || b >= frame || c < 0 || c >= frame) { return false }

@@ -65,7 +65,8 @@ class BcCompiler {
         if opTok == TokKind.Minus || opTok == TokKind.SubAssign { return BcOp.Sub }
         if opTok == TokKind.Star || opTok == TokKind.MulAssign { return BcOp.Mul }
         if opTok == TokKind.Slash || opTok == TokKind.DivAssign { return BcOp.Div }
-        if opTok == TokKind.FloorDiv { return BcOp.FloorDiv }
+        if opTok == TokKind.FloorDiv || opTok == TokKind.FloorDivAssign || opTok == UsTok.FloorDivAssign { return BcOp.FloorDiv }
+        if opTok == TokKind.Pow || opTok == TokKind.PowAssign || opTok == UsTok.PowAssign { return BcOp.Pow }
         if opTok == TokKind.Percent || opTok == TokKind.ModAssign { return BcOp.Mod }
         if opTok == TokKind.Lt { return BcOp.Lt }
         if opTok == TokKind.Le { return BcOp.Le }
@@ -78,6 +79,7 @@ class BcCompiler {
         if opTok == TokKind.Caret || opTok == TokKind.XorAssign { return BcOp.BitXor }
         if opTok == TokKind.Shl || opTok == TokKind.ShlAssign { return BcOp.Shl }
         if opTok == TokKind.Shr || opTok == TokKind.ShrAssign { return BcOp.Shr }
+        if opTok == TokKind.Ushr || opTok == UsTok.UShr || opTok == TokKind.UshrAssign || opTok == UsTok.UShrAssign { return BcOp.Ushr }
         if opTok == UsTok.Nullish { return BcOp.Nullish }
         return -1
     }
@@ -439,10 +441,20 @@ class BcCompiler {
             for bi in range(len(bps)) { this.chunk.ra[bps[bi]] = afterLoop }
             return true
         }
-        if n.i1 != 0 || n.s2 != "" || len(n.kids) > 0 { this.failed = true; return false }
+        isRangeLit = n.i1 == 1 && n.s2 == "" && len(n.kids) == 0 && n.a >= 0 && n.a < len(this.p.nodes) && this.p.nodes[n.a].kind == UsNode.RangeExpr
+        if !isRangeLit && (n.i1 != 0 || n.s2 != "" || len(n.kids) > 0) { this.failed = true; return false }
         rIdx = this.ensureLocal(n.s1)
         rLim = this.allocReg()
-        if n.a >= 0 {
+        if isRangeLit {
+            rn = this.p.nodes[n.a]
+            rStart = this.allocReg()
+            if !this.compileExpr(rn.a, rStart) { return false }
+            if !this.compileExpr(rn.b, rLim) { return false }
+            if rn.i1 == 1 {
+                this.chunk.emit(BcOp.AddImm, rLim, rLim, 1)
+            }
+            this.chunk.emit(BcOp.Mov, rIdx, rStart, 0)
+        } else if n.a >= 0 {
             rStart = this.allocReg()
             if !this.compileExpr(n.a, rStart) { return false }
             if !this.compileExpr(n.b, rLim) { return false }
