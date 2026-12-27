@@ -5,12 +5,11 @@ import file
 import path
 import compress
 import bytes
-import UsParser, usParseSource from upx_parser
-import UsTypeChecker from upx_types
-import TypeRegistry from upx_d_type
+import upxParseSource, upxCheckProgram from upx_frontend
 import UsInterp from interp
 import sandboxTrusted, sandboxStrict from sandbox
 
+## Executes a v0.5.5 parity test script on the upx AST interpreter.
 func runV055Upx(src: str, fname: str) -> UsInterp {
     vm = UsInterp(src, fname, sandboxTrusted())
     vm.disableFastPath = true
@@ -18,14 +17,14 @@ func runV055Upx(src: str, fname: str) -> UsInterp {
     return vm
 }
 
+## Parses and statically checks a v0.5.5 test script, returning all diagnostic codes.
 func checkV055Diags(src: str, fname: str) -> List<str> {
-    p = usParseSource(src, fname)
+    p = upxParseSource(src, fname)
     codes = List<str>()
     for i in range(len(p.diags)) { codes.push(p.diags[i].code) }
     if len(codes) > 0 { return codes }
-    tc = UsTypeChecker(p, TypeRegistry())
-    tc.checkProgram()
-    for i in range(len(tc.diags)) { codes.push(tc.diags[i].code) }
+    diags = upxCheckProgram(p)
+    for i in range(len(diags)) { codes.push(diags[i].code) }
     return codes
 }
 
@@ -82,7 +81,7 @@ func main() {
     assertEq(vm.outputs.join(","), "b:15|3")
 }
 
-test "v0.2.5 typechecker parity: nil/typeof narrowing, process/json/regex/xml/msgpack/cbor/xlsx, List HOFs, Bytes for..in" {
+test "v0.2.5 typechecker parity: nil/is narrowing, process/json/regex/xml/msgpack/cbor/xlsx, List HOFs, Bytes for..in" {
     tcSrc = """
 import process
 import json
@@ -93,15 +92,13 @@ import msgpack
 import cbor
 import xlsx
 
-func testNarrow(x: str?, y: unknown) -> str {
-    let timer: int? = 5
+type DynVal = str | float | bool
+
+func testNarrow(x: str?, y: DynVal) -> str {
+    timer: int? = 5
     if timer != nil {
         _ = timer + 1
         timer = nil
-    }
-    let timer2: int? = 6
-    if timer2 != nil {
-        _ = (timer2 = nil)
     }
     if x != nil {
         s: str = x
@@ -111,15 +108,15 @@ func testNarrow(x: str?, y: unknown) -> str {
         s2: str = x
         return s2
     }
-    if typeof y == "string" {
+    if y is str {
         ys: str = y
         return ys
     }
-    if typeof y == "number" {
+    if y is float {
         yn: float = y
         return str(yn)
     }
-    if typeof y == "boolean" {
+    if y is bool {
         yb: bool = y
         return str(yb)
     }

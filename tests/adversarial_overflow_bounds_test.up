@@ -8,9 +8,7 @@
 
 import c
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import usParseSource from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import upxParseSource, upxCheckProgram from upx_frontend
 import BcOp, BcChunk, BcHostContext, bcCompileProgram, bcRunResult from bytecode
 import jitRunDirect, jitRunWithDeoptFallback from jit
 import JitAsmArm64, jitArm64EmitLeafChunk from jit_emit_arm64
@@ -125,7 +123,7 @@ print(len(r1), len(r2), len(zs))
 func shr(v: int, k: int) -> int { return v >> k }
 print(shl(1, 64), shl(1, 65), shr(64, 66))
 """
-    pSh = usParseSource(shSrc, "sh.up")
+    pSh = upxParseSource(shSrc, "sh.up")
     bcSh = bcCompileProgram(pSh, "sh.up")
     assertTrue(bcSh.ok)
     outB = List<str>()
@@ -138,27 +136,26 @@ print(shl(1, 64), shl(1, 65), shr(64, 66))
     assertEq(resJ.err, "")
     assertEq(outJ[0], "1 2 16")
 
-    # 4. Mutually recursive generic & optional type aliases must NOT stack-overflow usCheckProgram / isAssignable / classifyCast
+    # 4. Mutually recursive generic & optional type aliases must NOT stack-overflow upxCheckProgram
     recTypeSrc = """type A = List<A>
 type B = List<B>
 type OptA = OptB?
 type OptB = OptA?
 func f(x: B, y: OptA) {
-    let z: A = x
+    z: A = x
     _ = y as int
     _ = z
 }
 """
-    pRec = usParseSource(recTypeSrc, "rec_alias.up")
-    reg = TypeRegistry()
-    td = usCheckProgram(pRec, reg)
+    pRec = upxParseSource(recTypeSrc, "rec_alias.up")
+    td = upxCheckProgram(pRec)
     assertTrue(len(td) >= 0)
 }
 
 test "adversarial upx overflow & bounds: JIT NULL/mem traps, VM/JIT self-loop step bypass, sort/loop mutation, OOM caps" {
     # 1. JIT listFill > 16M must cleanly trap with E_SANDBOX_MEM (never SIGSEGV on NULL deref!)
     jitBigZero = "xs = listFill(16777217, 0)\nprint(len(xs))"
-    pBz = usParseSource(jitBigZero, "jbz.up")
+    pBz = upxParseSource(jitBigZero, "jbz.up")
     bcBz = bcCompileProgram(pBz, "jbz.up")
     assertTrue(bcBz.ok)
     outBz = List<str>()
@@ -166,7 +163,7 @@ test "adversarial upx overflow & bounds: JIT NULL/mem traps, VM/JIT self-loop st
     assertTrue(resBz.err.contains("E_SANDBOX_MEM"))
 
     jitBigOne = "xs = listFill(16777217, 1)\nprint(len(xs))"
-    pBo = usParseSource(jitBigOne, "jbo.up")
+    pBo = upxParseSource(jitBigOne, "jbo.up")
     bcBo = bcCompileProgram(pBo, "jbo.up")
     assertTrue(bcBo.ok)
     outBo = List<str>()
@@ -177,14 +174,14 @@ test "adversarial upx overflow & bounds: JIT NULL/mem traps, VM/JIT self-loop st
     polJMem = sandboxStrict()
     polJMem.allowJit = true
     polJMem.maxMemoryBytes = 4096
-    pJm1 = usParseSource("xs = listFill(10000, 1)\nprint(len(xs))", "jm1.up")
+    pJm1 = upxParseSource("xs = listFill(10000, 1)\nprint(len(xs))", "jm1.up")
     bcJm1 = bcCompileProgram(pJm1, "jm1.up")
     assertTrue(bcJm1.ok)
     outJm1 = List<str>()
     resJm1 = jitRunWithDeoptFallback(bcJm1, polJMem, outJm1)
     assertTrue(resJm1.err.contains("E_SANDBOX_MEM"))
 
-    pJm2 = usParseSource("s = \"AAAAAAAA\"\nfor i in range(0, 16) { s = s + s }\nprint(len(s))", "jm2.up")
+    pJm2 = upxParseSource("s = \"AAAAAAAA\"\nfor i in range(0, 16) { s = s + s }\nprint(len(s))", "jm2.up")
     bcJm2 = bcCompileProgram(pJm2, "jm2.up")
     assertTrue(bcJm2.ok)
     outJm2 = List<str>()
@@ -225,7 +222,7 @@ test "adversarial upx overflow & bounds: JIT NULL/mem traps, VM/JIT self-loop st
     resS3Jit = jitRunWithDeoptFallback(chFusedBack, polStep, List<str>())
     assertTrue(resS3Jit.err.contains("E_SANDBOX"))
 
-    # 4. List.sort comparator mutation & for-in / for-of container mutation never OOB panic
+    # 4. List.sort comparator mutation & for-in container mutation never OOB panic
     sortMutSrc = """xs = [3, 1, 2]
 xs.sort((a, b) => { xs.clear(); return a - b })
 ys = [1, 2, 3, 4]
@@ -233,7 +230,7 @@ c1 = 0
 for y in ys { ys.pop(); c1 += 1 }
 zs = [10, 20, 30]
 c2 = 0
-for (const z of zs) { zs.clear(); c2 += z }
+for z in zs { zs.clear(); c2 += z }
 m = Map()
 m.set("a", 1)
 m.set("b", 2)
@@ -259,7 +256,7 @@ print(len(xs), c1, c2, c3)
         "s = \"A\".repeat(1000000)",
         "s = \"A\".padLeft(1000000, \"x\")",
         "s = \"A\".padRight(1000000, \"x\")",
-        "r = (-9223372036854775807 - 1)..9223372036854775807",
+        "r = range(-9223372036854775807 - 1, 9223372036854775807, 1)",
     ]
     for oi in range(len(oomCases)) {
         vmO = UsInterp(oomCases[oi], "oom_" + str(oi) + ".up", polOom)

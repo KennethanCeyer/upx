@@ -1,23 +1,22 @@
-# Aggressive Extreme Hardening Suite (v3) for `upx` (Frontend, Interpreter, Bytecode VM, FastVM, JIT, Sandbox).
+# Aggressive Extreme Hardening Suite (v3) for `upx` (Canonical Frontend, Interpreter, Bytecode VM, JIT, Sandbox).
 # Attacks:
 # 1. Signed int64 multiplication overflow -> OOB memory access in Bytes typed accessors (`1 << 61`, `1 << 62`, `1 << 63`)
 # 2. Format specifier width OOM / O(N^2) DoS bombs under sandboxStrict()
 # 3. Zip-bomb / memory caps in `compress.zlibDecompressStr` & fuel/memory caps in `regex.findAll` / `regex.split`
-# 4. Post-`E_SANDBOX` execution halt across Ternary, PipeExpr, RangeExpr, SwitchStmt, MatchStmt, UpQueryGroup
+# 4. Post-`E_SANDBOX` execution halt across Ternary, PipeExpr, RangeExpr, IfStmt, MatchStmt, UpQueryGroup
 # 5. Windows FS sandbox escape (`C:\Windows\win.ini`, `//server/share`) and `@embed` Windows device paths (`CON`, `NUL`, `COM1`, `\\.\...`)
 # 6. Generic class casts (`b as Box<int>`), transitive interface hierarchies (`ILeaf -> IMid -> IBase`),
 #    `as object` primitive rejection, parenthesized `freeze (bytesVal)` / `freeze jsonObj`, `UpEngine.call` 0-arg `-> float`
-# 7. 3-way differential parity (Interp vs BcVM vs JIT vs FastVM) on huge float `//`, NaN, Inf, `[1] == [1.0]`, and error-stack preservation in `finally`/`with`
+# 7. 3-way differential parity (Interp vs BcVM vs JIT) on huge float `//`, NaN, Inf, `[1] == [1.0]`, and error-stack preservation in `finally`/`with`
 
 import time
-import usParseSource from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import lexFileWithDiags from lexer
+import Parser from parser
+import upxParseSource, upxCheckProgram from upx_frontend
 import sandboxStrict, sandboxTrusted from sandbox
 import bcCompileProgram, bcRun from bytecode
 import jitRun from jit
 import UsVal, UsInterp, UpEngine from interp
-import fastCompileUp, fastRunVm from upx_fast
 
 test "adversarial v3 upx overflow: Bytes typed accessor int64 multiplication overflow & ByteBuf truncate" {
     src = """
@@ -114,14 +113,14 @@ func main() {
     assertTrue(vmZ.errMsg.startsWith("E_SANDBOX_MEM") || vmZ.errMsg.startsWith("E_COMPRESS"))
 }
 
-test "adversarial v3 upx sandbox: immediate halt after E_SANDBOX across Ternary, Pipe, Range, Switch, Match, UpQuery" {
+test "adversarial v3 upx sandbox: immediate halt after E_SANDBOX across Ternary, Pipe, Range, If, Match, UpQuery" {
     # Every construct MUST halt immediately when its condition/operand raises E_SANDBOX (never run sibling print!)
     # Note: `file` is pre-registered as a global module object, so calling `file.readAll(...)` triggers E_SANDBOX inside the expression itself.
     cases = [
         "func main() { _ = file.readAll(\"/etc/passwd\") ? print(\"ESCAPED\") : print(\"ESCAPED\") }\n",
-        "func f(x: any) { print(\"ESCAPED\") }\nfunc main() { _ = file.readAll(\"/etc/passwd\") |> f }\n",
-        "func badSide() -> int { print(\"ESCAPED\"); return 1 }\nfunc main() { xs = len(file.readAll(\"/etc/passwd\"))..badSide(); print(len(xs)) }\n",
-        "func main() { switch (1) { case file.readAll(\"/etc/passwd\"): print(\"ESCAPED\") default: print(\"ESCAPED\") } }\n",
+        "func f(x: str) { print(\"ESCAPED\") }\nfunc main() { _ = file.readAll(\"/etc/passwd\") |> f }\n",
+        "func badSide() -> int { print(\"ESCAPED\"); return 1 }\nfunc main() { for x in len(file.readAll(\"/etc/passwd\"))..badSide() { print(\"ESCAPED\") } }\n",
+        "func main() { if len(file.readAll(\"/etc/passwd\")) > 0 { print(\"ESCAPED\") } else { print(\"ESCAPED\") } }\n",
         "func main() { match 1 { x if file.readAll(\"/etc/passwd\") => print(\"ESCAPED\") _ => print(\"ESCAPED\") } }\n",
         "func main() { xs = [1, 2]; gs = from x in xs groupby x into g select g.count((v: int) => { _ = file.readAll(\"/etc/passwd\"); print(\"ESCAPED\"); return true }) }\n",
     ]
@@ -145,10 +144,15 @@ test "adversarial v3 upx sandbox: immediate halt after E_SANDBOX across Ternary,
     assertFalse(polFs.canAccessPath("../outside.txt", false))
     assertTrue(polFs.canAccessPath("local_safe.txt", false))
 
-    # @embed / @embedBytes Windows device path blocking
+    # @embed / @embedBytes Windows device path blocking (eager canonical Parser + runtime UsInterp)
     devPaths = ["CON", "NUL", "PRN", "AUX", "COM1", "LPT9", "sub/nul.txt", "\\\\\\\\.\\\\PhysicalDrive0", "//./NUL"]
     for di in range(len(devPaths)) {
-        pDev = usParseSource("func main() { x = @embed(\"" + devPaths[di] + "\") }\n", "v3_dev_" + str(di) + ".up")
+        embSrc = "func main() { x = @embed(\"" + devPaths[di] + "\") }\n"
+        lrDev = lexFileWithDiags(embSrc, "v3_dev_" + str(di) + ".up", 1, 1, 0)
+        pDev = Parser(lrDev.toks)
+        pDev.scriptMode = true
+        pDev.deferEmbeds = false
+        pDev.parseProgram()
         assertGt(len(pDev.diags) + len(pDev.errs), 0)
     }
 }
@@ -243,7 +247,7 @@ func main() {
 }
 
 test "adversarial v3 upx differential parity: float //, [1]==[1.0], finally errStack, and malformed matrix" {
-    # 1. Float floor-division `//` parity across Interp, BcVM, JIT, FastVM (huge floats, negatives, NaN)
+    # 1. Float floor-division `//` parity across Interp, BcVM, and JIT (huge floats, negatives, NaN)
     srcDiv = """
 func main() {
     a = 1e308 // 1.0
@@ -254,11 +258,12 @@ func main() {
 }
 """
     vmD = UsInterp(srcDiv, "v3_fdiv.up", sandboxStrict())
+    vmD.disableFastPath = true
     vmD.runProgram()
     assertFalse(vmD.hasError)
     assertEq(len(vmD.outputs), 1)
 
-    pD = usParseSource(srcDiv, "v3_fdiv.up")
+    pD = upxParseSource(srcDiv, "v3_fdiv.up")
     bcD = bcCompileProgram(pD, "v3_fdiv.up")
     if bcD.ok {
         outsBc = List<str>()
@@ -271,7 +276,7 @@ func main() {
         }
     }
 
-    # 2. FastVM `[1] == [1.0]` parity with UsInterp and BcVM
+    # 2. 3-way `[1] == [1.0]` parity across UsInterp, BcVM, and JIT
     srcEq = """
 func main() {
     a = [1, 2, 3]
@@ -280,15 +285,20 @@ func main() {
 }
 """
     vmE = UsInterp(srcEq, "v3_eq.up", sandboxStrict())
+    vmE.disableFastPath = true
     vmE.runProgram()
     assertFalse(vmE.hasError)
     assertEq(vmE.outputs[0], "true:false")
-    fpE = fastCompileUp(srcEq)
-    if fpE.ok {
-        outsFast = List<str>()
-        fErr = fastRunVm(fpE, sandboxStrict(), outsFast)
-        assertEq(fErr, "")
-        assertEq(outsFast[0], "true:false")
+    pE = upxParseSource(srcEq, "v3_eq.up")
+    bcE = bcCompileProgram(pE, "v3_eq.up")
+    assertTrue(bcE.ok)
+    outsBcE = List<str>()
+    assertEq(bcRun(bcE, sandboxStrict(), outsBcE), "")
+    assertEq(outsBcE[0], "true:false")
+    outsJitE = List<str>()
+    jrE = jitRun(bcE, sandboxStrict(), outsJitE)
+    if jrE.supported && jrE.err == "" {
+        assertEq(outsJitE[0], "true:false")
     }
 
     # 3. TryCatch `finally` preserves original `errStack` on runtime error
@@ -305,7 +315,7 @@ func main() { outer() }
     assertTrue(vmF.errMsg.contains("E_DIV_ZERO"))
     assertGt(len(vmF.errStack), 0)
 
-    # 4. Malformed syntax torture matrix across both UsParser and FastCompiler (must never crash/hang)
+    # 4. Malformed syntax torture matrix across canonical Parser, TypeChecker, and BcCompiler (must never crash/hang)
     badProgs = [
         "func main() { a = 1 + }",
         "func main() { if true { }",
@@ -317,9 +327,8 @@ func main() { outer() }
         "func main() { for x in range(5) |> rev { } }",
     ]
     for bi in range(len(badProgs)) {
-        pB = usParseSource(badProgs[bi], "v3_bad_" + str(bi) + ".up")
-        regB = TypeRegistry()
-        _ = usCheckProgram(pB, regB)
-        _ = fastCompileUp(badProgs[bi])
+        pB = upxParseSource(badProgs[bi], "v3_bad_" + str(bi) + ".up")
+        _ = upxCheckProgram(pB)
+        _ = bcCompileProgram(pB, "v3_bad_" + str(bi) + ".up")
     }
 }

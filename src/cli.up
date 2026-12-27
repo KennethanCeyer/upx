@@ -7,9 +7,7 @@ import file
 import time
 import process
 import Diag, diagRender, diagLineSlice, diagCaretLead, diagRepeatCh from diag
-import UsParser, usParseSource from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import upxParseSource, upxCheckProgram from upx_frontend
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
 import upxDbgParseBreak from debugger
@@ -17,7 +15,6 @@ import bcCompileProgram, bcRun, bcRunResult, bcWantsJit, BcChunk from bytecode
 import jitRun from jit
 import jitIsX64Linux from jit_runtime
 import UPX_CURRENT_VERSION, upxTcMaybeAutoDispatch, upxTcCmdUpgrade, upxTcCmdPin, upxTcCmdEnv from toolchain
-import FastProg, fastCompileUp, fastWantsJit, fastRunVm from upx_fast
 
 ## Represents cli read res state and operations.
 class CliReadRes {
@@ -215,7 +212,7 @@ func upxFormatRuntimeError(errMsg: str, file: str, src: str, line: int, col: int
 ## Performs report fast error.
 func upxReportFastError(errMsg: str, filePath: str, src: str, pol: SandboxPolicy, useColor: bool) -> nil {
     # Re-run through bytecode VM / AST interpreter ONLY on error path to get exact line + stack trace
-    p = usParseSource(src, filePath)
+    p = upxParseSource(src, filePath)
     if len(p.errs) == 0 {
         bc = bcCompileProgram(p, filePath)
         if bc.ok {
@@ -269,30 +266,6 @@ func upxPrintDiags(diags: List<Diag>, sources: Map<str, str>, useColor: bool) ->
         }
         io.eprintln(rendered)
     }
-}
-
-## Performs fast to bc chunk and returns BcChunk.
-func upxFastToBcChunk(fp: FastProg) -> BcChunk {
-    ch = BcChunk()
-    ch.ok = fp.ok
-    ch.ops = fp.ops
-    ch.ra = fp.ra
-    ch.rb = fp.rb
-    ch.rc = fp.rc
-    ch.fconsts = fp.fconsts
-    ch.sconsts = fp.sconsts
-    ch.fnEntry = fp.fnEntry
-    ch.fnFrame = fp.fnFrame
-    ch.fnArity = fp.fnArity
-    ch.fnNames = fp.fnNames
-    ch.fnParamHints = fp.fnParamHints
-    ch.fnRetHint = fp.fnRetHint
-    for i in range(len(fp.fnNames)) {
-        ch.fnIds[fp.fnNames[i]] = i
-    }
-    ch.entryPc = fp.entryPc
-    ch.entryFrame = fp.entryFrame
-    return ch
 }
 
 ## Performs run flags and returns List<str>.
@@ -351,49 +324,14 @@ func upxCmdRunColor(args: List<str>, globalNoColor: bool) -> int {
     if maxTime > 0 { pol.maxTimeMs = maxTime; pol.allowJit = false }
     if noJit { pol.allowJit = false }
 
-    # Single-pass fast frontend + lightweight VM / JIT path for pure `.up` programs
-    if filePath.endsWith(".up") && pol.maxMemoryBytes == 0 && pol.maxTimeMs == 0 {
-        fp = fastCompileUp(src)
-        if fp.ok {
-            outs = List<str>()
-            runErr = ""
-            ranJit = false
-            if pol.allowJit && fastWantsJit(fp) {
-                bc = upxFastToBcChunk(fp)
-                jr = jitRun(bc, pol, outs)
-                if jr.supported {
-                    ranJit = true
-                    runErr = jr.err
-                }
-            }
-            if !ranJit {
-                runErr = fastRunVm(fp, pol, outs)
-            }
-            for oi in range(len(outs)) {
-                print(outs[oi])
-            }
-            if showStats {
-                eng = "fast-vm"
-                if ranJit { eng = "jit" }
-                io.eprintln(upxFormatStats(eng, time.nowNs() - t0, os.rssBytes(), 0, useColor))
-            }
-            if runErr != "" {
-                upxReportFastError(runErr, filePath, src, pol, useColor)
-                return 1
-            }
-            return 0
-        }
-    }
-
-    # Full frontend fallback: parse -> check -> JIT / Bytecode VM / AST interpreter
-    p = usParseSource(src, filePath)
+    # Canonical up frontend: parse -> type/borrow check -> JIT / Bytecode VM / AST interpreter
+    p = upxParseSource(src, filePath)
     if len(p.errs) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
         upxPrintDiags(p.diags, srcs, useColor)
         return 1
     }
-    reg = TypeRegistry()
-    td = usCheckProgram(p, reg)
+    td = upxCheckProgram(p)
     if len(td) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
         upxPrintDiags(td, srcs, useColor)
@@ -518,19 +456,19 @@ func upxCmdEval(args: List<str>, globalNoColor: bool) -> int {
 }
 
 ## Performs check one file and returns int.
-func upxCheckOneFile(fp: str, reg: TypeRegistry, useColor: bool) -> int {
+func upxCheckOneFile(fp: str, useColor: bool) -> int {
     if !file.exists(fp) {
         io.eprintln(upxAnsi(useColor, "1;31", "upx check: file not found: " + fp))
         return 1
     }
     src = file.readAll(fp)
-    p = usParseSource(src, fp)
+    p = upxParseSource(src, fp)
     srcs = Map<str, str>(); srcs[fp] = src
     if len(p.errs) > 0 {
         upxPrintDiags(p.diags, srcs, useColor)
         return 1
     }
-    td = usCheckProgram(p, reg)
+    td = upxCheckProgram(p)
     if len(td) > 0 {
         upxPrintDiags(td, srcs, useColor)
         return 1
@@ -595,20 +533,19 @@ func upxCmdCheck(args: List<str>, globalNoColor: bool) -> int {
         io.eprintln(upxAnsi(useColor, "1;31", "upx check: specify a .up file or directory"))
         return 1
     }
-    reg = TypeRegistry()
     if file.isDir(target) {
         files = upxDiscoverFiles(target, false)
         checked = 0
         errs = 0
         for i in range(len(files)) {
-            if upxCheckOneFile(files[i], reg, useColor) != 0 { errs += 1 }
+            if upxCheckOneFile(files[i], useColor) != 0 { errs += 1 }
             checked += 1
         }
         if errs > 0 { return 1 }
         print("upx check: " + str(checked) + " file(s) OK")
         return 0
     }
-    if upxCheckOneFile(target, reg, useColor) != 0 { return 1 }
+    if upxCheckOneFile(target, useColor) != 0 { return 1 }
     print("upx check: " + target + " OK")
     return 0
 }
@@ -855,14 +792,13 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
         useColor = upxUseColor(false)
         expr = line.slice(6, len(line)).trim()
         cand = upxReplBuildSource(decls, stmts, expr)
-        p = usParseSource(cand, "<repl>")
+        p = upxParseSource(cand, "<repl>")
         if len(p.errs) > 0 {
             srcs = Map<str, str>(); srcs["<repl>"] = cand
             upxPrintDiags(p.diags, srcs, useColor)
             return true
         }
-        reg = TypeRegistry()
-        td = usCheckProgram(p, reg)
+        td = upxCheckProgram(p)
         if len(td) > 0 {
             srcs = Map<str, str>(); srcs["<repl>"] = cand
             upxPrintDiags(td, srcs, useColor)
@@ -893,7 +829,7 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
         }
         rr = upxTryReadFile(fp)
         if rr.ok {
-            pLoad = usParseSource(rr.text, fp)
+            pLoad = upxParseSource(rr.text, fp)
             if len(pLoad.errs) > 0 {
                 srcs = Map<str, str>(); srcs[fp] = rr.text
                 upxPrintDiags(pLoad.diags, srcs, upxUseColor(false))
@@ -908,7 +844,7 @@ func upxReplHandleLine(raw: str, decls: List<str>, stmts: List<str>, pol: Sandbo
     }
     if upxReplIsDecl(line) {
         cand = upxReplBuildSource(decls, stmts, line)
-        p = usParseSource(cand, "<repl>")
+        p = upxParseSource(cand, "<repl>")
         if len(p.errs) > 0 {
             srcs = Map<str, str>(); srcs["<repl>"] = cand
             upxPrintDiags(p.diags, srcs, upxUseColor(false))
@@ -1056,14 +992,13 @@ func upxCmdDebug(args: List<str>, globalNoColor: bool) -> int {
         return 1
     }
     src = rr.text
-    p = usParseSource(src, filePath)
+    p = upxParseSource(src, filePath)
     if len(p.errs) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
         upxPrintDiags(p.diags, srcs, useColor)
         return 1
     }
-    reg = TypeRegistry()
-    td = usCheckProgram(p, reg)
+    td = upxCheckProgram(p)
     if len(td) > 0 {
         srcs = Map<str, str>(); srcs[filePath] = src
         upxPrintDiags(td, srcs, useColor)

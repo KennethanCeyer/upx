@@ -1,19 +1,16 @@
 # Aggressive Engine Resilience & Error-Path Matrix for `upx`
-# Stress-tests remaining error/edge/boundary paths across UsInterp, BcVM, FastVM, JIT,
-# UsParser, UsTypeChecker, CLI/REPL, and v0.5.0 stdlib modules under strict & trusted sandboxes.
+# Stress-tests remaining error/edge/boundary paths across UsInterp, BcVM, JIT,
+# canonical `up` Parser/TypeChecker, CLI/REPL, and v0.5.0 stdlib modules under strict & trusted sandboxes.
 
 import file
 import os
 import time
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import usParseSource, usParseSourceWithOpts from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import upxParseSource, upxCheckProgram from upx_frontend
 import UsInterp from interp
 import BcChunk, BcOp, bcCompileProgram, bcRun, bcRunResult from bytecode
 import jitRunDirect, jitRunWithDeoptFallback from jit
 import jitIsX64Linux from jit_runtime
-import fastCompileUp, fastRunVm from upx_fast
 import upxRunCli, upxReplHandleLine, upxFormatStats, upxFormatRuntimeError, upxPrintDiags from cli
 
 ## Helper to run code in UsInterp with the given SandboxPolicy.
@@ -87,14 +84,14 @@ func classify(v) -> str {
         _ => return "other"
     }
 }
+func runWithOut(log: List<str>) -> int {
+    out { log.push("cleaned") }
+    return 7
+}
 func main() {
     log = []
-    func runWithOut() -> int {
-        out { log.push("cleaned") }
-        return 7
-    }
-    r = runWithOut()
-    outer: for i in range(3) {
+    r = runWithOut(log)
+    for i in range(3) {
         if i == 1 { break }
     }
     print(classify(42), classify("hi"), classify(true), r, len(log))
@@ -104,9 +101,9 @@ func main() {
     assertEq(vmMatch.outputs[0], "int:42 str:hi other 7 1")
 }
 
-test "adversarial engine 2: FastVM & BcVM type/arithmetic/list/mod/OOM/timeout traps + JIT non-zero/float listFill" {
-    # 1. FastVM typed params, comments, float mod, float/int list formatting, unsupported fallback
-    fastSrc = """# FastVM comment line
+test "adversarial engine 2: BcVM & JIT type/arithmetic/list/mod/OOM/timeout traps + non-zero/float listFill" {
+    # 1. BcVM & JIT typed params, comments, float mod, float/int list formatting, unsupported fallback
+    vmSrc = """# Pure .up comment line
 func helper(a: int, b: float, c: str, d: bool, xs: List<int>, fs: List<float>) -> nil {
     m = b % 2.0
     print(a, m, c, d, xs, fs)
@@ -117,20 +114,29 @@ func main() {
     helper(5, 5.5, "ok", true, xs, fs)
 }
 """
-    fp = fastCompileUp(fastSrc)
-    if fp.ok {
+    pVmSrc = upxParseSource(vmSrc, "vm_typed_fmt.up")
+    assertEq(len(pVmSrc.errs), 0)
+    bcVmSrc = bcCompileProgram(pVmSrc, "vm_typed_fmt.up")
+    if bcVmSrc.ok {
         outsF = List<str>()
-        errF = fastRunVm(fp, sandboxTrusted(), outsF)
+        errF = bcRun(bcVmSrc, sandboxTrusted(), outsF)
         assertEq(errF, "")
         assertEq(outsF[0], "5 1.5 ok true [7, 7, 7] [1.5, 1.5]")
     }
+    vmTyped = engRunVm(vmSrc, "vm_typed_fmt.up", sandboxTrusted())
+    assertFalse(vmTyped.hasError)
+    assertEq(vmTyped.outputs[0], "5 1.5 ok true [7, 7, 7] [1.5, 1.5]")
 
-    # Unsupported List<str> cleanly falls back (fp.ok == false) without crashing
-    fpUnsup = fastCompileUp("func f(xs: List<str>) -> nil { print(len(xs)) }\nfunc main() { f([\"a\"]) }\n")
-    assertFalse(fpUnsup.ok)
+    # Unsupported List<str> cleanly falls back in bcCompileProgram (ok == false) and runs via UsInterp
+    pUnsup = upxParseSource("func f(xs: List<str>) -> nil { print(len(xs)) }\nfunc main() { f([\"a\"]) }\n", "bc_unsup_strlist.up")
+    assertEq(len(pUnsup.errs), 0)
+    assertFalse(bcCompileProgram(pUnsup, "bc_unsup_strlist.up").ok)
+    vmUnsup = engRunVm("func f(xs: List<str>) -> nil { print(len(xs)) }\nfunc main() { f([\"a\"]) }\n", "bc_unsup_strlist.up", sandboxTrusted())
+    assertFalse(vmUnsup.hasError)
+    assertEq(vmUnsup.outputs[0], "1")
 
-    # FastVM division/modulo/floor-div type errors and div-by-zero
-    fastErrs = [
+    # Division/modulo/floor-div type errors and div-by-zero across BcVM and UsInterp
+    arithErrs = [
         "func main() { x = \"a\"; print(x / 2) }\n",
         "func main() { x = \"a\"; print(x // 2) }\n",
         "func main() { x = \"a\"; print(x - 2) }\n",
@@ -138,13 +144,16 @@ func main() {
         "func main() { print(10 % 0) }\n",
         "func main() { print(10.0 % 0.0) }\n",
     ]
-    for fi in range(len(fastErrs)) {
-        fpe = fastCompileUp(fastErrs[fi])
-        if fpe.ok {
+    for fi in range(len(arithErrs)) {
+        pe = upxParseSource(arithErrs[fi], "arith_err_" + str(fi) + ".up")
+        bce = bcCompileProgram(pe, "arith_err_" + str(fi) + ".up")
+        if bce.ok {
             oe = List<str>()
-            ee = fastRunVm(fpe, sandboxTrusted(), oe)
+            ee = bcRun(bce, sandboxTrusted(), oe)
             assertTrue(ee.contains("E_TYPE") || ee.contains("E_DIV_ZERO"))
         }
+        vme = engRunVm(arithErrs[fi], "arith_err_" + str(fi) + ".up", sandboxTrusted())
+        assertTrue(vme.hasError)
     }
 
     # 2. BcVM type errors across Add, Sub, Div, FloorDiv, AddImm, SubImm + tickWork step budget on huge list equality
@@ -157,7 +166,7 @@ func main() {
         "func main() { x = nil; x -= 1; print(x) }\n",
     ]
     for bi in range(len(bcErrs)) {
-        pb = usParseSource(bcErrs[bi], "bc_type_" + str(bi) + ".up")
+        pb = upxParseSource(bcErrs[bi], "bc_type_" + str(bi) + ".up")
         bcb = bcCompileProgram(pb, "bc_type_" + str(bi) + ".up")
         if bcb.ok {
             ob = List<str>()
@@ -169,13 +178,13 @@ func main() {
     # BcVM tickWork step budget during large list comparison (ticks every 256 elements) + cross-type int/float list eq
     polStep = sandboxStrict()
     polStep.maxSteps = 5
-    pEq = usParseSource("func main() { a = listFill(5000, 1); b = listFill(5000, 1); print(a == b) }\n", "bc_eq_step.up")
+    pEq = upxParseSource("func main() { a = listFill(5000, 1); b = listFill(5000, 1); print(a == b) }\n", "bc_eq_step.up")
     bcEq = bcCompileProgram(pEq, "bc_eq_step.up")
     outsEq = List<str>()
     errEq = bcRun(bcEq, polStep, outsEq)
     assertTrue(errEq.contains("E_SANDBOX"))
 
-    pMixEq = usParseSource("func main() { a = listFill(4, 1); b = listFill(4, 1.0); print(a == b, b == a, b == b, a.contains(1), b.contains(1.0)) }\n", "bc_mix_eq.up")
+    pMixEq = upxParseSource("func main() { a = listFill(4, 1); b = listFill(4, 1.0); print(a == b, b == a, b == b, a.contains(1), b.contains(1.0)) }\n", "bc_mix_eq.up")
     bcMixEq = bcCompileProgram(pMixEq, "bc_mix_eq.up")
     outsMixEq = List<str>()
     assertEq(bcRun(bcMixEq, sandboxTrusted(), outsMixEq), "")
@@ -189,7 +198,7 @@ func main() {
     print(a, b)
 }
 """
-    pJl = usParseSource(jitListSrc, "jit_fill_nz.up")
+    pJl = upxParseSource(jitListSrc, "jit_fill_nz.up")
     bcJl = bcCompileProgram(pJl, "jit_fill_nz.up")
     outsBjl = List<str>()
     assertEq(bcRun(bcJl, sandboxTrusted(), outsBjl), "")
@@ -316,35 +325,35 @@ test "adversarial engine 4: CLI error paths, stats formatting, colored diagnosti
     assertTrue(sFmt.contains("jit"))
     errFmt = upxFormatRuntimeError("E_DIV_ZERO: division by zero", "a.up", "x = 1 / 0\n", 1, 5, ["main:1"], true)
     assertTrue(errFmt.contains("E_DIV_ZERO"))
-    pBad = usParseSource("func ( {\n", "bad_color.up")
+    pBad = upxParseSource("func ( {\n", "bad_color.up")
     srcs = Map<str, str>(); srcs["bad_color.up"] = "func ( {\n"
     upxPrintDiags(pBad.diags, srcs, true)
 
-    # 2. Parser expression/statement edge constructs: typed arrows, yield, do-while, switch, bitwise/shift/cast
+    # 2. Pure .up expression/statement edge constructs: typed lambdas, side func, while, match, bitwise/shift/cast
     edgeSrc = """
-func* gen(n: int) {
-    yield n
-    yield* [1, 2]
+side func gen(n: int) -> int {
+    down n
+    down n + 1
 }
-const fn1 = (x: int): int => { return x + 1 }
-const fn2 = <T>(x: T) => x
-const fn3 = (a: int, b: int) -> int => a + b
 func main() {
+    fn1 = (x: int) -> int => x + 1
+    fn3 = (a: int, b: int) -> int => a + b
+    sd = side gen(10)
+    g1 = down sd
     x = 10 as? int
     y = 0
-    do { y += 1 } while (y < 3)
-    switch (y) {
-        case 1: y = 10; break
-        case 3: y = 30; break
-        default: y = 0
+    while y < 3 { y += 1 }
+    z = match y {
+        1 => 10
+        3 => 30
+        _ => 0
     }
-    print(fn1(2), fn3(3, 4), y, x)
+    print(fn1(2), fn3(3, 4), z, x, g1)
 }
-main()
 """
-    pEdge = usParseSource(edgeSrc, "edge_syntax.upx")
+    pEdge = upxParseSource(edgeSrc, "edge_syntax.up")
     assertEq(len(pEdge.errs), 0)
-    vmEdge = engRunVm(edgeSrc, "edge_syntax.upx", sandboxTrusted())
+    vmEdge = engRunVm(edgeSrc, "edge_syntax.up", sandboxTrusted())
     assertFalse(vmEdge.hasError)
-    assertEq(vmEdge.outputs[0], "3 7 30 10")
+    assertEq(vmEdge.outputs[0], "3 7 30 10 10")
 }

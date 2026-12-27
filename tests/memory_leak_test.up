@@ -2,9 +2,7 @@
 # Verified both under `up test` (runtime memLive() delta == 0) and `scripts/check_leaks.sh`
 # (malloc/calloc/realloc/free tracker with UP_LEAK_STRICT=1).
 
-import usParseSource from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import upxParseSource, upxCheckProgram from upx_frontend
 import sandboxStrict, sandboxTrusted from sandbox
 import bcCompileProgram, bcRun from bytecode
 import jitRun from jit
@@ -14,10 +12,9 @@ import StudioExtensionBridge, studioDefaultLimits from studio_bridge
 ## Runs frontend round.
 func runFrontendRound(idx: int) -> int {
     src = "func calc(n: int) -> int {\n    acc = 0\n    for i in range(n) {\n        acc += i * 2 + " + str(idx) + "\n    }\n    return acc\n}\nfunc main() { print(calc(10)) }\n"
-    p = usParseSource(src, "leak_frontend.up")
+    p = upxParseSource(src, "leak_frontend.up")
     if len(p.errs) != 0 { return -1 }
-    reg = TypeRegistry()
-    diags = usCheckProgram(p, reg)
+    diags = upxCheckProgram(p)
     if len(diags) != 0 { return -2 }
     return len(p.nodes)
 }
@@ -36,7 +33,7 @@ func main() {
     print(sumLoop(40))
 }
 """
-    p = usParseSource(src, "leak_vm.up")
+    p = upxParseSource(src, "leak_vm.up")
     bc = bcCompileProgram(p, "leak_vm.up")
     if !bc.ok { return -1 }
 
@@ -131,13 +128,12 @@ test "memory leak: frontend, bytecode VM, JIT, UpEngine, interpreter, and studio
 ## Runs error-path rounds across parse error, typecheck error, div-zero, sandbox fuel, and try/catch unwind.
 func runErrorPathRound() -> int {
     hits = 0
-    pBad = usParseSource("func broken( { { x = 1 + }", "leak_bad.up")
+    pBad = upxParseSource("func broken( { { x = 1 + }", "leak_bad.up")
     if len(pBad.errs) > 0 || len(pBad.diags) > 0 { hits += 1 }
-    pTy = usParseSource("func f(x: int) -> int { return \"nope\" }\n", "leak_ty.up")
-    reg = TypeRegistry()
-    ds = usCheckProgram(pTy, reg)
+    pTy = upxParseSource("func f(x: int) -> int { return \"nope\" }\n", "leak_ty.up")
+    ds = upxCheckProgram(pTy)
     if len(ds) > 0 { hits += 1 }
-    pDiv = usParseSource("func main() { z = 0; print(10 / z) }\n", "leak_div.up")
+    pDiv = upxParseSource("func main() { z = 0; print(10 / z) }\n", "leak_div.up")
     bcDiv = bcCompileProgram(pDiv, "leak_div.up")
     if bcDiv.ok {
         outs1 = List<str>()

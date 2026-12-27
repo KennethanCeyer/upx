@@ -33,6 +33,7 @@ class BcVmState {
     maxSteps: int
     maxMem: int
     maxTimeMs: int
+    maxObjects: int
     osrThreshold: int
     loopHits: Map<int, int>
     osrPromotions: int
@@ -52,6 +53,7 @@ class BcVmState {
         this.isUpFile = true
         this.maxMem = pol.maxMemoryBytes
         this.maxTimeMs = pol.maxTimeMs
+        this.maxObjects = pol.maxObjects
         this.maxDepth = pol.maxCallDepth
         if this.maxDepth <= 0 { this.maxDepth = 512 }
         this.maxSteps = pol.maxSteps
@@ -722,6 +724,10 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
         return true
     } else if op == BcOp.ListNew {
         if !st.chargeMem(64, curPc) { return false }
+        if b != 2 && st.maxObjects > 0 && (len(st.intLists) + len(st.fltLists)) >= st.maxObjects {
+            st.fail(curPc, "E_SANDBOX_MEM: object allocation limit exceeded (" + str(st.maxObjects) + ")")
+            return false
+        }
         if b == 0 {
             lid = len(st.intLists); st.intLists.push(List<int>()); regsK[ia] = 5; regsI[ia] = lid
         } else if b == 1 {
@@ -734,6 +740,10 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
         if !st.chargeMem(8, curPc) { return false }
         ka = regsK[ia]; kb = regsK[ib]
         if ka == 7 {
+            if st.maxObjects > 0 && (len(st.intLists) + len(st.fltLists)) >= st.maxObjects {
+                st.fail(curPc, "E_SANDBOX_MEM: object allocation limit exceeded (" + str(st.maxObjects) + ")")
+                return false
+            }
             if kb == 2 {
                 lid = len(st.fltLists); nl = List<float>(); nl.push(regsF[ib]); st.fltLists.push(nl)
                 regsK[ia] = 6; regsI[ia] = lid
@@ -843,6 +853,10 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
                 return false
             }
             st.memBytes += estBytes
+        }
+        if st.maxObjects > 0 && (len(st.intLists) + len(st.fltLists)) >= st.maxObjects {
+            st.fail(curPc, "E_SANDBOX_MEM: object allocation limit exceeded (" + str(st.maxObjects) + ")")
+            return false
         }
         if regsK[ia] == 3 { regsS[ia] = "" }
         if regsK[ic] == 2 {

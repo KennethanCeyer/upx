@@ -85,13 +85,13 @@ func main() {
             {
                 kind: "func",
                 name: "bcCompileProgram",
-                sig: "func bcCompileProgram(p: UsParser, filePath: str) -> BcProgram",
-                summary: "Lowers a parsed and type-checked AST into flat 4-int register bytecode chunks with specialized List<int> and List<float> opcodes.",
+                sig: "func bcCompileProgram(p: Parser, filePath: str) -> BcChunk",
+                summary: "Lowers a canonical `up` Parser AST into flat 4-int register bytecode chunks with specialized List<int> and List<float> opcodes.",
                 params: [
-                    { name: "p", desc: "Parsed UsParser AST." },
+                    { name: "p", desc: "Parsed canonical `up` Parser AST (`upxParseSource`)." },
                     { name: "filePath", desc: "Logical filename for diagnostics." }
                 ],
-                returns: "Compiled BcProgram ready for jitRun, jitCompileModule, or bcRun."
+                returns: "Compiled BcChunk ready for jitRun, jitCompileModule, or bcRun."
             },
             {
                 kind: "func",
@@ -118,8 +118,8 @@ func main() {
         slug: "values-types",
         name: "UsVal & Static Checker",
         group: "Runtime Internals",
-        source: "src/upx_types.up, src/upx_d_type.up, src/interp.up",
-        summary: "Strict static type checker, .up.d.type declaration loader, and boxed runtime value model shared between host embeddings and guest scripts.",
+        source: "src/upx_frontend.up, src/interp.up",
+        summary: "Canonical `up` static type/borrow frontend adapter and boxed runtime value model shared between host embeddings and guest scripts.",
         symbols: [
             {
                 kind: "class",
@@ -132,13 +132,13 @@ func main() {
                 ]
             },
             {
-                kind: "class",
-                name: "TypeRegistry & up.d.type",
-                sig: "class TypeRegistry",
-                summary: "Loads native .up.d.type ambient declaration files and enforces strict static typing (rejecting dynamic any with E_DYNAMIC_TYPE) before bytecode or JIT execution begins.",
+                kind: "func",
+                name: "upxParseSource & upxCheckProgram",
+                sig: "func upxParseSource(src: str, file: str) -> Parser\nfunc upxCheckProgram(p: Parser) -> List<Diag>",
+                summary: "Delegates lexing, script-mode parsing (with deferred sandboxed `@embed`), static type checking, and borrow/freeze/UpFlow verification directly to `up`'s canonical compiler frontend.",
                 methods: [
-                    { sig: "func registerFunc(mod, name, params, types, ret, file)", desc: "Registers a typed host or ambient function signature." },
-                    { sig: "func checkProgram(p: UsParser) -> List<Diag>", desc: "Validates types, arity, receivers, freeze immutability, and linear UpFlow<T> settlement." }
+                    { sig: "func upxCheckProgramWithHosts(p, hostNames, hostParams, hostRets, hostVar) -> List<Diag>", desc: "Registers typed or variadic host bridge functions on `up`'s TypeChecker before validating the program." },
+                    { sig: "func upxCheckProgram(p: Parser) -> List<Diag>", desc: "Validates types, arity, receivers, freeze immutability, and linear UpFlow<T> settlement via `up`." }
                 ]
             }
         ]
@@ -147,7 +147,7 @@ func main() {
         slug: "builtins",
         name: "Guest Builtins & Collections",
         group: "Guest Language",
-        source: "src/upx_d_type.up, src/upx_types.up, src/interp.up",
+        source: "src/upx_frontend.up, src/builtins_*.up, src/interp.up",
         summary: "Core types, built-in functions, native JIT-accelerated List<T>, Map<K, V>, Set<T>, Array[T|N], Bytes, and concurrency primitives available to guest scripts.",
         symbols: [
             {
@@ -191,7 +191,7 @@ func main() {
         slug: "cli-errors",
         name: "CLI & Error Codes",
         group: "Guest Language",
-        source: "src/main.up, src/upx_types.up, src/jit.up",
+        source: "src/main.up, src/upx_frontend.up, src/jit.up",
         summary: "Standalone upx CLI commands, execution flags, and complete static/runtime diagnostic codes.",
         symbols: [
             {

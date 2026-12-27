@@ -8,8 +8,8 @@ import json
 import crypto
 import net
 import math
-import UsNode, usFlagStatic from upx_ast
-import upxCanonBuiltin from upx_types
+import NodeKind from ast
+import upCanonBuiltin from type_helpers
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vFlowRef, vJsonRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usPow, usFloorInt, usCeilInt, UsObjBox, UsFuncBox, UsFlowBox, UsInterp from interp
 import builtinCallStrMethod, builtinCallNumMethod from builtins_str
 import builtinCallListMethod from builtins_list
@@ -111,17 +111,6 @@ func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str
             if vm.hasError { return vNil() }
             vm.objs[sidSp].setKey("_buf", vStr(subS))
             return vObjRef(sidSp, "StrSpan")
-        }
-    }
-    if ob.clsName == "Bytes" {
-        bs = ""
-        if ob.vals.has("_buf") { bs = ob.vals["_buf"].sv }
-        if mname == "len" { return vInt(len(bs)) }
-        if canon == "to_str" { return vStr(bs) }
-        if canon == "byte_at" && len(args) >= 1 {
-            bi = args[0].iv
-            if bi >= 0 && bi < len(bs) { return vInt(bs.byteAt(bi)) }
-            return vInt(0)
         }
     }
     if ob.clsName == "CryptoMod" {
@@ -732,7 +721,7 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
 
 ## Unified method dispatch router shared by UsInterp across receiver methods, objects, concurrency, strings, numbers, and lists.
 func builtinCallMethod(vm: UsInterp, recv: UsVal, mname: str, args: List<UsVal>) -> UsVal {
-    canon = upxCanonBuiltin(mname)
+    canon = upCanonBuiltin(mname)
     rkey = vm.valTypeName(recv) + "." + mname
     if vm.recvFuncs.has(rkey) { return vm.invokeFunc(vm.recvFuncs[rkey], args, recv) }
     if recv.kind == ValKind.VFunc && vm.clsDecls.has(recv.sv) {
@@ -741,9 +730,10 @@ func builtinCallMethod(vm: UsInterp, recv: UsVal, mname: str, args: List<UsVal>)
         for _ in range(64) {
             if !vm.clsDecls.has(curC) { break }
             cn = vm.p.nodes[vm.clsDecls[curC]]
+            wantKey = curC + "__" + mname
             for ci in range(len(cn.kids)) {
                 cm = vm.p.nodes[cn.kids[ci]]
-                if cm.kind == UsNode.ClassMethod && cm.s1 == mname && (cm.i1 & usFlagStatic()) != 0 {
+                if cm.kind == NodeKind.FuncDecl && cm.s1 == wantKey {
                     fidS = len(vm.funcs)
                     vm.funcs.push(UsFuncBox(cn.kids[ci], 0, mname, curC))
                     return vm.invokeFunc(fidS, args, recv)

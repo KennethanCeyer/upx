@@ -29,7 +29,7 @@ import cbor
 import xlsx
 import sync
 import UsInterp, UsVal, UsObjBox, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vNum, vClone from interp
-import upxCanonBuiltin from upx_types
+import upCanonBuiltin from type_helpers
 
 ## Constructs a sandbox-safe Ptr object referencing an arena-backed Bytes, ByteBuf, List, or null.
 func v05MakePtr(vm: UsInterp, kind: str, refId: int, off: int) -> UsVal {

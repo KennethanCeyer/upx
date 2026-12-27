@@ -8,9 +8,7 @@ import file
 import path
 import json
 import SandboxPolicy, sandboxExtension from sandbox
-import usParseSource from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import upxParseSource, upxCheckProgramWithHosts from upx_frontend
 import BcChunk, BcHostContext, BcExecResult, bcCompileWithHost, bcCallHook from bytecode
 
 ## Checks whether valid studio hook.
@@ -46,23 +44,35 @@ func studioHostFunctionArities() -> List<int> {
     return arities
 }
 
-## Updates state to register studio host types.
-func registerStudioHostTypes(reg: TypeRegistry) -> nil {
-    p1 = List<str>(); p1.push("a")
+## Returns parameter type lists for the 8 sandboxed UpStudio host bridge functions.
+func studioHostParamTypes() -> List<List<str>> {
     t1 = List<str>(); t1.push("str")
-    p2 = List<str>(); p2.push("a"); p2.push("b")
     t2 = List<str>(); t2.push("str"); t2.push("str")
-    p3 = List<str>(); p3.push("path"); p3.push("line"); p3.push("msg")
     t3 = List<str>(); t3.push("str"); t3.push("int"); t3.push("str")
+    out = List<List<str>>()
+    out.push(t1)
+    out.push(t2)
+    out.push(t2)
+    out.push(t3)
+    out.push(t2)
+    out.push(t1)
+    out.push(t2)
+    out.push(t1)
+    return out
+}
 
-    _ = reg.registerFunc("__global__", "hostReadBuffer", p1, t1, "str", "upstudio.d.type")
-    _ = reg.registerFunc("__global__", "hostWriteBuffer", p2, t2, "str", "upstudio.d.type")
-    _ = reg.registerFunc("__global__", "hostSetStatus", p2, t2, "str", "upstudio.d.type")
-    _ = reg.registerFunc("__global__", "hostEmitDiagnostic", p3, t3, "str", "upstudio.d.type")
-    _ = reg.registerFunc("__global__", "hostNotify", p2, t2, "str", "upstudio.d.type")
-    _ = reg.registerFunc("__global__", "hostGetState", p1, t1, "str", "upstudio.d.type")
-    _ = reg.registerFunc("__global__", "hostSetState", p2, t2, "str", "upstudio.d.type")
-    _ = reg.registerFunc("__global__", "hostGetBuildInfo", p1, t1, "str", "upstudio.d.type")
+## Returns return types for the 8 sandboxed UpStudio host bridge functions.
+func studioHostRetTypes() -> List<str> {
+    out = List<str>()
+    for _ in range(8) { out.push("str") }
+    return out
+}
+
+## Returns variadic flags for the 8 sandboxed UpStudio host bridge functions.
+func studioHostVariadic() -> List<bool> {
+    out = List<bool>()
+    for _ in range(8) { out.push(false) }
+    return out
 }
 
 ## Represents studio limits state and operations.
@@ -229,7 +239,7 @@ class StudioExtensionBridge {
             ext.capabilities.push(capabilities[ci])
         }
 
-        p = usParseSource(source, fileName)
+        p = upxParseSource(source, fileName)
         if len(p.errs) > 0 {
             ext.compileError = "E_PARSE: " + p.errs[0]
             return ext
@@ -239,9 +249,7 @@ class StudioExtensionBridge {
             return ext
         }
 
-        reg = TypeRegistry()
-        registerStudioHostTypes(reg)
-        diags = usCheckProgram(p, reg)
+        diags = upxCheckProgramWithHosts(p, studioHostFunctionNames(), studioHostParamTypes(), studioHostRetTypes(), studioHostVariadic())
         if len(diags) > 0 {
             ext.compileError = diags[0].code + ": " + diags[0].msg
             return ext

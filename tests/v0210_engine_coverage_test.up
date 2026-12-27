@@ -1,0 +1,330 @@
+# Targeted cross-platform engine coverage tests for upx v0.2.10 (canonical up frontend).
+# Covers union is/as, Json is, container casts, RangePat expressions, freeze(Bytes/ByteBuf),
+# static class methods, stdlib error/sandbox paths, BcCompiler monomorphized generics,
+# BcVM/JIT maxObjects + non-zero/float listFill, CLI fast error reporting, and toolchain helpers.
+
+import file
+import os
+import upxParseSource, upxCheckProgram from upx_frontend
+import UsInterp, UpEngine, vInt, vFloat, vStr, vBool, vNil from interp
+import interpEvalIs, interpEvalCast from interp_exec
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRun, bcRunResult from bytecode
+import jitRunDirect from jit
+import jitIsX64Linux, JitHost from jit_runtime
+import upxReportFastError from cli
+import upxTcWriteTomlToolchainPin, upxTcReadTomlToolchainPin, upxTcRenderEnvExports, upxTcDetectShellName, upxTcEscapeDoubleQuote, upxTcEscapePwsh, upxTcSanitizeDotenv, upxTcExtractArchive, upxTcCopyFile, upxTcMaybeAutoDispatch from toolchain
+
+func runVmCov(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
+    vm = UsInterp(src, fname, pol)
+    vm.disableFastPath = true
+    _ = vm.runProgram()
+    return vm
+}
+
+test "v0.2.10 coverage: union is/as, Json is, container casts, RangePat exprs, and freeze Bytes/ByteBuf" {
+    src = """
+import bytes
+import date
+import json
+
+class Base {
+    v: int = 1
+    func init(v: int) { this.v = v }
+    func makeDefault() -> int { return 42 }
+}
+class Sub : Base {
+    func init(v: int) { this.v = v }
+}
+
+func main() {
+    # 1. Static method dispatch on class and subclass
+    assertEq(Base.makeDefault(), 42)
+    assertEq(Sub.makeDefault(), 42)
+
+    # 2. Container, callable, tuple, and Json runtime is/as checks
+    fn = (n: int) => n + 1
+    xs = [1, 2]
+    mp = {"a": 1}
+    st = {1, 2}
+    doc = json.parse("{\\\"n\\\":null,\\\"a\\\":[1],\\\"o\\\":{},\\\"i\\\":5,\\\"f\\\":1.5,\\\"s\\\":\\\"hi\\\",\\\"b\\\":true}")
+    assertTrue(doc.get("n") is nil)
+    assertTrue(doc.get("a") is List<int>)
+    assertTrue(doc.get("o") is Map<str, int>)
+    assertTrue(doc.get("i") is int)
+    assertTrue(doc.get("f") is float)
+    assertTrue(doc.get("s") is str)
+    assertTrue(doc.get("b") is bool)
+    assertEq(doc.get("n") as nil, nil)
+
+    # 3. Container & Date casts (valid, safe-nil, throwing)
+    dt = date.fromUnix(1700000000)
+    assertTrue((dt as Date) is Date)
+    assertEq(1 as? Date, nil)
+    cD = false; try { _ = 1 as Date } catch e { cD = true }
+    assertTrue(cD)
+
+    assertTrue((xs as List<int>) is List<int>)
+    assertEq(1 as? List<int>, nil)
+    cL = false; try { _ = 1 as List<int> } catch e { cL = true }
+    assertTrue(cL)
+
+    assertTrue((mp as Map<str, int>) is Map<str, int>)
+    assertEq(1 as? Map<str, int>, nil)
+    cM = false; try { _ = 1 as Map<str, int> } catch e { cM = true }
+    assertTrue(cM)
+
+    assertTrue((st as Set<int>) is Set<int>)
+    assertEq(1 as? Set<int>, nil)
+    cS = false; try { _ = 1 as Set<int> } catch e { cS = true }
+    assertTrue(cS)
+
+    assertEq(1 as? Base, nil)
+    cC = false; try { _ = 1 as Base } catch e { cC = true }
+    assertTrue(cC)
+    _ = fn
+
+    # 4. freeze() on Bytes and ByteBuf
+    fb = freeze(bytes.fromStr("abc"))
+    assertTrue(isFrozen(fb))
+    fbb = freeze(bytes.buf())
+    assertTrue(isFrozen(fbb))
+
+    # 5. Match range patterns (exclusive & inclusive)
+    mSum = 0
+    for mv in [1, 3, 4] {
+        match mv {
+            1..3 => mSum += 10
+            3..=4 => mSum += 1
+            _ => mSum += 0
+        }
+    }
+    assertEq(mSum, 12)
+
+    print("V0210_TYPES_OK")
+}
+"""
+    vm = runVmCov(src, "v0210_types.up", sandboxTrusted())
+    if vm.hasError { throw "v0210_types err: " + vm.errMsg }
+    assertEq(vm.outputs[0], "V0210_TYPES_OK")
+
+    # Direct union & complex type interpEvalIs / interpEvalCast coverage
+    vmU = UsInterp("", "union_cov.up", sandboxTrusted())
+    assertTrue(interpEvalIs(vmU, vInt(7), "int | str"))
+    assertFalse(interpEvalIs(vmU, vBool(true), "int | str"))
+    assertTrue(interpEvalIs(vmU, vNil(), "int?"))
+    assertFalse(interpEvalIs(vmU, vInt(7), "List<(int) -> int> | Map<str, int>"))
+    assertFalse(interpEvalIs(vmU, vInt(7), "(int) -> int"))
+    assertFalse(interpEvalIs(vmU, vInt(7), "(int, int)"))
+    assertEq(interpEvalCast(vmU, vInt(7), "int | str", false).iv, 7)
+    assertEq(interpEvalCast(vmU, vBool(true), "int | str", true).kind, 0)
+    _ = interpEvalCast(vmU, vBool(true), "int | str", false)
+    assertTrue(vmU.hasError)
+    vmU.hasError = false
+    assertEq(interpEvalCast(vmU, vInt(1), "Pipe", true).kind, 0)
+}
+
+test "v0.2.10 coverage: stdlib math/time/json/crypto/regex/compress/serde error and edge paths" {
+    src = """
+import math
+import time
+import json
+import crypto
+import regex
+import bytes
+import compress
+import toml
+import yaml
+import csv
+
+func main() {
+    # Math functions
+    _ = math.sin(0.0)
+    _ = math.cos(0.0)
+    _ = math.tan(0.0)
+    _ = math.log(1.0)
+    _ = math.exp(0.0)
+    _ = math.round(2.4)
+    _ = math.min(1, 2)
+    _ = math.max(1, 2)
+    _ = math.random()
+
+    # Time sleepSec (tiny valid duration) & nowUs
+    time.sleepSec(0.001)
+    _ = time.nowUs()
+
+    # Json stringify non-Json + invalid parse
+    assertEq(json.stringify(123), "123")
+    _ = json.parse("{bad")
+
+    # Crypto decode & AEAD/ChaCha20 error catch paths (invalid key/nonce lengths)
+    e1 = false; try { _ = crypto.b64Dec("!!!") } catch e { e1 = true }
+    e2 = false; try { _ = crypto.hexDec("ZZ") } catch e { e2 = true }
+    b0 = bytes.fromStr("x")
+    e3 = false; try { _ = crypto.chacha20XorBytes(b0, b0, 0, b0) } catch e { e3 = true }
+    e4 = false; try { _ = crypto.aeadSealBytes(b0, b0, b0, b0) } catch e { e4 = true }
+    e5 = false; try { _ = crypto.aeadVerifyBytes(b0, b0, b0, b0) } catch e { e5 = true }
+    e6 = false; try { _ = crypto.aeadOpenBytes(b0, b0, b0, b0) } catch e { e6 = true }
+    e7 = false; try { _ = crypto.chacha20Xor("x", "x", 0, "x") } catch e { e7 = true }
+    e8 = false; try { _ = crypto.chacha20Hex("x", "x", 0, "x") } catch e { e8 = true }
+    e9 = false; try { _ = crypto.aeadSeal("x", "x", "x", "x") } catch e { e9 = true }
+    e10 = false; try { _ = crypto.aeadVerify("x", "x", "x", "x") } catch e { e10 = true }
+    e11 = false; try { _ = crypto.aeadOpen("x", "x", "x", "x") } catch e { e11 = true }
+    _ = e1; _ = e2; _ = e3; _ = e4; _ = e5; _ = e6; _ = e7; _ = e8; _ = e9; _ = e10; _ = e11
+
+    # Compiled Regex object methods
+    re = regex.compile("[0-9]+")
+    assertTrue(re.isValid())
+    assertTrue(re.isMatch("a12b"))
+    assertEq(re.find("a12b"), "12")
+    assertEq(re.findIndex("a12b"), 1)
+    assertEq(re.count("1a22b333"), 3)
+    assertEq(re.replaceFirst("1a2", "X"), "Xa2")
+    assertEq(re.replaceAll("1a2", "X"), "XaX")
+    assertEq(len(re.findAll("1a22b333")), 3)
+    assertEq(len(re.split("a1b2c")), 3)
+
+    # Compress error paths
+    badB = bytes.fromStr("not-compressed-payload")
+    try { _ = compress.inflate(badB) } catch e { _ = e }
+    try { _ = compress.inflateStr(badB) } catch e { _ = e }
+    try { _ = compress.gzipDecompress(badB) } catch e { _ = e }
+    try { _ = compress.gzipDecompressStr(badB) } catch e { _ = e }
+    try { _ = compress.zlibDecompress(badB) } catch e { _ = e }
+    try { _ = compress.zlibDecompressStr(badB) } catch e { _ = e }
+    try { _ = compress.zstdDecompress(badB) } catch e { _ = e }
+    try { _ = compress.lz4Decompress(badB) } catch e { _ = e }
+
+    # Serde valid & error paths
+    tObj = toml.parse("k = 1\n")
+    _ = toml.stringify(tObj)
+    yObj = yaml.parse("k: 1\n")
+    _ = yaml.stringify(yObj)
+    cObj = csv.parse("a,b\n1,2\n")
+    _ = csv.stringify(cObj)
+    _ = csv.parse("a;b\n1;2\n", ";")
+
+    # FlowGroup empty waitAny + token + cancel
+    fg = FlowGroup()
+    assertEq(fg.waitAny(), -1)
+    tok = fg.token()
+    assertFalse(tok.isCancelled())
+    _ = fg.cancel()
+    assertTrue(tok.isCancelled())
+
+    print("V0210_STDLIB_OK")
+}
+"""
+    vm = runVmCov(src, "v0210_stdlib.up", sandboxTrusted())
+    if vm.hasError { throw "v0210_stdlib err: " + vm.errMsg }
+    assertEq(vm.outputs[0], "V0210_STDLIB_OK")
+
+    # time.sleepSec & sleepUs blocked in sandbox
+    vmS1 = runVmCov("import time\nfunc main() { time.sleepSec(0.5) }", "s1.up", sandboxStrict())
+    assertTrue(vmS1.hasError && vmS1.errMsg.contains("E_SANDBOX"))
+    vmS2 = runVmCov("import time\nfunc main() { time.sleepUs(100) }", "s2.up", sandboxStrict())
+    assertTrue(vmS2.hasError && vmS2.errMsg.contains("E_SANDBOX"))
+
+    # compress input > maxMemoryBytes sandbox traps
+    polTiny = sandboxStrict()
+    polTiny.maxMemoryBytes = 1024
+    for cm in ["inflate", "gzipDecompress", "zlibDecompress", "zlibDecompressStr"] {
+        cSrc = "import bytes\nimport compress\nfunc main() {\n    b = bytes.fromStr(\"a\".repeat(2000))\n    _ = compress." + cm + "(b)\n}\n"
+        vmC = runVmCov(cSrc, "cmp_" + cm + ".up", polTiny)
+        assertTrue(vmC.hasError && vmC.errMsg.contains("E_SANDBOX_MEM"))
+    }
+}
+
+test "v0.2.10 coverage: BcCompiler monomorphized generics, BcVM/JIT maxObjects & listFill, CLI & toolchain helpers" {
+    # 1. Monomorphized generic function in BcCompiler
+    genSrc = """
+func id<T>(x: T) -> T {
+    return x
+}
+func main() {
+    a = id<int>(21)
+    print(a * 2)
+}
+"""
+    pG = upxParseSource(genSrc, "mono_bc.up")
+    assertEq(len(pG.errs), 0)
+    dG = upxCheckProgram(pG)
+    assertEq(len(dG), 0)
+    bcG = bcCompileProgram(pG, "mono_bc.up")
+    assertTrue(bcG.ok)
+    outsG = List<str>()
+    assertEq(bcRun(bcG, sandboxTrusted(), outsG), "")
+    assertEq(outsG[0], "42")
+
+    # 2. BcVM & JIT maxObjects + non-zero/float listFill + growList
+    fillSrc = """
+func main() {
+    xs = listFill(10, 7)
+    ys = listFill(6, 1.5)
+    zs = List<int>()
+    for i in range(20) { zs.push(i) }
+    print(xs[9], ys[5], len(zs))
+}
+"""
+    pF = upxParseSource(fillSrc, "fill_jit.up")
+    bcF = bcCompileProgram(pF, "fill_jit.up")
+    assertTrue(bcF.ok)
+    outsF = List<str>()
+    assertEq(bcRun(bcF, sandboxTrusted(), outsF), "")
+    assertEq(outsF[0], "7 1.5 20")
+    if jitIsX64Linux() {
+        outsJF = List<str>()
+        jrF = jitRunDirect(bcF, sandboxTrusted(), outsJF)
+        assertEq(jrF.err, "")
+        assertEq(outsJF[0], "7 1.5 20")
+    }
+
+    # JitHost direct fillListI/fillListF/growList/maxObjects coverage (cross-OS safe)
+    jh = JitHost(List<str>(), List<str>())
+    jh.maxObjects = 2
+    h1 = jh.fillListI(4, 9)
+    assertTrue(h1 != 0)
+    assertEq(jh.growList(h1), 1)
+    h2 = jh.fillListF(4, 2.5)
+    assertTrue(h2 != 0)
+    assertEq(jh.allocList(8), 0)
+    assertEq(jh.fillListI(4, 0), 0)
+    jh.freeLists()
+
+    # BcVM maxObjects on ListNew (typed) and ListFill
+    polObj = sandboxStrict()
+    polObj.maxObjects = 1
+    pO1 = upxParseSource("func main() { a = List<int>(); b = List<int>(); _ = a; _ = b }", "o1.up")
+    bcO1 = bcCompileProgram(pO1, "o1.up")
+    assertTrue(bcRunResult(bcO1, polObj, List<str>()).error.contains("E_SANDBOX_MEM"))
+    pO2 = upxParseSource("func main() { a = listFill(2, 1); b = listFill(2, 1); _ = a; _ = b }", "o2.up")
+    bcO2 = bcCompileProgram(pO2, "o2.up")
+    assertTrue(bcRunResult(bcO2, polObj, List<str>()).error.contains("E_SANDBOX_MEM"))
+
+    # 3. CLI upxReportFastError (BcVM error, AST error, parse error)
+    upxReportFastError("E_DIV_ZERO: division by zero", "fast_bc.up", "func main() {\n    x = 1 / 0\n    print(x)\n}\n", sandboxStrict(), false)
+    upxReportFastError("E_PANIC: boom", "fast_ast.up", "func main() {\n    throw \"boom\"\n}\n", sandboxStrict(), false)
+    upxReportFastError("E_PARSE: bad", "fast_bad.up", "func main( {\n", sandboxStrict(), false)
+
+    # 4. Toolchain cross-platform helpers (TOML pin write/read, shell exports, escaping, archive error)
+    td = file.tempDir().replace("\\", "/") + "/upx_v0210_tc_" + str(os.pid())
+    file.mkdirAll(td)
+    tomlP = td + "/upkg.toml"
+    assertTrue(upxTcWriteTomlToolchainPin(tomlP, "upx", "0.2.10"))
+    assertEq(upxTcReadTomlToolchainPin(tomlP, "upx"), "0.2.10")
+    assertTrue(upxTcWriteTomlToolchainPin(tomlP, "upx", "0.2.11"))
+    assertEq(upxTcReadTomlToolchainPin(tomlP, "upx"), "0.2.11")
+    assertTrue(upxTcCopyFile(tomlP, td + "/copy.toml"))
+    assertEq(upxTcDetectShellName("fish"), "fish")
+    assertEq(upxTcDetectShellName("pwsh"), "pwsh")
+    assertTrue(upxTcRenderEnvExports("bash", "0.2.10", "/bin", "/home").contains("export PATH="))
+    assertTrue(upxTcRenderEnvExports("fish", "0.2.10", "/bin", "/home").contains("fish_add_path"))
+    assertTrue(upxTcRenderEnvExports("pwsh", "0.2.10", "/bin", "/home").contains("$env:PATH"))
+    assertTrue(upxTcRenderEnvExports("dotenv", "0.2.10", "/bin", "/home").contains("UPX_HOME="))
+    assertTrue(upxTcEscapeDoubleQuote("a\"b\\c$d`e").contains("\\\""))
+    assertTrue(len(upxTcEscapePwsh("a\"b$c`d")) >= 4)
+    assertFalse(upxTcSanitizeDotenv("a\nb\rc").contains("\n"))
+    assertFalse(upxTcExtractArchive(td + "/missing.tar.gz", td + "/out"))
+    assertEq(upxTcMaybeAutoDispatch(["upx", "--version"]), -1)
+    _ = file.removeAll(td)
+}

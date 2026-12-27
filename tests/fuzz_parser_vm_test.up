@@ -3,8 +3,8 @@
 # randomized/corrupted token streams and malformed/fuzzed bytecode chunks.
 
 import SandboxPolicy, sandboxStrict, sandboxDeterministic from sandbox
-import UsScanner from upx_lexer
-import usParseSource, usParseSourceWithOpts from upx_parser
+import lexFileWithDiags from lexer
+import upxParseSource from upx_frontend
 import BcOp, BcChunk, bcValidateChunk, bcRunResult from bytecode
 import jitInspect, jitRunDirect, jitRunWithDeoptFallback from jit
 
@@ -31,7 +31,7 @@ test "parser & lexer fuzzer: 100 randomized/corrupted token streams terminate cl
     nTok = len(tokens)
     st = [0xCAFEBABE12345678]
 
-    # 80 randomized token-soup programs (standard + JSX mode)
+    # 80 randomized token-soup programs through canonical lexer + parser
     for caseIdx in range(80) {
         sb = StrBuf()
         tLen = 5 + (fuzzNext(st) % 35)
@@ -40,37 +40,37 @@ test "parser & lexer fuzzer: 100 randomized/corrupted token streams terminate cl
             if (fuzzNext(st) % 3) == 0 { sb.append("\n") } else { sb.append(" ") }
         }
         src = sb.str()
-        p1 = usParseSource(src, "fuzz_" + str(caseIdx) + ".us")
+        lr = lexFileWithDiags(src, "fuzz_" + str(caseIdx) + ".up", 1, 1, 0)
+        assertTrue(len(lr.toks) >= 1)
+        p1 = upxParseSource(src, "fuzz_" + str(caseIdx) + ".up")
         assertTrue(len(p1.nodes) >= 0)
-        p2 = usParseSourceWithOpts(src, "fuzz_" + str(caseIdx) + ".upx", true)
-        assertTrue(len(p2.nodes) >= 0)
     }
 
-    # 20 targeted pathological syntax bombs (deep nesting, unclosed JSX/templates/generics/strings)
+    # 20 targeted pathological syntax bombs (deep nesting, unclosed blocks/templates/generics/strings)
     bombs = [
         "((((((((((((((((((((((((((((((((",
         "{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{",
         "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
         "<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<",
         "a?.b?.[c]?.(d)?.e?.[",
-        "func f<A extends B<C<D<E>(x: (a: int) =>",
-        "class X extends Y implements Z<A, B,> { get () { set (x) { } }",
+        "func f<A : B<C<D<E>(x: (int) ->",
+        "class X : Y, Z<A, B,> { func get() { func set(x: int) { } }",
         "match x { 1, 2, 3 if a => { 4 => } _ =>",
         "from x in [1,2] where orderby desc skip take select",
-        "import { a as , type , * as } from",
-        "export default async function* (a = { b: [1, ... ] }) =>",
-        "const { a: [b, { c = (1 + ) }] } = ",
-        "<A x=\"&amp;&lt;&unknown;\" y={<div><span>} />",
-        "`hello ${`nested ${a + `unterm",
-        "/** unterminated block comment * * *",
+        "import a as , * as from",
+        "side func f(a = [1, ... ]) ->",
+        "(a, [b, { c = (1 + ) }]) = ",
+        "x = List<Map<str, List<int>",
+        "`hello {`nested {a + `unterm",
+        "# comment line\nfunc f(a: int",
         "0x 0b 0o 1e+ 1e- 1..2..3",
         "a ? b : c ? d : e ? : ?",
         "try { throw } catch () { } finally",
-        "switch (x) { case : default: case 1: break",
-        "type T<U> = U extends (infer R) ? R[] : { [K in keyof U]?: }"
+        "match x { 1 => 2 => 3 }",
+        "type T<U> = List<Map<U, >>"
     ]
     for bi in range(len(bombs)) {
-        p = usParseSourceWithOpts(bombs[bi], "bomb_" + str(bi) + ".upx", true)
+        p = upxParseSource(bombs[bi], "bomb_" + str(bi) + ".up")
         assertTrue(len(p.nodes) >= 0)
         assertTrue(len(p.diags) >= 0)
     }

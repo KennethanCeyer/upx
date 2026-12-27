@@ -1,11 +1,10 @@
-# Targeted branch-coverage tests driving upx core VM and frontend past 95% line coverage.
+# Targeted branch-coverage tests driving upx core VM and canonical frontend past 95% line coverage.
 
 import os
 import file
 import process
-import UsParser, usParseSource, usParseSourceWithOpts from upx_parser
-import TypeRegistry, usLoadDTypeSource, usLoadDTypeFile from upx_d_type
-import UsTypeChecker, usCheckProgram from upx_types
+import TypeChecker from types
+import upxParseSource, upxCheckProgram, upxCheckProgramWithHosts from upx_frontend
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UpEngine, UsVal, vInt, vFloat, vStr, vBool, vNil, vIsTruthy from interp
 import upxRunCli from cli
@@ -29,7 +28,7 @@ f2 = up worker(3)
 f3 = up worker(4)
 f4 = up worker(5)
 f5 = up worker(6)
-g = new FlowGroup()
+g = FlowGroup()
 g.add(f1).add(f2).add(f3).add(f4).add(f5)
 assertEq(g.count(), 5)
 res = g.waitAll()
@@ -37,20 +36,20 @@ assertEq(res[0] + res[1] + res[2] + res[3] + res[4], 90)
 g.cancel()
 assertTrue(f1.isDone())
 
-p = new Pipe(2)
+p = Pipe(2)
 assertEq(p.recv(), nil)
-e = new Error("oops")
+e = Error("oops")
 assertEq(e.message, "oops")
 
 # valToStr, valTypeName, valEq across all value kinds
-fnRef = x => x
+fnRef = (x: int) -> int => x
 side func sg() -> int { down 1 }
 sd = side sg()
 print(nil, false, true, [1, 2], { a: 1 }, fnRef, f1, sd, p, g)
-assertEq(typeof f1, "UpFlow")
-assertEq(typeof sd, "Side")
-assertEq(typeof p, "Pipe")
-assertEq(typeof g, "FlowGroup")
+assertEq(typeof(f1), "UpFlow")
+assertEq(typeof(sd), "Side")
+assertEq(typeof(p), "Pipe")
+assertEq(typeof(g), "FlowGroup")
 assertTrue(nil == nil)
 assertFalse(1 == "1")
 assertTrue([1, 2] == [1, 2])
@@ -59,9 +58,9 @@ assertFalse([1, 2] == [1])
 assertEq(down sd, 1)
 assertEq(down sd, nil)
 
-# Range(a, b), loops with break/continue, object key loop, JS reduce forms
+# Range(a, b), loops with break/continue, object key loop, reduce forms
 r = range(2, 5)
-assertEq(r.length, 3)
+assertEq(len(r), 3)
 assertEq(r.reduce((acc, x) => acc + x, 10), 19)
 assertEq(r.reduce((acc, x) => acc + x), 9)
 assertEq("abc".slice(-1, 99), "abc")
@@ -82,13 +81,7 @@ while w < 5 {
     if w == 4 { break }
     acc += w
 }
-d = 0
-do {
-    d += 1
-    if d == 1 { continue }
-    if d == 2 { break }
-} while (d < 5)
-for (const x of [1, 2, 3]) {
+for x in [1, 2, 3] {
     if x == 1 { continue }
     if x == 3 { break }
     acc += x
@@ -107,37 +100,40 @@ mval = match 15 {
 assertEq(mval, "hi")
 print("ACC=" + str(acc))
 """
-    vm = UsInterp(src, "edge_interp.us", sandboxTrusted())
+    vm = UsInterp(src, "edge_interp.up", sandboxTrusted())
+    vm.disableFastPath = true
     vm.runProgram()
     if vm.hasError { throw "edge_interp err: " + vm.errMsg }
     assertEq(vm.outputs[1], "ACC=32")
 
     # Trigger all interpreter runtime error guards cleanly
     errCases = [
-        "x = 1 ~/ 0",
-        "assert false, 'custom_fail'",
+        "x = 1 // 0",
+        "assert false, \"custom_fail\"",
         "assertEq(1, 2)",
         "assertTrue(false)",
         "assertFalse(true)",
         "o = { a: 1 }\nfreeze o\no.a = 2",
         "xs = [1]\nfreeze xs\nxs[0] = 2",
         "xs = [1]\nfreeze xs\nxs.pop()",
-        "m = { a: 1 }\nfreeze m\nm['a'] = 2",
+        "m = { a: 1 }\nfreeze m\nm[\"a\"] = 2",
         "x = 1\nfreeze x\nx = 2",
         "func a( { return 1"
     ]
     for i in range(len(errCases)) {
-        evm = UsInterp(errCases[i], "err" + str(i) + ".us", sandboxTrusted())
+        evm = UsInterp(errCases[i], "err" + str(i) + ".up", sandboxTrusted())
+        evm.disableFastPath = true
         evm.runProgram()
         assertTrue(evm.hasError)
     }
-    vmMiss = UsInterp("x = 1", "miss.us", sandboxTrusted())
+    vmMiss = UsInterp("x = 1", "miss.up", sandboxTrusted())
+    vmMiss.disableFastPath = true
     vmMiss.runProgram()
     vmMiss.callByName("doesNotExist", List<UsVal>())
     assertTrue(vmMiss.hasError)
 
     # UpEngine with static type error
-    engBad = UpEngine("const n: int = 'bad'", "ebad.us", sandboxStrict())
+    engBad = UpEngine("const n: int = \"bad\"", "ebad.up", sandboxStrict())
     engBad.run()
     assertTrue(engBad.vm.hasError)
     assertFalse(vIsTruthy(vNil()))
@@ -145,23 +141,9 @@ print("ACC=" + str(acc))
     assertTrue(vIsTruthy(vFloat(1.5)))
 }
 
-test "edge: us_types inheritance, unions, optionals, aliases, imports, receivers, and diagnostics" {
-    reg = TypeRegistry()
-    usLoadDTypeSource(reg, """
-module "m_ext" {
-    func extFn(a: int) -> str
-    const EXT_NUM: int
-    interface ExtObj { id: str; calc(x: int): float }
-}
-""", "m_ext.us.d.type", "m_ext")
-
+test "edge: canonical types inheritance, unions, optionals, aliases, host funcs, and diagnostics" {
     src = """
-import DefSym from 'm_ext'
-import * as extNs from 'm_ext'
-import { extFn, EXT_NUM, type ExtObj } from 'm_ext'
-
 type NumOrStr = int | str
-type Theme = "light" | "dark"
 type AliasInt = int
 
 class Base {
@@ -173,34 +155,25 @@ class Child : Base {
 }
 enum Kind { A = 1, B = 2 }
 
-func int.addN(k: int) -> int => it + k
-
-func testGood(b: Base, u: NumOrStr, th: Theme, opt: int?, ai: AliasInt) -> int {
-    let ch: Base = new Child()
-    let o1: int? = nil
-    let o2: int? = 5
-    let t1: Theme = "light"
-    let t2: NumOrStr = "ok"
-    let s1: str = extFn(EXT_NUM)
-    let f1: int = Math.floor(1.5)
-    let w: int = window.innerWidth
-    let k: Kind = Kind.A
-    let ch0: str = s1[0]
-    let xs: List<int> = [1, 2]
-    let x0: int = xs[0]
-    let xOpt: int? = xs?.[0]
-    let m1 = b.getV()
-    let r1 = (5).addN(3)
-    let cond = true ? 1 : nil
-    let cond2 = false ? nil : 2
-    let cond3 = true ? 1 : "s"
-    let q = from x in xs where x > 0 orderby x asc skip 0 take 1 select x
-    let p: Promise<int> = fetch("x") as Promise<int>
-    let aw = await p
-    return m1 + r1 + f1 + w + x0 + len(q) + aw
+func testGood(b: Base, u: NumOrStr, opt: int?, ai: AliasInt) -> int {
+    ch: Base = Child()
+    o1: int? = nil
+    o2: int? = 5
+    t2: NumOrStr = "ok"
+    s1: str = extFn(42)
+    k: Kind = Kind.A
+    ch0: str = s1[0]
+    xs: List<int> = [1, 2]
+    x0: int = xs[0]
+    m1 = b.getV()
+    cond = true ? 1 : nil
+    cond2 = false ? nil : 2
+    q = from x in xs where x > 0 orderby x asc skip 0 take 1 select x
+    _ = ch; _ = o1; _ = o2; _ = t2; _ = k; _ = ch0; _ = cond; _ = cond2; _ = u; _ = opt; _ = ai
+    return m1 + x0 + len(q)
 }
 
-# Intentional type errors to exercise every diagnostic path
+# Intentional type errors to exercise diagnostic paths
 class BadField {
     n: int = "wrong"
 }
@@ -208,21 +181,20 @@ func badRet() -> int {
     return "not_int"
 }
 func badCases() -> nil {
-    let x: int = 1
+    x: int = 1
     x = "nope"
-    let badSat = "hi" satisfies int
-    let rBad = (5).addN("bad")
-    let a: int = 1
+    a: int = 1
     a = "str_again"
+    _ = extFn("wrong_arg")
 }
 """
-    p = usParseSource(src, "types_edge.us")
+    p = upxParseSource(src, "types_edge.up")
     if len(p.errs) > 0 { throw "parse err: " + p.errs[0] }
-    diags = usCheckProgram(p, reg)
+    diags = upxCheckProgramWithHosts(p, ["extFn"], [["int"]], ["str"], [false])
     assertTrue(len(diags) >= 5)
 }
 
-test "edge: cli error and flag branches + d_type missing file" {
+test "edge: cli error and flag branches" {
     tmpB = file.tempDir().replace("\\", "/") + "/upx_cli_edge"
     if os.platform() == "windows" {
         process.exec("rmdir /S /Q \"" + tmpB.replace("/", "\\") + "\" >NUL 2>&1")
@@ -231,9 +203,7 @@ test "edge: cli error and flag branches + d_type missing file" {
     }
     file.mkdirAll(tmpB + "/src")
     file.writeAll(tmpB + "/src/bad_parse.up", "func ( {")
-    file.writeAll(tmpB + "/src/bad_type.up", "const x: any = 1")
-    reg = TypeRegistry()
-    assertEq(usLoadDTypeFile(reg, tmpB + "/no_such.up.d.type", "x"), 0)
+    file.writeAll(tmpB + "/src/bad_type.up", "func main() { x: any = 1 }")
 
     c1 = List<str>(); c1.push("upx"); c1.push("run"); c1.push("--sandbox"); c1.push("--max-steps"); c1.push("10"); c1.push(tmpB + "/src/bad_parse.up")
     assertEq(upxRunCli(c1), 1)
@@ -251,17 +221,16 @@ test "edge: cli error and flag branches + d_type missing file" {
 }
 
 test "edge: deep parser, interp serialization, and types paths" {
-    # 1. Deep parser + typechecker coverage
+    # 1. Deep canonical parser + typechecker coverage
     deepSrc = """
+class Box<T> {
+    v: T
+    func init(v: T) { this.v = v }
+}
 type Triple = Box<Box<Box<int>>>
-type DefGen<T = Box<int>> = T
-type ObjSig = { "k": int; bareProp; fn(a: int): a is int }
-type QType = typeof a.b
-type GenFn = <T>(x: T) => T
 type FixedA = Array[int|4]
 type NumAlias = int
-
-func [int].sumAll() -> int => 0
+type IntOrBool = int | bool
 
 class A { x: int = 1 }
 class B : A { y: int = 2 }
@@ -275,45 +244,38 @@ side func genStep() -> int {
     down 1
 }
 
-export const EX1 = 1, EX2 = 2
+const EX1 = 1
+const EX2 = 2
 
-func deepCheck(p: Promise<int>, b1: Box<int>, a: A) -> nil {
-    let al: NumAlias = 5
-    let n1: int = al
-    let lEmpty: List<int> = []
-    let lFull: List<int> = [1, 2]
-    let p2: Promise<int> = p
-    let b2: Box<int> = b1
-    let st: { k: int } = { k: 1 }
-    let cAsA: A = new C()
-    let cAsOther: str = new C()
-    let badUnion: int | bool = "bad"
+func deepCheck(b1: Box<int>, a: A) -> nil {
+    al: NumAlias = 5
+    n1: int = al
+    lFull: List<int> = [1, 2]
+    b2: Box<int> = b1
+    cAsA: A = C()
+    cAsOther: str = C()
+    badUnion: IntOrBool = "bad"
     badTyped: int = "wrong"
     lFull[0] = 9
-    let awNon = await 42
     for item in lFull { print(item) }
-    for (i = 0; i < 1; i++) { }
-    try { print(n1, p2, b2, st, cAsA, awNon) } catch { print("e") }
-}
-async func* bareYield() {
-    yield
+    try { print(n1, b2, cAsA, a) } catch e { print(e) }
+    _ = cAsOther; _ = badUnion; _ = badTyped
 }
 """
-    p = usParseSource(deepSrc, "deep.us")
+    p = upxParseSource(deepSrc, "deep.up")
     if len(p.errs) > 0 { throw "deep parse err: " + p.errs[0] }
-    reg = TypeRegistry()
-    tc = UsTypeChecker(p, reg)
+    tc = TypeChecker(p)
     tc.checkProgram()
-    assertEq(tc.resolveAlias("NumAlias"), "int")
-    assertEq(tc.resolveAlias("int"), "int")
-    assertTrue(len(tc.diags) >= 2)
+    assertEq(tc.p.typeAliases["NumAlias"], "int")
+    assertTrue(tc.typesCompat("A", "C"))
+    assertTrue(len(tc.diags) >= 3)
 
     # 2. Native M:N upflow serialization across FLT, BOOL, STR, NIL, ERR + object equality + mem limit
     flowSrc = """
 func fFloat(x: float) -> float { return x + 0.5 }
 func fBool(b: bool) -> bool { return !b }
 func fStr(s: str) -> str { return s + "!" }
-func fNil(n: unknown) -> nil { return nil }
+func fNil(n: int?) -> nil { return nil }
 func fErr() -> int { throw "worker_boom" }
 
 r1 = down up fFloat(1.5)
@@ -327,37 +289,39 @@ assertEq(r2, true)
 assertEq(r3, "ok!")
 assertEq(r4, nil)
 """
-    vm = UsInterp(flowSrc, "flow_ser.us", sandboxTrusted())
+    vm = UsInterp(flowSrc, "flow_ser.up", sandboxTrusted())
+    vm.disableFastPath = true
     vm.runProgram()
     if vm.hasError { throw "flow_ser err: " + vm.errMsg }
-    vmErr = UsInterp("func fErr() -> int { throw 'worker_boom' }\nx = down up fErr()", "ferr.us", sandboxTrusted())
+    vmErr = UsInterp("func fErr() -> int { throw \"worker_boom\" }\nx = down up fErr()", "ferr.up", sandboxTrusted())
+    vmErr.disableFastPath = true
     vmErr.runProgram()
     assertTrue(vmErr.hasError)
     # Object cap in newObj
     polObj = sandboxStrict()
     polObj.maxObjects = 12
-    vmObj = UsInterp("for i in range(20) { o = { k: i } }", "omap.us", polObj)
+    vmObj = UsInterp("for i in range(20) { o = { k: i } }", "omap.up", polObj)
+    vmObj.disableFastPath = true
     vmObj.runProgram()
     assertTrue(vmObj.hasError)
-    ep = usParseSource("1 + 2", "e.us")
+    ep = upxParseSource("1 + 2", "e.up")
     assertEq(vm.evalExternalExpr(ep, ep.stmts[0]).iv, 3)
 
     # 3. Parser diagnostic & edge recovery paths
     badSnippets = [
         "from x in xs where x > 1 123",
-        "x = <div a=1>hi</div>",
         "type Bad = List<int",
         "x = )",
         "func f(123) {}",
-        "for (x of [1, 2]) { print(x) }",
-        "for (k in { a: 1 }) { print(k) }",
+        "for x in [1, 2] { print(x) }",
+        "for k in { a: 1 } { print(k) }",
         "if (a || b) && c { print(1) }",
-        "func g() { return 1, 2 }",
-        "export default func() { return 1 }",
+        "func g() -> (int, int) { return 1, 2 }",
+        "f = () => 1",
         "a = 1; b = (1, 2, 3)"
     ]
     for bi in range(len(badSnippets)) {
-        bp = usParseSourceWithOpts(badSnippets[bi], "bs" + str(bi) + ".up", true)
+        bp = upxParseSource(badSnippets[bi], "bs" + str(bi) + ".up")
         assertTrue(len(bp.nodes) >= 0)
     }
 }

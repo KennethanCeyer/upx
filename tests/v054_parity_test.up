@@ -1,12 +1,11 @@
 # up v0.5.4 / upx v0.2.4 full syntax, parser, typechecker, bytecode, and stdlib parity tests.
 
 import SandboxPolicy, sandboxTrusted from sandbox
-import usParseSource from upx_parser
-import usCheckProgram from upx_types
-import TypeRegistry from upx_d_type
+import upxParseSource, upxCheckProgram from upx_frontend
 import UsInterp from interp
 import bcCompileProgram, bcRunResult from bytecode
 
+## Executes a pure upx script via the AST interpreter and joins stdout lines with '|'.
 func runUpxOut(src: str) -> str {
     vm = UsInterp(src, "v054_parity.up", sandboxTrusted())
     vm.disableFastPath = true
@@ -18,11 +17,11 @@ func runUpxOut(src: str) -> str {
 test "v0.2.4 parser parity: nested tuple index, opt-chain generic, upquery distinct positions, match single-line arms, enum & T?? checks" {
     # Nested tuple indexing t.0.1 and invalid t.1e5
     assertEq(runUpxOut("t = ((10, 20), (30, 40))\nprint(t.0.1, t.1.0)"), "20 30")
-    pBadTup = usParseSource("t = (1, 2)\nx = t.1e5", "bad_tup.up")
+    pBadTup = upxParseSource("t = (1, 2)\nx = t.1e5", "bad_tup.up")
     assertTrue(len(pBadTup.errs) > 0)
 
     # Optional chaining with generic type args
-    pOptGen = usParseSource("func f(x: str?) { _ = x?.to<Bytes>() }", "opt_gen.up")
+    pOptGen = upxParseSource("func f(x: str?) { _ = x?.to<Bytes>() }", "opt_gen.up")
     assertEq(len(pOptGen.errs), 0)
 
     # UpQuery distinct before orderby, after orderby, after take, and after select
@@ -41,8 +40,8 @@ print(len(r1), len(r2), len(r3), len(r4))
 big = 9007199254740993
 hit = 0
 match big {
-    9007199254740992..9007199254740993 => hit = 1,
-    9007199254740993..=9007199254740993 => hit = 2,
+    9007199254740992..9007199254740993 => hit = 1
+    9007199254740993..=9007199254740993 => hit = 2
     _ => pass
 }
 print(hit)
@@ -50,46 +49,46 @@ print(hit)
     assertEq(runUpxOut(mSrc), "2")
 
     # Nested optional T?? rejected in .up mode
-    pOpt2 = usParseSource("func f(x: int??) {}", "opt2.up")
+    pOpt2 = upxParseSource("func f(x: int??) {}", "opt2.up")
     assertTrue(len(pOpt2.errs) > 0)
-    pOpt3 = usParseSource("func f(x: int?) {}", "opt3.up")
+    pOpt3 = upxParseSource("func f(x: int?) {}", "opt3.up")
     assertEq(len(pOpt3.errs), 0)
 
     # Enum overflow checks in .up mode
-    pEnum1 = usParseSource("enum E { A = 9223372036854775808 }", "enum1.up")
+    pEnum1 = upxParseSource("enum E { A = 9223372036854775808 }", "enum1.up")
     assertTrue(len(pEnum1.errs) > 0)
-    pEnum2 = usParseSource("enum E { A = 9223372036854775807, B }", "enum2.up")
+    pEnum2 = upxParseSource("enum E { A = 9223372036854775807, B }", "enum2.up")
     assertTrue(len(pEnum2.errs) > 0)
 }
 
 test "v0.2.4 typechecker parity: Set literal inference, tuple MultiAssign, TryProp E_TRY_INCOMPATIBLE, E_FIXED_ARRAY_MUT" {
     # Set literal element inference + tuple MultiAssign
-    pOk = usParseSource("s = {1, 2, 3}\na, b = (42, \"ok\")\nfunc f(x: int?) -> int? { return x? }", "ok_v054.up")
+    pOk = upxParseSource("s = {1, 2, 3}\na, b = (42, \"ok\")\nfunc f(x: int?) -> int? { return x? }", "ok_v054.up")
     assertEq(len(pOk.errs), 0)
-    dOk = usCheckProgram(pOk, TypeRegistry())
+    dOk = upxCheckProgram(pOk)
     assertEq(len(dOk), 0)
 
     # TryProp in non-optional function -> E_TRY_INCOMPATIBLE
-    pTry = usParseSource("func f(x: int?) -> int { return x? }", "bad_try.up")
-    dTry = usCheckProgram(pTry, TypeRegistry())
+    pTry = upxParseSource("func f(x: int?) -> int { return x? }", "bad_try.up")
+    dTry = upxCheckProgram(pTry)
     assertTrue(len(dTry) > 0)
     assertEq(dTry[0].code, "E_TRY_INCOMPATIBLE")
 
     # Fixed array mutation -> E_FIXED_ARRAY_MUT
-    pArr = usParseSource("func f(a: Array[int|3]) { a.push(1) }", "bad_arr.up")
-    dArr = usCheckProgram(pArr, TypeRegistry())
+    pArr = upxParseSource("func f(a: Array[int|3]) { a.push(1) }", "bad_arr.up")
+    dArr = upxCheckProgram(pArr)
     assertTrue(len(dArr) > 0)
     assertEq(dArr[0].code, "E_FIXED_ARRAY_MUT")
 }
 
-test "v0.2.4 bytecode compiler parity: const/let VarDecl, unary ~, and inclusive INT64_MAX safety" {
+test "v0.2.4 bytecode compiler parity: const VarDecl, unary ~, and inclusive INT64_MAX safety" {
     bcSrc = """
 const BASE = 10
 x = ~0
 y = ~BASE
 print(x, y, BASE)
 """
-    p = usParseSource(bcSrc, "bc_v054.up")
+    p = upxParseSource(bcSrc, "bc_v054.up")
     bc = bcCompileProgram(p, "bc_v054.up")
     assertTrue(bc.ok)
     outs = List<str>()
@@ -98,7 +97,7 @@ print(x, y, BASE)
     assertEq(outs.join("|"), "-1 -11 10")
 
     # Inclusive range with INT64_MAX safely bails out of bytecode to interpreter (no wraparound!)
-    pMax = usParseSource("c = 0\nfor i in 9223372036854775806..=9223372036854775807 { c += 1 }\nprint(c)", "bc_max.up")
+    pMax = upxParseSource("c = 0\nfor i in 9223372036854775806..=9223372036854775807 { c += 1 }\nprint(c)", "bc_max.up")
     bcMax = bcCompileProgram(pMax, "bc_max.up")
     assertFalse(bcMax.ok)
     assertEq(runUpxOut("c = 0\nfor i in 9223372036854775806..=9223372036854775807 { c += 1 }\nprint(c)"), "2")
@@ -242,14 +241,14 @@ func ptrDemo(b: Bytes, bb: ByteBuf) -> Ptr {
     return p3
 }
 """
-    p = usParseSource(src, "ptr_check.up")
+    p = upxParseSource(src, "ptr_check.up")
     assertEq(len(p.errs), 0)
-    diags = usCheckProgram(p, TypeRegistry())
+    diags = upxCheckProgram(p)
     assertEq(len(diags), 0)
 
     # @c.extern block flattens declarations directly into top-level p.stmts
     ceSrc = "@c.extern(lib = \"m\") {\n    func extA(x: float) -> float\n    func extB(x: int) -> int\n}\n"
-    pCe = usParseSource(ceSrc, "ce_flat.up")
+    pCe = upxParseSource(ceSrc, "ce_flat.up")
     assertEq(len(pCe.errs), 0)
     assertEq(len(pCe.stmts), 2)
 }

@@ -126,6 +126,7 @@ class JitHost {
     curParts: List<str>
     listHdrs: List<int>
     maxMem: int
+    maxObjects: int
     memBytes: int
     memFailed: bool
 
@@ -136,6 +137,7 @@ class JitHost {
         this.curParts = List<str>()
         this.listHdrs = List<int>()
         this.maxMem = 0
+        this.maxObjects = 0
         this.memBytes = 0
         this.memFailed = false
     }
@@ -171,6 +173,7 @@ class JitHost {
         cap = initCap
         if cap < 8 { cap = 8 }
         if cap > 16777216 { return 0 }
+        if this.maxObjects > 0 && len(this.listHdrs) >= this.maxObjects { return 0 }
         if !this.chargeMem(cap * 8 + 24) { return 0 }
         hdr = c.malloc(24)
         if hdr.isNull() { return 0 }
@@ -225,6 +228,7 @@ class JitHost {
         cap = cnt
         if cap < 8 { cap = 8 }
         if val == 0 {
+            if this.maxObjects > 0 && len(this.listHdrs) >= this.maxObjects { return 0 }
             if !this.chargeMem(cap * 8 + 24) { return 0 }
             hdr = c.malloc(24)
             if hdr.isNull() { return 0 }
@@ -479,6 +483,7 @@ func jitCbListFillF(ctx: Ptr, n: int64) -> int64 {
 ## Performs init ctx and returns int.
 func jitInitCtx(ctx: CMem, host: JitHost, pol: SandboxPolicy) -> int {
     host.setMemLimit(pol.maxMemoryBytes)
+    host.maxObjects = pol.maxObjects
     maxDepth = pol.maxCallDepth
     if maxDepth <= 0 { maxDepth = 512 }
     ctx.writeI64(0, pol.maxSteps)

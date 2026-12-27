@@ -1,7 +1,7 @@
 # Massive Multi-Angle Aggressive Adversarial Test Matrix for `upx`
-# Stress-tests ALL 4 requested durability domains across UsLexer, UsParser, UsTypeChecker,
-# UsInterp, BcCompiler/BcVM, FastVM, x86-64 JIT, UpEngine, SandboxPolicy, and impure I/O:
-# 1. Syntax errors, ambiguous grammar, arrow-lookahead DoS, unclosed JSX, TryProp vs binary ops
+# Stress-tests ALL 4 requested durability domains across canonical `up` Lexer/Parser/TypeChecker,
+# UsInterp, BcCompiler/BcVM, x86-64 JIT, UpEngine, SandboxPolicy, and impure I/O:
+# 1. Syntax errors, ambiguous grammar, arrow-lookahead DoS, unclosed blocks/generics/templates, TryProp vs binary ops
 # 2. Stack overflow, buffer/bounds overflow, INT64_MAX loop wrap, string-expansion bombs, UpQuery mutation
 # 3. Invalid types, boxing/unboxing, inheritance/interface/union/Json casting, frozen immutability, 3-way parity
 # 4. Impure/environmental errors: sandbox bypasses (negative PBKDF2 gas, throw/assert E_SANDBOX swallowing),
@@ -13,14 +13,11 @@ import os
 import time
 import net
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import usParseSource, usParseSourceWithOpts from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import upxParseSource, upxCheckProgram from upx_frontend
 import UsInterp, UpEngine, UsVal, vInt, vFloat, vBool, vStr from interp
 import BcChunk, BcOp, bcCompileProgram, bcRun, bcRunResult, bcValidateChunk from bytecode
 import jitCompileModule, jitRunDirect, jitRunWithDeoptFallback from jit
 import jitIsX64Linux from jit_runtime
-import fastCompileUp, fastRunVm from upx_fast
 
 ## Runs code in UsInterp with a custom SandboxPolicy and returns the VM instance.
 func advRunVm(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
@@ -29,29 +26,22 @@ func advRunVm(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
     return vm
 }
 
-## Runs code across UsInterp, BcVM, FastVM, and JIT and asserts matching error or output parity.
+## Runs code across UsInterp, BcVM, and JIT and asserts matching output parity.
 func advCheckParity(src: str, fname: str, expectedOut: str) -> nil {
     pol = sandboxTrusted()
     vm = UsInterp(src, fname, pol)
+    vm.disableFastPath = true
     vm.runProgram()
     assertFalse(vm.hasError)
     assertEq(vm.outputs.join("|"), expectedOut)
 
-    p = usParseSource(src, fname)
+    p = upxParseSource(src, fname)
     assertEq(len(p.errs), 0)
     bc = bcCompileProgram(p, fname)
     outsBc = List<str>()
     errBc = bcRun(bc, pol, outsBc)
     assertEq(errBc, "")
     assertEq(outsBc.join("|"), expectedOut)
-
-    fp = fastCompileUp(src)
-    if fp.ok {
-        outsF = List<str>()
-        errF = fastRunVm(fp, pol, outsF)
-        assertEq(errF, "")
-        assertEq(outsF.join("|"), expectedOut)
-    }
 
     if jitIsX64Linux() {
         outsJ = List<str>()
@@ -61,7 +51,7 @@ func advCheckParity(src: str, fname: str, expectedOut: str) -> nil {
     }
 }
 
-test "adversarial matrix 1: syntax ambiguity, O(N^2) arrow DoS, unclosed JSX, and TryProp vs binary ops" {
+test "adversarial matrix 1: syntax ambiguity, O(N^2) arrow DoS, unclosed blocks/generics/templates, and TryProp vs binary ops" {
     # 1. Quadratic O(N^2) arrow lookahead DoS: 120 nested parens + trailing `=>` far away must finish fast
     sb = StrBuf()
     sb.append("func main() {\n  x = ")
@@ -70,21 +60,21 @@ test "adversarial matrix 1: syntax ambiguity, O(N^2) arrow DoS, unclosed JSX, an
     for i in range(120) { sb.append(")") }
     sb.append("\n  f = (a: int) => a + x\n  print(f(3))\n}\n")
     t0 = time.nowMs()
-    pArrow = usParseSource(sb.str(), "arrow_dos.up")
+    pArrow = upxParseSource(sb.str(), "arrow_dos.up")
     elapsed = time.nowMs() - t0
     assertEq(len(pArrow.errs), 0)
     assertTrue(elapsed < 2000)
 
-    # 2. Unclosed JSX tags and mismatched fragments MUST report E_PARSE (never silently succeed)
-    pUnclosedTag = usParseSourceWithOpts("const el = <div><span>hello", "unclosed_tag.upx", true)
-    assertTrue(len(pUnclosedTag.errs) > 0)
-    pUnclosedFrag = usParseSourceWithOpts("const el = <>hello", "unclosed_frag.upx", true)
-    assertTrue(len(pUnclosedFrag.errs) > 0)
-    pBadFragClose = usParseSourceWithOpts("const el = <>hello</div>", "bad_frag_close.upx", true)
-    assertTrue(len(pBadFragClose.errs) > 0)
+    # 2. Unclosed blocks, generic types, and template strings MUST report parse/lex errors (never silently succeed)
+    pUnclosedBlk = upxParseSource("func main() { if true { x = 1", "unclosed_blk.up")
+    assertTrue(len(pUnclosedBlk.errs) > 0)
+    pUnclosedGen = upxParseSource("func f(x: List<Map<str, int>) {}", "unclosed_gen.up")
+    assertTrue(len(pUnclosedGen.errs) > 0)
+    pUnclosedTmpl = upxParseSource("s = `hello {1 + 2", "unclosed_tmpl.up")
+    assertTrue(len(pUnclosedTmpl.errs) > 0)
 
     # 3. Postfix `?` (TryProp) followed by binary-only operators (`==`, `!=`, `*`, `|>`, `<`, `&&`)
-    pTryOps = usParseSource("""
+    pTryOps = upxParseSource("""
 func fetch(v: int) -> int { return v }
 func dbl(x: int) -> int { return x * 2 }
 func main() {
@@ -115,20 +105,20 @@ func main() {
     # 4. Malformed / ambiguous constructs must produce clean errors without crashing
     badSnippets = [
         "func f(a: int = , b: str) {}",
-        "class C extends { func init() {} }",
+        "class C : { func init() {} }",
         "enum E { A = , B = 2 }",
         "match x { => 1, _ => }",
         "try { x = 1 } catch { } finally",
-        "for (i = 0; i < 10; ) { break",
-        "const a = (1, 2, ) => ;",
-        "interface I<T extends > { x: T }",
-        "type U = int | | str & & bool",
+        "for i in { break",
+        "a = (1, 2, ) => ;",
+        "interface I<T : > { x: T }",
+        "type U = int | | str",
         "x = a?.b?.[0]?.(1, 2",
-        "s = `unterminated ${1 + `nested",
-        "r = /unterminated[a-z",
+        "s = `unterminated {1 + `nested",
+        "func g() -> { return }",
     ]
     for bi in range(len(badSnippets)) {
-        pb = usParseSourceWithOpts(badSnippets[bi], "bad_syn_" + str(bi) + ".upx", true)
+        pb = upxParseSource(badSnippets[bi], "bad_syn_" + str(bi) + ".up")
         assertTrue(len(pb.nodes) >= 0)
     }
 }
@@ -138,7 +128,7 @@ test "adversarial matrix 2: UpQuery host-OOB mutation, str.slice clamping, ForSt
     vmQ = advRunVm("""
 func main() {
     xs = [1, 2, 3, 4, 5]
-    func mutateAndCheck(v: int) -> bool {
+    mutateAndCheck = (v: int) => {
         if len(xs) > 0 { xs.pop() }
         return v % 2 == 1
     }
@@ -156,7 +146,7 @@ func main() {
     print(s.slice(-100, 3), "|", s.slice(4, 2), "|", s.slice(2, 999999), "|", s.slice(999, 1000))
     # Multi-byte UTF-8 codepointAt + lastIndexOf
     u = "Aé中😀"
-    print(u.codepointAt(0), u.codepointAt(1), u.codepointAt(3), u.codepointAt(6), "ababa".lastIndexOf("ba"))
+    print(u.codePointAt(0), u.codePointAt(1), u.codePointAt(3), u.codePointAt(6), "ababa".lastIndexOf("ba"))
 }
 """, "str_slice_utf8.up", sandboxTrusted())
     assertFalse(vmSl.hasError)
@@ -197,7 +187,7 @@ func main() {
     assertTrue(vmJoin.hasError)
     assertTrue(vmJoin.errMsg.contains("E_SANDBOX_MEM"))
 
-    # 5. ForStep INT64_MAX wrap-around guard in BcVM, FastVM, and Interpreter
+    # 5. ForStep INT64_MAX wrap-around guard in BcVM, JIT, and Interpreter
     wrapSrc = """
 func main() {
     n = 0
@@ -214,19 +204,21 @@ func main() {
     assertFalse(vmW.hasError)
     assertEq(vmW.outputs[0], "1")
 
-    pW = usParseSource(wrapSrc, "forstep_wrap.up")
+    pW = upxParseSource(wrapSrc, "forstep_wrap.up")
     bcW = bcCompileProgram(pW, "forstep_wrap.up")
     outsBcW = List<str>()
     errBcW = bcRun(bcW, polWrap, outsBcW)
     assertEq(errBcW, "")
     assertEq(outsBcW[0], "1")
 
-    fpW = fastCompileUp(wrapSrc)
-    if fpW.ok {
-        outsFW = List<str>()
-        errFW = fastRunVm(fpW, polWrap, outsFW)
-        assertEq(errFW, "")
-        assertEq(outsFW[0], "1")
+    if jitIsX64Linux() {
+        polWrapJit = sandboxStrict()
+        polWrapJit.allowJit = true
+        polWrapJit.maxSteps = 500
+        outsJW = List<str>()
+        jrW = jitRunWithDeoptFallback(bcW, polWrapJit, outsJW)
+        assertEq(jrW.err, "")
+        assertEq(outsJW[0], "1")
     }
 
     # 6. BcVM float list / empty list formatting and step-budget tickWork
@@ -237,55 +229,51 @@ func main() {
     print(fs, es)
 }
 """
-    pBl = usParseSource(bcListSrc, "bc_lists.up")
+    pBl = upxParseSource(bcListSrc, "bc_lists.up")
     bcBl = bcCompileProgram(pBl, "bc_lists.up")
     outsBl = List<str>()
     assertEq(bcRun(bcBl, sandboxTrusted(), outsBl), "")
     assertEq(outsBl[0], "[1.5, 2.5] []")
 }
 
-test "adversarial matrix 3: types, boxing/unboxing, frozen immutability, FastVM & JIT soundness, 3-way parity" {
+test "adversarial matrix 3: types, boxing/unboxing, frozen immutability, BcVM & JIT soundness, 3-way parity" {
     # 1. Static typechecker: 1-letter interface MUST NOT act as wildcard type parameter; object literal != primitive
-    pIface = usParseSource("""
-interface I { x: int }
+    pIface = upxParseSource("""
+interface I { func x() -> int }
 func main() {
     a: I = 42
     b: int = { k: 1 }
     c: str = { k: 1 }
 }
 """, "iface_obj_soundness.up")
-    diagsI = usCheckProgram(pIface, TypeRegistry())
+    diagsI = upxCheckProgram(pIface)
     assertTrue(len(diagsI) >= 3)
 
-    # 2. FastVM type-tag safety: `0.0 == "a"` MUST be false (never stale register read!), `nil + 1` -> E_TYPE, `-"a"` -> E_TYPE
-    fastCmpSrc = """
+    # 2. BcVM & UsInterp type-tag safety: `0.0 == "hello"` MUST be false, `nil + nil` -> E_TYPE, `-"abc"` -> E_TYPE
+    cmpSrc = """
 func main() {
     a = 0.0
     b = "hello"
     print(a == b, a != b, true + 1)
 }
 """
-    fpCmp = fastCompileUp(fastCmpSrc)
-    if fpCmp.ok {
-        outsFC = List<str>()
-        errFC = fastRunVm(fpCmp, sandboxTrusted(), outsFC)
-        assertEq(errFC, "")
-        assertEq(outsFC[0], "false true 2")
-    }
+    pCmp = upxParseSource(cmpSrc, "bc_cmp_tag.up")
+    bcCmp = bcCompileProgram(pCmp, "bc_cmp_tag.up")
+    assertTrue(bcCmp.ok)
+    outsFC = List<str>()
+    errFC = bcRun(bcCmp, sandboxTrusted(), outsFC)
+    assertEq(errFC, "")
+    assertEq(outsFC[0], "false true 2")
 
-    fpAE = fastCompileUp("func main() { x = nil; y = nil; print(x + y) }\n")
-    if fpAE.ok {
-        outsAE = List<str>()
-        errAE = fastRunVm(fpAE, sandboxTrusted(), outsAE)
-        assertTrue(errAE.contains("E_TYPE"))
-    }
+    pAE = upxParseSource("func main() { x = nil; y = nil; print(x + y) }\n", "bc_nil_add.up")
+    bcAE = bcCompileProgram(pAE, "bc_nil_add.up")
+    assertTrue(bcAE.ok)
+    assertTrue(bcRun(bcAE, sandboxTrusted(), List<str>()).contains("E_TYPE"))
 
-    fpNE = fastCompileUp("func main() { s = \"abc\"; print(-s) }\n")
-    if fpNE.ok {
-        outsNE = List<str>()
-        errNE = fastRunVm(fpNE, sandboxTrusted(), outsNE)
-        assertTrue(errNE.contains("E_TYPE"))
-    }
+    pNE = upxParseSource("func main() { s = \"abc\"; print(-s) }\n", "bc_str_neg.up")
+    bcNE = bcCompileProgram(pNE, "bc_str_neg.up")
+    assertTrue(bcNE.ok)
+    assertTrue(bcRun(bcNE, sandboxTrusted(), List<str>()).contains("E_TYPE"))
 
     # 3. 3-way parity on bool bitwise operations (`true & 1 == 1`, `true << 1 == 2`, `false | 1 == 1`)
     advCheckParity("""
@@ -332,7 +320,7 @@ func main() {
 
     # 6. JitModule.callInt1 / callFloat1 signature mismatch MUST error instead of raw bit reinterpretation
     if jitIsX64Linux() {
-        pSig = usParseSource("""
+        pSig = upxParseSource("""
 func fInt(x: int) -> int { return x + 1 }
 func fFlt(x: float) -> float { return x + 1.5 }
 """, "jit_sig_guard.up")
@@ -385,7 +373,7 @@ func main() {
     vmIs = advRunVm("""
 func add1(x: int) -> int { return x + 1 }
 func main() {
-    j = json.parse('{"n": 1, "f": 1.5, "s": "hi", "b": true, "a": [1], "o": {}, "z": null}')
+    j = json.parse("{\\"n\\": 1, \\"f\\": 1.5, \\"s\\": \\"hi\\", \\"b\\": true, \\"a\\": [1], \\"o\\": {}, \\"z\\": null}")
     s = Set<int>()
     s.add(1)
     m = Map<str, int>()
@@ -402,9 +390,9 @@ func main() {
         m is Map<str, int>,
         b is Bytes,
         add1 is (int) -> int,
-        (42 is int | str),
-        ("ok" is int | str),
-        (true is int | str)
+        (42 is int),
+        ("ok" is str),
+        (true is int)
     )
 }
 """, "is_matrix.up", sandboxTrusted())

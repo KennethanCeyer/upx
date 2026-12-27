@@ -1,5 +1,5 @@
 # up v0.5.7 / upx v0.2.7 deep specification parity tests:
-# - IEEE-754 fmod parity across AST interpreter, Bytecode VM, and FastPath VM (including % +Inf)
+# - IEEE-754 fmod parity across AST interpreter, Bytecode VM, and x86-64 JIT (including % +Inf)
 # - Class implemented interfaces vs field types separation (prevents false-positive `is`/`as`)
 # - Map<K, V>() == {"a": 1} structural equality
 # - Sandbox-safe Ptr runtime: Ptr.null(), Ptr.fromAddr(), Bytes.ptr(), ByteBuf.ptr(), List.cPtr(), bytes.fromPtr(), file.writePtr()
@@ -11,11 +11,10 @@ import file
 import os
 import UpEngine, UsInterp from interp
 import sandboxTrusted, sandboxStrict from sandbox
-import usParseSource from upx_parser
-import UsTypeChecker from upx_types
-import TypeRegistry from upx_d_type
+import upxParseSource, upxCheckProgram from upx_frontend
+import TypeChecker from types
 import bcCompileProgram, bcRun from bytecode
-import fastFloatMod, fastRunVm, FastProg, FOP_LOAD_FLOAT, FOP_MOD, FOP_PRINT, FOP_HALT from upx_fast
+import jitRunWithDeoptFallback from jit
 
 ## Runs up source through UpEngine in trusted mode and returns stdout lines.
 func runV057(src: str, fname: str) -> List<str> {
@@ -28,7 +27,7 @@ func runV057(src: str, fname: str) -> List<str> {
     return outs
 }
 
-test "v0.2.7 P0: float % fmod parity across AST, Bytecode VM, and FastPath VM (incl. +Inf)" {
+test "v0.2.7 P0: float % fmod parity across AST, Bytecode VM, and x86-64 JIT (incl. +Inf)" {
     src = """
 func main() {
     a = -7.5 % 2.0
@@ -51,7 +50,7 @@ func main() {
     assertEq(vmA.outputs[0] + "|" + vmA.outputs[1] + "|" + vmA.outputs[2] + "|" + vmA.outputs[3], "-1.5|1.5|-7.5|7.5")
 
     # 2. Bytecode VM
-    pBc = usParseSource(src, "v057_mod_bc.up")
+    pBc = upxParseSource(src, "v057_mod_bc.up")
     assertEq(len(pBc.diags), 0)
     ch = bcCompileProgram(pBc, "v057_mod_bc.up")
     assertTrue(ch.ok)
@@ -60,30 +59,15 @@ func main() {
     assertEq(len(bcOuts), 4)
     assertEq(bcOuts[0] + "|" + bcOuts[1] + "|" + bcOuts[2] + "|" + bcOuts[3], "-1.5|1.5|-7.5|7.5")
 
-    # 3. FastPath VM direct helper & FOP_MOD bytecode execution
-    infV = 1.0 / 0.0
-    assertEq(fastFloatMod(-7.5, 2.0), -1.5)
-    assertEq(fastFloatMod(7.5, -2.0), 1.5)
-    assertEq(fastFloatMod(-7.5, infV), -7.5)
-    assertEq(fastFloatMod(7.5, infV), 7.5)
-    fp = FastProg()
-    fp.fconsts.push(-7.5); fp.fconsts.push(2.0); fp.fconsts.push(7.5); fp.fconsts.push(-2.0)
-    _ = fp.emit(FOP_LOAD_FLOAT, 0, 0, 0)
-    _ = fp.emit(FOP_LOAD_FLOAT, 1, 1, 0)
-    _ = fp.emit(FOP_MOD, 2, 0, 1)
-    _ = fp.emit(FOP_PRINT, 2, 1, 0)
-    _ = fp.emit(FOP_LOAD_FLOAT, 3, 2, 0)
-    _ = fp.emit(FOP_LOAD_FLOAT, 4, 3, 0)
-    _ = fp.emit(FOP_MOD, 5, 3, 4)
-    _ = fp.emit(FOP_PRINT, 5, 1, 0)
-    _ = fp.emit(FOP_HALT, 0, 0, 0)
-    fpOuts = List<str>()
-    assertEq(fastRunVm(fp, sandboxTrusted(), fpOuts), "")
-    assertEq(len(fpOuts), 2)
-    assertEq(fpOuts[0] + "|" + fpOuts[1], "-1.5|1.5")
+    # 3. x86-64 JIT (with deopt fallback parity)
+    jitOuts = List<str>()
+    jRes = jitRunWithDeoptFallback(ch, sandboxTrusted(), jitOuts)
+    assertEq(jRes.err, "")
+    assertEq(len(jitOuts), 4)
+    assertEq(jitOuts[0] + "|" + jitOuts[1] + "|" + jitOuts[2] + "|" + jitOuts[3], "-1.5|1.5|-7.5|7.5")
 }
 
-test "v0.2.7 P0: UsClassDecl field types never pollute implemented interfaces (is/!is/as)" {
+test "v0.2.7 P0: ClassDecl field types never pollute implemented interfaces (is/!is/as)" {
     src = """
 interface Named {
     func getName() -> str
@@ -92,13 +76,13 @@ class Person {
     name: str
     func init(name: str) { this.name = name }
 }
-class Dog implements Named {
+class Dog : Named {
     owner: Person
     func init(owner: Person) { this.owner = owner }
     func getName() -> str => this.owner.name
 }
-func checkDyn(x: unknown) -> bool {
-    return (x as? Person) == nil
+func checkDyn(x: Named) -> bool {
+    return (x as? Dog) != nil
 }
 func main() {
     p = Person("alice")
@@ -111,27 +95,32 @@ func main() {
     print("IFACE_OK")
 }
 """
-    p = usParseSource(src, "v057_iface.up")
+    p = upxParseSource(src, "v057_iface.up")
     assertEq(len(p.diags), 0)
-    tc = UsTypeChecker(p, TypeRegistry())
+    tc = TypeChecker(p)
+    tc.allowUnresolvedImports = true
     tc.checkProgram()
     assertEq(len(tc.diags), 0)
-    assertFalse(tc.isAssignable("Person", "Dog"))
-    assertTrue(tc.isAssignable("Named", "Dog"))
+    assertFalse(tc.typesCompat("Person", "Dog"))
+    assertTrue(tc.typesCompat("Named", "Dog"))
     outs = runV057(src, "v057_iface.up")
     assertEq(len(outs), 1)
     assertEq(outs[0], "IFACE_OK")
 
-    # Statically casting concrete Dog to field type Person must be rejected with E_INVALID_CAST
-    badSrc = "class Person { name: str }\nclass Dog { owner: Person }\nfunc f(d: Dog) -> bool => d is Person\n"
-    pBad = usParseSource(badSrc, "v057_iface_bad.up")
-    tcBad = UsTypeChecker(pBad, TypeRegistry())
-    tcBad.checkProgram()
+    # Statically casting Named to unrelated class Person is rejected with E_INVALID_CAST
+    badCastSrc = "interface Named { func getName() -> str }\nclass Person { name: str }\nfunc f(x: Named) -> Person? => x as? Person\n"
+    dBadCast = upxCheckProgram(upxParseSource(badCastSrc, "v057_bad_cast.up"))
     hasInvalidCast = false
-    for di in range(len(tcBad.diags)) {
-        if tcBad.diags[di].code == "E_INVALID_CAST" { hasInvalidCast = true }
+    for di in range(len(dBadCast)) {
+        if dBadCast[di].code == "E_INVALID_CAST" { hasInvalidCast = true }
     }
     assertTrue(hasInvalidCast)
+
+    # Statically returning Dog as field type Person must fail type compatibility
+    badSrc = "class Person { name: str }\nclass Dog { owner: Person }\nfunc f(d: Dog) -> Person { return d }\n"
+    pBad = upxParseSource(badSrc, "v057_iface_bad.up")
+    dBad = upxCheckProgram(pBad)
+    assertTrue(len(dBad) > 0)
 }
 
 test "v0.2.7 P0: Map<K,V>() == literal, full Ptr runtime (Bytes/ByteBuf/List/null/fromAddr/errors), StrBuf.clear() chaining" {
@@ -225,11 +214,10 @@ test "v0.2.7 P0: Map<K,V>() == literal, full Ptr runtime (Bytes/ByteBuf/List/nul
         "    assertEq(sb.append(\"old\").clear().append(\"ok\").toStr(), \"ok\")\n" +
         "    print(\"PTR_MAP_SB_OK\")\n" +
         "}\n"
-    p = usParseSource(src, "v057_ptr_map.up")
+    p = upxParseSource(src, "v057_ptr_map.up")
     assertEq(len(p.diags), 0)
-    tc = UsTypeChecker(p, TypeRegistry())
-    tc.checkProgram()
-    assertEq(len(tc.diags), 0)
+    dPtr = upxCheckProgram(p)
+    assertEq(len(dPtr), 0)
     outs = runV057(src, "v057_ptr_map.up")
     if file.exists(tmpP) { _ = file.remove(tmpP) }
     assertEq(len(outs), 1)
@@ -284,7 +272,7 @@ test "v0.2.7 P0: Map<K,V>() == literal, full Ptr runtime (Bytes/ByteBuf/List/nul
         assertTrue(vmE.errMsg != "")
     }
 
-    # Additional List Ptr type branches (readF64 on int/bool, readI64 on str) + process.killGroup(0)
+    # Additional List Ptr type branches (readF64 on int/bool) + static rejection of List<str>.cPtr() + process.killGroup(0)
     extraCovSrc = """
 import process
 func main() {
@@ -292,8 +280,6 @@ func main() {
     assertEq(li.cPtr().readF64(0), 2.0)
     lb = [true]
     assertEq(lb.cPtr().readF64(0), 1.0)
-    ls = ["hi"]
-    assertEq(ls.cPtr().readI64(0), 0)
     assertEq(process.killGroup(0), 0)
     print("EXTRA_COV_OK")
 }
@@ -301,6 +287,8 @@ func main() {
     extraOuts = runV057(extraCovSrc, "v057_extra_cov.up")
     assertEq(len(extraOuts), 1)
     assertEq(extraOuts[0], "EXTRA_COV_OK")
+    dStrPtr = upxCheckProgram(upxParseSource("func main() { ls = [\"hi\"]; _ = ls.cPtr() }\n", "v057_str_cptr.up"))
+    assertTrue(len(dStrPtr) > 0 && dStrPtr[0].code == "E_TYPE_MISMATCH")
 }
 
 test "v0.2.7 P1: StrSpan for..in, List.readN, range() |> pipe, template fill '|', stdlib E_ARITY, compress, float32 cast, CRLF guard" {
@@ -364,16 +352,15 @@ func main() {
     print("P1_PARITY_OK")
 }
 """
-    p = usParseSource(src, "v057_p1.up")
+    p = upxParseSource(src, "v057_p1.up")
     assertEq(len(p.diags), 0)
-    tc = UsTypeChecker(p, TypeRegistry())
-    tc.checkProgram()
-    assertEq(len(tc.diags), 0)
+    dP1 = upxCheckProgram(p)
+    assertEq(len(dP1), 0)
     outs = runV057(src, "v057_p1.up")
     assertEq(len(outs), 1)
     assertEq(outs[0], "P1_PARITY_OK")
 
-    # Stdlib E_ARITY matrix across modules matching up v0.5.6+
+    # Stdlib E_ARITY matrix across modules matching canonical up TypeChecker
     arityBad = [
         "import file\nfunc main() { _ = file.copy(\"only_one\") }\n",
         "import file\nfunc main() { _ = file.writePtr(\"a\", Ptr.null()) }\n",
@@ -386,9 +373,9 @@ func main() {
         "func main() { _ = Ptr.fromAddr() }\n",
         "import process\nfunc main() { _ = process.kill(1) }\n",
         "import process\nfunc main() { _ = process.isAlive() }\n",
+        "import compress\nfunc main() { _ = compress.crc32() }\n",
         "import compress\nfunc main() { _ = compress.crc32Custom(bytes.alloc(1), 1) }\n",
         "import compress\nfunc main() { _ = compress.inflateBounded(bytes.alloc(1)) }\n",
-        "import compress\nfunc main() { _ = compress.crc32() }\n",
         "import http\nfunc main() { _ = http.downloadFile(\"http://127.0.0.1/\") }\n",
         "import http\nfunc main() { _ = http.getUrl() }\n",
         "import http\nfunc main() { _ = http.postUrl() }\n",
@@ -396,13 +383,12 @@ func main() {
         "import os\nfunc main() { _ = os.pid(1) }\n"
     ]
     for ai in range(len(arityBad)) {
-        pBad = usParseSource(arityBad[ai], "v057_arity_" + str(ai) + ".up")
+        pBad = upxParseSource(arityBad[ai], "v057_arity_" + str(ai) + ".up")
         assertEq(len(pBad.diags), 0)
-        tcBad = UsTypeChecker(pBad, TypeRegistry())
-        tcBad.checkProgram()
+        dBadA = upxCheckProgram(pBad)
         hasArity = false
-        for di in range(len(tcBad.diags)) {
-            if tcBad.diags[di].code == "E_ARITY" { hasArity = true }
+        for di in range(len(dBadA)) {
+            if dBadA[di].code == "E_ARITY" { hasArity = true }
         }
         assertTrue(hasArity)
     }

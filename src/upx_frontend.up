@@ -1,0 +1,63 @@
+# upx core: Thin canonical `.up` frontend adapter delegating lexing, parsing,
+# static type checking, and borrow/freeze/UpFlow checking directly to `up` (`../src/`).
+
+import TokKind from token
+import NodeKind, Node from ast
+import Diag, diagDedup from diag
+import lexFileWithDiags from lexer
+import Parser from parser
+import TypeChecker from types
+import BorrowChecker from borrow
+import upCanonBuiltin, upIsIntType, upIsFloatType, thStripOpt from type_helpers
+
+## Parses `.up` source using `up`'s canonical lexer and script-mode Parser.
+## Enables `deferEmbeds` so `@embed`/`@embedBytes` never touch the host filesystem at parse time.
+func upxParseSource(src: str, file: str) -> Parser {
+    lr = lexFileWithDiags(src, file, 1, 1, 0)
+    p = Parser(lr.toks)
+    p.scriptMode = true
+    p.deferEmbeds = true
+    p.sources[file] = src
+    p.parseProgram()
+    if len(lr.diags) > 0 {
+        for i in range(len(lr.diags)) {
+            d = lr.diags[i]
+            p.diags.push(d)
+            p.errs.push("lex error [" + d.code + "] at " + d.file + ":" + str(d.line) + ":" + str(d.col) + ": " + d.msg)
+        }
+        p.diags = diagDedup(p.diags)
+    }
+    return p
+}
+
+## Static type + borrow/freeze/UpFlow check using `up`'s canonical TypeChecker and BorrowChecker.
+func upxCheckProgram(p: Parser) -> List<Diag> {
+    return upxCheckProgramWithHosts(p, List<str>(), List<List<str>>(), List<str>(), List<bool>())
+}
+
+## Static type + borrow check with optional host-provided functions (UpEngine / StudioExtensionBridge).
+func upxCheckProgramWithHosts(p: Parser, hostNames: List<str>, hostParamTypes: List<List<str>>, hostRetTypes: List<str>, hostVariadic: List<bool>) -> List<Diag> {
+    tc = TypeChecker(p)
+    tc.allowUnresolvedImports = true
+    for i in range(len(hostNames)) {
+        tc.registerHostFunc(hostNames[i], hostParamTypes[i], hostRetTypes[i], hostVariadic[i])
+    }
+    tc.checkProgram()
+    diags = List<Diag>()
+    for i in range(len(tc.diags)) {
+        diags.push(tc.diags[i])
+    }
+    if len(diags) == 0 {
+        bc = BorrowChecker(p, tc)
+        bc.checkProgram()
+        for i in range(len(bc.diags)) {
+            diags.push(bc.diags[i])
+        }
+    }
+    return diagDedup(diags)
+}
+
+## Strips optional (`?`), `Frozen<...>`, and whitespace wrappers from a canonical `up` type string.
+func upxStripOpt(t: str) -> str {
+    return thStripOpt(t.trim())
+}

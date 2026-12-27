@@ -125,8 +125,8 @@ func main() {
                 table: {
                     headers: ["Stage", "Modules", "Responsibility"],
                     rows: [
-                        ["Lex & Parse", "upx_lexer.up, upx_parser_*.up", "Shared frontend syntax producing flat AST nodes with error recovery"],
-                        ["Static Check", "upx_types.up, upx_d_type.up", "Verify types, explicit casts, and `.up.d.type` host contracts before running"],
+                        ["Lex & Parse", "up/src/{lexer,parser}.up via upx_frontend.up", "Canonical `up` lexer and script-mode parser producing flat AST nodes with deferred sandboxed `@embed`"],
+                        ["Static Check", "up/src/{types*,borrow*}.up via upx_frontend.up", "Canonical `up` static type checker and borrow/freeze/`UpFlow` verifier with host-function contracts"],
                         ["Bytecode VM", "bytecode.up, bc_compiler.up, bc_vm.up", "Emit compact 4-int register opcodes, validate chunks, track OSR hot loops"],
                         ["Native JIT", "jit_cfg.up, jit_regalloc.up, jit_emit_*.up", "CFG analysis, register allocation, x86-64/ARM64 codegen, safe deopt fallback"],
                         ["Arena Runtime", "interp*.up, builtins_*.up", "Execute classes, closures, `match`, debugger hooks, and shared builtins"],

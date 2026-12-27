@@ -5,10 +5,9 @@ import c
 import os
 import file
 import process
-import UsScanner from upx_lexer
-import usParseSource, usParseSourceWithOpts from upx_parser
-import TypeRegistry, usLoadDTypeSource from upx_d_type
-import UsTypeChecker, usCheckProgram from upx_types
+import lexFileWithDiags from lexer
+import TypeChecker from types
+import upxParseSource, upxCheckProgram, upxCheckProgramWithHosts from upx_frontend
 import BcChunk, BcOp, bcCompileProgram, bcRun from bytecode
 import JitCompiler, jitRun, jitRunDirect, jitCompileModule from jit
 import jitIsX64Linux from jit_runtime
@@ -17,37 +16,33 @@ import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UpEngine, UsVal, vInt, vFloat, vBool from interp
 import upxRunCli from cli
 
-test "lexer handles CRLF line continuations and escaped braces/escapes in interpolated strings" {
-    # Escaped CRLF inside double-quoted string + escaped {{ }} and \n inside backtick template literal
-    src = "a = \"hello\\\r\nworld\"\nx = 42\nb = `set={{ {x} }}\\n\\t!`\n"
-    sc = UsScanner(src, "lex_edge.up")
-    tCnt = 0
-    while true {
-        tk = sc.nextTok()
-        tCnt += 1
-        if tk.kind == 0 || tCnt > 100 { break }
-    }
-    assertTrue(tCnt >= 6)
+test "lexer handles CRLF line endings and escaped braces/escapes in interpolated strings" {
+    # CRLF line endings + escaped {{ }} and \n inside backtick template literal
+    src = "a = \"hello\"\r\nx = 42\r\nb = `set={{ {x} }}\\n\\t!`\r\n"
+    lr = lexFileWithDiags(src, "lex_edge.up", 1, 1, 0)
+    assertTrue(len(lr.toks) >= 6)
 
-    srcCheck = "a = \"hello\\\r\nworld\"\nx = 42\nb = `set={{ {x} }}\\nend`\nassertEq(a, \"helloworld\")\nassertEq(b, \"set={ 42 }\\nend\")\n"
+    srcCheck = "a = \"hello\" + \"world\"\r\nx = 42\r\nb = `set={{ {x} }}\\nend`\r\nassertEq(a, \"helloworld\")\r\nassertEq(b, \"set={ 42 }\\nend\")\r\n"
     vm2 = UsInterp(srcCheck, "lex_edge2.up", sandboxTrusted())
     _ = vm2.runProgram()
     assertFalse(vm2.hasError)
 
-    # TypeRegistry.__global__ lazy web ambient load via getSymbol + unknown token skip in .d.type loader
-    reg = TypeRegistry()
-    sym = reg.getSymbol("__global__", "console")
-    assertEq(sym.name, "console")
-    cnt = usLoadDTypeSource(reg, "module \"m\" { @@@ func ok(x: int) -> int }", "m.up.d.type", "m")
-    assertTrue(cnt >= 1)
-    assertTrue(reg.hasSymbol("m", "ok"))
+    # Host function registration via upxCheckProgramWithHosts
+    pHost = upxParseSource("func main() -> int { return hostAdd(1, 2) }\n", "host_reg.up")
+    assertEq(len(pHost.errs), 0)
+    hNames = ["hostAdd"]
+    hParams = [["int", "int"]]
+    hRets = ["int"]
+    hVar = [false]
+    dHost = upxCheckProgramWithHosts(pHost, hNames, hParams, hRets, hVar)
+    assertEq(len(dHost), 0)
 }
 
 test "bytecode compiler and VM handle arrow funcs, float lists, compound ops, and fallbacks" {
     src = """
 type MyInt = int
 interface Marker {
-    id: int
+    func id() -> int
 }
 pass
 
@@ -60,8 +55,6 @@ func makeList() -> List<int> {
 
 func main() {
     pass
-    type LocalAlias = int
-    interface LocalIface { v: int }
 
     # Auto-typed float list literal + push int + assign int + /= on float list
     fl = [1.5, 2.5]
@@ -84,7 +77,7 @@ func main() {
     print(a, float(nil))
 }
 """
-    p = usParseSource(src, "bc_deep.up")
+    p = upxParseSource(src, "bc_deep.up")
     assertEq(len(p.errs), 0)
     bc = bcCompileProgram(p, "bc_deep.up")
     assertTrue(bc.ok)
@@ -106,7 +99,7 @@ func main() {
     print(s)
 }
 """
-    ps = usParseSource(stepSrc, "bc_step.up")
+    ps = upxParseSource(stepSrc, "bc_step.up")
     bcs = bcCompileProgram(ps, "bc_step.up")
     assertTrue(bcs.ok)
     pol = sandboxStrict()
@@ -117,14 +110,14 @@ func main() {
 
     # Unsupported bytecode patterns cleanly fail compilation (falling back to tree-walk VM)
     fallbacks = [
-        "func main() { x = typeof 5; print(x) }",
+        "func main() { x = { a: 1 }; print(x) }",
         "func main() { unknownCallee(1) }",
         "func main() { xs = List<str>(); print(len(xs)) }",
         "func main() { xs = []; print(len(xs)) }",
         "func main() { xs = [\"a\", \"b\"]; print(len(xs)) }"
     ]
     for fi in range(len(fallbacks)) {
-        pf = usParseSource(fallbacks[fi], "fb" + str(fi) + ".up")
+        pf = upxParseSource(fallbacks[fi], "fb" + str(fi) + ".up")
         bcf = bcCompileProgram(pf, "fb" + str(fi) + ".up")
         assertFalse(bcf.ok)
     }
@@ -179,29 +172,19 @@ func checkAll(
     f2: UpFlow<int> = takesFlow(f)
     sd2: Side<int> = takesSide(sd)
     w2: Weak<Box> = takesWeak(w)
-    fv = f2.down()
+    fv = down f2
     _ = fv
     _ = s2
     _ = sd2
     _ = w2
 
-    # Casts: container cast & record cast
-    sp = xs as Span<int>
-    rec = m as record
-    _ = sp
-    _ = rec
-
-    # RangeExpr, zero-arg lambda, bitwise, non-bool logical
-    rng = 1..5
-    fn0 = () => it
+    # Range loop, lambda, bitwise
+    for ri in 1..5 { _ = ri }
+    fn1 = (v: int) => v + 1
     sh = 1 << 3
-    lg = 1 || 2
-    _ = rng
-    _ = fn0
-    _ = sh
-    _ = lg
+    _ = fn1(sh)
 
-    # Methods: slice, trim, startsWith, has, down, wait, then, recover
+    # Methods: slice, trim, startsWith, has
     sub = txt.slice(0, 2)
     lsub = xs.slice(0, 1)
     tr = txt.trim()
@@ -223,112 +206,91 @@ func checkAll(
     return res
 }
 """
-    pg = usParseSource(goodSrc, "tc_good.up")
+    pg = upxParseSource(goodSrc, "tc_good.up")
     assertEq(len(pg.errs), 0)
-    reg = TypeRegistry()
-    dg = usCheckProgram(pg, reg)
+    dg = upxCheckProgram(pg)
     assertEq(len(dg), 0)
 
-    # Invalid type diagnostics: lowercase container types, arity mismatches, invalid Json cast, discard call, bad assign expr
+    # Invalid type diagnostics: lowercase container types, arity mismatches, bad assign expr
+    pArrBad = upxParseSource("func badArr(a: array[int|2]) -> int { return 0 }\n", "tc_bad_arr.up")
+    assertTrue(len(pArrBad.errs) > 0)
+
     badSrc = """
 class CustomObj {
     v: int
 }
 
 func badTypes(
-    a: array[int|2],
+    a: list<int>,
     b: map<str, int>,
     c: set<int>,
     d: List<int, str>,
     e: Set<int, str>,
     f: UpFlow<int, str>,
-    g: Side<int, str>,
-    j: Json
+    g: Side<int, str>
 ) -> int {
     _ = a; _ = b; _ = c; _ = d; _ = e; _ = f; _ = g
-    badCast = j as CustomObj
-    _ = badCast
-    _()
     x: int = 1
-    y = (x = "oops")
-    _ = y
+    x = "oops"
     return 0
 }
 """
-    pb = usParseSource(badSrc, "tc_bad.up")
+    pb = upxParseSource(badSrc, "tc_bad.up")
     assertEq(len(pb.errs), 0)
-    reg2 = TypeRegistry()
-    tc2 = UsTypeChecker(pb, reg2)
+    tc2 = TypeChecker(pb)
     tc2.checkProgram()
-    assertTrue(len(tc2.diags) >= 8)
+    assertTrue(len(tc2.diags) >= 6)
 
-    # Verify direct UsTypeChecker assignability and classifyCast helpers
-    assertFalse(tc2.isAssignable("Map<str, int>", "Map<str>"))
-    assertTrue(tc2.isAssignable("List<int>", "List<int>"))
-    assertEq(tc2.classifyCast("Json", "CustomObj"), "invalid")
+    # Verify direct TypeChecker typesCompat and classifyCast helpers
+    assertFalse(tc2.typesCompat("Map<str, int>", "Map<int, str>"))
+    assertTrue(tc2.typesCompat("List<int>", "List<int>"))
+    assertEq(tc2.classifyCast("int", "float"), "numeric")
     assertEq(tc2.classifyCast("List<int>", "Span<int>"), "container")
 }
 
-test "parser handles generic calls, new chains, safe casts, local decls, predicates, and arity errors" {
+test "parser handles generic calls, safe casts, local decls, trailing lambdas, and arity errors" {
     syntaxSrc = """
-import mod.sub.leaf as leaf
+import math
 
 type Num = int
-export type { Num }
 
-@ui.route("/home")
-func isStr(x: unknown) -> x is str {
-    return true
-}
-
-func wrap<T extends Num>(v: T) -> T {
-    type LocalT = int
-    interface LocalI { a: int }
-    class LocalC {
-        x: int
-        func init(x: int) { this.x = x }
-    }
-    func localHelper(n: int) -> int { return n + 1 }
+func wrap<T>(v: T) -> T {
     return v
 }
 
-type Unwrap<T> = T extends List<infer U> ? U : T
-
-func multiRet(a: int, b: int) {
-    return a, b
+func multiRet(a: int, b: int) -> (int, int) {
+    return (a, b)
 }
 
-func parseCalls(obj: unknown, getFn: unknown, items: unknown) {
-    x = new obj.Factory[0](1, 2)
-    y = obj.id<int>(42)
-    z = getFn()<str>("ok")
-    w = items.map() { v => v }
+func parseCalls(xs: List<int>) -> int {
+    y = wrap<int>(42)
+    z = xs.map { v => v + 1 }
     c1 = y as int
     c2 = y as? int
     s = `plain template`
-    _ = x; _ = z; _ = w; _ = c1; _ = c2; _ = s
+    _ = z; _ = c1; _ = c2; _ = s
+    return y
 }
 """
-    p = usParseSource(syntaxSrc, "parse_deep.up")
+    p = upxParseSource(syntaxSrc, "parse_deep.up")
     assertEq(len(p.errs), 0)
-    assertTrue(len(p.stmts) >= 6)
+    assertTrue(len(p.stmts) >= 4)
 
-    # Generic container constructor arity diagnostics in parser
-    pErr = usParseSource("a = Map<int>()\nb = List<int, str>()\nc = Set<int, str>()\n", "arity_err.up")
-    assertTrue(len(pErr.diags) >= 3)
+    # Generic container constructor arity diagnostics in canonical TypeChecker
+    pErr = upxParseSource("func main() {\n  a = Map<int>()\n  b = List<int, str>()\n  c = Set<int, str>()\n}\n", "arity_err.up")
+    dErr = upxCheckProgram(pErr)
+    assertTrue(len(pErr.diags) + len(dErr) >= 3)
 
-    # Extra parser constructs: export default class/expr, computed/string class members,
-    # identifier-module import, conditional type with nullable base, shift/add cast, parenthesized if
+    # Extra canonical parser constructs: dotted/named import, cast precedence, parenthesized condition
     extraParse = """
 import sin from math
-type OptCond<T> = T extends int? ? str : bool
-export default class ComputedCls {
-    [symKey]() -> int { return 1 }
-    "strMethod"() -> int { return 2 }
+class ComputedCls {
+    func m1() -> int { return 1 }
+    func m2() -> int { return 2 }
 }
 func extraCheck(a: int, b: int) -> int {
-    x = a + b as int
-    y = a + b as? int
+    x = (a + b) as int
+    y = (a + b) as? int
     if (a > 0) {
         x = x + 1
     }
@@ -336,32 +298,34 @@ func extraCheck(a: int, b: int) -> int {
     return x
 }
 """
-    pExtra = usParseSource(extraParse, "parse_extra.up")
+    pExtra = upxParseSource(extraParse, "parse_extra.up")
     assertEq(len(pExtra.errs), 0)
-    pExpVal = usParseSource("export default 42\n", "exp_val.up")
-    assertEq(len(pExpVal.errs), 0)
 }
 
-test "interpreter handles exports, spread args, seq expr, isFrozen, cooperative up, and UpEngine VM fallbacks" {
+test "interpreter handles spread args, isFrozen, cooperative up, and UpEngine VM fallbacks" {
     src = """
-export func addThree(a: int, b: int, c: int) -> int {
+func addThree(a: int, b: int, c: int) -> int {
     return a + b + c
 }
 
-export const baseVal = 10
+const baseVal = 10
 
-func workObj(o: unknown) -> int {
+class ObjWrap {
+    v: int
+    func init(v: int) { this.v = v }
+}
+
+func workObj(o: ObjWrap) -> int {
     return o.v + 1
 }
 
 xs = [1, 2, 3]
-s = addThree(...xs)
-seqA = 0
-seqB = 0
-seqA = baseVal + 1, seqB = s + baseVal
+s = addThree(xs[0], xs[1], xs[2])
+seqA = baseVal + 1
+seqB = s + baseVal
 
 lst = [1, 2]
-obj = { v: 41 }
+obj = ObjWrap(41)
 assertFalse(isFrozen(lst))
 assertFalse(isFrozen(obj))
 assertFalse(isFrozen(123))
@@ -460,17 +424,21 @@ class Pair {
 func helper(v: int) -> int {
     return v + 1
 }
-func main() {
-    let bf = true
-    let iv = 7
-    let fv = 3.5
-    let sv = "hi"
-    let xs = [1, 2]
-    let pr = Pair(3, "ok")
-    let fnRef = helper
-    let jv = json.parse("{\\\"k\\\":1}")
+func inspectAll(bf: bool, iv: int, fv: float, sv: str, xs: List<int>, pr: Pair, fnRef: (int) -> int, jv: Json) -> int {
     total = helper(iv)
     print(total, fv, sv, len(xs), pr.a, bf)
+    return total
+}
+func main() {
+    bf = true
+    iv = 7
+    fv = 3.5
+    sv = "hi"
+    xs = [1, 2]
+    pr = Pair(3, "ok")
+    fnRef = helper
+    jv = json.parse("{\\\"k\\\":1}")
+    _ = inspectAll(bf, iv, fv, sv, xs, pr, fnRef, jv)
 }
 """
     vm = UsInterp(code, "dbg_deep.up", sandboxTrusted())
@@ -478,7 +446,7 @@ func main() {
     vm.dbg.captureOnly = true
     # Exercise: until invalid, until valid line, lv on all types (bool/int/float/str/list/obj/func/Json),
     # b invalid, bd invalid & missing, wd invalid & missing, s (step), empty command repeat, and q (quit)
-    vm.dbg.loadBatch("u abc; u 22; lv; p ; p ???; b ; bd nope; bd 999; wd nope; wd 999; s; ; q")
+    vm.dbg.loadBatch("u abc; u 27; lv; p ; p ???; b ; bd nope; bd 999; wd nope; wd 999; s; ; q")
     _ = vm.runProgram()
     assertTrue(vm.dbg.quitRequested)
 
@@ -661,7 +629,7 @@ func main() {
     print(f1)
 }
 """
-    p = usParseSource(src, "jit_deep.up")
+    p = upxParseSource(src, "jit_deep.up")
     assertEq(len(p.errs), 0)
     bc = bcCompileProgram(p, "jit_deep.up")
     assertTrue(bc.ok)
@@ -699,7 +667,7 @@ func main() {
     assertTrue(asmSse.pos > 0)
 
     # Uncompilable module (>6 params) cleanly tears down mmap in jitCompileModule
-    pTooMany = usParseSource("func many(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int { return a + g }\nfunc main() { print(many(1, 2, 3, 4, 5, 6, 7)) }\n", "jit_fail.up")
+    pTooMany = upxParseSource("func many(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int { return a + g }\nfunc main() { print(many(1, 2, 3, 4, 5, 6, 7)) }\n", "jit_fail.up")
     bcTooMany = bcCompileProgram(pTooMany, "jit_fail.up")
     assertTrue(bcTooMany.ok)
     jmFail = jitCompileModule(bcTooMany, sandboxTrusted(), List<str>())

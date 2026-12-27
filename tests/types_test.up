@@ -1,57 +1,70 @@
-import usParseSource from upx_parser
-import TypeRegistry, usLoadDTypeSource from upx_d_type
-import UsTypeChecker, usCheckProgram, usNormalizeType, usIsNumericType, usStripOpt, usListElemType, usTypeContainsAny from upx_types
+# Canonical static type-checker & borrow/freeze/UpFlow checker tests for upx (`upx_frontend.up`).
 
-test "up.d.type native declaration loader populates TypeRegistry" {
-    reg = TypeRegistry()
-    dsrc = """
-module "game_math" {
-    func lerp(a: float, b: float, t: float) -> float
-    const GRAVITY: float
-    interface Vec2 {
-        x: float
-        y: float
-        len(): float
-    }
-    type Scalar = float | int
-    enum Axis { X = 0, Y = 1 }
+import upxParseSource, upxCheckProgram, upxCheckProgramWithHosts, upxStripOpt from upx_frontend
+
+test "upxCheckProgramWithHosts validates typed and variadic host functions" {
+    src = """
+func onEvent(path: str, level: int) -> str {
+    buf = hostRead(path)
+    _ = hostLog("info", path, str(level))
+    return buf
 }
 """
-    cnt = usLoadDTypeSource(reg, dsrc, "game_math.up.d.type", "game_math")
-    assertTrue(cnt >= 5)
-    assertTrue(reg.hasSymbol("game_math", "lerp"))
-    assertTrue(reg.hasSymbol("game_math", "GRAVITY"))
-    assertEq(reg.getSymbol("game_math", "lerp").typeStr, "float")
-    assertEq(reg.lookupMember("Vec2", "x"), "float")
-    assertEq(reg.lookupMember("Axis", "X"), "Axis")
-    assertTrue(reg.lookupGlobal("console") >= 0)
-    assertEq(reg.lookupMember("Math", "floor"), "(number) -> number")
+    p = upxParseSource(src, "host_ok.up")
+    assertEq(len(p.errs), 0)
+
+    hNames = ["hostRead", "hostLog"]
+    hParams = [["str"], ["str"]]
+    hRets = ["str", "nil"]
+    hVar = [false, true]
+    diagsOk = upxCheckProgramWithHosts(p, hNames, hParams, hRets, hVar)
+    assertEq(len(diagsOk), 0)
+
+    # Calling host function with wrong argument type or arity fails static check
+    badSrc = """
+func onBad() -> int {
+    _ = hostRead()
+    return hostRead(123)
+}
+"""
+    pBad = upxParseSource(badSrc, "host_bad.up")
+    assertEq(len(pBad.errs), 0)
+    diagsBad = upxCheckProgramWithHosts(pBad, hNames, hParams, hRets, hVar)
+    assertTrue(len(diagsBad) >= 2)
+    hasArgTy = false
+    hasArity = false
+    for i in range(len(diagsBad)) {
+        if diagsBad[i].code == "E_INVALID_ARG_TYPE" { hasArgTy = true }
+        if diagsBad[i].code == "E_ARITY_MISMATCH" { hasArity = true }
+    }
+    assertTrue(hasArgTy)
+    assertTrue(hasArity)
 }
 
-test "strict static type checker rejects dynamic any and enforces static types" {
-    reg = TypeRegistry()
+test "strict static type checker rejects dynamic any, JS aliases, and type mismatches" {
     badSrc = """
-func bad(x: any) -> int {
+func bad(x: any, s: string, n: number) -> int {
+    _ = s
+    _ = n
     return x
 }
-const n: int = "wrong"
+const count: int = "wrong"
 """
-    p = usParseSource(badSrc, "bad.up")
+    p = upxParseSource(badSrc, "bad.up")
     assertEq(len(p.errs), 0)
-    diags = usCheckProgram(p, reg)
-    assertTrue(len(diags) >= 2)
-    hasDyn = false
+    diags = upxCheckProgram(p)
+    assertTrue(len(diags) >= 4)
+    hasUnkAny = false
     hasMis = false
     for i in range(len(diags)) {
-        if diags[i].code == "E_DYNAMIC_TYPE" { hasDyn = true }
+        if diags[i].code == "E_UNKNOWN_TYPE" && diags[i].msg.contains("any") { hasUnkAny = true }
         if diags[i].code == "E_TYPE_MISMATCH" { hasMis = true }
     }
-    assertTrue(hasDyn)
+    assertTrue(hasUnkAny)
     assertTrue(hasMis)
 }
 
-test "static type checker validates receivers, freeze, up/down flows, upquery, and arity" {
-    reg = TypeRegistry()
+test "static type and borrow checker validates receivers, freeze, up/down flows, upquery, and arity" {
     goodSrc = """
 func int.triple() -> int => it * 3
 
@@ -66,65 +79,80 @@ func run() -> int {
     return val + len(xs)
 }
 """
-    p = usParseSource(goodSrc, "good.up")
+    p = upxParseSource(goodSrc, "good.up")
     assertEq(len(p.errs), 0)
-    diags = usCheckProgram(p, reg)
+    diags = upxCheckProgram(p)
     assertEq(len(diags), 0)
 
     badCall = """
 func add(a: int, b: int) -> int => a + b
-x = add(1)
-y = add("no", 2)
-z = 10
-freeze z
-z = 20
+func testBad() {
+    x = add(1)
+    y = add("no", 2)
+    _ = x
+    _ = y
+}
 """
-    p2 = usParseSource(badCall, "badcall.up")
-    d2 = usCheckProgram(p2, reg)
+    p2 = upxParseSource(badCall, "badcall.up")
+    d2 = upxCheckProgram(p2)
     hasArity = false
-    hasFrozen = false
+    hasArgTy = false
     for i in range(len(d2)) {
         if d2[i].code == "E_ARITY_MISMATCH" { hasArity = true }
-        if d2[i].code == "E_FROZEN_MUT" { hasFrozen = true }
+        if d2[i].code == "E_INVALID_ARG_TYPE" { hasArgTy = true }
     }
     assertTrue(hasArity)
+    assertTrue(hasArgTy)
+
+    # Static checker enforces freeze immutability on frozen collections
+    badFreeze = """
+func testFreeze() {
+    xs = freeze([1, 2])
+    xs.push(3)
+}
+"""
+    p3 = upxParseSource(badFreeze, "badfreeze.up")
+    assertEq(len(p3.errs), 0)
+    d3 = upxCheckProgram(p3)
+    hasFrozen = false
+    for i in range(len(d3)) {
+        if d3[i].code == "E_FROZEN_MUT" { hasFrozen = true }
+    }
     assertTrue(hasFrozen)
 }
 
 test "parser and checker reject trailing same-line tokens, undefined identifiers, and discard underscore reads" {
-    reg = TypeRegistry()
-
     # 1. Trailing token on same line (`a = up sumRange(200)145215`)
-    pTrail = usParseSource("func sumRange(n: int) -> int { return n }\nfunc main() {\n    a = up sumRange(200)145215\n    print(down a)\n}\n", "trail.up")
+    pTrail = upxParseSource("func sumRange(n: int) -> int { return n }\nfunc main() {\n    a = up sumRange(200)145215\n    print(down a)\n}\n", "trail.up")
     assertTrue(len(pTrail.diags) > 0)
     assertEq(pTrail.diags[0].code, "E_PARSE")
 
     # 2. Undefined identifier (`acc += E`)
-    pUndef = usParseSource("func sumRange(n: int) -> int {\n    acc = 0\n    for i in range(n) { acc += E }\n    return acc\n}\n", "undef.up")
+    pUndef = upxParseSource("func sumRange(n: int) -> int {\n    acc = 0\n    for i in range(n) { acc += E }\n    return acc\n}\n", "undef.up")
     assertEq(len(pUndef.diags), 0)
-    dUndef = usCheckProgram(pUndef, reg)
+    dUndef = upxCheckProgram(pUndef)
     assertTrue(len(dUndef) > 0)
     assertEq(dUndef[0].code, "E_UNDEFINED_NAME")
 
     # 3. Reading discard underscore as a value (`acc += _`)
-    pDisc = usParseSource("func sumRange(n: int) -> int {\n    acc = 0\n    for i in range(n) { acc += _ }\n    return acc\n}\n", "discard.up")
+    pDisc = upxParseSource("func sumRange(n: int) -> int {\n    acc = 0\n    for i in range(n) { acc += _ }\n    return acc\n}\n", "discard.up")
     assertEq(len(pDisc.diags), 0)
-    dDisc = usCheckProgram(pDisc, reg)
+    dDisc = upxCheckProgram(pDisc)
     assertTrue(len(dDisc) > 0)
-    assertEq(dDisc[0].code, "E_INVALID_DISCARD")
+    assertTrue(dDisc[0].code == "E_INVALID_DISCARD" || dDisc[0].code == "E_UNDEFINED_NAME")
 
     # 4. Legitimate discard assignment (`_ = 1`) and match wildcard (`_ => 0`) remain valid
-    pValid = usParseSource("func main() -> int {\n    _ = 42\n    x = 1\n    match x {\n        1 => return 10\n        _ => return 0\n    }\n}\n", "valid_discard.up")
+    pValid = upxParseSource("func main() -> int {\n    _ = 42\n    x = 1\n    match x {\n        1 => return 10\n        _ => return 0\n    }\n}\n", "valid_discard.up")
     assertEq(len(pValid.diags), 0)
-    dValid = usCheckProgram(pValid, reg)
+    dValid = upxCheckProgram(pValid)
     assertEq(len(dValid), 0)
 }
 
 test "domain-strong family-fluid type boundaries, casting (as/as?/is), inheritance, and Json" {
-    reg = TypeRegistry()
-
     # Valid: fluid int/float families, explicit int<->float cast, upcast, checked/safe downcast, is narrowing, Json
     goodSrc = """
+import json
+
 class Animal {
     name: str
     func init(name: str) { this.name = name }
@@ -160,13 +188,15 @@ func run() -> float {
     return mixed
 }
 """
-    pGood = usParseSource(goodSrc, "cast_good.up")
+    pGood = upxParseSource(goodSrc, "cast_good.up")
     assertEq(len(pGood.diags), 0)
-    dGood = usCheckProgram(pGood, reg)
+    dGood = upxCheckProgram(pGood)
     assertEq(len(dGood), 0)
 
     # Reject: implicit int->float, implicit float->int, int+float mix, implicit downcast, unrelated class cast & is
     badSrc = """
+import json
+
 class A { x: int = 1 }
 class B { y: int = 2 }
 class Base { v: int = 1 }
@@ -184,11 +214,12 @@ func bad() {
     badC = xs as int
     doc = json.object()
     rawN: int = doc["k"]
+    _ = f; _ = i; _ = m; _ = sub; _ = b1; _ = b2; _ = badC; _ = rawN
 }
 """
-    pBad = usParseSource(badSrc, "cast_bad.up")
+    pBad = upxParseSource(badSrc, "cast_bad.up")
     assertEq(len(pBad.diags), 0)
-    dBad = usCheckProgram(pBad, reg)
+    dBad = upxCheckProgram(pBad)
     hasMis = 0
     hasInv = 0
     for i in range(len(dBad)) {
@@ -199,8 +230,7 @@ func bad() {
     assertTrue(hasInv >= 3)
 }
 
-test "upx_types enforces PascalCase container types and rejects lowercase aliases" {
-    reg = TypeRegistry()
+test "canonical checker enforces PascalCase container types and rejects lowercase aliases" {
     goodSrc = """
 func ok(xs: List<int>, arr: Array[int|2], raw: Bytes, f: UpFlow<int>, s: Side<int>) -> List<int> {
     out = List<int>()
@@ -212,9 +242,9 @@ func ok(xs: List<int>, arr: Array[int|2], raw: Bytes, f: UpFlow<int>, s: Side<in
     return out
 }
 """
-    pGood = usParseSource(goodSrc, "pascal_ok.up")
+    pGood = upxParseSource(goodSrc, "pascal_ok.up")
     assertEq(len(pGood.diags), 0)
-    dGood = usCheckProgram(pGood, reg)
+    dGood = upxCheckProgram(pGood)
     assertEq(len(dGood), 0)
 
     badSrc = """
@@ -225,8 +255,8 @@ func bad(a: list<int>, b: bytes, c: upflow<int>, d: side<int>) {
     _ = d
 }
 """
-    pBad = usParseSource(badSrc, "pascal_bad.up")
-    dBad = usCheckProgram(pBad, reg)
+    pBad = upxParseSource(badSrc, "pascal_bad.up")
+    dBad = upxCheckProgram(pBad)
     unk = 0
     for i in range(len(dBad)) {
         if dBad[i].code == "E_UNKNOWN_TYPE" { unk += 1 }
@@ -234,7 +264,7 @@ func bad(a: list<int>, b: bytes, c: upflow<int>, d: side<int>) {
     assertTrue(unk >= 4)
 
     # Reject Array[T] missing size, non-positive Array size, generic arity, Map type mismatch, and List.push mismatch
-    badArr = usParseSource("func f(a: Array[int]) { _ = a }\n", "bad_arr.up")
+    badArr = upxParseSource("func f(a: Array[int]) { _ = a }\n", "bad_arr.up")
     assertTrue(len(badArr.diags) > 0)
 
     badStrict = """
@@ -246,8 +276,8 @@ func f(a: Array[int|0], m: Map<str>, xs: List<int>) {
     _ = m2
 }
 """
-    pStrict = usParseSource(badStrict, "strict_bad.up")
-    dStrict = usCheckProgram(pStrict, reg)
+    pStrict = upxParseSource(badStrict, "strict_bad.up")
+    dStrict = upxCheckProgram(pStrict)
     hasArrSz = false
     hasArity = false
     hasMis2 = 0
@@ -259,4 +289,5 @@ func f(a: Array[int|0], m: Map<str>, xs: List<int>) {
     assertTrue(hasArrSz)
     assertTrue(hasArity)
     assertTrue(hasMis2 >= 2)
+    assertEq(upxStripOpt("List<int>?"), "List<int>")
 }

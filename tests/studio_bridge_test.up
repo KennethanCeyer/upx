@@ -4,7 +4,7 @@ import file
 import path
 import time
 import SandboxPolicy, sandboxStrict, sandboxExtension from sandbox
-import usParseSource from upx_parser
+import upxParseSource from upx_frontend
 import BcChunk, BcOp, BcHostContext, bcCompileProgram, bcCompileWithHost, bcRun, bcCallHook from bytecode
 import upxCmdRun from cli
 import StudioLimits, StudioExtension, StudioHookResult, StudioExtensionBridge, isValidStudioHook, studioDefaultLimits from studio_bridge
@@ -400,7 +400,7 @@ test "upstudio bridge loads extension.json manifests, directories, manages lifec
     assert(bridge.registerExtension("bad.h", "BadHook", "0.1.0", "", hBad, noCaps).compileError.contains("E_HOOK_UNKNOWN"))
     assert(bridge.registerExtension("bad.p", "BadParse", "0.1.0", "func ( {", hCmd, noCaps).compileError.contains("E_PARSE"))
     assert(bridge.registerExtension("bad.i", "BadImport", "0.1.0", "import file\nfunc onCommand(a: str) -> str => a", hCmd, noCaps).compileError.contains("E_SANDBOX"))
-    assert(bridge.registerExtension("bad.t", "BadType", "0.1.0", "func onCommand(a: any) -> str => \"x\"", hCmd, noCaps).compileError.contains("E_DYNAMIC_TYPE"))
+    assert(bridge.registerExtension("bad.t", "BadType", "0.1.0", "func onCommand(a: any) -> str => \"x\"", hCmd, noCaps).compileError.contains("E_UNKNOWN_TYPE"))
     assert(bridge.registerExtension("bad.bc", "BadBc", "0.1.0", "class C {}\nfunc onCommand(a: str) -> str => a", hCmd, noCaps).compileError.contains("E_BYTECODE_UNSUPPORTED"))
 
     # Dispatch error paths: unknown hook, missing ext, missing hook fn, arity > 2
@@ -415,7 +415,7 @@ test "upstudio bridge loads extension.json manifests, directories, manages lifec
     assert(bridge.dispatchToExtension("bad.arity", "onCommand", "1", "2").error.contains("E_HOOK_ARITY"))
 
     # Direct BcHostContext & BcOp.HostCall disabled-host / unknown-host / host-return-mem checks
-    pHost = usParseSource("func onCommand(a: str) -> str => hostReadBuffer(a)\nfunc main() { _ = onCommand(\"x\") }", "dh.up")
+    pHost = upxParseSource("func onCommand(a: str) -> str => hostReadBuffer(a)\nfunc main() { _ = onCommand(\"x\") }", "dh.up")
     hn = List<str>(); hn.push("hostReadBuffer")
     ha = List<int>(); ha.push(1)
     chHost = bcCompileWithHost(pHost, "dh.up", hn, ha)

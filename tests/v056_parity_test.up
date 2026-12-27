@@ -5,9 +5,7 @@ import http
 import os
 import UpEngine, UsInterp from interp
 import sandboxTrusted, sandboxStrict from sandbox
-import usParseSource from upx_parser
-import UsTypeChecker from upx_types
-import TypeRegistry from upx_d_type
+import upxParseSource, upxCheckProgram from upx_frontend
 
 ## Runs a trusted upx HTTP client script on a worker flow and returns the first stdout line.
 func runV056HttpClient(src: str) -> str {
@@ -38,11 +36,11 @@ func main() {
     r2 = a !is int ? "not-int" : "int"
     r3 = a !is str ? "bad" : "is-str"
     n = 3.9 as int | 4
-    arr = freeze [1, 2, 3]
+    arr = freeze([1, 2, 3])
     print(r1 + "|" + r2 + "|" + r3 + "|" + str(n) + "|" + str(len(arr)) + "|" + `{1 | 2}` + "|" + `{"  ok  " | trim | upper}`)
 }
 """
-    p = usParseSource(src, "v056_parse.up")
+    p = upxParseSource(src, "v056_parse.up")
     assertEq(len(p.diags), 0)
     outs = runUpSrcV056(src, "v056_parse.up")
     assertEq(len(outs), 1)
@@ -103,11 +101,10 @@ func main() {
     print(str(okOrd) + "|" + str(total) + "|" + str(checkNarrow("abc", 4)) + "|" + str(checkNarrow("xy", nil)))
 }
 """
-    p = usParseSource(src, "v056_types.up")
+    p = upxParseSource(src, "v056_types.up")
     assertEq(len(p.diags), 0)
-    tc = UsTypeChecker(p, TypeRegistry())
-    tc.checkProgram()
-    assertEq(len(tc.diags), 0)
+    diags = upxCheckProgram(p)
+    assertEq(len(diags), 0)
 }
 
 test "v0.2.6 runtime parity: structural Map/Set/List/Bytes ==, O(N log N) sort, str.replaceAll, fmod, //=, callInt3/callInts" {
@@ -221,7 +218,8 @@ test "v0.2.6 coverage: string merge-sort, ByteBuf/Bytes bounds, http sandbox, an
     # 1. String merge-sort (>16 items), Map/Set inequality, ByteBuf slice clamp, Ptr.null typecheck
     src = """
 import bytes
-func checkNotIs(x: int | str) -> int {
+type IntOrStr = int | str
+func checkNotIs(x: IntOrStr) -> int {
     if x !is str { return 1 }
     else { return len(x) }
 }
@@ -245,21 +243,19 @@ func main() {
     print("COV_OK")
 }
 """
-    p = usParseSource(src, "v056_cov.up")
+    p = upxParseSource(src, "v056_cov.up")
     assertEq(len(p.diags), 0)
-    tc = UsTypeChecker(p, TypeRegistry())
-    tc.checkProgram()
-    assertEq(len(tc.diags), 0)
+    diags = upxCheckProgram(p)
+    assertEq(len(diags), 0)
     outs = runUpSrcV056(src, "v056_cov.up")
     assertEq(len(outs), 1)
     assertEq(outs[0], "COV_OK")
 
     # 2. Typecheck Ptr.null()/fromAddr() statically
-    pPtr = usParseSource("func main() { p0 = Ptr.null(); p1 = Ptr.fromAddr(0); _ = p0; _ = p1 }\n", "v056_ptr.up")
+    pPtr = upxParseSource("func main() { p0 = Ptr.null(); p1 = Ptr.fromAddr(0); _ = p0; _ = p1 }\n", "v056_ptr.up")
     assertEq(len(pPtr.diags), 0)
-    tcPtr = UsTypeChecker(pPtr, TypeRegistry())
-    tcPtr.checkProgram()
-    assertEq(len(tcPtr.diags), 0)
+    diagsPtr = upxCheckProgram(pPtr)
+    assertEq(len(diagsPtr), 0)
 
     # 3. Sandbox blocks for http.getUrl/postUrl/putUrl/patchUrl/deleteUrl/downloadFile and os.umask
     blockedSnips = [
@@ -346,12 +342,14 @@ import bytes
 import compress
 import http
 
+type IntOrStr2 = int | str
+
 class Pt {
     x: int = 0
     y: int = 0
 }
 
-func narrowExtra(a: str?, b: int | str) -> int {
+func narrowExtra(a: str?, b: IntOrStr2) -> int {
     if nil != a { return len(a) }
     if nil == a {
         if b is str { return len(b) }
@@ -390,31 +388,30 @@ func main() {
     print("EXTRA_OK")
 }
 """
-    pEx = usParseSource(extraSrc, "v056_extra.up")
+    pEx = upxParseSource(extraSrc, "v056_extra.up")
     assertEq(len(pEx.diags), 0)
-    tcEx = UsTypeChecker(pEx, TypeRegistry())
-    tcEx.checkProgram()
-    assertEq(len(tcEx.diags), 0)
+    diagsEx = upxCheckProgram(pEx)
+    assertEq(len(diagsEx), 0)
     outsEx = runUpSrcV056(extraSrc, "v056_extra.up")
     assertEq(len(outsEx), 1)
     assertEq(outsEx[0], "EXTRA_OK")
 
-    # 7. Typecheck http.putUrl/deleteUrl/patchUrl/downloadFile and builtins (println, randInt, randFloat)
+    # 7. Typecheck http.putUrl/deleteUrl/patchUrl/downloadFile and canonical random stdlib
     tcBuilt = """
 import http
+import random
 func checkAll() {
     _ = http.putUrl("http://127.0.0.1:1/", "a")
     _ = http.patchUrl("http://127.0.0.1:1/", "a")
     _ = http.deleteUrl("http://127.0.0.1:1/")
     _ = http.downloadFile("http://127.0.0.1:1/", "/tmp/x")
-    println("hi")
-    _ = randInt(1, 10)
-    _ = randFloat()
+    print("hi")
+    _ = random.int(1, 10)
+    _ = random.float()
 }
 """
-    pB = usParseSource(tcBuilt, "v056_built.up")
+    pB = upxParseSource(tcBuilt, "v056_built.up")
     assertEq(len(pB.diags), 0)
-    tcB = UsTypeChecker(pB, TypeRegistry())
-    tcB.checkProgram()
-    assertEq(len(tcB.diags), 0)
+    diagsB = upxCheckProgram(pB)
+    assertEq(len(diagsB), 0)
 }

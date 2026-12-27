@@ -2,10 +2,8 @@
 
 import UsInterp from interp
 import sandboxStrict, sandboxTrusted from sandbox
-import usParseSource from upx_parser
-import usCheckProgram from upx_types
-import TypeRegistry from upx_d_type
-import UsScanner from upx_lexer
+import upxParseSource, upxCheckProgram from upx_frontend
+import lexFileWithDiags from lexer
 import TokKind from token
 import bcCompileProgram, bcRun from bytecode
 
@@ -45,7 +43,7 @@ func main() {
 
     # Bytecode VM also compiles unary +
     bcSrc = "func f(x: int) -> int { return +x + (+10) }\nprint(f(32))\n"
-    p = usParseSource(bcSrc, "unary_plus_bc.up")
+    p = upxParseSource(bcSrc, "unary_plus_bc.up")
     ch = bcCompileProgram(p, "unary_plus_bc.up")
     assertTrue(ch.ok)
     bcOuts = List<str>()
@@ -72,7 +70,7 @@ y = 20
 s = { x + 1, y * 2, x + 1 }
 print(s.len(), s.has(11), s.has(40))
 """
-    p = usParseSource(src, "decl_set_parity.up")
+    p = upxParseSource(src, "decl_set_parity.up")
     assertEq(len(p.errs), 0)
     vm = v053Run(src, "decl_set_parity.up", false)
     assertFalse(vm.hasError)
@@ -112,24 +110,21 @@ print(nanV.isNaN(), infV.isInf(), (1.5).isFinite())
 }
 
 test "v0.5.3 parity: lexer 1e_5 consumption and based overflow produces 0" {
-    sc1 = UsScanner("x = 1e_5\ny = 1\n", "bad_exp.up")
+    lr1 = lexFileWithDiags("x = 1e_5\ny = 1\n", "bad_exp.up", 1, 1, 0)
     hasStray = false
-    while true {
-        tk = sc1.nextTok()
-        if tk.val == "_5" { hasStray = true }
-        if tk.kind == TokKind.EOF { break }
+    for i in range(len(lr1.toks)) {
+        if lr1.toks[i].val == "_5" { hasStray = true }
     }
-    assertTrue(len(sc1.diags) > 0)
+    assertTrue(len(lr1.diags) > 0)
     assertFalse(hasStray)
 
-    sc2 = UsScanner("x = 0x10000000000000000\n", "hex_ovf.up")
+    lr2 = lexFileWithDiags("x = 0x10000000000000000\n", "hex_ovf.up", 1, 1, 0)
     seenZero = false
-    while true {
-        tk2 = sc2.nextTok()
+    for i in range(len(lr2.toks)) {
+        tk2 = lr2.toks[i]
         if tk2.kind == TokKind.Int && tk2.val == "0" { seenZero = true }
-        if tk2.kind == TokKind.EOF { break }
     }
-    assertTrue(len(sc2.diags) > 0)
+    assertTrue(len(lr2.diags) > 0)
     assertTrue(seenZero)
 }
 
@@ -217,9 +212,9 @@ print(r.code(), r.stdout().trim().contains("val053"), crc, co.trim().contains("v
 hr = http.requestTls("GET", "https://127.0.0.1:1/", {}, "", 500, "/nonexistent/ca.pem", "", "")
 print(hr.status())
 """
-    p = usParseSource(src, "stdlib_v053.up")
+    p = upxParseSource(src, "stdlib_v053.up")
     assertEq(len(p.errs), 0)
-    tcDiags = usCheckProgram(p, TypeRegistry())
+    tcDiags = upxCheckProgram(p)
     assertEq(len(tcDiags), 0)
     vm = v053Run(src, "stdlib_v053.up", true)
     assertFalse(vm.hasError)
@@ -239,23 +234,19 @@ print(hr.status())
 
 test "v0.5.3 parity: error paths, sandbox guards, and edge branches across parser, format, and stdlib" {
     # 1. @c.extern block with sibling annotation, inner @c.extern, and malformed non-func token
-    pBad = usParseSource("@deprecated\n@c.extern(lib = \"libc\") {\n  @inline\n  @c.extern(sym = \"x\")\n  priv func f1() -> int\n  badTok\n}\ninterface I2 { func b() -> int { return 1 } }\n", "cext_edge.up")
+    pBad = upxParseSource("@deprecated\n@c.extern(lib = \"libc\") {\n  @inline\n  @c.extern(sym = \"x\")\n  priv func f1() -> int\n  badTok\n}\ninterface I2 { func b() -> int { return 1 } }\n", "cext_edge.up")
     assertTrue(len(pBad.errs) > 0)
 
     # 2. Based binary/octal overflow + INT64_MIN format in binary/octal/hex/comma/sign
-    scB = UsScanner("x = 0b10000000000000000000000000000000000000000000000000000000000000000\ny = 0o2000000000000000000000\n", "bin_oct_ovf.up")
-    while true {
-        tk = scB.nextTok()
-        if tk.kind == TokKind.EOF { break }
-    }
-    assertTrue(len(scB.diags) >= 2)
+    lrB = lexFileWithDiags("x = 0b10000000000000000000000000000000000000000000000000000000000000000\ny = 0o2000000000000000000000\n", "bin_oct_ovf.up", 1, 1, 0)
+    assertTrue(len(lrB.diags) >= 2)
 
     fmtEdge = """
 mn = -9223372036854775808
 print(`{mn:o}`, `{mn:b}`, `{mn:#X}`, `{1234.5:+,}`, `{-3.5:06}`, `{3.5: }`)
 func addBang(s: str) -> str { return s + "!" }
 opt: str? = nil
-print(`{opt ?? "hi" | upper | addBang}`)
+print(addBang(`{opt ?? "hi" | upper}`))
 """
     vmF = v053Run(fmtEdge, "fmt_edge.up", false)
     assertFalse(vmF.hasError)

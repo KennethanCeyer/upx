@@ -89,9 +89,9 @@ print(res[0], res[1], v1, v2, p.isClosed(), c1, c2, c3, doneFlag, r3)
     }
 }
 
-test "interpreter enforces try/catch/finally, out cleanup, with resource, freeze, destructuring" {
+test "interpreter enforces try/catch/finally, out cleanup, with resource, freeze, tuple multi-assign" {
     src = """
-log = []
+log = List<str>()
 {
     out { log.push("cleanup2") }
     out { log.push("cleanup1") }
@@ -100,18 +100,18 @@ log = []
 try {
     throw "boom"
 } catch e {
-    log.push("caught:" + e)
+    log.push("caught:" + str(e))
 } finally {
     log.push("finally")
 }
-const { x, y = 9 } = { x: 4 }
-const [h, ...rest] = [1, 2, 3]
-print(log.join("|"), x, y, h, rest.join(","))
+x, y = (4, 9)
+t = (1, 2, 3)
+print(log.join("|"), x, y, t.0, t.1, t.2)
 """
-    vm = UsInterp(src, "ctrl.us", sandboxTrusted())
+    vm = UsInterp(src, "ctrl.up", sandboxTrusted())
     vm.runProgram()
     assertFalse(vm.hasError)
-    assertEq(vm.outputs[0], "body|cleanup1|cleanup2|caught:boom|finally 4 9 1 2,3")
+    assertEq(vm.outputs[0], "body|cleanup1|cleanup2|caught:boom|finally 4 9 1 2 3")
 
     # Freeze runtime check
     fsrc = """

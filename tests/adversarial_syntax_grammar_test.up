@@ -1,164 +1,179 @@
 # Aggressive Syntax, Grammar, Ambiguity, Recovery, and Parser DoS Tests for `upx`.
 # Covers:
-# 1. O(2^N) parenthesized-type backtracking guard (`((((...int...))))` completes in linear time)
-# 2. Malformed JSX rewind infinite-loop guard (`<a<b>`, unclosed tags/fragments, deep JSX)
-# 3. Lexer boundary literals, malformed escapes, NUL bytes, comments, and @embed device/dir rejection
+# 1. Parenthesized/nested generic type parsing and linear-time recovery
+# 2. Malformed angle-bracket/generic/template streams termination guard
+# 3. Lexer boundary literals, malformed escapes, comments, and @embed device/dir rejection
 # 4. Ambiguous valid grammar executed with 3-way parity across interp, bytecode VM, and JIT
 
 import SandboxPolicy, sandboxTrusted from sandbox
-import usParseSource, usParseSourceWithOpts from upx_parser
+import lexFileWithDiags from lexer
+import Parser from parser
+import upxParseSource from upx_frontend
 import bcCompileProgram, bcRunResult from bytecode
 import jitRunWithDeoptFallback from jit
 import UsInterp from interp
 
-## Checks whether parser diagnostics contain a specific error code.
-func upxHasDiag(src: str, fname: str, code: str, jsx: bool) -> bool {
-    p = usParseSourceWithOpts(src, fname, jsx)
+## Checks whether canonical parser diagnostics contain a specific error code.
+func upxHasDiag(src: str, fname: str, code: str) -> bool {
+    p = upxParseSource(src, fname)
     for i in range(len(p.diags)) {
         if p.diags[i].code == code { return true }
     }
     return false
 }
 
-test "adversarial upx syntax: O(2^N) paren-type backtracking and malformed JSX infinite-loop guards" {
-    # 1. 40-deep parenthesized type `((((...int...))))` previously triggered 2^40 backtracking calls (hang)
-    sbP = StrBuf()
-    sbP.append("func f(x: ")
-    for i in range(40) { sbP.append("(") }
-    sbP.append("int")
-    for i in range(40) { sbP.append(")") }
-    sbP.append(") -> int { return x }\n")
-    pParen = usParseSource(sbP.str(), "paren_type_40.up")
-    assertEq(len(pParen.errs), 0)
+## Checks whether eager @embed validation in canonical Parser reports a specific error code.
+func upxHasEagerEmbedDiag(src: str, fname: str, code: str) -> bool {
+    lr = lexFileWithDiags(src, fname, 1, 1, 0)
+    p = Parser(lr.toks)
+    p.scriptMode = true
+    p.deferEmbeds = false
+    p.sources[fname] = src
+    p.parseProgram()
+    for i in range(len(p.diags)) {
+        if p.diags[i].code == code { return true }
+    }
+    return false
+}
 
-    # Function signature inside parens still parses cleanly
-    pFnSig = usParseSource("func apply(f: ((int) -> int)) -> int { return f(1) }\n", "fn_sig.up")
+test "adversarial upx syntax: deep generic/fn types, malformed generic streams, @embed & escape rejection" {
+    # 1. 40-deep nested generic type completes cleanly in linear time
+    sbG = StrBuf()
+    sbG.append("func f(x: ")
+    for i in range(40) { sbG.append("List<") }
+    sbG.append("int")
+    for i in range(40) { sbG.append(">") }
+    sbG.append(") -> int { return 0 }\n")
+    pGen = upxParseSource(sbG.str(), "gen_type_40.up")
+    assertEq(len(pGen.errs), 0)
+
+    # Function signature parameter parses cleanly
+    pFnSig = upxParseSource("func apply(f: (int) -> int) -> int { return f(1) }\n", "fn_sig.up")
     assertEq(len(pFnSig.errs), 0)
 
-    # 2. Malformed JSX streams (including `<a<b>` rewind infinite-loop trigger) must terminate cleanly
-    badJsx = [
-        "const x = <a<b>",
-        "const x = <div><span></div>",
-        "const x = <><a<b<c>",
-        "const x = <Foo a={1 + } b=\"unterm>",
-        "const x = <a b={<div><span>}></a>",
-        "const x = </closingOnly>",
-        "const x = <123></123>",
-        "const x = <a.b.c-d x={}/>",
+    # 2. Malformed generic/angle-bracket/template streams must terminate cleanly without hanging
+    badStreams = [
+        "x = List<List<int",
+        "x = Map<str, List<int>",
+        "func f<T, U>(x: T) -> U {",
+        "x = Foo<1 + >(2)",
+        "x = a < b > c < d >",
+        "x = `hello {1 + {2`",
+        "x = [1, 2, [3, 4",
+        "x = { a: 1, b: { c: ",
     ]
-    for i in range(len(badJsx)) {
-        pj = usParseSourceWithOpts(badJsx[i], "bad_jsx_" + str(i) + ".upx", true)
+    for i in range(len(badStreams)) {
+        pj = upxParseSource(badStreams[i], "bad_stream_" + str(i) + ".up")
         assertTrue(len(pj.nodes) >= 0)
     }
 
     # 3. @embed on /dev/zero, /proc/self/environ, normalized bypasses (`//dev/zero`, `/tmp/../dev/zero`), and directories rejected cleanly
-    assertTrue(upxHasDiag("s = @embed(\"/dev/zero\")\n", "emb_dev.up", "E_EMBED_NOT_FOUND", false))
-    assertTrue(upxHasDiag("s = @embed(\"//dev/zero\")\n", "emb_dev2.up", "E_EMBED_NOT_FOUND", false))
-    assertTrue(upxHasDiag("s = @embed(\"/tmp/../dev/zero\")\n", "emb_dev3.up", "E_EMBED_NOT_FOUND", false))
-    assertTrue(upxHasDiag("s = @embed(\"/proc/self/environ\")\n", "emb_proc.up", "E_EMBED_NOT_FOUND", false))
-    assertTrue(upxHasDiag("s = @embed(\"//proc/self/environ\")\n", "emb_proc2.up", "E_EMBED_NOT_FOUND", false))
-    assertTrue(upxHasDiag("s = @embed(\".\")\n", "emb_dir.up", "E_EMBED_NOT_FOUND", false))
-    assertTrue(upxHasDiag("b = @embedBytes(\"/dev/null\")\n", "emb_devb.up", "E_EMBED_NOT_FOUND", false))
+    assertTrue(upxHasEagerEmbedDiag("s = @embed(\"/dev/zero\")\n", "emb_dev.up", "E_EMBED_NOT_FOUND"))
+    assertTrue(upxHasEagerEmbedDiag("s = @embed(\"//dev/zero\")\n", "emb_dev2.up", "E_EMBED_NOT_FOUND"))
+    assertTrue(upxHasEagerEmbedDiag("s = @embed(\"/tmp/../dev/zero\")\n", "emb_dev3.up", "E_EMBED_NOT_FOUND"))
+    assertTrue(upxHasEagerEmbedDiag("s = @embed(\"/proc/self/environ\")\n", "emb_proc.up", "E_EMBED_NOT_FOUND"))
+    assertTrue(upxHasEagerEmbedDiag("s = @embed(\"//proc/self/environ\")\n", "emb_proc2.up", "E_EMBED_NOT_FOUND"))
+    assertTrue(upxHasEagerEmbedDiag("s = @embed(\".\")\n", "emb_dir.up", "E_EMBED_NOT_FOUND"))
+    assertTrue(upxHasEagerEmbedDiag("b = @embedBytes(\"/dev/null\")\n", "emb_devb.up", "E_EMBED_NOT_FOUND"))
 
-    # 4. Mismatched JSX closing tags must emit E_PARSE
-    assertTrue(upxHasDiag("const x = <div></span>\n", "bad_close.upx", "E_PARSE", true))
+    # Also verify runtime deferred @embed rejection in UsInterp
+    vmEmb = UsInterp("s = @embed(\"/dev/zero\")\n", "emb_rt.up", sandboxTrusted())
+    vmEmb.disableFastPath = true
+    vmEmb.runProgram()
+    assertTrue(vmEmb.hasError)
+    assertTrue(vmEmb.errMsg.contains("E_EMBED_NOT_FOUND"))
 
-    # 5. Invalid unicode escapes (\u{110000}, surrogates, empty, non-hex, truncated) must emit E_INVALID_ESCAPE
+    # 4. Invalid unicode/hex escapes must emit E_INVALID_ESCAPE
     badEsc = [
         "s = \"\\u{110000}\"\n",
         "s = \"\\u{D800}\"\n",
         "s = \"\\u{}\"\n",
         "s = \"\\uZZZZ\"\n",
-        "s = \"\\uD800\"\n",
         "s = \"\\u12\"\n",
+        "s = \"\\xZZ\"\n",
     ]
     for ei in range(len(badEsc)) {
-        assertTrue(upxHasDiag(badEsc[ei], "bad_esc_" + str(ei) + ".up", "E_INVALID_ESCAPE", false))
+        assertTrue(upxHasDiag(badEsc[ei], "bad_esc_" + str(ei) + ".up", "E_INVALID_ESCAPE"))
     }
 }
 
-test "adversarial upx syntax: deep recursion bombs across unary, pow, brace-less if, destructuring, JSX, declare" {
-    # 1. 350-deep unary prefix (`!!!!...1`) must hit E_NESTING_LIMIT without SIGSEGV
+test "adversarial upx syntax: deep recursion bombs across unary, pow, else-if, list, parens, generics, and templates" {
+    # 1. 350-deep unary prefix (`!!!!...true`) must hit E_NESTING_LIMIT without SIGSEGV
     sbU = StrBuf()
     sbU.append("x = ")
     for i in range(350) { sbU.append("!") }
     sbU.append("true\n")
-    assertTrue(upxHasDiag(sbU.str(), "deep_unary.up", "E_NESTING_LIMIT", false))
+    assertTrue(upxHasDiag(sbU.str(), "deep_unary.up", "E_NESTING_LIMIT"))
 
     # 2. 350-deep right-associative `**` chain
     sbPow = StrBuf()
     sbPow.append("x = 2")
     for i in range(350) { sbPow.append(" ** 2") }
     sbPow.append("\n")
-    assertTrue(upxHasDiag(sbPow.str(), "deep_pow.up", "E_NESTING_LIMIT", false))
+    assertTrue(upxHasDiag(sbPow.str(), "deep_pow.up", "E_NESTING_LIMIT"))
 
-    # 3. 350-deep brace-less `if (true) if (true) ...` and `else if` chains
-    sbIf = StrBuf()
-    for i in range(350) { sbIf.append("if (true) ") }
-    sbIf.append("1\n")
-    assertTrue(upxHasDiag(sbIf.str(), "deep_if.up", "E_NESTING_LIMIT", false))
-
+    # 3. 350-deep `else if` chain
     sbElif = StrBuf()
-    sbElif.append("if false { 1 }")
-    for i in range(350) { sbElif.append(" else if false { 1 }") }
+    sbElif.append("if false { x = 1 }")
+    for i in range(350) { sbElif.append(" else if false { x = 1 }") }
     sbElif.append("\n")
-    assertTrue(upxHasDiag(sbElif.str(), "deep_elif.up", "E_NESTING_LIMIT", false))
+    assertTrue(upxHasDiag(sbElif.str(), "deep_elif.up", "E_NESTING_LIMIT"))
 
-    # 4. 350-deep nested array & object destructuring patterns
+    # 4. 350-deep nested list literals and parenthesized expressions
     sbArr = StrBuf()
-    sbArr.append("let ")
+    sbArr.append("x = ")
     for i in range(350) { sbArr.append("[") }
-    sbArr.append("x")
+    sbArr.append("1")
     for i in range(350) { sbArr.append("]") }
-    sbArr.append(" = 1\n")
-    assertTrue(upxHasDiag(sbArr.str(), "deep_arr_pat.up", "E_NESTING_LIMIT", false))
+    sbArr.append("\n")
+    assertTrue(upxHasDiag(sbArr.str(), "deep_arr.up", "E_NESTING_LIMIT"))
 
-    sbObj = StrBuf()
-    sbObj.append("let ")
-    for i in range(350) { sbObj.append("{a:") }
-    sbObj.append("x")
-    for i in range(350) { sbObj.append("}") }
-    sbObj.append(" = 1\n")
-    assertTrue(upxHasDiag(sbObj.str(), "deep_obj_pat.up", "E_NESTING_LIMIT", false))
+    sbPar = StrBuf()
+    sbPar.append("x = ")
+    for i in range(350) { sbPar.append("(") }
+    sbPar.append("1")
+    for i in range(350) { sbPar.append(")") }
+    sbPar.append("\n")
+    assertTrue(upxHasDiag(sbPar.str(), "deep_par.up", "E_NESTING_LIMIT"))
 
-    # 5. 350-deep JSX nesting `<a><a>...</a></a>`
-    sbJsx = StrBuf()
-    sbJsx.append("const x = ")
-    for i in range(350) { sbJsx.append("<a>") }
-    sbJsx.append("ok")
-    for i in range(350) { sbJsx.append("</a>") }
-    sbJsx.append("\n")
-    assertTrue(upxHasDiag(sbJsx.str(), "deep_jsx.upx", "E_NESTING_LIMIT", true))
+    # 5. 350-deep generic type nesting `List<List<...>>`
+    sbGen = StrBuf()
+    sbGen.append("func f(x: ")
+    for i in range(350) { sbGen.append("List<") }
+    sbGen.append("int")
+    for i in range(350) { sbGen.append(">") }
+    sbGen.append(") {}\n")
+    assertTrue(upxHasDiag(sbGen.str(), "deep_gen.up", "E_NESTING_LIMIT"))
 
-    # 6. 350-deep `declare declare ...`
-    sbDecl = StrBuf()
-    for i in range(350) { sbDecl.append("declare ") }
-    sbDecl.append("const x = 1\n")
-    assertTrue(upxHasDiag(sbDecl.str(), "deep_decl.up", "E_NESTING_LIMIT", false))
+    # 6. 40-deep nested template interpolation hits lexer E_NESTING_LIMIT (max depth 32)
+    sbTmpl = StrBuf()
+    sbTmpl.append("s = ")
+    for i in range(40) { sbTmpl.append("`{") }
+    sbTmpl.append("1")
+    for i in range(40) { sbTmpl.append("}`") }
+    sbTmpl.append("\n")
+    assertTrue(upxHasDiag(sbTmpl.str(), "deep_tmpl.up", "E_NESTING_LIMIT"))
 }
 
 test "adversarial upx syntax: malformed grammar recovery, truncated constructs, and ambiguous valid expressions" {
-    # Malformed statements/expressions across all grammar productions must recover cleanly without hanging
+    # Malformed statements/expressions across all canonical `.up` grammar productions must recover cleanly without hanging
     malformed = [
         "func 123() { }",
         "class : { }",
         "interface I { + - * }",
         "match 1 { => 2, ) }",
-        "switch (x) { case : case 1: default: }",
         "try { } catch () { } finally",
-        "for (let i = 0; ; ) { break",
+        "for i in { break",
         "from x in where orderby select",
-        "const { a: [b, , { c = }] } = 1",
-        "import { , as , * } from",
-        "type T = (a: , b:) =>",
+        "import , from",
+        "type T = (int, ) ->",
         "x = 1 + * / 2",
         "s = \"unterminated\n",
-        "s = `unterminated ${1 + `nested",
-        "/* unterminated block comment",
+        "s = `unterminated {1 + `nested",
         "func f(a: int = , b: ) {}",
     ]
     for i in range(len(malformed)) {
-        pm = usParseSourceWithOpts(malformed[i], "mal_" + str(i) + ".upx", true)
+        pm = upxParseSource(malformed[i], "mal_" + str(i) + ".up")
         assertTrue(len(pm.errs) > 0 || len(pm.diags) > 0)
     }
 
@@ -180,7 +195,7 @@ test "adversarial upx syntax: malformed grammar recovery, truncated constructs, 
         assertFalse(vm.hasError)
         assertEq(vm.outputs.join("|"), casesExp[ci])
 
-        p = usParseSource(casesSrc[ci], "amb.up")
+        p = upxParseSource(casesSrc[ci], "amb.up")
         assertEq(len(p.errs), 0)
         bc = bcCompileProgram(p, "amb.up")
         assertTrue(bc.ok)

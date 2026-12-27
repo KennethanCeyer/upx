@@ -5,7 +5,7 @@ import file
 import os
 import time
 import SandboxPolicy, sandboxStrict, sandboxExtension, sandboxDeterministic, sandboxPluginHost, sandboxTrusted, sandboxNormalizePath, sandboxHasTraversal, sandboxExtractHost, sandboxIsPrivateHost, sandboxHostMatches from sandbox
-import usParseSource from upx_parser
+import upxParseSource from upx_frontend
 import bcCompileProgram, bcRunResult from bytecode
 import jitRunDirect from jit
 import UsInterp from interp
@@ -160,7 +160,7 @@ test "sandbox DoS defense: infinite loop, exponential memory blowup, stack overf
     assertTrue(vmListDos.hasError)
     assertTrue(vmListDos.errMsg.contains("E_SANDBOX_MEM"))
 
-    pDos = usParseSource("xs = listFill(100000, 1)", "list_dos.up")
+    pDos = upxParseSource("xs = listFill(100000, 1)", "list_dos.up")
     bcDos = bcCompileProgram(pDos, "list_dos.up")
     polBcMem = sandboxExtension(8192, 1000, 100000)
     resBcMem = bcRunResult(bcDos, polBcMem, List<str>())
@@ -185,7 +185,7 @@ test "sandbox DoS defense: infinite loop, exponential memory blowup, stack overf
     assertTrue(vmTime.errMsg.contains("E_SANDBOX_TIME"))
 
     # 5. Infinite loop gas DoS across JIT
-    pInf = usParseSource("i = 0\nwhile true { i += 1 }", "inf.up")
+    pInf = upxParseSource("i = 0\nwhile true { i += 1 }", "inf.up")
     bcInf = bcCompileProgram(pInf, "inf.up")
     polGas = sandboxStrict()
     polGas.maxSteps = 200
@@ -200,10 +200,10 @@ test "deterministic plugin host: identical virtual clock & seeded RNG across ind
 t1 = time.nowNs()
 t2 = time.nowNs()
 t3 = time.nowMs()
-r1 = randInt()
-r2 = randInt()
+r1 = rand_int()
+r2 = rand_int()
 f1 = Math.random()
-f2 = randFloat()
+f2 = rand_float()
 print(t1, t2, t3, r1, r2, f1, f2)
 """
     polA = sandboxDeterministic(1337, 1700000000000000000, 10000, 262144)

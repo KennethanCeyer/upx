@@ -1,10 +1,10 @@
 [package]
 name = "upx"
-version = "0.2.9"
+version = "0.2.10"
 description = "Lightweight cross-platform Bytecode VM and capability-sandboxed interpreter engine for up"
 
 [toolchain]
-up = "0.5.9"
+up = "0.5.10"
 
 [dependencies]
 up = ".."

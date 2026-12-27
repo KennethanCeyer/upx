@@ -17,18 +17,15 @@ import sync
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
-import UsTok from upx_tok
-import UsNode, usFlagRecv, usFlagSide, usFlagStatic from upx_ast
-import UsParser, usParseSource from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram, usNormalizeType, usStripOpt, usIsIntType, usIsFloatType, upxCanonBuiltin from upx_types
+import Parser from parser
+import upxParseSource, upxCheckProgramWithHosts from upx_frontend
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import BcChunk, bcCompileProgram, bcRun, bcRunResult from bytecode
 import JitModule, jitRun, jitCompileModule from jit
 import JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit_cfg
 import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
 import interpDbgValType, interpDbgFmtVal, interpDbgEvalInEnv, interpDbgEvalCond, interpDbgShowMem, interpDbgShowScopes, interpDbgShowLeaks, interpDbgOnStmt, interpProfRecordSample, interpProfReport from interp_dbg
-import interpCallByName, interpEvalExternalExpr, interpHoistDecl, interpExecStmt, interpAssignPattern, interpEvalMatch, interpEvalExpr, interpEvalIncDec, interpEvalArithOp, interpEvalCmpOp, interpEvalBinary, interpApplyCompoundOp, interpEvalArgs, interpEvalUpFlow, interpJoinFlow, interpJoinFlowsParallel, interpEvalSideCall, interpNextSide, interpEvalUpQuery, interpInstantiateClass, interpInitClassHierarchy, interpIsSubclassRuntime, interpEvalIs, interpEvalCast, interpFindClassMethod, interpEvalNew, interpInvokeFunc, interpGetField from interp_exec
+import interpCallByName, interpEvalExternalExpr, interpHoistDecl, interpExecStmt, interpEvalMatch, interpEvalExpr, interpEvalArithOp, interpEvalCmpOp, interpEvalBinary, interpApplyCompoundOp, interpEvalArgs, interpEvalUpFlow, interpJoinFlow, interpJoinFlowsParallel, interpEvalSideCall, interpNextSide, interpEvalUpQuery, interpInstantiateClass, interpInitClassHierarchy, interpIsSubclassRuntime, interpEvalIs, interpEvalCast, interpFindClassMethod, interpInvokeFunc, interpGetField from interp_exec
 import interpCallNamed from interp_mod
 import builtinCallMethod from builtins_map
 
@@ -368,7 +365,7 @@ func usNativeFlowWorker(src: str, fnName: str, encodedArgs: str) -> str {
 class UsInterp {
     src: str
     file: str
-    p: UsParser
+    p: Parser
     policy: SandboxPolicy
     envs: List<UsEnv>
     lists: List<UsListBox>
@@ -432,6 +429,7 @@ class UsInterp {
     virtualModules: Map<str, str>
     importStack: List<str>
     loadedModules: Map<str, bool>
+    loadedModuleEnvs: Map<str, int>
     profEnabled: bool
     profInterval: int
     profTotalSamples: int
@@ -443,7 +441,7 @@ class UsInterp {
     func init(src: str, file: str, policy: SandboxPolicy) {
         this.src = src
         this.file = file
-        this.p = usParseSource(src, file)
+        this.p = upxParseSource(src, file)
         this.policy = policy
         this.envs = List<UsEnv>()
         this.lists = List<UsListBox>()
@@ -505,6 +503,7 @@ class UsInterp {
         this.importStack = List<str>()
         this.importStack.push(file)
         this.loadedModules = Map<str, bool>()
+        this.loadedModuleEnvs = Map<str, int>()
         this.profEnabled = false
         this.profInterval = 16
         this.profTotalSamples = 0
@@ -728,6 +727,7 @@ class UsInterp {
             }
             cur = this.envs[cur].parent
         }
+        this.envs[envId].keys.push(name)
         this.envs[envId].vars[name] = vClone(val)
     }
 
@@ -1011,8 +1011,26 @@ class UsInterp {
             return vNil()
         }
         # Hoist top-level functions, receivers, classes, and enums first
+        hoisted = Map<int, bool>()
         for i in range(len(this.p.stmts)) {
-            this.hoistDecl(this.p.stmts[i], 0)
+            sidH = this.p.stmts[i]
+            hoisted[sidH] = true
+            this.hoistDecl(sidH, 0)
+        }
+        # Also hoist any monomorphized classes/functions appended by TypeChecker
+        for i in range(len(this.p.classes)) {
+            cidH = this.p.classes[i]
+            if !hoisted.has(cidH) {
+                hoisted[cidH] = true
+                this.hoistDecl(cidH, 0)
+            }
+        }
+        for i in range(len(this.p.funcs)) {
+            fidH = this.p.funcs[i]
+            if !hoisted.has(fidH) {
+                hoisted[fidH] = true
+                this.hoistDecl(fidH, 0)
+            }
         }
         # Fast path: execute eligible `.up` programs on the native x86-64 JIT (with Bytecode VM fallback)
         if !this.dbg.enabled && !this.disableFastPath && this.file.endsWith(".up") && this.policy.canCallBuiltin("print") {
@@ -1040,9 +1058,15 @@ class UsInterp {
             }
         }
         last = vNil()
+        topOuts = List<int>()
         for i in range(len(this.p.stmts)) {
             if this.sigKind != 0 { break }
-            last = this.execStmt(this.p.stmts[i], 0)
+            sidTop = this.p.stmts[i]
+            if this.p.nodes[sidTop].kind == NodeKind.OutStmt {
+                topOuts.push(sidTop)
+                continue
+            }
+            last = this.execStmt(sidTop, 0)
         }
         # In isomorphic `.up` mode, automatically invoke `func main()` if defined!
         if !this.hasError && !this.dbg.quitRequested && this.file.endsWith(".up") && this.envHas(0, "main") {
@@ -1050,6 +1074,38 @@ class UsInterp {
             if mv.kind == ValKind.VFunc {
                 last = this.invokeFunc(mv.refId, List<UsVal>(), vNil())
             }
+        }
+        # Deterministic LIFO top-level `out` cleanup on script exit
+        toi = len(topOuts) - 1
+        while toi >= 0 {
+            if this.hasError && this.errMsg.startsWith("E_SANDBOX") { break }
+            savedSig = this.sigKind
+            savedVal = vClone(this.sigVal)
+            savedHasErr = this.hasError
+            savedErrMsg = this.errMsg
+            savedErrLine = this.errLine
+            savedErrCol = this.errCol
+            savedErrStack = List<str>()
+            for esi in range(len(this.errStack)) { savedErrStack.push(this.errStack[esi]) }
+            this.sigKind = 0
+            this.hasError = false
+            this.errMsg = ""
+            this.errLine = 0
+            this.errCol = 0
+            this.errStack.clear()
+            onT = this.p.nodes[topOuts[toi]]
+            if onT.i1 == 1 { this.execStmt(onT.a, 0) }
+            else { this.evalExpr(onT.a, 0) }
+            if this.sigKind == 0 && !this.hasError {
+                this.sigKind = savedSig
+                this.sigVal = savedVal
+                this.hasError = savedHasErr
+                this.errMsg = savedErrMsg
+                this.errLine = savedErrLine
+                this.errCol = savedErrCol
+                this.errStack = savedErrStack
+            }
+            toi -= 1
         }
         return last
     }
@@ -1073,19 +1129,15 @@ class UsInterp {
     ## Delegates callByName to interp_exec.
     func callByName(fnName: str, args: List<UsVal>) -> UsVal { return interpCallByName(this, fnName, args) }
     ## Delegates evalExternalExpr to interp_exec.
-    func evalExternalExpr(ep: UsParser, stmtId: int) -> UsVal { return interpEvalExternalExpr(this, ep, stmtId) }
+    func evalExternalExpr(ep: Parser, stmtId: int) -> UsVal { return interpEvalExternalExpr(this, ep, stmtId) }
     ## Delegates hoistDecl to interp_exec.
     func hoistDecl(nid: int, envId: int) -> nil { interpHoistDecl(this, nid, envId) }
     ## Delegates execStmt to interp_exec.
     func execStmt(nid: int, envId: int) -> UsVal { return interpExecStmt(this, nid, envId) }
-    ## Delegates assignPattern to interp_exec.
-    func assignPattern(pid: int, val: UsVal, envId: int, defineNew: bool) -> nil { interpAssignPattern(this, pid, val, envId, defineNew) }
     ## Delegates evalMatch to interp_exec.
     func evalMatch(n: Node, envId: int) -> UsVal { return interpEvalMatch(this, n, envId) }
     ## Delegates evalExpr to interp_exec.
     func evalExpr(nid: int, envId: int) -> UsVal { return interpEvalExpr(this, nid, envId) }
-    ## Delegates evalIncDec to interp_exec.
-    func evalIncDec(targetId: int, isInc: bool, isPrefix: bool, envId: int) -> UsVal { return interpEvalIncDec(this, targetId, isInc, isPrefix, envId) }
     ## Delegates evalArithOp to interp_exec.
     func evalArithOp(op: int, lv: UsVal, rv: UsVal, exactIntDiv: bool) -> UsVal { return interpEvalArithOp(this, op, lv, rv, exactIntDiv) }
     ## Delegates evalCmpOp to interp_exec.
@@ -1120,8 +1172,6 @@ class UsInterp {
     func evalCast(v: UsVal, target: str, isSafe: bool) -> UsVal { return interpEvalCast(this, v, target, isSafe) }
     ## Delegates findClassMethod to interp_exec.
     func findClassMethod(clsName: str, methodName: str) -> int { return interpFindClassMethod(this, clsName, methodName) }
-    ## Delegates evalNew to interp_exec.
-    func evalNew(n: Node, envId: int) -> UsVal { return interpEvalNew(this, n, envId) }
     ## Delegates invokeFunc to interp_exec.
     func invokeFunc(funcId: int, args: List<UsVal>, thisVal: UsVal) -> UsVal { return interpInvokeFunc(this, funcId, args, thisVal) }
     ## Delegates getField to interp_exec.
@@ -1135,15 +1185,21 @@ class UsInterp {
 ## Represents up engine state and operations.
 class UpEngine {
     vm: UsInterp
-    reg: TypeRegistry
+    hostFnNames: List<str>
+    hostFnParams: List<List<str>>
+    hostFnRets: List<str>
+    hostFnVar: List<bool>
     checkDiags: List<Diag>
     jitMod: JitModule
     vmReady: bool
 
     func init(src: str, file: str, policy: SandboxPolicy) {
-        this.reg = TypeRegistry()
+        this.hostFnNames = List<str>()
+        this.hostFnParams = List<List<str>>()
+        this.hostFnRets = List<str>()
+        this.hostFnVar = List<bool>()
         this.vm = UsInterp(src, file, policy)
-        this.checkDiags = usCheckProgram(this.vm.p, this.reg)
+        this.checkDiags = upxCheckProgramWithHosts(this.vm.p, this.hostFnNames, this.hostFnParams, this.hostFnRets, this.hostFnVar)
         this.jitMod = JitModule(policy, this.vm.outputs)
         this.vmReady = false
         if len(this.checkDiags) == 0 && len(this.vm.p.errs) == 0 {
@@ -1157,8 +1213,19 @@ class UpEngine {
     ## Updates state to register host fn.
     func registerHostFn(name: str, hostId: int) -> nil {
         this.vm.registerHostFn(name, hostId)
-        this.reg.registerFunc("__global__", name, List<str>(), List<str>(), "unknown", "<host>")
-        this.checkDiags = usCheckProgram(this.vm.p, this.reg)
+        this.hostFnNames.push(name)
+        this.hostFnParams.push(List<str>())
+        this.hostFnRets.push("unknown")
+        this.hostFnVar.push(true)
+        this.vm.p = upxParseSource(this.vm.src, this.vm.file)
+        this.checkDiags = upxCheckProgramWithHosts(this.vm.p, this.hostFnNames, this.hostFnParams, this.hostFnRets, this.hostFnVar)
+        if len(this.checkDiags) == 0 && len(this.vm.p.errs) == 0 {
+            this.jitMod.close()
+            bc2 = bcCompileProgram(this.vm.p, this.vm.file)
+            if bc2.ok {
+                this.jitMod = jitCompileModule(bc2, this.vm.policy, this.vm.outputs)
+            }
+        }
     }
 
     ## Runs the target operation.

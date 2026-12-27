@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_TOOLCHAIN_VERSION: "0.5.9"
+  UP_TOOLCHAIN_VERSION: "0.5.10"
 
 jobs:
   build-and-test:
@@ -45,7 +45,7 @@ jobs:
         with:
           path: up/upx
 
-      - name: Install standalone up v0.5.9 (Unix)
+      - name: Install standalone up v0.5.10 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -55,7 +55,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Install standalone up v0.5.9 (Windows)
+      - name: Install standalone up v0.5.10 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -197,10 +197,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.local/opt" "$HOME/.local/bin" "${RUNNER_TEMP:-/tmp}/up-musl-art"
-          curl -fsSL "https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz" \
-            | tar -xJ -C "$HOME/.local/opt"
-          ln -sf "$HOME/.local/opt/zig-linux-x86_64-0.13.0/zig" "$HOME/.local/bin/zig"
+          mkdir -p "$HOME/.local/bin" "${RUNNER_TEMP:-/tmp}/up-musl-art"
           export PATH="$HOME/.local/bin:$PATH"
           export UP_RUNTIME_DIR="$PWD/runtime"
           "$HOME/.local/bin/up" build -O2 --no-cache --target x86_64-linux-musl -o "${RUNNER_TEMP:-/tmp}/up-musl-art/up-musl" src/main.up
@@ -296,7 +293,7 @@ jobs:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
 
-      - name: Install standalone up v0.5.9, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.5.10, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail

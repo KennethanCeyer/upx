@@ -4,9 +4,8 @@ import bytes
 import file
 import time
 import NodeKind, Node from ast
-import UsNode from upx_ast
-import UsParser, usParseSource from upx_parser
-import upxCanonBuiltin from upx_types
+import upCanonBuiltin from type_helpers
+import upxParseSource from upx_frontend
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
 
 ## Safely converts a float to int64 without LLVM fptosi UB on NaN/Inf/overflow.
@@ -65,6 +64,7 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
         }
     }
     if vm.loadedModules.has(modKey) { return }
+    modEnv = vm.newEnv(0)
     modSrc = ""
     if hasVirt {
         if vm.virtualModules.has(mod) { modSrc = vm.virtualModules[mod] }
@@ -93,19 +93,19 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
     }
     if !vm.chargeMemBytes(len(modSrc) + 64) { return }
     vm.importStack.push(mod)
-    subP = usParseSource(modSrc, mod)
+    subP = upxParseSource(modSrc, mod)
     if len(subP.diags) > 0 {
         vm.importStack.pop()
         vm.raiseError("E_MODULE_PARSE: failed to parse module '" + mod + "': " + subP.diags[0].msg)
         return
     }
-    # Splice module AST nodes into vm.p and execute its top-level statements in envId.
+    # Splice module AST nodes into vm.p and execute its top-level statements in modEnv.
     base = len(vm.p.nodes)
     for ni in range(len(subP.nodes)) {
         nd = subP.nodes[ni]
-        na = nd.a; if na >= 0 && nd.kind != UsNode.JsxElem { na += base }
+        na = nd.a; if na >= 0 { na += base }
         nb = nd.b; if nb >= 0 { nb += base }
-        nc = nd.c; if nc >= 0 && nd.kind != UsNode.UsClassDecl && nd.kind != NodeKind.VarAssign { nc += base }
+        nc = nd.c; if nc >= 0 && nd.kind != NodeKind.VarAssign { nc += base }
         nk = List<int>()
         for ki in range(len(nd.kids)) {
             kv = nd.kids[ki]; if kv >= 0 { kv += base }; nk.push(kv)
@@ -114,16 +114,91 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
         nt = List<str>(); for ti in range(len(nd.tlist)) { nt.push(nd.tlist[ti]) }
         vm.p.nodes.push(Node(nd.kind, nd.s1, nd.s2, nd.i1, na, nb, nc, nd.line, nd.file, nk, ns, nt))
     }
+    # Also splice class metadata (interfaces, field defaults, member visibility) for imported classes
+    ciKeys = subP.classInterfaces.keys()
+    for ciK in range(len(ciKeys)) {
+        ck = ciKeys[ciK]
+        vm.p.classInterfaces[ck] = subP.classInterfaces[ck]
+    }
+    fdKeys = subP.classFieldDefaults.keys()
+    for fdK in range(len(fdKeys)) {
+        fk = fdKeys[fdK]
+        srcDefs = subP.classFieldDefaults[fk]
+        dstDefs = List<int>()
+        for di in range(len(srcDefs)) {
+            dv = srcDefs[di]; if dv >= 0 { dv += base }; dstDefs.push(dv)
+        }
+        vm.p.classFieldDefaults[fk] = dstDefs
+    }
+    mvKeys = subP.classMemberVis.keys()
+    for mvK in range(len(mvKeys)) {
+        mk = mvKeys[mvK]
+        vm.p.classMemberVis[mk] = subP.classMemberVis[mk]
+    }
     for si in range(len(subP.stmts)) {
-        vm.hoistDecl(subP.stmts[si] + base, envId)
+        vm.hoistDecl(subP.stmts[si] + base, modEnv)
     }
     for si in range(len(subP.stmts)) {
         if vm.hasError || vm.sigKind != 0 { break }
-        vm.execStmt(subP.stmts[si] + base, envId)
+        vm.execStmt(subP.stmts[si] + base, modEnv)
     }
     vm.importStack.pop()
     if !vm.hasError {
         vm.loadedModules[modKey] = true
+        vm.loadedModuleEnvs[modKey] = modEnv
+        if envId >= 0 && envId != modEnv {
+            mkeys = vm.envs[modEnv].vars.keys()
+            for mk in range(len(mkeys)) {
+                kn = mkeys[mk]
+                vm.envDefine(envId, kn, vClone(vm.envs[modEnv].vars[kn]))
+            }
+        }
+    }
+}
+
+## Executes a local/virtual ImportDecl node with full support for selective aliases and namespace aliases.
+func interpExecImportNode(vm: UsInterp, n: Node, envId: int) -> nil {
+    mod = n.s1
+    modKey = interpNormModKey(mod)
+    if !vm.loadedModules.has(modKey) {
+        # For selective or namespace imports, execute into isolated module env without polluting envId
+        if n.i1 == 1 || n.s2 != "" {
+            interpExecImport(vm, mod, -1)
+            if vm.hasError { return }
+        } else {
+            interpExecImport(vm, mod, envId)
+            return
+        }
+    }
+    if !vm.loadedModuleEnvs.has(modKey) { return }
+    modEnv = vm.loadedModuleEnvs[modKey]
+    if n.i1 == 1 && len(n.slist) > 0 {
+        for si in range(len(n.slist)) {
+            origS = n.slist[si]
+            locS = origS
+            if si < len(n.tlist) && n.tlist[si] != "" { locS = n.tlist[si] }
+            if vm.envs[modEnv].vars.has(origS) {
+                vm.envDefine(envId, locS, vClone(vm.envs[modEnv].vars[origS]))
+            }
+        }
+        return
+    }
+    if n.s2 != "" {
+        nsObj = vm.newObj("Module:" + modKey)
+        if vm.hasError { return }
+        mkeys = vm.envs[modEnv].vars.keys()
+        for mk in range(len(mkeys)) {
+            kn = mkeys[mk]
+            vm.objs[nsObj].setKey(kn, vClone(vm.envs[modEnv].vars[kn]))
+        }
+        vm.envDefine(envId, n.s2, vObjRef(nsObj, "Module:" + modKey))
+        return
+    }
+    # Bare re-import of already-loaded module: bind symbols into caller scope
+    mkeys2 = vm.envs[modEnv].vars.keys()
+    for mk in range(len(mkeys2)) {
+        kn = mkeys2[mk]
+        vm.envDefine(envId, kn, vClone(vm.envs[modEnv].vars[kn]))
     }
 }
 
@@ -550,15 +625,15 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
         }
         return vListRef(lid)
     }
-    if canon == "clock_ms" {
+    if canon == "clock_ms" || name == "clockMs" {
         if vm.policy.deterministicClock { return vInt(vm.policy.nextClockNs() / 1000000) }
         return vInt(time.nowMs())
     }
-    if canon == "rand_int" {
+    if canon == "rand_int" || name == "randInt" {
         if vm.policy.deterministicRng { return vInt(vm.policy.nextRandInt()) }
         return vInt(time.nowNs() & 0x7FFFFFFF)
     }
-    if canon == "rand_float" {
+    if canon == "rand_float" || name == "randFloat" {
         if vm.policy.deterministicRng { return vFloat(vm.policy.nextRandFloat()) }
         return vFloat(float(time.nowNs() & 0xFFFF) / 65536.0)
     }
@@ -701,7 +776,75 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         vm.raiseError(vm.policy.describeViolation("builtin:" + name))
         return vNil()
     }
-    canon = upxCanonBuiltin(name)
+    if name == "__upFmtSpec" && len(args) >= 2 {
+        spS = vm.valToStr(args[1])
+        if !spS.startsWith(":") { spS = ":" + spS }
+        return vStr(interpFormatWithSpec(vm, args[0], spS))
+    }
+    if name == "__upTplFilter" && len(args) >= 2 {
+        s = vm.valToStr(args[0])
+        fnm = vm.valToStr(args[1])
+        fa1 = ""
+        fa2 = ""
+        if len(args) >= 3 { fa1 = vm.valToStr(args[2]) }
+        if len(args) >= 4 { fa2 = vm.valToStr(args[3]) }
+        if fnm == "upper" { return vStr(s.toUpper()) }
+        if fnm == "lower" { return vStr(s.toLower()) }
+        if fnm == "trim" { return vStr(s.trim()) }
+        if fnm == "len" { return vStr(str(len(s))) }
+        if fnm == "default" { if s == "" || args[0].kind == ValKind.VNil { return vStr(fa1) }; return vStr(s) }
+        if fnm == "pad_left" || fnm == "padLeft" {
+            w = fa1.toInt()
+            if w > 1048576 || (vm.policy.maxMemoryBytes > 0 && w > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: template filter width exceeds memory limit")
+                return vStr("")
+            }
+            ch = " "; if fa2 != "" { ch = fa2 }
+            sbP = StrBuf()
+            while len(s) + sbP.len() < w { sbP.append(ch) }
+            sbP.append(s)
+            return vStr(sbP.str())
+        }
+        if fnm == "pad_right" || fnm == "padRight" {
+            w = fa1.toInt()
+            if w > 1048576 || (vm.policy.maxMemoryBytes > 0 && w > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: template filter width exceeds memory limit")
+                return vStr("")
+            }
+            ch = " "; if fa2 != "" { ch = fa2 }
+            sbP = StrBuf()
+            sbP.append(s)
+            while sbP.len() < w { sbP.append(ch) }
+            return vStr(sbP.str())
+        }
+        if fnm == "reverse" || fnm == "rev" {
+            sbR = StrBuf()
+            ri = len(s) - 1
+            while ri >= 0 { sbR.appendByte(byte(s.byteAt(ri))); ri -= 1 }
+            return vStr(sbR.str())
+        }
+        if fnm == "replace" { return vStr(s.replace(fa1, fa2)) }
+        if fnm == "truncate" {
+            lim = fa1.toInt()
+            if lim < 0 { lim = 0 }
+            if len(s) > lim { return vStr(s.slice(0, lim)) }
+            return vStr(s)
+        }
+        if fnm == "quote" { return vStr("\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"") }
+        if fnm == "repeat" {
+            cnt = fa1.toInt()
+            if cnt < 0 { cnt = 0 }
+            if len(s) > 0 && (cnt * len(s) > 1048576 || (vm.policy.maxMemoryBytes > 0 && cnt * len(s) > vm.policy.maxMemoryBytes)) {
+                vm.raiseError("E_SANDBOX_MEM: repeat length exceeds memory limit")
+                return vStr("")
+            }
+            sbRep = StrBuf()
+            for _ in range(cnt) { sbRep.append(s) }
+            return vStr(sbRep.str())
+        }
+        return vStr(s)
+    }
+    canon = upCanonBuiltin(name)
     handled = [false]
     r1 = interpCallCoreBuiltins(vm, name, canon, args, handled)
     if handled[0] { return r1 }
@@ -781,11 +924,6 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         if a.kind == ValKind.VBytes && a.refId >= 0 { return vBool(vm.frozenBytes.has(a.refId)) }
         if a.kind == ValKind.VByteBuf && a.refId >= 0 { return vBool(vm.frozenByteBufs.has(a.refId)) }
         return vBool(false)
-    }
-    if name == "__upxTplDefault" && len(args) >= 2 {
-        sv = vm.valToStr(args[0])
-        if sv == "" { return vStr(vm.valToStr(args[1])) }
-        return vStr(sv)
     }
     if name == "Error" {
         eid = vm.newObj("Error"); ec = -1; em = ""

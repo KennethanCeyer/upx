@@ -2,16 +2,15 @@
 
 import os
 import file
-import usParseSource from upx_parser
-import upxCanonBuiltin from upx_types
+import upxParseSource from upx_frontend
+import upCanonBuiltin from type_helpers
 import sandboxStrict, sandboxTrusted from sandbox
 import UsInterp from interp
 import BcOp, BcChunk, bcCompileProgram, bcRunResult, bcValidateChunk from bytecode
 import jitRun, jitRunDirect, jitInspect from jit
-import FastProg, fastCompileUp, fastRunVm from upx_fast
 import upxRunCli, upxUseColor, upxAnsi, upxEditDistance, upxSuggestClosest, upxUnknownFlagError, upxFormatStats, upxFormatRuntimeError from cli
 
-test "malformed bytecode validation across bytecode VM, JIT, and fast VM" {
+test "malformed bytecode validation across bytecode VM and JIT" {
     pol = sandboxStrict()
     outs = List<str>()
 
@@ -74,20 +73,9 @@ test "malformed bytecode validation across bytecode VM, JIT, and fast VM" {
     rFall = bcRunResult(noHalt, pol, outs)
     assertFalse(rFall.ok)
     assertTrue(rFall.error.contains("E_INVALID_BYTECODE"))
-
-    # 7. Fast VM malformed program & unknown opcode
-    fpBad = FastProg()
-    assertTrue(fastRunVm(fpBad, pol, outs).contains("E_INVALID_BYTECODE"))
-    fpBad.ops.push(999)
-    fpBad.ra.push(0)
-    fpBad.rb.push(0)
-    fpBad.rc.push(0)
-    assertTrue(fastRunVm(fpBad, pol, outs).contains("unknown opcode"))
-    fpBad.entryPc = 5
-    assertTrue(fastRunVm(fpBad, pol, outs).contains("pc out of bounds"))
 }
 
-test "deep recursion traps across interpreter, bytecode VM, JIT, fast VM, and parser nesting" {
+test "deep recursion traps across interpreter, bytecode VM, JIT, and parser nesting" {
     recSrc = """func dive(n: int) -> int {
     return dive(n + 1)
 }
@@ -110,7 +98,7 @@ func main() {
     assertTrue(len(vm.errStack) >= 2)
 
     # Bytecode VM
-    p = usParseSource(recSrc, "rec.up")
+    p = upxParseSource(recSrc, "rec.up")
     bc = bcCompileProgram(p, "rec.up")
     assertTrue(bc.ok)
     outs = List<str>()
@@ -119,12 +107,6 @@ func main() {
     assertTrue(rBc.error.contains("depth"))
     assertTrue(rBc.errLine > 0)
     assertTrue(len(rBc.errStack) >= 2)
-
-    # Fast VM
-    fp = fastCompileUp(recSrc)
-    assertTrue(fp.ok)
-    fErr = fastRunVm(fp, pol, outs)
-    assertTrue(fErr.contains("depth"))
 
     # JIT
     jr = jitRun(bc, pol, outs)
@@ -137,7 +119,7 @@ func main() {
     for _ in range(300) { sb.append("(") }
     sb.append("1")
     for _ in range(300) { sb.append(")") }
-    pDeep = usParseSource(sb.str(), "deep.up")
+    pDeep = upxParseSource(sb.str(), "deep.up")
     assertTrue(len(pDeep.errs) > 0)
 }
 
@@ -165,7 +147,7 @@ m = 17
 m %= 5
 print(m)
 opt = nil
-opt ??= 99
+opt = opt ?? 99
 print(opt)
 """
     vm = UsInterp(src, "nan_inf.us", sandboxStrict())
@@ -197,7 +179,7 @@ print(opt)
     print(a, b, c, d, e, f, g, h)
 }
 """
-    pf = usParseSource(foldSrc, "fold.up")
+    pf = upxParseSource(foldSrc, "fold.up")
     bcf = bcCompileProgram(pf, "fold.up")
     assertTrue(bcf.ok)
     outs = List<str>()
@@ -211,7 +193,7 @@ print(opt)
     print(x)
 }
 """
-    pd = usParseSource(div0Src, "div0.up")
+    pd = upxParseSource(div0Src, "div0.up")
     bcd = bcCompileProgram(pd, "div0.up")
     assertTrue(bcd.ok)
     rd = bcRunResult(bcd, sandboxStrict(), List<str>())
@@ -339,12 +321,12 @@ entry()
 recovered = ""
 try {
     expect(nil, "boom")
-} catch (e) {
+} catch e {
     recovered = str(e)
 }
 print(recovered)
 """
-    vmC = UsInterp(catchSrc, "catch.us", sandboxStrict())
+    vmC = UsInterp(catchSrc, "catch.up", sandboxStrict())
     vmC.runProgram()
     assertFalse(vmC.hasError)
     assertEq(vmC.errLine, 0)
@@ -352,11 +334,11 @@ print(recovered)
     assertEq(vmC.outputs[0], "boom")
 
     # Parser error recovery on multiple malformed constructs
-    badParse = usParseSource("func a( { x = \"unterminated\nclass B { fn( }\n<div attr=>\n", "broken.upx")
+    badParse = upxParseSource("func a( { x = \"unterminated\nclass B { func ( }\n", "broken.up")
     assertTrue(len(badParse.errs) > 0)
 }
 
-test "CLI UX: NO_COLOR, --no-color, Did you mean suggestions, --stats, and upxCanonBuiltin" {
+test "CLI UX: NO_COLOR, --no-color, Did you mean suggestions, --stats, and upCanonBuiltin" {
     # NO_COLOR and --no-color
     assertFalse(upxUseColor(true))
     assertEq(upxAnsi(false, "1;31", "hello"), "hello")
@@ -405,14 +387,14 @@ test "CLI UX: NO_COLOR, --no-color, Did you mean suggestions, --stats, and upxCa
     assertEq(upxRunCli(aRunStats), 0)
     if file.exists(tmpFile) { file.remove(tmpFile) }
 
-    # upxCanonBuiltin parity
-    assertEq(upxCanonBuiltin("isNaN"), "is_nan")
-    assertEq(upxCanonBuiltin("base64Encode"), "b64_enc")
-    assertEq(upxCanonBuiltin("base64Decode"), "b64_dec")
-    assertEq(upxCanonBuiltin("hexEncode"), "hex_enc")
-    assertEq(upxCanonBuiltin("hexDecode"), "hex_dec")
-    assertEq(upxCanonBuiltin("constTimeEq"), "const_eq")
-    assertEq(upxCanonBuiltin("hmacSha256"), "hmac_sha256")
-    assertEq(upxCanonBuiltin("startsWith"), "starts_with")
-    assertEq(upxCanonBuiltin("plain"), "plain")
+    # upCanonBuiltin parity
+    assertEq(upCanonBuiltin("isNaN"), "is_nan")
+    assertEq(upCanonBuiltin("base64Encode"), "b64_enc")
+    assertEq(upCanonBuiltin("base64Decode"), "b64_dec")
+    assertEq(upCanonBuiltin("hexEncode"), "hex_enc")
+    assertEq(upCanonBuiltin("hexDecode"), "hex_dec")
+    assertEq(upCanonBuiltin("constTimeEq"), "const_eq")
+    assertEq(upCanonBuiltin("hmacSha256"), "hmac_sha256")
+    assertEq(upCanonBuiltin("startsWith"), "starts_with")
+    assertEq(upCanonBuiltin("plain"), "plain")
 }

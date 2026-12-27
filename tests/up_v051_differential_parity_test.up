@@ -7,10 +7,7 @@ import file
 import os
 import process
 import SandboxPolicy, sandboxTrusted from sandbox
-import UsScanner from upx_lexer
-import usParseSource from upx_parser
-import usCheckProgram from upx_types
-import TypeRegistry from upx_d_type
+import upxParseSource, upxCheckProgram from upx_frontend
 import UsInterp from interp
 
 ## Runs upx interpreter on `src` and returns joined stdout lines.
@@ -26,11 +23,11 @@ func runUpxOut(src: str, fname: str) -> str {
 
 ## Parses and typechecks `src` via upx and returns diagnostic error codes.
 func runUpxDiags(src: str, fname: str) -> List<str> {
-    p = usParseSource(src, fname)
+    p = upxParseSource(src, fname)
     codes = List<str>()
     for i in range(len(p.diags)) { codes.push(p.diags[i].code) }
     if len(codes) > 0 { return codes }
-    ds = usCheckProgram(p, TypeRegistry())
+    ds = upxCheckProgram(p)
     for i in range(len(ds)) { codes.push(ds[i].code) }
     return codes
 }
@@ -46,13 +43,13 @@ func hasCode(codes: List<str>, want: str) -> bool {
 test "v0.5.1 parity: lexer overflow, trailing ident, deprecated f-string, triple-quote unknown escape, empty interp" {
     # 64-bit overflow in .up mode
     c1 = runUpxDiags("x = 18446744073709551616\n", "ovf.up")
-    assertTrue(hasCode(c1, "E_INT_OVERFLOW"))
+    assertTrue(hasCode(c1, "E_INVALID_NUMBER"))
     c2 = runUpxDiags("x = 0x10000000000000000\n", "ovfh.up")
-    assertTrue(hasCode(c2, "E_INT_OVERFLOW"))
+    assertTrue(hasCode(c2, "E_INVALID_NUMBER"))
     c3 = runUpxDiags("x = 0b10000000000000000000000000000000000000000000000000000000000000000\n", "ovfb.up")
-    assertTrue(hasCode(c3, "E_INT_OVERFLOW"))
+    assertTrue(hasCode(c3, "E_INVALID_NUMBER"))
     c4 = runUpxDiags("x = 0o2000000000000000000000\n", "ovfo.up")
-    assertTrue(hasCode(c4, "E_INT_OVERFLOW"))
+    assertTrue(hasCode(c4, "E_INVALID_NUMBER"))
 
     # Trailing identifier on number
     c5 = runUpxDiags("x = 123abc\n", "trail.up")
@@ -123,31 +120,31 @@ func logIt(x: int) -> nil => print(x)
 """, "vis_ok.up")
     assertEq(len(dOk), 0)
 
-    # Static fields/methods + inheritance + get/set accessors (incl. compound assign) in interpreter
-    srcSt = """
+    # Inheritance, method overrides, and field compound assignment in interpreter
+    srcCls = """
 class BaseC {
-    static tag: str = "B"
-    static func getTag() -> str { return BaseC.tag }
+    tag: str = "B"
+    func getTag() -> str { return this.tag }
 }
-class Counter extends BaseC {
-    static count: int = 5
-    static func inc(n: int) -> int {
-        Counter.count += n
-        return Counter.count
+class Counter : BaseC {
+    count: int = 5
+    func inc(n: int) -> int {
+        this.count += n
+        return this.count
     }
     _v: int = 10
-    get value() -> int { return this._v * 2 }
-    set value(nv: int) { this._v = nv }
+    func getValue() -> int { return this._v * 2 }
+    func setValue(nv: int) { this._v = nv }
 }
-print(Counter.count, Counter.inc(3), Counter.count, Counter.tag, Counter.getTag())
 c = Counter()
-print(c.value)
-c.value = 21
-print(c.value)
-c.value += 1
-print(c.value)
+print(c.count, c.inc(3), c.count, c.tag, c.getTag())
+print(c.getValue())
+c.setValue(21)
+print(c.getValue())
+c._v += 1
+print(c.getValue())
 """
-    assertEq(runUpxOut(srcSt, "static_gs.upx"), "5 8 8 B B\n20\n42\n86")
+    assertEq(runUpxOut(srcCls, "cls_inherit.up"), "5 8 8 B B\n20\n42\n44")
 }
 
 test "v0.5.1 parity: extended UpQuery (join, left join, cross join, group by, having, multi-orderby, distinct)" {
@@ -382,7 +379,7 @@ func main() {
     print(s, s2, len(s0), p, pf, pn, pnf, q, u, u0, v, fd, acc, inc)
 }
 """
-    pVm = usParseSource(vmSrc, "vm_v052.up")
+    pVm = upxParseSource(vmSrc, "vm_v052.up")
     assertEq(len(pVm.errs), 0)
     outI = runUpxOut(vmSrc, "vm_v052.up")
     assertEq(outI, "ababab xyxy 0 1350851717672992089 8 0 0.5 1024 15 7 15 3 10 15")

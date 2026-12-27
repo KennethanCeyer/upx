@@ -5,9 +5,7 @@ import file
 import http
 import UsInterp from interp
 import sandboxTrusted, sandboxStrict from sandbox
-import UsParser, usParseSource, usParseSourceWithOpts from upx_parser
-import usCheckProgram from upx_types
-import TypeRegistry from upx_d_type
+import upxParseSource, upxCheckProgram, upxCheckProgramWithHosts from upx_frontend
 import bcCompileProgram, bcRun from bytecode
 import jitRunWithDeoptFallback from jit
 
@@ -120,9 +118,9 @@ lineA```
     assert tup.0 == 11 && tup.1 == 22
     ntup = ((10, 20), (30, 40))
     assert ntup.0.1 == 20 && ntup.1.0 == 30
-    rngEx = 1..5
-    rngIn = 1..=4
-    assert len(rngEx) == 4 && rngEx[3] == 4 && len(rngIn) == 4 && rngIn[3] == 4
+    rngSum = 0
+    for ri in 1..5 { rngSum += ri }
+    assert rngSum == 10
     chars = ""
     for ch in "A한b" { chars = chars + ch }
     assert chars == "A한b"
@@ -136,24 +134,23 @@ lineA```
     assert typeof(json.parse("1")) == "Json" && str(json.parse("1")) == "1"
     assert typeof(Chan(2)) == "Chan" && typeof(CancelToken()) == "CancelToken"
     arrE = [1, 2, 3]
-    for (let ai = 0; ai < 3; arrE[ai] += 10, ai += 1) {}
+    for ai in range(3) { arrE[ai] += 10 }
     assert arrE[0] == 11 && arrE[2] == 13
-    objE = { x: 5 }
-    (objE.x += 7)
-    assert objE.x == 12
-    assert ([1, 2] is List) && (Map() is Map) && (Set<int>() is Set)
+    objE = {"x": 5}
+    objE["x"] += 7
+    assert objE["x"] == 12
+    assert ([1, 2] is List<int>) && (Map<str, int>() is Map<str, int>) && (Set<int>() is Set<int>)
     print("SYNTAX_OK")
 }
 """
-    p = usParseSource(src, "v05_syn.up")
+    p = upxParseSource(src, "v05_syn.up")
     assert(len(p.diags) == 0)
-    reg = TypeRegistry()
-    ds = usCheckProgram(p, reg)
+    ds = upxCheckProgram(p)
     assert(len(ds) == 0)
     vm = runV05Ok(src, "v05_syn.up")
     assert(len(vm.outputs) == 1 && vm.outputs[0] == "SYNTAX_OK")
-    # CRLF normalization inside triple-backtick template literals (cross-OS Windows/Unix parity)
-    crlfSrc = "func main() {\n    s = ```a\r\nb```\n    assert s == \"a\\nb\"\n    print(\"CRLF_OK\")\n}\n"
+    # Multiline backtick template literal parity with canonical up lexer
+    crlfSrc = "func main() {\n    s = `a\nb`\n    assert s == \"a\\nb\"\n    print(\"CRLF_OK\")\n}\n"
     vmCrlf = runV05Ok(crlfSrc, "v05_crlf.up")
     assert(len(vmCrlf.outputs) == 1 && vmCrlf.outputs[0] == "CRLF_OK")
 }
@@ -536,31 +533,30 @@ func main() {
     assert(hVm4.hasError)
 }
 
-test "upx v0.5.0 typechecker: JS/TS number interoperability and DOM/Web globals" {
-    tsSrc = """
-let total: number = 0
-total += 1
-const scaled = total * 0.5 + 1
-let saved = null
-saved = "ok"
-const tick = (n: number): number => {
-    if (n <= 0) return 0
+test "upx v0.5.0 typechecker: numeric/optional/closure inference and host-function bindings" {
+    upSrc = """
+func tick(n: int) -> int {
+    if n <= 0 { return 0 }
     return tick(n - 1)
 }
-const arr: List<str> = ["a", "b", "c"]
-const sub = arr.slice(0, total)
-const n = Number("42") + 1
-const hasNotif = typeof Notification !== "undefined"
-const hasCaches = typeof caches !== "undefined"
-const hasMc = typeof MessageChannel !== "undefined"
-const hasEs = typeof EventSource !== "undefined"
-const hasIo = typeof IntersectionObserver !== "undefined"
-const hasXhr = typeof XMLHttpRequest !== "undefined"
+func main() {
+    total: int = 0
+    total += 1
+    scaled: float = float(total) * 0.5 + 1.0
+    saved: str? = nil
+    saved = "ok"
+    arr: List<str> = ["a", "b", "c"]
+    sub: List<str> = arr.slice(0, total)
+    n: int = "42".toInt() + tick(2)
+    h: int = hostCompute(n, scaled)
+    _ = saved
+    _ = sub
+    _ = h
+}
 """
-    p = usParseSource(tsSrc, "web_compat.upx")
+    p = upxParseSource(upSrc, "up_compat.up")
     assert(len(p.diags) == 0)
-    reg = TypeRegistry()
-    ds = usCheckProgram(p, reg)
+    ds = upxCheckProgramWithHosts(p, ["hostCompute"], [["int", "float"]], ["int"], [false])
     assert(len(ds) == 0)
 }
 
@@ -722,7 +718,7 @@ func checkAllStdlib() -> int {
     _ = fg.token()
     _ = fg.cancel()
     fgi: int = fg.count() + fg.doneCount() + fg.waitAny()
-    fgl: List<unknown> = fg.waitAll()
+    _ = fg.waitAll()
 
     pbx = PipeBox()
     pv1 = 5 |> pbx.inc
@@ -731,31 +727,30 @@ func checkAllStdlib() -> int {
     return i1 + i2 + i3 + ri + si + ci + fi1 + oi1 + ioi + ni1 + mi1 + ji + rei + spi + pri + cpi + hri + chi + fgi + pv3
 }
 """
-    pTc = usParseSource(tcSrc, "v05_tc_all.up")
+    pTc = upxParseSource(tcSrc, "v05_tc_all.up")
     assert(len(pTc.diags) == 0)
-    regTc = TypeRegistry()
-    dsTc = usCheckProgram(pTc, regTc)
+    dsTc = upxCheckProgram(pTc)
     assert(len(dsTc) == 0)
 
     # 2. Lexer char/byte literal diagnostics & multi-byte UTF-8 codepoints (2-byte, 3-byte, 4-byte)
-    pOk = usParseSource("a = b'\\e' + c'é' + c'한' + c'😀'\n", "lex_utf8.up")
+    pOk = upxParseSource("a = b'\\e' + c'é' + c'한' + c'😀'\n", "lex_utf8.up")
     assert(len(pOk.diags) == 0)
-    pBadEsc1 = usParseSource("a = b'\\q'\n", "lex_bad_esc1.up")
+    pBadEsc1 = upxParseSource("a = b'\\q'\n", "lex_bad_esc1.up")
     assert(len(pBadEsc1.diags) > 0)
-    pBadEsc2 = usParseSource("a = c'\\u{xyz}'\n", "lex_bad_esc2.up")
+    pBadEsc2 = upxParseSource("a = c'\\u{xyz}'\n", "lex_bad_esc2.up")
     assert(len(pBadEsc2.diags) > 0)
-    pErr1 = usParseSource("a = b''\n", "lex_e1.up")
+    pErr1 = upxParseSource("a = b''\n", "lex_e1.up")
     assert(len(pErr1.diags) > 0)
-    pErr2 = usParseSource("a = b'ab'\n", "lex_e2.up")
+    pErr2 = upxParseSource("a = b'ab'\n", "lex_e2.up")
     assert(len(pErr2.diags) > 0)
-    pErr3 = usParseSource("a = b'한'\n", "lex_e3.up")
+    pErr3 = upxParseSource("a = b'한'\n", "lex_e3.up")
     assert(len(pErr3.diags) > 0)
-    pErr4 = usParseSource("a = b'", "lex_e4.up")
+    pErr4 = upxParseSource("a = b'", "lex_e4.up")
     assert(len(pErr4.diags) > 0)
-    pErr5 = usParseSource("a = b'a", "lex_e5.up")
+    pErr5 = upxParseSource("a = b'a", "lex_e5.up")
     assert(len(pErr5.diags) > 0)
 
-    # 3. Runtime pipe to method/lambda, expression assignments, copyFrom, OS info, CancelToken expiry, sandbox checks
+    # 3. Runtime pipe to method/lambda, indexed mutations, copyFrom, OS info, CancelToken expiry, sandbox checks
     rtSrc = """
 import bytes
 import os
@@ -784,7 +779,15 @@ func main() {
     xs = [1, 2]
     bE = bytes.fromStr("AB")
     bbE = ByteBuf(4).pushStr("CD")
-    for (let ai = 0; ai < 1; m["a"] = 5, m["a"] += 3, xs[0] = 9, bE[0] = 67, bE[1] += 1, bbE[0] = 69, bbE[1] += 1, ai += 1) {}
+    for ai in range(1) {
+        m["a"] = 5
+        m["a"] += 3
+        xs[0] = 9
+        bE[0] = 67
+        bE[1] += 1
+        bbE[0] = 69
+        bbE[1] += 1
+    }
     assert m["a"] == 8 && xs[0] == 9 && bE.toStr() == "CC" && bbE.toStr() == "EE"
     nestT = ```outer {`inner`} end```
     assert nestT == "outer inner end"
@@ -809,7 +812,7 @@ func main() {
     e3 = Error(500, "srv")
     assert str(e1) != "" && str(e2) != "" && str(e3) != ""
     fLst = freeze([1, 2])
-    fObj = freeze({ a: 1 })
+    fObj = freeze({ "a": 1 })
     assert isFrozen(fLst) && isFrozen(fObj) && !isFrozen(1)
     assertEq(1, 1); assertNe(1, 2); assertTrue(true); assertFalse(false)
     assertLt(1, 2); assertGt(2, 1); assertLe(1, 1); assertGe(2, 2)
@@ -862,8 +865,7 @@ func main() {
     print(str(q) + "|" + str(m) + "|" + str(q2) + "|" + str(m2) + "|" + str(fAdd) + "|" + str(fSub) + "|" + sAdd + "|" + c0 + cn + "|" + str(same))
 }
 """
-    pBc = UsParser(bcSrc, "v05_bc.up")
-    pBc.parseProgram()
+    pBc = upxParseSource(bcSrc, "v05_bc.up")
     assert(len(pBc.diags) == 0)
     chBc = bcCompileProgram(pBc, "v05_bc.up")
     assert(chBc.ok)
@@ -873,8 +875,7 @@ func main() {
 
     # Bytecode VM float div/mod by zero & string OOB error checks
     for badSrc in ["func main() { x = 1.5 // 0.0; print(x) }", "func main() { x = 1.5 % 0.0; print(x) }", "func main() { s = \"hi\"; print(s[9]) }"] {
-        pBad = UsParser(badSrc, "bc_bad.up")
-        pBad.parseProgram()
+        pBad = upxParseSource(badSrc, "bc_bad.up")
         cBad = bcCompileProgram(pBad, "bc_bad.up")
         if cBad.ok {
             bOuts = List<str>()
@@ -901,7 +902,7 @@ func main() {
         "assertLe(2, 1)",
         "assertGe(1, 2)",
         "clear(freeze([1]))",
-        "clear(freeze({ a: 1 }))",
+        "clear(freeze({ \"a\": 1 }))",
         "_ = copy(freeze([1]), [2])"
     ]
     for ci in range(len(sbCases)) {
@@ -1017,10 +1018,9 @@ func main() {
     print("DEEP_PARITY_OK")
 }
 """
-    pD = usParseSource(synSrc, "v05_deep_parity.up")
+    pD = upxParseSource(synSrc, "v05_deep_parity.up")
     assert(len(pD.diags) == 0)
-    regD = TypeRegistry()
-    dsD = usCheckProgram(pD, regD)
+    dsD = upxCheckProgram(pD)
     assert(len(dsD) == 0)
     vmD = runV05Ok(synSrc, "v05_deep_parity.up")
     assert(len(vmD.outputs) == 1 && vmD.outputs[0] == "DEEP_PARITY_OK")
@@ -1033,7 +1033,7 @@ func main() {
     print(y)
 }
 """
-    pBc = usParseSource(bcSrc, "bc_nullish.up")
+    pBc = upxParseSource(bcSrc, "bc_nullish.up")
     assert(len(pBc.diags) == 0)
     chunk = bcCompileProgram(pBc, "bc_nullish.up")
     assert(len(chunk.ops) > 0)
@@ -1055,7 +1055,7 @@ func main() {
     print(c, d, xs1 == xs2, fs1 == fs2)
 }
 """
-    pJ = usParseSource(jitSrc, "jit_nullish_list.up")
+    pJ = upxParseSource(jitSrc, "jit_nullish_list.up")
     assert(len(pJ.diags) == 0)
     vmJ = runV05Ok(jitSrc, "jit_nullish_list.up")
     assert(len(vmJ.outputs) == 1 && vmJ.outputs[0] == "0 false true true")
@@ -1068,7 +1068,7 @@ func main() {
     jitResJ = jitRunWithDeoptFallback(chJ, sandboxTrusted(), jitOutsJ)
     assert(jitResJ.err == "" && len(jitOutsJ) == 1 && jitOutsJ[0] == "0 false true true")
 
-    # Regression: throw "msg" + e.message(), new ByteBuf/Chan/CancelToken, StrSpan methods
+    # Regression: throw "msg" + e.message(), ByteBuf/Chan/CancelToken, StrSpan methods
     regSrc = """
 func main() {
     msg = ""
@@ -1078,13 +1078,13 @@ func main() {
         msg = e.message()
     }
     assert msg == "boom_msg"
-    bb = new ByteBuf()
+    bb = ByteBuf()
     bb.pushStr("hi")
     assert bb.toStr() == "hi"
-    ch = new Chan(4)
+    ch = Chan(4)
     _ = ch.send(9)
     assert ch.recv() == 9
-    tok = new CancelToken()
+    tok = CancelToken()
     assert !tok.isCancelled()
     _ = tok.trigger()
     assert tok.isCancelled()
@@ -1098,15 +1098,16 @@ func main() {
     vmR = runV05Ok(regSrc, "v05_reg.up")
     assert(len(vmR.outputs) == 1 && vmR.outputs[0] == "REG_OK")
 
-    # Regression: ReturnType<typeof setTimeout> accepts setTimeout() returning number
-    tsTimer = """
-const tid: ReturnType<typeof setTimeout> = setTimeout(() => {}, 10)
-clearTimeout(tid)
+    # Regression: local variables named after stdlib modules typecheck cleanly
+    localCheckSrc = """
+func checkLocals(path: str, date: str) -> bool {
+    return path.startsWith("/") && date.startsWith("2026")
+}
 """
-    pTs = usParseSource(tsTimer, "timer_check.upx")
-    assert(len(pTs.diags) == 0)
-    dsTs = usCheckProgram(pTs, TypeRegistry())
-    assert(len(dsTs) == 0)
+    pLoc = upxParseSource(localCheckSrc, "locals_check.up")
+    assert(len(pLoc.diags) == 0)
+    dsLoc = upxCheckProgram(pLoc)
+    assert(len(dsLoc) == 0)
 
     # Sandbox enforcement on os.exit and file.copy/rename/symlink destination paths
     sbExit = UsInterp("import os\nos.exit(1)", "sb_exit.up", sandboxStrict())
@@ -1173,7 +1174,7 @@ func main() {
     }
 }
 """
-    pBcL = usParseSource(bcListSrc, "bc_list_contains.up")
+    pBcL = upxParseSource(bcListSrc, "bc_list_contains.up")
     chBcL = bcCompileProgram(pBcL, "bc_list_contains.up")
     assert(chBcL.ok)
     bcOuts = List<str>()
@@ -1188,48 +1189,26 @@ func main() {
     sbEmb.runProgram()
     assert(sbEmb.hasError)
 
-    # Regression: DOM downcasts & local variables named after stdlib modules typecheck cleanly
-    domCheckSrc = """
-func checkDomAndLocals(path: str, date: str) -> bool {
-    el = document.getElementById("root") as HTMLInputElement
-    _ = el
-    return path.startsWith("/") && date.startsWith("2026")
-}
-"""
-    pDom = usParseSource(domCheckSrc, "dom_locals.upx")
-    assert(len(pDom.diags) == 0)
-    dsDom = usCheckProgram(pDom, TypeRegistry())
-    assert(len(dsDom) == 0)
-
     # Regression: Elvis ?: operator parity with up
     vmElv = runV05Ok("func main() { x: int? = nil; print(x ?: 42) }", "elvis.up")
     assert(len(vmElv.outputs) == 1 && vmElv.outputs[0] == "42")
 
-    # Regression: JSX ternary `cond ? <el /> : null` must not misparse `?` before `<` as TryProp
-    jsxTernSrc = """
-export function Btn(ok: bool) {
-    return <div>{ok ? <span>yes</span> : null}</div>
-}
-"""
-    pJsxT = usParseSourceWithOpts(jsxTernSrc, "jsx_ternary.upx", true)
-    assert(len(pJsxT.diags) == 0)
-
-    # Regression: TS optional class field `pending?: Promise<int>` accepts undefined/nil
+    # Regression: optional class field `pending: int? = nil` accepts nil
     optFldSrc = """
 class Loader {
-    private pending?: Promise<int>;
-    clear() {
-        this.pending = undefined;
+    priv pending: int? = nil
+    func clear() {
+        this.pending = nil
     }
 }
 """
-    pOptF = usParseSourceWithOpts(optFldSrc, "opt_field.upx", true)
+    pOptF = upxParseSource(optFldSrc, "opt_field.up")
     assert(len(pOptF.diags) == 0)
-    dsOptF = usCheckProgram(pOptF, TypeRegistry())
+    dsOptF = upxCheckProgram(pOptF)
     assert(len(dsOptF) == 0)
 
-    # Regression: `a ? b? : c` Elvis vs TryProp disambiguation, multiline JSX ternary,
-    # template filter args & format specs, per-iteration closure capture, ForIn/ForOf, ByteBuf cap/clear/isFrozen, StrBuf.appendByte
+    # Regression: `a ? b? : c` Elvis vs TryProp disambiguation,
+    # template filter args & format specs, per-iteration closure capture, for..in, ByteBuf cap/clear/isFrozen, StrBuf.appendByte
     parity2Src = """
 import bytes
 
@@ -1263,33 +1242,35 @@ func main() {
     assert `{nZero:x}|{nNeg:x}|{3.14159:.2f}|{42:05}|{"hi":>5}|{"hi":<5}|{"hi":^6}|{"hi":*>5}` == "0|-f|3.14|00042|   hi|hi   |  hi  |***hi"
     assert format("{}|{:}||{:f}|{:.f}", 1, 2, 1.5, 2.4) == "1|2||1.500000|2"
     fnUp = (x: str) -> str => x + "!"
-    assert `{"a" | trim | fnUp}` == "a!"
+    assert fnUp(`{"a" | trim}`) == "a!"
 
-    # 3. Per-iteration loop-variable closure capture parity with up & uptrans
+    # 3. Per-iteration loop-variable closure capture parity with up
     fns = List<() -> int>()
     for i in range(3) {
         fns.push(() => i)
     }
     assert fns[0]() == 0 && fns[1]() == 1 && fns[2]() == 2
 
-    # 4. for..in & for..of over string / Set / Map / Object (including break & continue)
-    obj = { a: 1, b: 2, c: 3 }
+    # 4. for..in over Map / List / string / Set (including break & continue)
+    obj = { "a": 1, "b": 2, "c": 3 }
     kSum = ""
-    for (const k in obj) {
+    for k, v in obj {
+        _ = v
         if k == "b" { continue }
         if k == "c" { break }
         kSum = kSum + k
     }
     assert kSum == "a"
     arrIdx = ""
-    for (const idx in [10, 20, 30]) {
-        if idx == "1" { continue }
-        if idx == "2" { break }
-        arrIdx = arrIdx + idx
+    for idx, val in [10, 20, 30] {
+        _ = val
+        if idx == 1 { continue }
+        if idx == 2 { break }
+        arrIdx = arrIdx + str(idx)
     }
     assert arrIdx == "0"
     chSum = ""
-    for (const ch of "abc") {
+    for ch in "abc" {
         if ch == "b" { continue }
         if ch == "c" { break }
         chSum = chSum + ch
@@ -1297,7 +1278,7 @@ func main() {
     assert chSum == "a"
     st = { 10, 20, 30 }
     stSum = 0
-    for (const v of st) {
+    for v in st {
         if v == 20 { continue }
         if v == 30 { break }
         stSum += v
@@ -1307,7 +1288,10 @@ func main() {
     mp["x"] = 7
     mp["y"] = 8
     mpSum = 0
-    for (const kv of mp) { mpSum += kv[1] }
+    for k, v in mp {
+        _ = k
+        mpSum += v
+    }
     assert mpSum == 15
 
     # 5. ByteBuf / Bytes top-level cap(), clear(), isFrozen() & StrBuf.appendByte raw byte
@@ -1334,28 +1318,24 @@ func main() {
     vFrozenBb.runProgram()
     assert(vFrozenBb.hasError)
 
-    # Regression: Multiline JSX inside ternary branch (nested tags, self-closing, expr braces) & mutually recursive local functions
-    mlJsxSrc = """
-export function Panel(ok: bool, alt: bool) {
-    function parseA(n: int) -> int {
-        if n <= 0 { return 0 }
-        return parseB(n - 1) + 1
-    }
-    function parseB(n: int) -> int {
-        if n <= 0 { return 0 }
-        return parseA(n - 1) + 1
-    }
-    _ = parseA(2)
-    return <div>{ok ?
-        <section>
-            <hr />
-            <span>{alt ? "a" : "b"}</span>
-        </section>
-        : <p>empty</p>}</div>
+    # Regression: Mutually recursive functions typecheck and execute cleanly in .up
+    mutRecSrc = """
+func parseA(n: int) -> int {
+    if n <= 0 { return 0 }
+    return parseB(n - 1) + 1
+}
+func parseB(n: int) -> int {
+    if n <= 0 { return 0 }
+    return parseA(n - 1) + 1
+}
+func main() {
+    print(parseA(6))
 }
 """
-    pMlJsx = usParseSourceWithOpts(mlJsxSrc, "ml_jsx.upx", true)
-    assert(len(pMlJsx.diags) == 0)
-    dsMlJsx = usCheckProgram(pMlJsx, TypeRegistry())
-    assert(len(dsMlJsx) == 0)
+    pMutRec = upxParseSource(mutRecSrc, "mut_rec.up")
+    assert(len(pMutRec.diags) == 0)
+    dsMutRec = upxCheckProgram(pMutRec)
+    assert(len(dsMutRec) == 0)
+    vmMutRec = runV05Ok(mutRecSrc, "mut_rec.up")
+    assert(len(vmMutRec.outputs) == 1 && vmMutRec.outputs[0] == "6")
 }

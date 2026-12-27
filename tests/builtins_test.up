@@ -1,7 +1,5 @@
 import sandboxStrict from sandbox
-import TypeRegistry from upx_d_type
-import usParseSource from upx_parser
-import usCheckProgram from upx_types
+import upxParseSource, upxCheckProgram from upx_frontend
 import UsInterp from interp
 
 test "vm implements chr, ord, byte, math, optional, listFill, and assertion builtins" {
@@ -52,9 +50,9 @@ func main() {
     print(chr(65), ord("A"), ys.join(","))
 }
 """
-    p = usParseSource(src, "builtins_parity.up")
+    p = upxParseSource(src, "builtins_parity.up")
     assertEq(len(p.diags), 0)
-    diags = usCheckProgram(p, TypeRegistry())
+    diags = upxCheckProgram(p)
     assertEq(len(diags), 0)
     vm = UsInterp(src, "builtins_parity.up", sandboxStrict())
     vm.runProgram()
@@ -90,9 +88,9 @@ func main() {
     print(b.get(), items.join(","), ratio, parsed, bad, ratio is float)
 }
 """
-    p = usParseSource(src, "generics_casts.up")
+    p = upxParseSource(src, "generics_casts.up")
     assertEq(len(p.diags), 0)
-    diags = usCheckProgram(p, TypeRegistry())
+    diags = upxCheckProgram(p)
     assertEq(len(diags), 0)
     vm = UsInterp(src, "generics_casts.up", sandboxStrict())
     vm.runProgram()
@@ -247,7 +245,8 @@ func main() {
     assertTrue(ov.isNil())
     assertFalse(ov.isSome())
     assertEq(ov.unwrapOr("fallback"), "fallback")
-    assertEq(("ok").expect("boom"), "ok")
+    okv: str? = "ok"
+    assertEq(okv.expect("boom"), "ok")
     err = Error(404, "not found").wrap("loadConfig")
     assertEq(err.code(), 404)
     assertEq(err.message(), "loadConfig: not found")
@@ -270,9 +269,9 @@ func main() {
     print("ALL_OK")
 }
 """
-    p = usParseSource(src, "builtins_full.up")
+    p = upxParseSource(src, "builtins_full.up")
     assertEq(len(p.diags), 0)
-    diags = usCheckProgram(p, TypeRegistry())
+    diags = upxCheckProgram(p)
     assertEq(len(diags), 0)
     vm = UsInterp(src, "builtins_full.up", sandboxStrict())
     vm.runProgram()

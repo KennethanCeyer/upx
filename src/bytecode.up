@@ -3,7 +3,7 @@
 
 import time
 import math
-import UsParser from upx_parser
+import Parser from parser
 import SandboxPolicy from sandbox
 import BcCompiler from bc_compiler
 import bcVmExecCore from bc_vm
@@ -154,13 +154,13 @@ class BcChunk {
 }
 
 ## Compiles a parsed program into a flat-register BcChunk.
-func bcCompileProgram(p: UsParser, fileName: str) -> BcChunk {
+func bcCompileProgram(p: Parser, fileName: str) -> BcChunk {
     comp = BcCompiler(p)
     return comp.compileProgram(fileName)
 }
 
 ## Compiles a parsed program with registered sandboxed host bridge functions.
-func bcCompileWithHost(p: UsParser, fileName: str, hostNames: List<str>, hostArity: List<int>) -> BcChunk {
+func bcCompileWithHost(p: Parser, fileName: str, hostNames: List<str>, hostArity: List<int>) -> BcChunk {
     comp = BcCompiler(p)
     for i in range(len(hostNames)) {
         comp.chunk.hostIds[hostNames[i]] = i

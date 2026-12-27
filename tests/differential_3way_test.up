@@ -5,7 +5,7 @@
 
 import c
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
-import usParseSource from upx_parser
+import upxParseSource from upx_frontend
 import BcOp, BcChunk, bcCompileProgram, bcRunResult from bytecode
 import jitRunDirect, jitRunWithDeoptFallback from jit
 import jitIsX64Linux, jitIsArm64 from jit_runtime
@@ -23,7 +23,7 @@ func assert3Way(src: str, expected: str) -> int {
     outI = vm.outputs.join("|")
     assertEq(outI, expected)
 
-    p = usParseSource(src, "diff.up")
+    p = upxParseSource(src, "diff.up")
     assertEq(len(p.errs), 0)
     bc = bcCompileProgram(p, "diff.up")
     assertTrue(bc.ok)
@@ -57,7 +57,7 @@ func assert3WayError(src: str, errTag: str, maxSteps: int, maxDepth: int) -> int
     assertTrue(vm.hasError)
     assertTrue(vm.errMsg.contains(errTag))
 
-    p = usParseSource(src, "err.up")
+    p = upxParseSource(src, "err.up")
     bc = bcCompileProgram(p, "err.up")
     assertTrue(bc.ok)
     polB = sandboxStrict()
@@ -179,7 +179,7 @@ test "3-way differential: loops, control flow, short-circuit, ternary, and OSR h
     # Verify OSR hot-loop promotion counter triggers in Bytecode VM on >1000-iteration hot loop!
     osrSrc = "s = 0\nfor i in range(2500) { s += i }\nprint(s)"
     a += assert3Way(osrSrc, "3123750")
-    pOsr = usParseSource(osrSrc, "osr.up")
+    pOsr = upxParseSource(osrSrc, "osr.up")
     bcOsr = bcCompileProgram(pOsr, "osr.up")
     outsOsr = List<str>()
     polOsr = sandboxTrusted()
@@ -251,7 +251,7 @@ test "3-way differential: runtime traps & error parity across all 3 engines (10 
         "xs = [1, 2, 3]\ni = 9\nxs[i] = 42"
     ]
     for oi in range(len(oobCases)) {
-        p = usParseSource(oobCases[oi], "oob.up")
+        p = upxParseSource(oobCases[oi], "oob.up")
         bc = bcCompileProgram(p, "oob.up")
         assertTrue(bc.ok)
         oB = List<str>()
@@ -323,7 +323,7 @@ func boom(level: int) {
 caught = ""
 try {
     boom(2)
-} catch (e) {
+} catch e {
     caught = str(e)
 }
 print(caught, log.join(","))
@@ -354,7 +354,7 @@ print(vals.join(","), g.done(), g.next() == nil)
     assertFalse(vm4.hasError)
     assertEq(vm4.outputs[0], "4,9,16,25 true true")
 
-    # 5. Optional chaining (?., ?.[], ?.(), ?.method()) + nullish coalescing (??)
+    # 5. Optional chaining (?., ?.[], ?.method()) + nullish coalescing (??)
     optSrc = """
 user = { profile: { name: "Ada", scores: [10, 20], greet: (p: str) => p + " Ada" } }
 empty = nil
@@ -364,26 +364,27 @@ print(empty?.profile?.name ?? "anon")
 print(missing?.profile?.name ?? "anon")
 print(user?.profile?.scores?.[1] ?? -1)
 print(missing?.profile?.scores?.[1] ?? -1)
-fn = user?.profile?.greet
-nilFn = nil
-print(fn?.("Hi") ?? "none", nilFn?.("Hi") ?? "none")
+print(user?.profile?.greet("Hi") ?? "none", missing?.profile?.greet("Hi") ?? "none")
 """
-    vm5 = UsInterp(optSrc, "opt.us", sandboxStrict())
+    vm5 = UsInterp(optSrc, "opt.up", sandboxStrict())
     vm5.runProgram()
     assertFalse(vm5.hasError)
     assertEq(vm5.outputs.join("|"), "Ada|anon|anon|20|-1|Hi Ada none")
 
-    # 6. Array/tuple & object destructuring with nested defaults
+    # 6. Tuple & multi-variable destructuring
     destSrc = """
-const [a, b, c = 99] = [10, 20]
-const { x, y: renamed, z = 42 } = { x: 1, y: 2 }
-p, q = 7, 8
-print(a, b, c, x, renamed, z, p, q)
+func pair() -> (int, int) {
+    return (10, 20)
+}
+a, b = pair()
+p, q = (7, 8)
+x, y, z = (1, 2, 42)
+print(a, b, x, y, z, p, q)
 """
-    vm6 = UsInterp(destSrc, "dest.us", sandboxStrict())
+    vm6 = UsInterp(destSrc, "dest.up", sandboxStrict())
     vm6.runProgram()
     assertFalse(vm6.hasError)
-    assertEq(vm6.outputs[0], "10 20 99 1 2 42 7 8")
+    assertEq(vm6.outputs[0], "10 20 1 2 42 7 8")
 
     # 7. Multi-level class inheritance, override dispatch, `is`, and `as?`
     clsSrc = """
@@ -393,10 +394,10 @@ class Animal {
     func speak() -> str { return this.name + ":..." }
     func tag() -> str { return "animal" }
 }
-class Dog extends Animal {
+class Dog : Animal {
     func speak() -> str { return this.name + ":woof" }
 }
-class Puppy extends Dog {
+class Puppy : Dog {
     func speak() -> str { return this.name + ":yip" }
 }
 a = Animal("A")
@@ -428,7 +429,7 @@ print(m.len(), m.get("키_0"), m.get("키_199"), s.len(), s.has("v9"), s.has("v9
     b = a ?? "deopt_ok"
     print(b.trim(), b.contains("ok"))
 }"""
-    pD = usParseSource(deoptSrc, "deopt.up")
+    pD = upxParseSource(deoptSrc, "deopt.up")
     bcD = bcCompileProgram(pD, "deopt.up")
     assertTrue(bcD.ok)
     outsD = List<str>()
@@ -444,7 +445,7 @@ print(m.len(), m.get("키_0"), m.get("키_199"), s.len(), s.has("v9"), s.has("v9
     return "forty-two"
 }
 print(poly(1), poly(0))"""
-    pP = usParseSource(polySrc, "poly.up")
+    pP = upxParseSource(polySrc, "poly.up")
     bcP = bcCompileProgram(pP, "poly.up")
     assertTrue(bcP.ok)
     outsP = List<str>()
@@ -504,7 +505,7 @@ test "ARM64 (AArch64) JIT instruction encoder & leaf kernel emitter verification
     assertFalse(asm.overflow)
 
     # Compile a real pure-integer loop BcChunk to ARM64 machine code
-    pA = usParseSource("""func sumN(n: int) -> int {
+    pA = upxParseSource("""func sumN(n: int) -> int {
     s = 0
     for i in range(n) { s += i }
     return s

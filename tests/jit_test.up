@@ -3,19 +3,17 @@
 # fallback parity, and parallel multi-VM thread safety.
 
 import c
-import usParseSource from upx_parser
+import upxParseSource, upxCheckProgram from upx_frontend
 import bcCompileProgram, bcRun from bytecode
 import jitRun, jitRunDirect, JitCompiler from jit
 import jitIsX64Linux, jitShouldCompile from jit_runtime
 import jitMagicSigned64, JitAsm from jit_asm_x64
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UpEngine, UsVal, vInt, vFloat from interp
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
 
 ## Runs jit vs vm.
 func runJitVsVm(src: str, forceJit: bool) -> str {
-    p = usParseSource(src, "jit_test.up")
+    p = upxParseSource(src, "jit_test.up")
     assertEq(len(p.errs), 0)
     bc = bcCompileProgram(p, "jit_test.up")
     assertTrue(bc.ok)
@@ -163,7 +161,7 @@ func main() {
 
 test "jit sandbox step budget and call depth traps" {
     # Step budget exceeded in loop
-    p1 = usParseSource("""func main() {
+    p1 = upxParseSource("""func main() {
     s = 0
     for i in range(100000) { s += i }
     print(s)
@@ -180,7 +178,7 @@ test "jit sandbox step budget and call depth traps" {
     }
 
     # Max call depth exceeded in recursion
-    p2 = usParseSource("""func deep(n: int) -> int {
+    p2 = upxParseSource("""func deep(n: int) -> int {
     if n <= 0 { return 0 }
     return 1 + deep(n - 1)
 }
@@ -206,7 +204,7 @@ test "jit div mod and floordiv by zero traps" {
         "func f(z: int) -> int { return 10 // z }\nfunc main() { print(f(0)) }",
     ]
     for ci in range(len(cases)) {
-        p = usParseSource(cases[ci], "div0.up")
+        p = upxParseSource(cases[ci], "div0.up")
         bc = bcCompileProgram(p, "div0.up")
         outs = List<str>()
         r = jitRunDirect(bc, sandboxTrusted(), outs)
@@ -216,7 +214,7 @@ test "jit div mod and floordiv by zero traps" {
         }
     }
     # Float division by zero yields IEEE-754 +Inf (no trap), and INT64_MIN / -1 does not crash
-    pFlt = usParseSource("func f(z: float) -> float { return 1.0 / z }\nfunc main() { print(f(0.0) > 1e300) }", "fdiv0.up")
+    pFlt = upxParseSource("func f(z: float) -> float { return 1.0 / z }\nfunc main() { print(f(0.0) > 1e300) }", "fdiv0.up")
     bcFlt = bcCompileProgram(pFlt, "fdiv0.up")
     outsFlt = List<str>()
     rFlt = jitRunDirect(bcFlt, sandboxTrusted(), outsFlt)
@@ -225,7 +223,7 @@ test "jit div mod and floordiv by zero traps" {
         assertEq(rFlt.err, "")
         assertEq(outsFlt[0], "true")
     }
-    pMin = usParseSource("func f(a: int, b: int) -> int { return a / b }\nfunc main() { m = -9223372036854775807 - 1; print(f(m, -1) == m) }", "imin.up")
+    pMin = upxParseSource("func f(a: int, b: int) -> int { return a / b }\nfunc main() { m = -9223372036854775807 - 1; print(f(m, -1) == m) }", "imin.up")
     bcMin = bcCompileProgram(pMin, "imin.up")
     outsMin = List<str>()
     rMin = jitRunDirect(bcMin, sandboxTrusted(), outsMin)
@@ -237,11 +235,11 @@ test "jit div mod and floordiv by zero traps" {
 }
 
 test "jit tiering gate and allowJit toggle" {
-    pTiny = usParseSource("func main() { print(1 + 2 * 3) }", "tiny.up")
+    pTiny = upxParseSource("func main() { print(1 + 2 * 3) }", "tiny.up")
     bcTiny = bcCompileProgram(pTiny, "tiny.up")
     assertFalse(jitShouldCompile(bcTiny))
 
-    pLoop = usParseSource("func main() { s = 0; for i in range(10) { s += i }; print(s) }", "loop.up")
+    pLoop = upxParseSource("func main() { s = 0; for i in range(10) { s += i }; print(s) }", "loop.up")
     bcLoop = bcCompileProgram(pLoop, "loop.up")
     assertTrue(jitShouldCompile(bcLoop))
 
@@ -270,7 +268,7 @@ func runOneParallelVm(seed: int) -> int {
 func main() {
     print(work(""" + str(seed) + """))
 }"""
-    p = usParseSource(src, "par.up")
+    p = upxParseSource(src, "par.up")
     bc = bcCompileProgram(p, "par.up")
     outs = List<str>()
     jr = jitRun(bc, sandboxTrusted(), outs)
@@ -347,7 +345,7 @@ func main() {
     assertTrue(out.contains("12 true true true true true true true true true true true true true true true"))
 
     # Also compile explicitly with useAvx = false to verify SSE2-only codegen path
-    p = usParseSource(src, "sse2.up")
+    p = upxParseSource(src, "sse2.up")
     bc = bcCompileProgram(p, "sse2.up")
     buf = c.alloc(16384)
     asm = JitAsm(buf.ptr(), 16384)
@@ -374,7 +372,7 @@ test "jit string mixed concat while step budget and nullish fallback" {
     assertTrue(out.endsWith("7:x 2.5:y 45"))
 
     # Step budget enforced in while-loop backward Jmp
-    pW = usParseSource("func main() { i = 0; while i < 100000 { i += 1 }; print(i) }", "w.up")
+    pW = upxParseSource("func main() { i = 0; while i < 100000 { i += 1 }; print(i) }", "w.up")
     bcW = bcCompileProgram(pW, "w.up")
     polW = sandboxStrict()
     polW.maxSteps = 40
@@ -386,7 +384,7 @@ test "jit string mixed concat while step budget and nullish fallback" {
     }
 
     # Nullish operator safely falls back to bcRun
-    pN = usParseSource("func main() { x = nil; print(x ?? 99) }", "n.up")
+    pN = upxParseSource("func main() { x = nil; print(x ?? 99) }", "n.up")
     bcN = bcCompileProgram(pN, "n.up")
     outsN = List<str>()
     rN = jitRunDirect(bcN, sandboxTrusted(), outsN)
@@ -432,7 +430,7 @@ func main() {
     assertEq(out, "168 40 110 20 35 25 325")
 
     # Out-of-bounds trap in JIT and VM
-    pOob = usParseSource("func main() { a = [1, 2, 3]; print(a[5]) }", "oob.up")
+    pOob = upxParseSource("func main() { a = [1, 2, 3]; print(a[5]) }", "oob.up")
     bcOob = bcCompileProgram(pOob, "oob.up")
     outsJ = List<str>()
     rJ = jitRunDirect(bcOob, sandboxTrusted(), outsJ)
@@ -499,22 +497,22 @@ func spin(n: int) -> int {
 }
 
 test "upx static checker enforces E_FLOW_UNHANDLED for unsettled upflow" {
-    pBad = usParseSource("""func worker(x: int) -> int => x * 2
+    pBad = upxParseSource("""func worker(x: int) -> int => x * 2
 func main() {
     f = up worker(10)
 }""", "unhandled_flow.up")
-    diagsBad = usCheckProgram(pBad, TypeRegistry())
+    diagsBad = upxCheckProgram(pBad)
     found = false
     for i in range(len(diagsBad)) {
         if diagsBad[i].code == "E_FLOW_UNHANDLED" { found = true }
     }
     assertTrue(found)
 
-    pOk = usParseSource("""func worker(x: int) -> int => x * 2
+    pOk = upxParseSource("""func worker(x: int) -> int => x * 2
 func main() {
     f = up worker(10)
     print(down f)
 }""", "handled_flow.up")
-    diagsOk = usCheckProgram(pOk, TypeRegistry())
+    diagsOk = upxCheckProgram(pOk)
     assertEq(len(diagsOk), 0)
 }

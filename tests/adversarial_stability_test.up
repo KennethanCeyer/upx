@@ -5,9 +5,7 @@
 
 import file
 import os
-import UsParser, usParseSource from upx_parser
-import TypeRegistry from upx_d_type
-import usCheckProgram from upx_types
+import upxParseSource from upx_frontend
 import sandboxStrict, sandboxTrusted from sandbox
 import UsInterp from interp
 import bcCompileProgram, bcRun from bytecode
@@ -17,14 +15,14 @@ import upxTryReadFile, upxRunCli from cli
 test "adversarial upx lexer & parser: BOM, invalid based literals, malformed enum, and nesting limit" {
     # UTF-8 BOM must be skipped cleanly without hanging or lex errors
     bomSrc = "\xef\xbb\xbffunc main() { x = 42 }\n"
-    pBom = usParseSource(bomSrc, "bom.up")
+    pBom = upxParseSource(bomSrc, "bom.up")
     assertEq(len(pBom.errs), 0)
     assertEq(len(pBom.diags), 0)
 
     # Empty or invalid digits in 0x / 0b / 0o must produce E_INVALID_NUMBER in BOTH diags and errs
     badNums = ["func main() { x = 0x }\n", "func main() { x = 0x12z }\n", "func main() { x = 0b }\n", "func main() { x = 0b102 }\n", "func main() { x = 0o }\n", "func main() { x = 0o78 }\n"]
     for i in range(len(badNums)) {
-        p = usParseSource(badNums[i], "badnum.up")
+        p = upxParseSource(badNums[i], "badnum.up")
         assertTrue(len(p.errs) > 0)
         found = false
         for di in range(len(p.diags)) {
@@ -34,9 +32,9 @@ test "adversarial upx lexer & parser: BOM, invalid based literals, malformed enu
     }
 
     # Malformed enum / same-line RBrace recovery must terminate cleanly with E_PARSE
-    pEnum = usParseSource("enum E { + }\n", "enum.up")
+    pEnum = upxParseSource("enum E { + }\n", "enum.up")
     assertTrue(len(pEnum.errs) > 0)
-    pBrace = usParseSource("a b }", "brace.us")
+    pBrace = upxParseSource("a b }", "brace.up")
     assertTrue(len(pBrace.errs) > 0)
 
     # Deeply nested expressions, blocks, and types must produce E_NESTING_LIMIT (never SIGSEGV)
@@ -46,7 +44,7 @@ test "adversarial upx lexer & parser: BOM, invalid based literals, malformed enu
     sbP.append("1")
     for i in range(320) { sbP.append(")") }
     sbP.append(" }\n")
-    pDeepE = usParseSource(sbP.str(), "deep_e.up")
+    pDeepE = upxParseSource(sbP.str(), "deep_e.up")
     assertTrue(len(pDeepE.errs) > 0)
 
     sbB = StrBuf()
@@ -55,7 +53,7 @@ test "adversarial upx lexer & parser: BOM, invalid based literals, malformed enu
     sbB.append("x = 1")
     for i in range(320) { sbB.append("}") }
     sbB.append("\n")
-    pDeepB = usParseSource(sbB.str(), "deep_b.up")
+    pDeepB = upxParseSource(sbB.str(), "deep_b.up")
     assertTrue(len(pDeepB.errs) > 0)
 
     sbT = StrBuf()
@@ -64,7 +62,7 @@ test "adversarial upx lexer & parser: BOM, invalid based literals, malformed enu
     sbT.append("int")
     for i in range(320) { sbT.append(">") }
     sbT.append(") {}\n")
-    pDeepT = usParseSource(sbT.str(), "deep_t.up")
+    pDeepT = upxParseSource(sbT.str(), "deep_t.up")
     assertTrue(len(pDeepT.errs) > 0)
 }
 
@@ -79,7 +77,7 @@ func main() {
     print(fFdiv(-7, 2))
 }
 """
-    p = usParseSource(src, "i64min.up")
+    p = upxParseSource(src, "i64min.up")
     assertEq(len(p.errs), 0)
     bc = bcCompileProgram(p, "i64min.up")
     assertTrue(bc.ok)
@@ -112,22 +110,22 @@ func main() {
 
 test "adversarial upx interp & CLI: safe div/mod-by-zero errors and directory rejection" {
     # Interpreter %= 0, /= 0, % 0 must set vm.hasError cleanly (never crash host process)
-    vm1 = UsInterp("let x = 10; x %= 0", "m0.us", sandboxStrict())
+    vm1 = UsInterp("x = 10; x %= 0", "m0.up", sandboxStrict())
     _ = vm1.runProgram()
     assertTrue(vm1.hasError)
     assertTrue(vm1.errMsg.contains("E_DIV_ZERO"))
 
-    vm2 = UsInterp("let x = 10; x /= 0", "d0.us", sandboxStrict())
+    vm2 = UsInterp("x = 10; x /= 0", "d0.up", sandboxStrict())
     _ = vm2.runProgram()
     assertTrue(vm2.hasError)
     assertTrue(vm2.errMsg.contains("E_DIV_ZERO"))
 
-    vm3 = UsInterp("let x = 10 % 0", "p0.us", sandboxStrict())
+    vm3 = UsInterp("x = 10 % 0", "p0.up", sandboxStrict())
     _ = vm3.runProgram()
     assertTrue(vm3.hasError)
     assertTrue(vm3.errMsg.contains("E_DIV_ZERO"))
 
-    vm4 = UsInterp("let x = 10.5 % 0.0", "fp0.us", sandboxStrict())
+    vm4 = UsInterp("x = 10.5 % 0.0", "fp0.up", sandboxStrict())
     _ = vm4.runProgram()
     assertTrue(vm4.hasError)
     assertTrue(vm4.errMsg.contains("E_DIV_ZERO"))

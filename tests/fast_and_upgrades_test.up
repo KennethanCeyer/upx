@@ -1,19 +1,19 @@
-# Comprehensive tests for single-pass fast frontend (`upx_fast.up`), JIT BCE/hoisting/rep-stosq/diagnostics,
-# JSX HTML entity decoding (`upx_parser.up`), REPL/sandbox ergonomics (`cli.up`), and lazy libm `usPow` (`interp.up`).
+# Comprehensive tests for canonical `.up` frontend -> Bytecode VM / JIT / Interpreter parity,
+# JIT BCE/hoisting/rep-stosq/diagnostics, canonical string/template/receiver/upquery parsing,
+# REPL/sandbox ergonomics (`cli.up`), and lazy libm `usPow` (`interp.up`).
 
 import os
 import file
-import usParseSource, usParseSourceWithOpts, usDecodeJsxEntities from upx_parser
-import UsNode from upx_ast
+import NodeKind from ast
+import upxParseSource, upxCheckProgram from upx_frontend
 import bcCompileProgram, bcRun, bcWantsJit from bytecode
 import jitRun, jitInspect from jit
 import jitIsX64Linux from jit_runtime
 import UsInterp, usPow from interp
 import sandboxTrusted, sandboxStrict from sandbox
-import fastCompileUp, fastWantsJit, fastRunVm from upx_fast
-import upxRunCli, upxReplBraceDelta, upxReplSandboxSummary, upxReplHandleLine, upxFastToBcChunk from cli
+import upxRunCli, upxReplBraceDelta, upxReplSandboxSummary, upxReplHandleLine from cli
 
-test "fast single-pass compiler and core VM parity across types loops and lists" {
+test "canonical frontend bytecode VM, interpreter, and JIT parity across types loops and lists" {
     src = """
 func fib(n: int) -> int {
     if n <= 1 { return n }
@@ -65,26 +65,32 @@ func main() {
     print(compute(6), "ok", true, false, nil)
 }
 """
-    fp = fastCompileUp(src)
-    assertTrue(fp.ok)
-    assertTrue(fastWantsJit(fp))
-    outsFast = List<str>()
-    errFast = fastRunVm(fp, sandboxTrusted(), outsFast)
-    assertEq(errFast, "")
-    assertEq(len(outsFast), 1)
+    p = upxParseSource(src, "parity_full.up")
+    assertEq(len(p.errs), 0)
+    assertEq(len(upxCheckProgram(p)), 0)
 
-    bc = upxFastToBcChunk(fp)
+    bc = bcCompileProgram(p, "parity_full.up")
+    assertTrue(bc.ok)
     assertTrue(bcWantsJit(bc))
     outsBc = List<str>()
     errBc = bcRun(bc, sandboxTrusted(), outsBc)
     assertEq(errBc, "")
-    assertEq(outsFast[0], outsBc[0])
+    assertEq(len(outsBc), 1)
+
+    polInterp = sandboxTrusted()
+    polInterp.allowJit = false
+    vm = UsInterp(src, "parity_full.up", polInterp)
+    vm.disableFastPath = true
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 1)
+    assertEq(outsBc[0], vm.outputs[0])
 
     if jitIsX64Linux() {
-        # Note: compute uses string `<` comparison which falls back to VM; verify JIT on numeric fib
-        fpNum = fastCompileUp("func fib(n: int) -> int {\n    if n <= 1 { return n }\n    return fib(n - 1) + fib(n - 2)\n}\nfunc main() {\n    print(fib(10))\n}\n")
-        assertTrue(fpNum.ok)
-        bcNum = upxFastToBcChunk(fpNum)
+        pNum = upxParseSource("func fib(n: int) -> int {\n    if n <= 1 { return n }\n    return fib(n - 1) + fib(n - 2)\n}\nfunc main() {\n    print(fib(10))\n}\n", "fib_jit.up")
+        assertEq(len(pNum.errs), 0)
+        bcNum = bcCompileProgram(pNum, "fib_jit.up")
+        assertTrue(bcNum.ok)
         outsJit = List<str>()
         jr = jitRun(bcNum, sandboxTrusted(), outsJit)
         assertTrue(jr.supported)
@@ -93,57 +99,75 @@ func main() {
     }
 }
 
-test "fast compiler error handling traps and clean fallback on unsupported constructs" {
+test "bytecode VM error handling traps, tiering gate, and clean fallback on unsupported constructs" {
     # Straight-line cold startup script should NOT trigger JIT
     sMin = "func main() {\n    print(1 + 2 * 3)\n}\n"
-    fpMin = fastCompileUp(sMin)
-    assertTrue(fpMin.ok)
-    assertFalse(fastWantsJit(fpMin))
+    pMin = upxParseSource(sMin, "min.up")
+    assertEq(len(pMin.errs), 0)
+    bcMin = bcCompileProgram(pMin, "min.up")
+    assertTrue(bcMin.ok)
+    assertFalse(bcWantsJit(bcMin))
     oMin = List<str>()
-    assertEq(fastRunVm(fpMin, sandboxTrusted(), oMin), "")
+    assertEq(bcRun(bcMin, sandboxTrusted(), oMin), "")
     assertEq(oMin[0], "7")
 
-    # Division by zero and out-of-bounds errors in fastRunVm
-    fpDiv = fastCompileUp("func main() {\n    x = 10 / 0\n    print(x)\n}\n")
-    assertTrue(fpDiv.ok)
-    assertTrue(fastRunVm(fpDiv, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
+    # Division by zero and out-of-bounds errors in bcRun
+    bcDiv = bcCompileProgram(upxParseSource("func main() {\n    x = 10 / 0\n    print(x)\n}\n", "div0.up"), "div0.up")
+    assertTrue(bcDiv.ok)
+    assertTrue(bcRun(bcDiv, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
 
-    fpMod = fastCompileUp("func main() {\n    x = 10 % 0\n    print(x)\n}\n")
-    assertTrue(fpMod.ok)
-    assertTrue(fastRunVm(fpMod, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
+    bcMod = bcCompileProgram(upxParseSource("func main() {\n    x = 10 % 0\n    print(x)\n}\n", "mod0.up"), "mod0.up")
+    assertTrue(bcMod.ok)
+    assertTrue(bcRun(bcMod, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
 
-    fpFdiv = fastCompileUp("func main() {\n    x = 10.0 / 0.0\n    print(x > 1000000.0)\n}\n")
-    assertTrue(fpFdiv.ok)
+    bcFdiv = bcCompileProgram(upxParseSource("func main() {\n    x = 10.0 / 0.0\n    print(x > 1000000.0)\n}\n", "fdiv0.up"), "fdiv0.up")
+    assertTrue(bcFdiv.ok)
     oFdiv = List<str>()
-    assertEq(fastRunVm(fpFdiv, sandboxTrusted(), oFdiv), "")
+    assertEq(bcRun(bcFdiv, sandboxTrusted(), oFdiv), "")
     assertEq(oFdiv[0], "true")
 
-    fpOob = fastCompileUp("func main() {\n    a = listFill(2, 1)\n    print(a[5])\n}\n")
-    assertTrue(fpOob.ok)
-    assertTrue(fastRunVm(fpOob, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+    bcOob = bcCompileProgram(upxParseSource("func main() {\n    a = listFill(2, 1)\n    print(a[5])\n}\n", "oob.up"), "oob.up")
+    assertTrue(bcOob.ok)
+    assertTrue(bcRun(bcOob, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
 
-    fpOobSet = fastCompileUp("func main() {\n    a = listFill(2, 1.0)\n    a[5] = 2.0\n}\n")
-    assertTrue(fpOobSet.ok)
-    assertTrue(fastRunVm(fpOobSet, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+    bcOobSet = bcCompileProgram(upxParseSource("func main() {\n    a = listFill(2, 1.0)\n    a[5] = 2.0\n}\n", "oob_set.up"), "oob_set.up")
+    assertTrue(bcOobSet.ok)
+    assertTrue(bcRun(bcOobSet, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
 
-    # Sandbox step budget and max call depth enforcement in fastRunVm
-    fpLoop = fastCompileUp("func main() {\n    i = 0\n    while i < 1000 { i += 1 }\n}\n")
+    # Sandbox step budget and max call depth enforcement in bcRun
+    bcLoop = bcCompileProgram(upxParseSource("func main() {\n    i = 0\n    while i < 1000 { i += 1 }\n}\n", "loop.up"), "loop.up")
     polS = sandboxStrict()
     polS.maxSteps = 10
-    assertTrue(fastRunVm(fpLoop, polS, List<str>()).contains("E_SANDBOX"))
+    assertTrue(bcRun(bcLoop, polS, List<str>()).contains("E_SANDBOX"))
 
-    fpRec = fastCompileUp("func r(n: int) -> int {\n    return r(n + 1)\n}\nfunc main() {\n    print(r(0))\n}\n")
+    bcRec = bcCompileProgram(upxParseSource("func r(n: int) -> int {\n    return r(n + 1)\n}\nfunc main() {\n    print(r(0))\n}\n", "rec.up"), "rec.up")
     polD = sandboxStrict()
     polD.maxCallDepth = 8
-    assertTrue(fastRunVm(fpRec, polD, List<str>()).contains("E_SANDBOX"))
+    assertTrue(bcRun(bcRec, polD, List<str>()).contains("E_SANDBOX"))
 
-    # Unsupported / type-invalid programs cleanly bail (ok == false) for full pipeline fallback
-    assertFalse(fastCompileUp("class A { x: int }\nfunc main() {}\n").ok)
-    assertFalse(fastCompileUp("func main() {\n    x = 1 + \"bad\"\n}\n").ok)
-    assertFalse(fastCompileUp("func f(a: int) -> int { return \"nope\" }\nfunc main() {}\n").ok)
-    assertFalse(fastCompileUp("func main() {\n    s = \"a\\nb\\tc\\r\\\\\\\"\"\n    print(s)\n}\n").ok == false)
-    assertFalse(fastCompileUp("func main() {\n    x = 2 ** 3\n}\n").ok)
-    assertFalse(fastCompileUp("func main() {\n    s = \"hi ${x}\"\n}\n").ok)
+    # Power operator `**` runs in bytecode VM
+    bcPow = bcCompileProgram(upxParseSource("func main() {\n    print(2 ** 10)\n}\n", "pow.up"), "pow.up")
+    assertTrue(bcPow.ok)
+    oPow = List<str>()
+    assertEq(bcRun(bcPow, sandboxTrusted(), oPow), "")
+    assertEq(oPow[0], "1024")
+
+    # Unsupported constructs cleanly bail from bytecode compiler (ok == false) for interpreter fallback
+    assertFalse(bcCompileProgram(upxParseSource("class A { x: int }\nfunc main() {}\n", "cls.up"), "cls.up").ok)
+    assertFalse(bcCompileProgram(upxParseSource("func int.dbl() -> int => it * 2\nfunc main() {}\n", "recv.up"), "recv.up").ok)
+
+    # Static type checker rejects invalid arithmetic & return types
+    assertTrue(len(upxCheckProgram(upxParseSource("func main() {\n    x = 1 + \"bad\"\n}\n", "bad_add.up"))) > 0)
+    assertTrue(len(upxCheckProgram(upxParseSource("func f(a: int) -> int { return \"nope\" }\nfunc main() {}\n", "bad_ret.up"))) > 0)
+
+    # Escapes in string literals run cleanly in bytecode VM
+    pEsc = upxParseSource("func main() {\n    s = \"a\\nb\\tc\\r\\\\\\\"\"\n    print(len(s))\n}\n", "esc.up")
+    assertEq(len(pEsc.errs), 0)
+    bcEsc = bcCompileProgram(pEsc, "esc.up")
+    assertTrue(bcEsc.ok)
+    oEsc = List<str>()
+    assertEq(bcRun(bcEsc, sandboxTrusted(), oEsc), "")
+    assertEq(oEsc[0], "8")
 }
 
 test "jit hoisted list pointers bce fast and slow loops rep stosq and diagnostics" {
@@ -191,7 +215,7 @@ func main() {
     print(sieve(200), helperFill(), sumList(a, 5))
 }
 """
-    p = usParseSource(sieveSrc, "sieve_bce.up")
+    p = upxParseSource(sieveSrc, "sieve_bce.up")
     bc = bcCompileProgram(p, "sieve_bce.up")
     assertTrue(bc.ok)
     rep = jitInspect(bc, sandboxTrusted())
@@ -231,7 +255,7 @@ func main() {
     print(badA(4, 10))
 }
 """
-        bcA = bcCompileProgram(usParseSource(oobASrc, "bada.up"), "bada.up")
+        bcA = bcCompileProgram(upxParseSource(oobASrc, "bada.up"), "bada.up")
         jrA = jitRun(bcA, sandboxTrusted(), List<str>())
         assertTrue(jrA.supported)
         assertTrue(jrA.err.contains("E_BOUNDS"))
@@ -249,7 +273,7 @@ func main() {
     print(badB(4, 10))
 }
 """
-        bcB = bcCompileProgram(usParseSource(oobBSrc, "badb.up"), "badb.up")
+        bcB = bcCompileProgram(upxParseSource(oobBSrc, "badb.up"), "badb.up")
         jrB = jitRun(bcB, sandboxTrusted(), List<str>())
         assertTrue(jrB.supported)
         assertTrue(jrB.err.contains("E_BOUNDS"))
@@ -264,34 +288,37 @@ func main() {
     }
 }
 
-test "jsx html entity decoding and attribute parsing in upx_parser" {
-    assertEq(usDecodeJsxEntities("plain text"), "plain text")
-    assertEq(usDecodeJsxEntities("Run, Check &amp; Sandbox"), "Run, Check & Sandbox")
-    assertEq(usDecodeJsxEntities("a &lt; b &gt; c &quot;d&quot; &apos;e&apos;"), "a < b > c \"d\" 'e'")
-    assertEq(usDecodeJsxEntities("&#38; &#60; &#62; &#34; &#39; &#x27;"), "& < > \" ' '")
-    # Single-pass guarantee: &amp;lt; decodes to &lt; (never double-decoded to <)
-    assertEq(usDecodeJsxEntities("&amp;lt;"), "&lt;")
-    # Unknown or incomplete entities are preserved untouched
-    assertEq(usDecodeJsxEntities("a &unknown; b & c"), "a &unknown; b & c")
+test "canonical frontend parses interpolated templates, receivers, upquery, and defers @embed" {
+    src = """
+func int.squared() -> int => it * it
 
-    jsxSrc = """
-func View(props: unknown) {
-    return <button disabled aria-label="Save &amp; Close" data-testid="btn-1" xml:lang="en" {...props}>Run &amp; Check &lt;upx&gt;</button>
+func main() {
+    name = "upx"
+    n = 4
+    msg = `hello ${name} (${n.squared()})`
+    xs = from x in [1, 2, 3, 4] where x % 2 == 0 select x * 10
+    print(msg, xs.join(","))
 }
 """
-    p = usParseSourceWithOpts(jsxSrc, "view.upx", true)
+    p = upxParseSource(src, "canonical_features.up")
     assertEq(len(p.errs), 0)
-    foundText = ""
-    foundAttr = ""
+    assertEq(len(p.diags), 0)
+    assertEq(len(upxCheckProgram(p)), 0)
+    foundUpQuery = false
     for i in range(len(p.nodes)) {
-        nd = p.nodes[i]
-        if nd.kind == UsNode.JsxTextNode { foundText = nd.s1 }
-        if nd.kind == UsNode.JsxAttr && nd.s1 == "aria-label" && nd.a >= 0 {
-            foundAttr = p.nodes[nd.a].s1
-        }
+        if p.nodes[i].kind == NodeKind.UpQuery { foundUpQuery = true }
     }
-    assertEq(foundText, "Run & Check <upx>")
-    assertEq(foundAttr, "Save & Close")
+    assertTrue(foundUpQuery)
+
+    vm = UsInterp(src, "canonical_features.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "hello upx (16) 20,40")
+
+    # Verify deferEmbeds is enabled so @embed never touches host filesystem at parse time
+    pEmb = upxParseSource("func main() {\n    s = @embed(\"/nonexistent/secret.txt\")\n    print(s)\n}\n", "embed.up")
+    assertTrue(pEmb.deferEmbeds)
+    assertEq(len(pEmb.errs), 0)
 }
 
 test "repl ergonomics sandbox flags and portable lazy usPow" {
@@ -333,9 +360,9 @@ test "repl ergonomics sandbox flags and portable lazy usPow" {
     s2 = usPow(2.0, 0.5)
     assertTrue(s2 > 1.414 && s2 < 1.415)
 
-    # CLI run through fast path on temp file
+    # CLI run on temp file
     td = file.tempDir().replace("\\", "/")
-    tf = td + "/upx_fast_cli_test_" + str(os.pid()) + ".up"
+    tf = td + "/upx_cli_run_test_" + str(os.pid()) + ".up"
     file.writeAll(tf, "func main() {\n    print(1 + 2 * 3)\n}\n")
     assertEq(upxRunCli(["upx", "run", tf]), 0)
     _ = file.remove(tf)

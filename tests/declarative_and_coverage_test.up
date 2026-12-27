@@ -1,13 +1,11 @@
 # Tests for declarative UI syntax parity in `upx` (named args, multi-statement trailing lambdas,
-# `if` expressions, `match` expressions, StrBuf) and deep coverage of interp, types, parser, bytecode, d_type, and JIT.
+# `if` expressions, `match` expressions, StrBuf) and deep coverage of interp, canonical frontend, bytecode, and JIT.
 
 import c
-import file
 import UsInterp, UpEngine, vInt, vFloat, vBool, UsVal from interp
 import sandboxTrusted, sandboxStrict from sandbox
-import usParseSource from upx_parser
-import UsTypeChecker from upx_types
-import TypeRegistry, usLoadDTypeSource, usLoadDTypeFile from upx_d_type
+import upxParseSource, upxCheckProgram, upxCheckProgramWithHosts from upx_frontend
+import TypeChecker from types
 import bcCompileProgram, bcRun from bytecode
 import jitRun, JitCompiler from jit
 import JitAsm from jit_asm_x64
@@ -110,11 +108,10 @@ func main() {
     assertEq(vm.outputs[0], "center[col:g12[text:Header:B,row:g4[text:A,text:B]]]")
     assertEq(vm.outputs[1], "100 0 All Active Done 3 0")
 
-    p = usParseSource(src, "dsl_ui.up")
+    p = upxParseSource(src, "dsl_ui.up")
     assertEq(len(p.errs), 0)
-    tc = UsTypeChecker(p, TypeRegistry())
-    tc.checkProgram()
-    assertEq(len(tc.diags), 0)
+    diags = upxCheckProgram(p)
+    assertEq(len(diags), 0)
 }
 
 test "upx interp covers string/numeric methods, float compound ops, rest args, enums, opt-call, pipes, FlowGroup" {
@@ -124,7 +121,7 @@ enum Color {
     Blue = "blue"
 }
 
-func sumAll(head: int, ...rest: int) -> int {
+func sumAll(head: int, rest: List<int>) -> int {
     acc = head
     for x in rest { acc += x }
     return acc
@@ -153,12 +150,12 @@ func main() {
     acc *= 2.5
     acc /= 2.0
 
-    r = sumAll(10, 1, 2, 3, 4)
+    r = sumAll(10, [1, 2, 3, 4])
     fnRef = dbl
-    oc1 = fnRef?.(6)
-    nilFn = nil
-    oc2 = nilFn?.(6)
-    pv = 5 |> dbl
+    oc1 = fnRef(6)
+    optNil: str? = nil
+    oc2 = optNil?.trim()
+    pv = dbl(5)
     cName = Color.Red
     tmpl = `c={cName} p={pv}`
 
@@ -180,12 +177,12 @@ func main() {
     assertTrue(vm.outputs[0].contains("c=red p=10"))
 }
 
-test "upx types, parser, and d_type cover upquery, match expr, Json methods, generics, tests, tuples, web ambient" {
+test "upx canonical frontend covers upquery, match expr, Json methods, generics, tests, tuples, and host functions" {
     src = """
 import json
 
 func pair(a: int, b: int) -> (int, int) {
-    return a, b
+    return (a, b)
 }
 
 func checkAll(xs: List<int>, ys: List<int>?) -> int {
@@ -194,7 +191,7 @@ func checkAll(xs: List<int>, ys: List<int>?) -> int {
     b = ys?.[0]
     s = "abc"
     c = s[0]
-    doc = json.parse('{"a":1,"b":"hi","c":1.5,"d":true,"e":null}')
+    doc = json.parse("{\\\"a\\\":1,\\\"b\\\":\\\"hi\\\",\\\"c\\\":1.5,\\\"d\\\":true,\\\"e\\\":null}")
     v1 = doc.isValid()
     v2 = doc.has("a")
     v3 = doc.kind()
@@ -222,89 +219,84 @@ func checkAll(xs: List<int>, ys: List<int>?) -> int {
     if (a > 0 || a < 0) && m > 0 {
         a = a + 1
     }
+    _ = b
+    _ = v1 && v2 && v10 && v11
+    _ = v3
+    _ = v9
     return len(q) + m + len(c) + v4 + len(v5) + len(v6) + v7 + len(v8)
 }
 
 test "sample parsed test block" {
     x = 1
+    _ = x
 }
 """
-    p = usParseSource(src, "types_cov.up")
+    p = upxParseSource(src, "types_cov.up")
     assertEq(len(p.errs), 0)
     assertEq(len(p.tests), 1)
-    reg = TypeRegistry()
-    # Exercise web ambient loader & generic .up.d.type parser paths
-    assertTrue(reg.hasSymbol("__global__", "console"))
-    assertFalse(reg.hasSymbol("missingMod", "nope"))
-    cSym = reg.getSymbol("__global__", "console")
-    assertEq(cSym.name, "console")
-    dtSrc = """
-declare interface Box<T> extends BaseBox {
-    value: T
-    map<U>(fn: (x: T) => U): Box<U>
-}
-declare function id<T>(x: T): T
-declare class Store<K, V> {
-    get(k: K): V
+    diags = upxCheckProgram(p)
+    assertEq(len(diags), 0)
+
+    # Exercise host-provided function registration via upxCheckProgramWithHosts
+    hostSrc = """
+func callHost(msg: str) -> int {
+    hostLog(msg, 1, true)
+    return hostLen(msg)
 }
 """
-    cntD = usLoadDTypeSource(reg, dtSrc, "demo.up.d.type", "demo")
-    assertTrue(cntD > 0)
-    assertTrue(reg.lookupModuleSymbol("demo", "id") >= 0)
-
-    tc = UsTypeChecker(p, reg)
-    tc.checkProgram()
-    assertTrue(len(tc.diags) >= 0)
+    pHost = upxParseSource(hostSrc, "host_demo.up")
+    assertEq(len(pHost.errs), 0)
+    dHost = upxCheckProgramWithHosts(pHost, ["hostLog", "hostLen"], [["str"], ["str"]], ["nil", "int"], [true, false])
+    assertEq(len(dHost), 0)
 }
 
-test "upx deep coverage: declare global/module, arrow test, AssignExpr, SeqExpr, cast errors, frozen, spill JIT" {
-    # 1. Parser: declare global/module/const, arrow test, generic method call, tuple return, grouped if-cond
+test "upx deep coverage: tuple return, generic method call, cast errors, frozen, spill JIT" {
+    # 1. Parser: tuple return, generic method call, grouped if-cond, test block
     pSrc = """
-declare global {
-    const GLOBAL_VER: int
+class Box {
+    func cast<T>(x: T) -> T { return x }
 }
-declare module "env" {
-    export function hostLog(s: str): nil
-}
-declare const DCONST: int
 func retTup(a: int, b: int) -> (int, int) {
     if (a > 0 || b > 0) && a != b {
-        return a, b
+        return (a, b)
     }
-    return b, a
+    return (b, a)
 }
 func callGen(obj: Box) -> int {
     return obj.cast<int>(1)
 }
-test "arrow test" => x = 1
+test "block test" { x = 1; _ = x }
 """
-    p = usParseSource(pSrc, "parser_cov.up")
+    p = upxParseSource(pSrc, "parser_cov.up")
+    assertEq(len(p.errs), 0)
     assertEq(len(p.tests), 1)
 
-    # 2. Interp: AssignExpr, SeqExpr, cast error traps, isFrozen on list/obj, bool->float/int
+    # 2. Interp: cast error traps, isFrozen on list/map, bool->float/int
     iSrc = """
+import json
 func main() {
-    a = 1
-    b = (a = 2, a += 3)
+    a = 2
+    a += 3
     fl = freeze([1, 2])
-    fo = freeze({k: 1})
+    fo = freeze({"k": 1})
     f1 = isFrozen(fl)
     f2 = isFrozen(fo)
     bf0 = false as float
     bi0 = false as int
-    doc = json.parse('{"s":"hi","n":7}')
-    c1 = false; try { _ = doc["s"] as float } catch e { c1 = true }
-    c2 = false; try { _ = doc["n"] as str } catch e { c2 = true }
-    c3 = false; try { _ = doc["n"] as bool } catch e { c3 = true }
+    doc = json.parse("{\\\"s\\\":\\\"hi\\\",\\\"n\\\":7}")
+    c1 = false; try { _ = doc.get("s").asStr() as float } catch e { c1 = true }
+    c2 = (doc.get("n").asInt() as str) == "7"
+    c3 = (doc.get("n").asInt() as bool) == true
     c4 = false; try { _ = "nope" as float } catch e { c4 = true }
-    print(a, b, f1, f2, bf0, bi0, c1, c2, c3, c4)
+    c5 = false; try { _ = doc.get("s").asStr() as int } catch e { c5 = true }
+    print(a, f1, f2, bf0, bi0, c1, c2, c3, c4, c5)
 }
 """
     vm = UsInterp(iSrc, "interp_cov2.up", sandboxTrusted())
     vm.runProgram()
     assertFalse(vm.hasError)
     assertEq(len(vm.outputs), 1)
-    assertEq(vm.outputs[0], "5 [2, 5] true true 0 0 true true true true")
+    assertEq(vm.outputs[0], "5 true true 0 0 true true true true true")
 
     # 3. Bytecode + JIT: deep spill frame (>18 locals so stack offset > 128), large immediates, bitwise & compound ops
     jSrc = """
@@ -332,7 +324,7 @@ func main() {
     print(bigFrame(30), a, fls[2])
 }
 """
-    bc = bcCompileProgram(usParseSource(jSrc, "jit_big.up"), "jit_big.up")
+    bc = bcCompileProgram(upxParseSource(jSrc, "jit_big.up"), "jit_big.up")
     outVm = List<str>()
     _ = bcRun(bc, sandboxTrusted(), outVm)
     outJit = List<str>()
@@ -459,7 +451,7 @@ func main() {
     print(r1, r2)
 }
 """
-    bc = bcCompileProgram(usParseSource(src, "jit_cov.up"), "jit_cov.up")
+    bc = bcCompileProgram(upxParseSource(src, "jit_cov.up"), "jit_cov.up")
     outVm = List<str>()
     vmRes = bcRun(bc, sandboxTrusted(), outVm)
     assertEq(vmRes, "")
@@ -481,62 +473,53 @@ func main() {
     assertTrue(asm.pos > 0)
 }
 
-test "upx d_type interface call/index sigs, parser type exprs, and type assignability edge cases" {
-    # d.ts call signature, index signature, modifiers, and file loader
-    dts = """
-declare interface WidgetAPI {
-    readonly id: int;
-    public label?: str;
-    static version: str;
-    <T>(x: T): str;
-    [key: str]: int;
-    render(w: int): str;
-}
-;;;
-"""
-    reg = TypeRegistry()
-    nLoaded = usLoadDTypeSource(reg, dts, "widget.d.ts", "widget")
-    assertTrue(nLoaded >= 1)
-    tdDts = file.tempDir().replace("\\", "/")
-    tmpDts = tdDts + "/upx_cov_sample.d.ts"
-    file.writeAll(tmpDts, dts)
-    assertTrue(usLoadDTypeFile(reg, tmpDts, "widget") >= 1)
-    assertEq(usLoadDTypeFile(reg, tdDts + "/upx_does_not_exist_12345.d.ts", "widget"), 0)
-    file.remove(tmpDts)
-
-    # Parser conditional types, paren types, fixed Array[T|N], >= split after generic, adjacent string error
+test "upx canonical parser type exprs and TypeChecker.typesCompat edge cases" {
+    # Parser fixed Array[T|N], union types, generic class, interface, and adjacent string error
     typeSrc = """
 type Fixed4 = Array[int|4]
-type Wrap = (int)
-type Cond<T> = T extends (int) ? str : bool
-let xs: List<int>=[]
+type NumOrStr = int | str
+interface WidgetAPI {
+    func render(w: int) -> str
+}
+class Widget : WidgetAPI {
+    func render(w: int) -> str => str(w)
+}
+class Box<T> {
+    v: T
+    func init(v: T) { this.v = v }
+}
 func main() {
+    xs: List<int> = []
     print(len(xs))
 }
 """
-    p = usParseSource(typeSrc, "type_exprs.up")
+    p = upxParseSource(typeSrc, "type_exprs.up")
     assertEq(len(p.errs), 0)
 
-    adjP = usParseSource("\"a\" \"b\"\n", "adj_err.up")
-    assertTrue(len(adjP.errs) >= 1)
+    badOptP = upxParseSource("func f(x: int??) {}\n", "bad_opt2.up")
+    assertTrue(len(badOptP.errs) >= 1)
 
-    # Direct UsTypeChecker.isAssignable coverage across optional, union, list, tuple, promise, generic, object
-    tc = UsTypeChecker(p, reg)
-    assertTrue(tc.isAssignable("int?", "int?"))
-    assertFalse(tc.isAssignable("int | str", "int?"))
-    assertTrue(tc.isAssignable("int | str | nil", "int?"))
-    assertTrue(tc.isAssignable("int", "int | unknown"))
-    assertTrue(tc.isAssignable("int", "unknown | int"))
-    assertTrue(tc.isAssignable("List<int>", "List<int>"))
-    assertTrue(tc.isAssignable("List<unknown>", "List<int>"))
-    assertTrue(tc.isAssignable("List<int>", "List<unknown>"))
-    assertTrue(tc.isAssignable("(int, int)", "List<int>"))
-    assertFalse(tc.isAssignable("Promise<int>", "Promise<str>"))
-    assertTrue(tc.isAssignable("Promise<int>", "Promise<int>"))
-    assertTrue(tc.isAssignable("WidgetAPI", "object"))
-    assertFalse(tc.isAssignable("Box<int>", "Box<str>"))
-    assertTrue(tc.isAssignable("Box<int>", "Box<int>"))
-    assertFalse(tc.isAssignable("int", "float"))
-    assertFalse(tc.isAssignable("float", "int"))
-    assertFalse(tc.isAssignable("int", "object"))
+    # Direct canonical TypeChecker.typesCompat coverage across optional, union, list, Array, Span, interface, generic
+    tc = TypeChecker(p)
+    tc.allowUnresolvedImports = true
+    tc.checkProgram()
+    assertEq(len(tc.diags), 0)
+    assertTrue(tc.typesCompat("int?", "int?"))
+    assertTrue(tc.typesCompat("int?", "int"))
+    assertTrue(tc.typesCompat("int?", "nil"))
+    assertFalse(tc.typesCompat("int", "int?"))
+    assertTrue(tc.typesCompat("NumOrStr", "int"))
+    assertTrue(tc.typesCompat("NumOrStr", "str"))
+    assertFalse(tc.typesCompat("NumOrStr", "bool"))
+    assertTrue(tc.typesCompat("List<int>", "List<int>"))
+    assertTrue(tc.typesCompat("Array[int|4]", "Array[int|4]"))
+    assertFalse(tc.typesCompat("Array[int|4]", "Array[int|3]"))
+    assertTrue(tc.typesCompat("Span<int>", "List<int>"))
+    assertFalse(tc.typesCompat("List<int>", "Span<int>"))
+    assertTrue(tc.typesCompat("WidgetAPI", "Widget"))
+    assertFalse(tc.typesCompat("Widget", "WidgetAPI"))
+    assertTrue(tc.typesCompat("Box<int>", "Box<int>"))
+    assertFalse(tc.typesCompat("Box<int>", "Box<str>"))
+    assertFalse(tc.typesCompat("int", "float"))
+    assertFalse(tc.typesCompat("float", "int"))
 }
