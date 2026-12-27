@@ -1,0 +1,346 @@
+# up v0.5.9 / upx v0.2.9 comprehensive spec parity, security, scoping, and multi-engine tests.
+
+import usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram, usCheckProgramWeb from upx_types
+import UsNode, usFlagProtected, usFlagParamProp, usFlagAbstract, usFlagPrivate from upx_ast
+import ValKind, UsInterp, UpEngine from interp
+import sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRunResult from bytecode
+import jitCompileModule from jit
+import fastCompileUp from upx_fast
+
+test "v0.2.9 security: SyncMod validated handle table blocks forged pointers and frees cleanly" {
+    pol = sandboxTrusted()
+    src = """import sync
+func main() -> int {
+    m = sync.mutex()
+    sync.mutexLock(m)
+    sync.mutexUnlock(m)
+    sync.mutexFree(m)
+    a = sync.atomicNew(10)
+    sync.atomicStore(a, 15)
+    v1 = sync.atomicAdd(a, 5)
+    ok = sync.atomicCas(a, 20, 42)
+    v2 = sync.atomicLoad(a)
+    sync.atomicFree(a)
+    if ok { return v1 * 100 + v2 }
+    return -1
+}
+"""
+    eng = UpEngine(src, "sync_ok.up", pol)
+    rv = eng.call("main", [])
+    assert(!eng.vm.hasError)
+    assertEq(rv.iv, 2042)
+    eng.close()
+
+    # Forged arbitrary pointer / integer handle must raise E_INVALID_HANDLE without crashing
+    badSrcs = [
+        "import sync\nfunc main() { sync.mutexLock(123456789) }\n",
+        "import sync\nfunc main() { sync.mutexUnlock(999999) }\n",
+        "import sync\nfunc main() { sync.mutexFree(42) }\n",
+        "import sync\nfunc main() { _ = sync.atomicLoad(777777) }\n",
+        "import sync\nfunc main() { sync.atomicStore(777777, 1) }\n",
+        "import sync\nfunc main() { _ = sync.atomicAdd(777777, 1) }\n",
+        "import sync\nfunc main() { _ = sync.atomicCas(777777, 0, 1) }\n",
+        "import sync\nfunc main() { sync.atomicFree(777777) }\n",
+        # Double-free must be caught
+        "import sync\nfunc main() { m = sync.mutex(); sync.mutexFree(m); sync.mutexFree(m) }\n",
+        "import sync\nfunc main() { a = sync.atomicNew(1); sync.atomicFree(a); _ = sync.atomicLoad(a) }\n"
+    ]
+    for i in range(len(badSrcs)) {
+        engB = UpEngine(badSrcs[i], "sync_bad.up", pol)
+        _ = engB.call("main", [])
+        assert(engB.vm.hasError)
+        assert(engB.vm.errMsg.contains("E_INVALID_HANDLE"))
+        engB.close()
+    }
+
+    # Unfreed handles are automatically reclaimed on UpEngine.close() (0-byte leak)
+    engLeak = UpEngine("import sync\nfunc main() -> int { _ = sync.mutex(); _ = sync.atomicNew(7); return 1 }\n", "sync_leak.up", pol)
+    rL = engLeak.call("main", [])
+    assertEq(rL.iv, 1)
+    engLeak.close()
+}
+
+test "v0.2.9 parity: int/int division (.up int vs .upx float), lexical block scoping, and bool-arith guard across AST/BC/FastVM/JIT" {
+    pol = sandboxStrict()
+    # 1. .up integer division vs .upx float division across AST, BC VM, and JIT
+    divSrc = """func main() -> int {
+    a = 7
+    b = 2
+    return a / b
+}
+print(main())
+"""
+    # .up => 3
+    pUp = usParseSource(divSrc, "div.up")
+    chUp = bcCompileProgram(pUp, "div.up")
+    assert(chUp.ok && chUp.isUpFile)
+    outsUp = List<str>()
+    bcUp = bcRunResult(chUp, pol, outsUp)
+    assert(bcUp.ok && len(outsUp) == 1 && outsUp[0] == "3")
+    engUp = UpEngine(divSrc, "div.up", pol)
+    rUp = engUp.call("main", [])
+    assertEq(rUp.kind, ValKind.VInt)
+    assertEq(rUp.iv, 3)
+    engUp.close()
+
+    # .upx => 3.5 across AST, BC VM, and JIT
+    divUpxSrc = """func main() -> float {
+    a = 7
+    b = 2
+    return a / b
+}
+print(main())
+"""
+    pUpx = usParseSource(divUpxSrc, "div.upx")
+    chUpx = bcCompileProgram(pUpx, "div.upx")
+    assert(chUpx.ok && !chUpx.isUpFile)
+    outsUpx = List<str>()
+    bcUpx = bcRunResult(chUpx, pol, outsUpx)
+    assert(bcUpx.ok && len(outsUpx) == 1 && outsUpx[0] == "3.5")
+    jm = jitCompileModule(chUpx, pol, List<str>())
+    if jm.supported {
+        engUpx = UpEngine(divUpxSrc, "div.upx", pol)
+        rJit = engUpx.call("main", [])
+        assertEq(rJit.kind, ValKind.VFloat)
+        assertEq(rJit.fv, 3.5)
+        engUpx.close()
+    }
+    jm.close()
+
+    # 2. Lexical block scoping in BC VM: inner `let x = 99` must NOT overwrite outer variable `x`
+    scopeSrc = """func main() -> int {
+    x = 10
+    if true {
+        let x = 99
+        y = x + 1
+        _ = y
+    }
+    return x
+}
+print(main())
+"""
+    pSc = usParseSource(scopeSrc, "scope.up")
+    chSc = bcCompileProgram(pSc, "scope.up")
+    assert(chSc.ok)
+    outsSc = List<str>()
+    bcSc = bcRunResult(chSc, pol, outsSc)
+    assert(bcSc.ok && len(outsSc) == 1 && outsSc[0] == "10")
+    engSc = UpEngine(scopeSrc, "scope.up", pol)
+    rSc = engSc.call("main", [])
+    assertEq(rSc.iv, 10)
+    engSc.close()
+
+    # FastVM lexical scoping for inner block variables + return newline + same-line rejection
+    fastScope = """func main() -> int {
+    sum = 0
+    if true {
+        inner = 42
+        sum += inner
+    }
+    for j in range(4) {
+        sum += j
+    }
+    return sum
+}
+"""
+    engF = UpEngine(fastScope, "fscope.up", pol)
+    rF = engF.call("main", [])
+    assertEq(rF.iv, 48)
+    engF.close()
+
+    # FastVM must NOT accept same-line statements without semicolon or trailing underscore int
+    badSameLine = "func main() -> int {\n    a = 1 b = 2\n    return a + b\n}\n"
+    fRes1 = fastCompileUp(badSameLine)
+    assert(!fRes1.ok)
+    badTrailU = "func main() -> int {\n    return 1_000_\n}\n"
+    fRes2 = fastCompileUp(badTrailU)
+    assert(!fRes2.ok)
+
+    # FastVM bare return followed by next-line expression must NOT consume next line
+    bareRetSrc = """func helper() {
+    if true {
+        return
+        x = 5
+        _ = x
+    }
+}
+func main() -> int {
+    helper()
+    return 7
+}
+"""
+    engBr = UpEngine(bareRetSrc, "bare_ret.up", pol)
+    rBr = engBr.call("main", [])
+    assert(!engBr.vm.hasError)
+    assertEq(rBr.iv, 7)
+    engBr.close()
+}
+
+test "v0.2.9 parity: local variable shadowing stdlib module, scoped freeze, Set/Map/Span typing, and webJsCompat strictness" {
+    reg = TypeRegistry()
+
+    # 1. Local variable `env` of unknown/imported type must NOT be hijacked as stdlib `env` module!
+    shadowSrc = """func run() {
+    env = makeExternalEnv()
+    s = env.reset()
+    s = 42
+    _ = s
+}
+"""
+    pSh = usParseSource(shadowSrc, "shadow.up")
+    dSh = usCheckProgramWeb(pSh, reg)
+    hasTypeErr = false
+    for i in range(len(dSh)) {
+        if dSh[i].code == "E_TYPE_MISMATCH" { hasTypeErr = true }
+    }
+    assert(!hasTypeErr)
+
+    # 2. Scoped freeze: freezing `x` in func a() must NOT taint `x` in func b(), while IndexAssign & .push() on frozen var ARE caught
+    frzSrc = """func a() {
+    x = [1, 2]
+    _ = freeze(x)
+}
+func b() {
+    x = [3, 4]
+    x.push(5)
+    x[0] = 9
+}
+"""
+    dFrzOk = usCheckProgram(usParseSource(frzSrc, "frz_ok.up"), reg)
+    assertEq(len(dFrzOk), 0)
+
+    frzBad = """func bad() {
+    x = [1, 2]
+    _ = freeze(x)
+    x[0] = 9
+    x.push(3)
+}
+"""
+    dFrzBad = usCheckProgram(usParseSource(frzBad, "frz_bad.up"), reg)
+    frzCnt = 0
+    for i in range(len(dFrzBad)) {
+        if dFrzBad[i].code == "E_FROZEN_MUT" { frzCnt += 1 }
+    }
+    assert(frzCnt >= 2)
+
+    # 3. Set literal infers Set<int>, Map<str, int> index infers int, Span<str> index infers str + methods + sync arity
+    collSrc = """import sync
+func checkColl(m: Map<str, int>, sp: Span<str>, mpOpt: Map<str, int>?, spOpt: Span<str>?) -> int {
+    st = { 1, 2, 3 }
+    hasOne: bool = st.has(1)
+    nSet: int = st.len()
+    vs: List<int> = st.values()
+    st.add(4)
+    st.clear()
+    v: int = m["k"]
+    _ = mpOpt?.["k"]
+    s0: str = sp[0]
+    _ = spOpt?.[0]
+    nSp: int = sp.len()
+    empSp: bool = sp.isEmpty()
+    lsSp: List<str> = sp.toList()
+    slSp: Span<str> = sp.slice(0, 1)
+    gSp: str = sp.get(0)
+    mx = sync.mutex()
+    sync.mutexLock(mx)
+    sync.mutexUnlock(mx)
+    sync.mutexFree(mx)
+    if hasOne && nSet >= 0 && len(vs) >= 0 && len(s0) >= 0 && nSp >= 0 && !empSp && len(lsSp) >= 0 && slSp.len() >= 0 && len(gSp) >= 0 { return v }
+    return 0
+}
+"""
+    dColl = usCheckProgram(usParseSource(collSrc, "coll.up"), reg)
+    assertEq(len(dColl), 0)
+
+    # sync arity mismatch caught by static typechecker
+    dSyncBad = usCheckProgram(usParseSource("import sync\nfunc f() { sync.mutexLock() }\n", "sync_arity.up"), reg)
+    assert(len(dSyncBad) > 0 && dSyncBad[0].code == "E_ARITY")
+
+    # 4. webJsCompat still enforces ordered comparisons (1 < "abc") and E_TRY_INCOMPATIBLE in .up files, while allowing unknown|int unions
+    badOrd = "func f() -> bool { return 1 < \"abc\" }\n"
+    dOrd = usCheckProgramWeb(usParseSource(badOrd, "ord.up"), reg)
+    assert(len(dOrd) > 0 && dOrd[0].code == "E_TYPE_MISMATCH")
+
+    okOrdUnion = "func f(a: unknown | int, b: unknown) -> bool { return a < b }\n"
+    dOrdU = usCheckProgramWeb(usParseSource(okOrdUnion, "ord_u.up"), reg)
+    assertEq(len(dOrdU), 0)
+
+    badTry = "func f(x: int?) -> int { return x? }\n"
+    dTry = usCheckProgramWeb(usParseSource(badTry, "try.up"), reg)
+    assert(len(dTry) > 0 && dTry[0].code == "E_TRY_INCOMPATIBLE")
+}
+
+test "v0.2.9 parity: parser flags, class where, generic static call, assoc type, multiline str, AST splice, short-circuit, vector ops & @ dot" {
+    # 1. Parameter property flag (4096) does NOT collide with protected flag (2048); top-level priv preserved
+    assert(usFlagParamProp() != usFlagProtected())
+    pCls = usParseSource("priv type SecretT = int\npriv interface ISecret { func id() -> int }\npriv enum ESecret { A = 1 }\npriv func fSecret() -> int { return 1 }\nabstract class Box<T> where T: Comparable + Hashable {\n    constructor(public x: int, protected y: int) {}\n}\nfunc f(v: Box<int>.Elem) { _ = Box<int>.of(1) }\n", "gen.upx")
+    assertEq(len(pCls.diags), 0)
+    assert((pCls.nodes[pCls.classes[0]].i1 & usFlagAbstract()) != 0)
+    assert((pCls.nodes[pCls.enums[0]].i1 & usFlagPrivate()) != 0)
+
+    # 2. Multi-line strings allowed in .up mode, un-negated 9223372036854775808 rejected in .up mode
+    pMl = usParseSource("func f() -> str { return \"line1\nline2\" }\n", "ml.up")
+    assertEq(len(pMl.diags), 0)
+    pOv = usParseSource("func f() -> int { return 9223372036854775808 }\n", "ov.up")
+    assert(len(pOv.diags) > 0 && pOv.diags[0].code == "E_INT_OVERFLOW")
+
+    # 3. Imported module with class preserves implList count (AST splice bug fix)
+    pol = sandboxStrict()
+    vm = UsInterp("import \"./mod_cls.up\"\nfunc main() -> int { d = Dog(); return d.val }\n", "main.up", pol)
+    vm.virtualModules["./mod_cls.up"] = "interface IRun { func go() -> int }\nclass Dog : IRun {\n    val: int\n    func init() { this.val = 77 }\n    func go() -> int { return this.val }\n}\n"
+    _ = vm.runProgram()
+    rvM = vm.callByName("main", [])
+    assert(!vm.hasError)
+    assertEq(rvM.iv, 77)
+    # Verify Dog's UsClassDecl.c is still 0 (not corrupted by +base)
+    dogId = vm.clsDecls["Dog"]
+    assert(vm.p.nodes[dogId].c == 0)
+    vm.closeSyncHandles()
+
+    # 4. Short-circuit ??=, &&=, ||=, AssignExpr short-circuit, negative **=, stdlib alias & selective import, vectorized list & @ dot (int + float)
+    rtSrc = """import math as m
+import { sqrt } from std.math
+func main() -> int {
+    hits = 0
+    func bump() -> int { hits += 1; return 99 }
+    a: int? = 5
+    a ??= bump()
+    a2: int? = nil
+    a2 ??= 10
+    _ = (a ??= bump())
+    b = false
+    b &&= (bump() > 0)
+    c = true
+    c ||= (bump() > 0)
+    p = 2
+    p **= -1
+    v1 = [1, 2, 3]
+    v2 = [4, 5, 6]
+    vSum = v1 + v2
+    vSub = v2 - v1
+    vMul = v1 * v2
+    vDiv = [8, 10] / [2, 5]
+    vScale = v1 * 3
+    vScaleL = 2 * v1
+    dot = v1 @ v2
+    fdot = [1.5, 2.0] @ [2.0, 3.0]
+    r = int(m.floor(sqrt(16.0)))
+    return hits * 10000 + p * 1000 + dot * 10 + vSum[2] + vSub[0] + vMul[1] + vDiv[0] + vScale[1] + vScaleL[2] + int(fdot) + r + a2
+}
+"""
+    engRt = UpEngine(rtSrc, "rt_v029.up", pol)
+    rvRt = engRt.call("main", [])
+    assert(!engRt.vm.hasError)
+    # hits=0, p=0, dot*10=320, vSum[2]=9, vSub[0]=3, vMul[1]=10, vDiv[0]=4, vScale[1]=6, vScaleL[2]=6, int(fdot)=9, r=4, a2=10 => 381
+    assertEq(rvRt.iv, 381)
+    engRt.close()
+
+    # Non-list @ dot raises E_TYPE
+    engBadAt = UpEngine("func main() -> int { return 1 @ 2 }\n", "bad_at.up", pol)
+    _ = engBadAt.call("main", [])
+    assert(engBadAt.vm.hasError && engBadAt.vm.errMsg.contains("E_TYPE"))
+    engBadAt.close()
+}

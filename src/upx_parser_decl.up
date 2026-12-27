@@ -4,7 +4,7 @@ import TokKind, Tok from token
 import NodeKind, Node from ast
 import Diag, diagDedup from diag
 import UsTok, usIsIdentLike, usIsAssignOp from upx_tok
-import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagProtected, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
+import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagProtected, usFlagParamProp, usFlagAbstract, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
 import UsParser from upx_parser
 
 ## Parses program.
@@ -252,37 +252,44 @@ func usParseTopLevel(p: UsParser, testIdx: int) -> int {
         p.depth -= 1
         return resDecl
     }
+    topVis = ""
     if t.kind == TokKind.Ident && (t.val == "pub" || t.val == "priv" || t.val == "prot") {
         pkTop = p.peekKind()
         if pkTop == TokKind.KwFunc || pkTop == UsTok.KwFunction || pkTop == TokKind.KwSide || pkTop == TokKind.KwClass || pkTop == TokKind.KwInterface || pkTop == TokKind.KwAbstract || pkTop == TokKind.KwEnum || pkTop == TokKind.KwConst || pkTop == UsTok.KwVar || pkTop == TokKind.KwType {
+            topVis = t.val
             p.adv()
             t = p.curTok
         }
     }
     if t.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) {
         tid = p.parseTypeAlias(false)
+        if topVis == "priv" { p.nodes[tid].i1 = p.nodes[tid].i1 | usFlagPrivate() }
         p.typeAliases.push(tid)
         return tid
     }
     if t.kind == TokKind.KwInterface && usIsIdentLike(p.peekKind()) {
         iid = p.parseInterface(false)
+        if topVis == "priv" { p.nodes[iid].i1 = p.nodes[iid].i1 | usFlagPrivate() }
         p.interfaces.push(iid)
         return iid
     }
     if t.kind == TokKind.KwEnum {
         eid = p.parseEnum()
+        if topVis == "priv" { p.nodes[eid].i1 = p.nodes[eid].i1 | usFlagPrivate() }
         p.enums.push(eid)
         if len(anns) > 0 { p.attachAnnotations(anns, "enum", "", p.nodes[eid].s1, "") }
         return eid
     }
     if t.kind == TokKind.KwClass || t.kind == TokKind.KwAbstract {
         cid = p.parseClass(false)
+        if topVis == "priv" { p.nodes[cid].i1 = p.nodes[cid].i1 | usFlagPrivate() }
         p.classes.push(cid)
         if len(anns) > 0 { p.attachAnnotations(anns, "class", "", p.nodes[cid].s1, p.nodes[cid].s2) }
         return cid
     }
     if t.kind == TokKind.KwFunc || t.kind == UsTok.KwFunction || t.kind == TokKind.KwSide || (t.kind == UsTok.KwAsync && (p.peekKind() == TokKind.KwFunc || p.peekKind() == UsTok.KwFunction)) {
         fid = p.parseFuncDecl("", false)
+        if topVis == "priv" { p.nodes[fid].i1 = p.nodes[fid].i1 | usFlagPrivate() }
         p.funcs.push(fid)
         if len(anns) > 0 { p.attachAnnotations(anns, "func", "", p.nodes[fid].s1, p.nodes[fid].s2) }
         return fid
@@ -762,7 +769,10 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
     t0 = p.cur()
     flags = 0
     if isExp { flags = flags | usFlagExport() }
-    if p.curTok.kind == TokKind.KwAbstract { p.adv() }
+    if p.curTok.kind == TokKind.KwAbstract {
+        flags = flags | usFlagAbstract()
+        p.adv()
+    }
     p.expect(TokKind.KwClass)
     cname = ""
     if usIsIdentLike(p.curTok.kind) && p.curTok.kind != TokKind.KwExtends && p.curTok.kind != UsTok.KwImplements {
@@ -797,6 +807,21 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
             ltI = impT.indexOf("<")
             if ltI > 0 { impT = impT.readN(0, ltI).toStr() }
             if impT != "" { implList.push(impT) }
+        }
+    }
+    if p.curTok.kind == TokKind.KwWhere {
+        p.adv()
+        while p.curTok.kind != TokKind.LBrace && p.curTok.kind != TokKind.EOF {
+            _ = p.expectIdentName()
+            if p.curTok.kind == TokKind.Colon {
+                p.adv()
+                _ = p.parseTypeExpr()
+                while p.curTok.kind == TokKind.Plus {
+                    p.adv()
+                    _ = p.parseTypeExpr()
+                }
+            }
+            if p.curTok.kind == TokKind.Comma { p.adv() } else { break }
         }
     }
     p.expect(TokKind.LBrace)
@@ -927,8 +952,9 @@ func usParseParamList(p: UsParser, fnNode: int) -> nil {
         pflags = 0
         while p.curTok.kind == UsTok.KwPublic || p.curTok.kind == UsTok.KwPrivate || p.curTok.kind == UsTok.KwProtected || p.curTok.kind == UsTok.KwReadonly {
             if p.curTok.kind == UsTok.KwPrivate { pflags = pflags | usFlagPrivate() }
+            if p.curTok.kind == UsTok.KwProtected { pflags = pflags | usFlagProtected() }
             if p.curTok.kind == UsTok.KwReadonly { pflags = pflags | usFlagReadonly() }
-            pflags = pflags | 2048
+            pflags = pflags | usFlagParamProp()
             p.adv()
         }
         isRest = false

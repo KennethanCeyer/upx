@@ -23,6 +23,7 @@ class BcCompiler {
     func init(p: UsParser) {
         this.p = p
         this.chunk = BcChunk()
+        this.chunk.isUpFile = p.sc.isUpMode
         this.locals = Map<str, int>()
         this.nextReg = 0
         this.maxReg = 0
@@ -80,7 +81,7 @@ class BcCompiler {
         if opTok == TokKind.Shl || opTok == TokKind.ShlAssign { return BcOp.Shl }
         if opTok == TokKind.Shr || opTok == TokKind.ShrAssign { return BcOp.Shr }
         if opTok == TokKind.Ushr || opTok == UsTok.UShr || opTok == TokKind.UshrAssign || opTok == UsTok.UShrAssign { return BcOp.Ushr }
-        if opTok == UsTok.Nullish { return BcOp.Nullish }
+        if opTok == UsTok.Nullish || opTok == TokKind.QuestionQuestion { return BcOp.Nullish }
         return -1
     }
 
@@ -506,9 +507,16 @@ class BcCompiler {
         if n.line > 0 { this.chunk.curLine = n.line }
         k = n.kind
         if k == NodeKind.Block {
+            savedLocs = Map<str, int>()
+            bKeys = this.locals.keys()
+            for bi in range(len(bKeys)) { savedLocs[bKeys[bi]] = this.locals[bKeys[bi]] }
             for i in range(len(n.kids)) {
-                if !this.compileStmt(n.kids[i]) { return false }
+                if !this.compileStmt(n.kids[i]) {
+                    this.locals = savedLocs
+                    return false
+                }
             }
+            this.locals = savedLocs
             return true
         }
         if k == NodeKind.VarAssign || k == NodeKind.IndexAssign { return this.compileAssignStmt(n) }
@@ -520,7 +528,9 @@ class BcCompiler {
             else if vn.kind == NodeKind.Ident { vnm = vn.s1 }
             if vnm == "" { this.failed = true; return false }
             if this.inFunc && this.topVars.has(vnm) && !this.locals.has(vnm) { this.failed = true; return false }
-            rV = this.ensureLocal(vnm)
+            # `let` / `const` creates a fresh lexically-scoped binding in the current block
+            rV = this.allocReg()
+            this.locals[vnm] = rV
             if n.b >= 0 { return this.compileExpr(n.b, rV) }
             this.chunk.emit(BcOp.LoadNil, rV, 0, 0)
             return true

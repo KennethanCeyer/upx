@@ -1504,14 +1504,85 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     }
     if clsName == "SyncMod" {
         if !vm.policy.allowThreads { vm.raiseError(vm.policy.describeViolation("sync:" + mname)); return vNil() }
-        if mname == "mutex" { return vInt(sync.mutex()) }
-        if canon == "mutex_free" && len(args) >= 1 { sync.mutexFree(args[0].iv); return vNil() }
-        if canon == "atomic_new" && len(args) >= 1 { return vInt(sync.atomicNew(args[0].iv)) }
-        if canon == "atomic_load" && len(args) >= 1 { return vInt(sync.atomicLoad(args[0].iv)) }
-        if canon == "atomic_store" && len(args) >= 2 { sync.atomicStore(args[0].iv, args[1].iv); return vNil() }
-        if canon == "atomic_add" && len(args) >= 2 { return vInt(sync.atomicAdd(args[0].iv, args[1].iv)) }
-        if canon == "atomic_cas" && len(args) >= 3 { return vBool(sync.atomicCas(args[0].iv, args[1].iv, args[2].iv)) }
-        if canon == "atomic_free" && len(args) >= 1 { sync.atomicFree(args[0].iv); return vNil() }
+        if mname == "mutex" {
+            rawM = sync.mutex()
+            if rawM == 0 { vm.raiseError("E_SYNC: failed to allocate mutex"); return vNil() }
+            hid = vm.nextSyncHandle
+            vm.nextSyncHandle += 1
+            vm.syncMutexes[hid] = rawM
+            return vInt(hid)
+        }
+        if canon == "mutex_lock" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncMutexes.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync mutex handle")
+                return vNil()
+            }
+            sync.mutexLock(vm.syncMutexes[args[0].iv])
+            return vNil()
+        }
+        if canon == "mutex_unlock" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncMutexes.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync mutex handle")
+                return vNil()
+            }
+            sync.mutexUnlock(vm.syncMutexes[args[0].iv])
+            return vNil()
+        }
+        if canon == "mutex_free" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncMutexes.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync mutex handle")
+                return vNil()
+            }
+            sync.mutexFree(vm.syncMutexes[args[0].iv])
+            vm.syncMutexes.delete(args[0].iv)
+            return vNil()
+        }
+        if canon == "atomic_new" && len(args) >= 1 {
+            rawA = sync.atomicNew(args[0].iv)
+            if rawA == 0 { vm.raiseError("E_SYNC: failed to allocate atomic"); return vNil() }
+            hid = vm.nextSyncHandle
+            vm.nextSyncHandle += 1
+            vm.syncAtomics[hid] = rawA
+            return vInt(hid)
+        }
+        if canon == "atomic_load" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncAtomics.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync atomic handle")
+                return vNil()
+            }
+            return vInt(sync.atomicLoad(vm.syncAtomics[args[0].iv]))
+        }
+        if canon == "atomic_store" && len(args) >= 2 {
+            if args[0].kind != ValKind.VInt || !vm.syncAtomics.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync atomic handle")
+                return vNil()
+            }
+            sync.atomicStore(vm.syncAtomics[args[0].iv], args[1].iv)
+            return vNil()
+        }
+        if canon == "atomic_add" && len(args) >= 2 {
+            if args[0].kind != ValKind.VInt || !vm.syncAtomics.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync atomic handle")
+                return vNil()
+            }
+            return vInt(sync.atomicAdd(vm.syncAtomics[args[0].iv], args[1].iv))
+        }
+        if canon == "atomic_cas" && len(args) >= 3 {
+            if args[0].kind != ValKind.VInt || !vm.syncAtomics.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync atomic handle")
+                return vNil()
+            }
+            return vBool(sync.atomicCas(vm.syncAtomics[args[0].iv], args[1].iv, args[2].iv))
+        }
+        if canon == "atomic_free" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncAtomics.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync atomic handle")
+                return vNil()
+            }
+            sync.atomicFree(vm.syncAtomics[args[0].iv])
+            vm.syncAtomics.delete(args[0].iv)
+            return vNil()
+        }
         return vNil()
     }
     if clsName == "ThreadMod" {

@@ -80,6 +80,7 @@ func bcTypeHint(t: str) -> int {
 ## Compiled flat-register bytecode module with constants, line table, and function metadata.
 class BcChunk {
     ok: bool
+    isUpFile: bool
     ops: List<int>
     ra: List<int>
     rb: List<int>
@@ -103,6 +104,7 @@ class BcChunk {
 
     func init() {
         this.ok = false
+        this.isUpFile = true
         this.ops = List<int>()
         this.ra = List<int>()
         this.rb = List<int>()

@@ -13,6 +13,7 @@ import bytes
 import date
 import process
 import http
+import sync
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
@@ -391,6 +392,9 @@ class UsInterp {
     logLevel: int
     frozenBytes: Map<int, bool>
     frozenByteBufs: Map<int, bool>
+    syncMutexes: Map<int, int>
+    syncAtomics: Map<int, int>
+    nextSyncHandle: int
     # Receiver methods: "TypeName.methodName" -> funcId
     recvFuncs: Map<str, int>
     # Class declarations: clsName -> nodeId
@@ -466,6 +470,9 @@ class UsInterp {
         this.logLevel = 0
         this.frozenBytes = Map<int, bool>()
         this.frozenByteBufs = Map<int, bool>()
+        this.syncMutexes = Map<int, int>()
+        this.syncAtomics = Map<int, int>()
+        this.nextSyncHandle = 1
         this.recvFuncs = Map<str, int>()
         this.clsDecls = Map<str, int>()
         this.staticObjs = Map<str, int>()
@@ -508,6 +515,20 @@ class UsInterp {
         # Root global environment (id = 0)
         this.envs.push(UsEnv(-1))
         this.initGlobals()
+    }
+
+    ## Releases all remaining sandboxed sync mutex and atomic handles owned by this interpreter.
+    func closeSyncHandles() -> nil {
+        mKeys = this.syncMutexes.keys()
+        for mi in range(len(mKeys)) {
+            sync.mutexFree(this.syncMutexes[mKeys[mi]])
+        }
+        this.syncMutexes.clear()
+        aKeys = this.syncAtomics.keys()
+        for ai in range(len(aKeys)) {
+            sync.atomicFree(this.syncAtomics[aKeys[ai]])
+        }
+        this.syncAtomics.clear()
     }
 
     ## Performs init globals on UsInterp.
@@ -1282,6 +1303,7 @@ class UpEngine {
 
     ## Performs close on UpEngine.
     func close() -> nil {
+        this.vm.closeSyncHandles()
         this.jitMod.close()
     }
 }

@@ -519,7 +519,12 @@ func usParsePrimaryTypeInner(p: UsParser) -> str {
     }
     if p.curTok.kind == TokKind.Lt {
         args = p.parseTypeArgList()
-        return name + args
+        res = name + args
+        while p.curTok.kind == TokKind.Dot && usIsIdentLike(p.peekKind()) {
+            p.adv()
+            res = res + "." + p.adv().val
+        }
+        return res
     }
     return name
 }

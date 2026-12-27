@@ -834,8 +834,14 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
             if nxk != TokKind.Int && nxk != TokKind.Float && nxk != TokKind.Minus && nxk != TokKind.Plus {
                 st = p.save()
                 ta = p.parseTypeArgList()
-                if len(p.diags) == st.diagLen && p.curTok.kind == TokKind.LParen {
+                if len(p.diags) == st.diagLen && (p.curTok.kind == TokKind.LParen || p.curTok.kind == TokKind.Dot) {
                     en = p.nodes[expr]
+                    if p.curTok.kind == TokKind.Dot && en.kind == NodeKind.Ident {
+                        expr = p.addNode(NodeKind.Ident, en.s1, ta, 0, -1, -1, -1, t)
+                        p.nodes[expr].line = en.line
+                        p.nodes[expr].col = en.col
+                        continue
+                    }
                     if en.kind == NodeKind.Ident {
                         cid = p.addNode(NodeKind.Call, en.s1, ta, 0, -1, -1, -1, t)
                         p.nodes[cid].line = en.line
@@ -1687,7 +1693,13 @@ func usParsePrimary(p: UsParser) -> int {
     t = p.curTok
     tk = t.kind
     if tk == TokKind.Ident { return usParsePrimaryIdent(p, t) }
-    if tk == TokKind.Int { p.advance(); return p.addNode(NodeKind.IntLit, t.val, "", 0, -1, -1, -1, t) }
+    if tk == TokKind.Int {
+        p.advance()
+        if p.sc.isUpMode && t.val == "9223372036854775808" {
+            p.addErr("E_INT_OVERFLOW", "integer literal '9223372036854775808' overflows signed 64-bit int", "use '-9223372036854775808' or a uint64 annotation", t)
+        }
+        return p.addNode(NodeKind.IntLit, t.val, "", 0, -1, -1, -1, t)
+    }
     if tk == TokKind.LParen {
         p.advance()
         prevNoIn = p.noIn

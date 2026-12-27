@@ -434,6 +434,7 @@ class UsScanner {
                 break
             }
             if c == 10 {
+                if this.isUpMode { hasEsc = true }
                 break
             }
             if c == 92 {
@@ -458,7 +459,7 @@ class UsScanner {
                 closed = true
                 break
             }
-            if c == 10 {
+            if c == 10 && !this.isUpMode {
                 break
             }
             if c == 92 {

@@ -101,3 +101,7 @@ func usFlagSide() -> int { return 512 }
 func usFlagRecv() -> int { return 1024 }
 ## Performs flag protected and returns int.
 func usFlagProtected() -> int { return 2048 }
+## Performs flag param prop (TS constructor parameter property) and returns int.
+func usFlagParamProp() -> int { return 4096 }
+## Performs flag abstract class/method and returns int.
+func usFlagAbstract() -> int { return 8192 }

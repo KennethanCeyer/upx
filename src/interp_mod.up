@@ -105,7 +105,7 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
         nd = subP.nodes[ni]
         na = nd.a; if na >= 0 && nd.kind != UsNode.JsxElem { na += base }
         nb = nd.b; if nb >= 0 { nb += base }
-        nc = nd.c; if nc >= 0 { nc += base }
+        nc = nd.c; if nc >= 0 && nd.kind != UsNode.UsClassDecl && nd.kind != NodeKind.VarAssign { nc += base }
         nk = List<int>()
         for ki in range(len(nd.kids)) {
             kv = nd.kids[ki]; if kv >= 0 { kv += base }; nk.push(kv)

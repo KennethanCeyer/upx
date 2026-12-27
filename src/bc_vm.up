@@ -46,8 +46,10 @@ class BcVmState {
     retInt: int
     retFloat: float
     retStr: str
+    isUpFile: bool
 
     func init(startPc: int, startFrame: int, pol: SandboxPolicy, hostBox: List<BcHostContext>, startUs: int) {
+        this.isUpFile = true
         this.maxMem = pol.maxMemoryBytes
         this.maxTimeMs = pol.maxTimeMs
         this.maxDepth = pol.maxCallDepth
@@ -346,9 +348,14 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             if dv == 0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
             lv = regsI[ib]
             if regsK[ia] == 3 { regsS[ia] = "" }
-            regsK[ia] = 1
-            if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = lv }
-            else { regsI[ia] = lv / dv }
+            if st.isUpFile {
+                regsK[ia] = 1
+                if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = lv }
+                else { regsI[ia] = lv / dv }
+            } else {
+                regsK[ia] = 2
+                regsF[ia] = float(lv) / float(dv)
+            }
             return true
         }
         if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
@@ -907,6 +914,7 @@ func bcVmExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int
     sf = startFrame
     if sf < 1 { sf = 1 }
     st = BcVmState(startPc, sf, pol, hostBox, startUs)
+    st.isUpFile = ch.isUpFile
     if st.maxMem > 0 && st.memBytes > st.maxMem {
         return bcErrMem(st.maxMem, 0, st.memBytes, startUs)
     }

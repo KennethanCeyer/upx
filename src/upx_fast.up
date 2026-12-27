@@ -193,6 +193,9 @@ class FastCompiler {
     lastReg: int
     lastTy: int
     depth: int
+    line: int
+    tokLine: int
+    prevTokLine: int
 
     func init(src: str) {
         this.src = src
@@ -214,6 +217,9 @@ class FastCompiler {
         this.lastReg = 0
         this.lastTy = FTY_UNK
         this.depth = 0
+        this.line = 1
+        this.tokLine = 1
+        this.prevTokLine = 0
     }
 
     ## Performs fail on FastCompiler.
@@ -226,12 +232,14 @@ class FastCompiler {
     ## Performs next tok on FastCompiler.
     func nextTok() -> nil {
         if this.failed { this.tok = FT_EOF; this.tval = ""; return }
+        this.prevTokLine = this.tokLine
         s = this.src
         n = this.slen
         p = this.pos
         while p < n {
             b = s.byteAt(p)
-            if b == 32 || b == 9 || b == 10 || b == 13 { p += 1; continue }
+            if b == 10 { this.line += 1; p += 1; continue }
+            if b == 32 || b == 9 || b == 13 { p += 1; continue }
             if b == 35 {
                 while p < n && s.byteAt(p) != 10 { p += 1 }
                 continue
@@ -242,6 +250,7 @@ class FastCompiler {
             }
             break
         }
+        this.tokLine = this.line
         if p >= n {
             this.pos = p
             this.tok = FT_EOF
@@ -272,7 +281,9 @@ class FastCompiler {
                 this.fail(); return
             }
             raw = s.slice(st, p)
+            if raw.endsWith("_") || raw.contains("__") { this.fail(); return }
             if raw.contains("_") { raw = raw.replace("_", "") }
+            if !isFlt && len(raw) >= 19 { this.fail(); return }
             this.pos = p
             this.tval = raw
             if isFlt { this.tok = FT_FLOAT } else { this.tok = FT_INT }
@@ -417,10 +428,12 @@ class FastCompiler {
         return -1
     }
 
-    ## Returns or computes find local idx.
+    ## Returns or computes find local idx (innermost lexical binding first).
     func findLocalIdx(name: str) -> int {
-        for i in range(len(this.locNames)) {
+        i = len(this.locNames) - 1
+        while i >= 0 {
             if this.locNames[i] == name { return i }
+            i -= 1
         }
         return -1
     }
@@ -830,10 +843,7 @@ class FastCompiler {
                 if opTk == FT_MINUS { op = FOP_SUB }
                 else if opTk == FT_STAR { op = FOP_MUL }
                 else { op = FOP_DIV }
-                if opTk == FT_SLASH {
-                    if (curTy == FTY_INT || curTy == FTY_FLT) && (rt == FTY_INT || rt == FTY_FLT) { resTy = FTY_FLT }
-                    else { this.fail(); return false }
-                } else if curTy == FTY_INT && rt == FTY_INT { resTy = FTY_INT }
+                if curTy == FTY_INT && rt == FTY_INT { resTy = FTY_INT }
                 else if curTy == FTY_FLT && rt == FTY_FLT { resTy = FTY_FLT }
                 else { this.fail(); return false }
             } else if opTk == FT_FSLASH || opTk == FT_MOD {
@@ -891,16 +901,36 @@ class FastCompiler {
         return this.lastTy
     }
 
-    ## Compiles block.
+    ## Compiles block with lexical scope save/restore and same-line statement validation.
     func compileBlock() -> bool {
         if this.failed || this.depth >= 128 { this.fail(); return false }
         this.depth += 1
         if !this.expect(FT_LBRACE) { this.depth -= 1; return false }
+        savedLocLen = len(this.locNames)
+        stmtCount = 0
         while !this.failed && this.tok != FT_RBRACE && this.tok != FT_EOF {
-            while this.tok == FT_SEMI { this.nextTok() }
+            hadSemi = false
+            while this.tok == FT_SEMI { hadSemi = true; this.nextTok() }
             if this.tok == FT_RBRACE { break }
-            if !this.compileStmt() { this.depth -= 1; return false }
-            while this.tok == FT_SEMI { this.nextTok() }
+            if stmtCount > 0 && !hadSemi && this.tokLine == this.prevTokLine {
+                this.fail()
+                while len(this.locNames) > savedLocLen {
+                    _ = this.locNames.pop(); _ = this.locRegs.pop(); _ = this.locTypes.pop()
+                }
+                this.depth -= 1
+                return false
+            }
+            if !this.compileStmt() {
+                while len(this.locNames) > savedLocLen {
+                    _ = this.locNames.pop(); _ = this.locRegs.pop(); _ = this.locTypes.pop()
+                }
+                this.depth -= 1
+                return false
+            }
+            stmtCount += 1
+        }
+        while len(this.locNames) > savedLocLen {
+            _ = this.locNames.pop(); _ = this.locRegs.pop(); _ = this.locTypes.pop()
         }
         ok = this.expect(FT_RBRACE)
         this.depth -= 1
@@ -921,8 +951,9 @@ class FastCompiler {
         if this.failed { return false }
         if this.tok == FT_LBRACE { return this.compileBlock() }
         if this.tok == FT_IDENT && this.tval == "return" {
+            retLine = this.tokLine
             this.nextTok()
-            if this.tok == FT_RBRACE || this.tok == FT_SEMI {
+            if this.tok == FT_RBRACE || this.tok == FT_SEMI || this.tok == FT_EOF || this.tokLine != retLine {
                 if this.curRetTy != FTY_NIL { this.fail(); return false }
                 r0 = this.allocReg()
                 _ = this.prog.emit(FOP_LOAD_NIL, r0, 0, 0)
@@ -1016,7 +1047,7 @@ class FastCompiler {
             bodyStart = len(this.prog.ops)
             this.loopDepth += 1
             curDepth = this.loopDepth
-            if !this.compileBlock() { return false }
+            if !this.compileBlock() { this.loopDepth -= 1; return false }
             this.loopDepth -= 1
             _ = this.prog.emit(FOP_FOR_STEP, rVar, rLim, bodyStart)
             exitPc = len(this.prog.ops)
@@ -1484,7 +1515,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                     memBytes += len(sOut) + 16
                 }
                 regsK[ia] = 3; regsS[ia] = sOut
-            } else if kb == 1 || kb == 4 { regsK[ia] = 1; regsI[ia] = regsI[ib] + c }
+            } else if kb == 1 { regsK[ia] = 1; regsI[ia] = regsI[ib] + c }
             else { return "E_TYPE: non-numeric operand for +" }
             continue
         }
@@ -1492,7 +1523,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
             ia = fp + a; ib = fp + b
             kb = regsK[ib]
             if kb == 2 { regsK[ia] = 2; regsF[ia] = regsF[ib] - float(c) }
-            else if kb == 1 || kb == 4 { regsK[ia] = 1; regsI[ia] = regsI[ib] - c }
+            else if kb == 1 { regsK[ia] = 1; regsI[ia] = regsI[ib] - c }
             else { return "E_TYPE: non-numeric operand for -" }
             continue
         }
@@ -1514,14 +1545,10 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                 }
                 regsK[ia] = 3
                 regsS[ia] = s1 + s2
-            } else if (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
-                if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
-                    regsK[ia] = 1; regsI[ia] = regsI[ib] + regsI[ic]
-                } else {
-                    fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-                    fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
-                    regsK[ia] = 2; regsF[ia] = fb + fc
-                }
+            } else if (kb == 1 || kb == 2) && (kc == 1 || kc == 2) {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
+                regsK[ia] = 2; regsF[ia] = fb + fc
             } else {
                 return "E_TYPE: non-numeric operand in addition"
             }
@@ -1530,12 +1557,12 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_SUB || op == FOP_MUL {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
-            if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+            if kb == 1 && kc == 1 {
                 if op == FOP_SUB { regsK[ia] = 1; regsI[ia] = regsI[ib] - regsI[ic] }
                 else { regsK[ia] = 1; regsI[ia] = regsI[ib] * regsI[ic] }
-            } else if (kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4) {
-                fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-                fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+            } else if (kb == 1 || kb == 2) && (kc == 1 || kc == 2) {
+                fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+                fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
                 if op == FOP_SUB { regsK[ia] = 2; regsF[ia] = fb - fc }
                 else { regsK[ia] = 2; regsF[ia] = fb * fc }
             } else {
@@ -1546,7 +1573,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_DIV {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
-            if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+            if kb == 1 && kc == 1 {
                 dv = regsI[ic]
                 if dv == 0 { return "E_DIV_ZERO: division by zero" }
                 lv = regsI[ib]
@@ -1555,11 +1582,11 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                 else { regsI[ia] = lv / dv }
                 continue
             }
-            if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+            if !((kb == 1 || kb == 2) && (kc == 1 || kc == 2)) {
                 return "E_TYPE: non-numeric operand in division"
             }
-            fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-            fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+            fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+            fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
             regsK[ia] = 2; regsF[ia] = fb / fc
             continue
         }
