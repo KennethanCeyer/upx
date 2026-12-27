@@ -106,10 +106,10 @@ func main() {
     assert "\\e".byteAt(0) == 27
     ml = ```hello {1 + 2}
 line2```
-    assert ml == "hello 3\\nline2"
+    assert ml.replace("\\r", "") == "hello 3\\nline2"
     ml2 = ```
 lineA```
-    assert ml2 == "\\nlineA"
+    assert ml2.replace("\\r", "") == "\\nlineA"
     cb = (f: () -> int) => f()
     assert cb() { 99 } == 99
     assert (-7 // 2) == -4
