@@ -1262,6 +1262,59 @@ class UsTypeChecker {
                                 thenTypes.push(usStripOpt(curT))
                             }
                         }
+                    } else if cn.kind == NodeKind.Binary && cn.i1 == TokKind.Or && cn.a >= 0 && cn.b >= 0 {
+                        orCands = List<int>()
+                        orCands.push(cn.a)
+                        orCands.push(cn.b)
+                        oi = 0
+                        orVar = ""
+                        orTy = ""
+                        orValid = true
+                        while oi < len(orCands) && oi < 16 {
+                            oid = orCands[oi]
+                            oi += 1
+                            if oid < 0 || oid >= len(this.p.nodes) { orValid = false; break }
+                            on = this.p.nodes[oid]
+                            if on.kind == NodeKind.Binary && on.i1 == TokKind.Or && on.a >= 0 && on.b >= 0 {
+                                orCands.push(on.a)
+                                orCands.push(on.b)
+                                continue
+                            }
+                            bVar = ""
+                            bTy = ""
+                            if on.kind == NodeKind.Binary && (on.i1 == TokKind.Eq || on.i1 == UsTok.StrictEq) && on.a >= 0 && on.b >= 0 {
+                                oln = this.p.nodes[on.a]
+                                orn = this.p.nodes[on.b]
+                                if oln.kind == NodeKind.Ident && (orn.kind == NodeKind.StrLit || orn.kind == NodeKind.IntLit || orn.kind == NodeKind.FloatLit || orn.kind == NodeKind.BoolLit) {
+                                    bVar = oln.s1
+                                    curOT = this.lookupVar(bVar)
+                                    if curOT.endsWith("?") { bTy = usStripOpt(curOT) }
+                                    else if curOT == "unknown" {
+                                        if orn.kind == NodeKind.StrLit { bTy = "str" }
+                                        else if orn.kind == NodeKind.IntLit { bTy = "int" }
+                                        else if orn.kind == NodeKind.FloatLit { bTy = "float" }
+                                        else if orn.kind == NodeKind.BoolLit { bTy = "bool" }
+                                    }
+                                } else if orn.kind == NodeKind.Ident && (oln.kind == NodeKind.StrLit || oln.kind == NodeKind.IntLit || oln.kind == NodeKind.FloatLit || oln.kind == NodeKind.BoolLit) {
+                                    bVar = orn.s1
+                                    curOT = this.lookupVar(bVar)
+                                    if curOT.endsWith("?") { bTy = usStripOpt(curOT) }
+                                    else if curOT == "unknown" {
+                                        if oln.kind == NodeKind.StrLit { bTy = "str" }
+                                        else if oln.kind == NodeKind.IntLit { bTy = "int" }
+                                        else if oln.kind == NodeKind.FloatLit { bTy = "float" }
+                                        else if oln.kind == NodeKind.BoolLit { bTy = "bool" }
+                                    }
+                                }
+                            }
+                            if bVar == "" || bTy == "" { orValid = false; break }
+                            if orVar == "" { orVar = bVar; orTy = bTy }
+                            else if orVar != bVar || orTy != bTy { orValid = false; break }
+                        }
+                        if orValid && orVar != "" && orTy != "" {
+                            thenVars.push(orVar)
+                            thenTypes.push(orTy)
+                        }
                     } else if cn.kind == NodeKind.Binary && (cn.i1 == TokKind.Eq || cn.i1 == UsTok.StrictEq) && cn.a >= 0 && cn.b >= 0 {
                         ln = this.p.nodes[cn.a]
                         rn = this.p.nodes[cn.b]
@@ -1269,6 +1322,24 @@ class UsTypeChecker {
                             if rn.s1 == "string" { thenVars.push(this.p.nodes[ln.a].s1); thenTypes.push("str") }
                             else if rn.s1 == "number" { thenVars.push(this.p.nodes[ln.a].s1); thenTypes.push("float") }
                             else if rn.s1 == "boolean" { thenVars.push(this.p.nodes[ln.a].s1); thenTypes.push("bool") }
+                        } else if ln.kind == NodeKind.Ident && (rn.kind == NodeKind.StrLit || rn.kind == NodeKind.IntLit || rn.kind == NodeKind.FloatLit || rn.kind == NodeKind.BoolLit) {
+                            curTL = this.lookupVar(ln.s1)
+                            if curTL.endsWith("?") { thenVars.push(ln.s1); thenTypes.push(usStripOpt(curTL)) }
+                            else if curTL == "unknown" {
+                                if rn.kind == NodeKind.StrLit { thenVars.push(ln.s1); thenTypes.push("str") }
+                                else if rn.kind == NodeKind.IntLit { thenVars.push(ln.s1); thenTypes.push("int") }
+                                else if rn.kind == NodeKind.FloatLit { thenVars.push(ln.s1); thenTypes.push("float") }
+                                else if rn.kind == NodeKind.BoolLit { thenVars.push(ln.s1); thenTypes.push("bool") }
+                            }
+                        } else if rn.kind == NodeKind.Ident && (ln.kind == NodeKind.StrLit || ln.kind == NodeKind.IntLit || ln.kind == NodeKind.FloatLit || ln.kind == NodeKind.BoolLit) {
+                            curTR = this.lookupVar(rn.s1)
+                            if curTR.endsWith("?") { thenVars.push(rn.s1); thenTypes.push(usStripOpt(curTR)) }
+                            else if curTR == "unknown" {
+                                if ln.kind == NodeKind.StrLit { thenVars.push(rn.s1); thenTypes.push("str") }
+                                else if ln.kind == NodeKind.IntLit { thenVars.push(rn.s1); thenTypes.push("int") }
+                                else if ln.kind == NodeKind.FloatLit { thenVars.push(rn.s1); thenTypes.push("float") }
+                                else if ln.kind == NodeKind.BoolLit { thenVars.push(rn.s1); thenTypes.push("bool") }
+                            }
                         } else if len(cands) == 1 && ln.kind == NodeKind.Ident && rn.kind == NodeKind.NilLit {
                             curT = this.lookupVar(ln.s1)
                             if curT != "" && curT != "unknown" {
@@ -2164,12 +2235,7 @@ class UsTypeChecker {
                 if canon == "list_dir" { return "List<str>" }
                 if canon == "write_all" || canon == "write_bytes" || canon == "write_ptr" || canon == "write_hex" || canon == "write_byte_list" || canon == "append" || canon == "append_bytes" || canon == "size" || canon == "file_size" || mname == "mode" || mname == "mtime" { return "int" }
                 return "bool"
-            } else if modIdent == "sync" {
-            if canon == "mutex" { minA = 0; maxA = 0 }
-            else if canon == "mutex_lock" || canon == "mutex_unlock" || canon == "mutex_free" || canon == "atomic_new" || canon == "atomic_load" || canon == "atomic_free" { minA = 1; maxA = 1 }
-            else if canon == "atomic_store" || canon == "atomic_add" { minA = 2; maxA = 2 }
-            else if canon == "atomic_cas" { minA = 3; maxA = 3 }
-        } else if modIdent == "os" {
+            } else if modIdent == "os" {
                 if canon == "pid" || canon == "ppid" || canon == "cpu_count" || canon == "rss_bytes" || mname == "umask" { return "int" }
                 if canon == "has_env" || canon == "set_env" || canon == "unset_env" { return "bool" }
                 if canon == "args" { return "List<str>" }

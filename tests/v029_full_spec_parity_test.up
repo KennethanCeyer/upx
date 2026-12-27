@@ -343,4 +343,44 @@ func main() -> int {
     _ = engBadAt.call("main", [])
     assert(engBadAt.vm.hasError && engBadAt.vm.errMsg.contains("E_TYPE"))
     engBadAt.close()
+
+    # Literal-equality and || disjunction control-flow narrowing (optional & unknown)
+    narrowSrc = """
+import sync
+func pickTheme(cur: str?, dynVal: unknown) -> str {
+    let resolved = "light"
+    if cur === "dark" || cur === "light" {
+        resolved = cur
+    } else if "sepia" === cur || cur === "mono" {
+        resolved = cur
+    } else if cur === "auto" {
+        resolved = cur
+    } else if "sys" === cur {
+        resolved = cur
+    }
+    let s = ""
+    if dynVal === "a" || dynVal === "b" {
+        s = dynVal
+    } else if "c" === dynVal {
+        s = dynVal
+    } else if dynVal === 1 || 2 === dynVal {
+        let n: int = dynVal
+        s = str(n)
+    } else if dynVal === 1.5 || 2.5 === dynVal {
+        let f: float = dynVal
+        s = str(f)
+    } else if dynVal === true || false === dynVal {
+        let b: bool = dynVal
+        s = str(b)
+    }
+    let m = sync.mutex()
+    sync.mutexLock(m)
+    sync.mutexUnlock(m)
+    sync.mutexFree(m)
+    return resolved + s
+}
+"""
+    pNarrow = usParseSource(narrowSrc, "narrow_v029.upx")
+    dNarrow = usCheckProgramWeb(pNarrow, TypeRegistry())
+    assertEq(len(dNarrow), 0)
 }
