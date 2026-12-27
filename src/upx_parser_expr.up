@@ -1533,6 +1533,8 @@ func usParsePrimaryUpQuery(p: UsParser, t: Tok) -> int {
             if p.curTok.kind == TokKind.Ident && p.curTok.val == "on" {
                 p.adv()
                 jon = p.parseAssignExpr()
+            } else if p.sc.isUpMode {
+                p.addErr("E_PARSE", "expected 'on' condition in upquery 'join' clause", "add `on <cond>` after `join <var> in <src>`", p.curTok)
             }
             extKinds.push("join:" + jvar)
             extMeta.push("inner")
@@ -1547,9 +1549,13 @@ func usParsePrimaryUpQuery(p: UsParser, t: Tok) -> int {
             p.expect(TokKind.KwIn)
             jsrc = p.parseAssignExpr()
             jon = -1
-            if jMode == "left" && p.curTok.kind == TokKind.Ident && p.curTok.val == "on" {
-                p.adv()
-                jon = p.parseAssignExpr()
+            if jMode == "left" {
+                if p.curTok.kind == TokKind.Ident && p.curTok.val == "on" {
+                    p.adv()
+                    jon = p.parseAssignExpr()
+                } else if p.sc.isUpMode {
+                    p.addErr("E_PARSE", "expected 'on' condition in upquery 'left join' clause", "add `on <cond>` after `left join <var> in <src>`", p.curTok)
+                }
             }
             extKinds.push(jMode + "_join:" + jvar)
             extMeta.push(jMode)
@@ -1578,12 +1584,17 @@ func usParsePrimaryUpQuery(p: UsParser, t: Tok) -> int {
         if !isGrpBy {
             gElem = p.parseAssignExpr()
             if p.curTok.kind == TokKind.Ident && p.curTok.val == "by" { p.adv() }
+            else if p.sc.isUpMode {
+                p.addErr("E_PARSE", "expected 'by' in upquery 'group' clause", "write `group <elem> by <key> into <g>`", p.curTok)
+            }
         }
         gKey = p.parseAssignExpr()
         gVar = "g"
         if p.curTok.kind == TokKind.Ident && p.curTok.val == "into" {
             p.adv()
             gVar = p.expectIdentName().val
+        } else if p.sc.isUpMode {
+            p.addErr("E_PARSE", "expected 'into' in upquery group clause", "write `... into <groupVar>`", p.curTok)
         }
         extKinds.push("group:" + gVar)
         extMeta.push("")

@@ -646,6 +646,10 @@ class UsScanner {
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
+                if raw.endsWith("_") {
+                    this.diags.push(Diag("E_INVALID_NUMBER", "trailing underscore in hexadecimal literal", "remove the trailing '_' from '" + raw + "'", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+                }
                 if this.isUpMode && usBasedOverflowsU64(raw, 16) {
                     this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
@@ -670,6 +674,10 @@ class UsScanner {
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
+                if raw.endsWith("_") {
+                    this.diags.push(Diag("E_INVALID_NUMBER", "trailing underscore in binary literal", "remove the trailing '_' from '" + raw + "'", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+                }
                 if this.isUpMode && usBasedOverflowsU64(raw, 2) {
                     this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
@@ -694,6 +702,10 @@ class UsScanner {
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
                 }
                 raw = this.sliceRaw(st, this.pos)
+                if raw.endsWith("_") {
+                    this.diags.push(Diag("E_INVALID_NUMBER", "trailing underscore in octal literal", "remove the trailing '_' from '" + raw + "'", this.file, sl, sc, st, this.pos))
+                    return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+                }
                 if this.isUpMode && usBasedOverflowsU64(raw, 8) {
                     this.diags.push(Diag("E_INT_OVERFLOW", "integer literal exceeds 64-bit unsigned maximum", "use a smaller integer literal or float", this.file, sl, sc, st, this.pos))
                     return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
@@ -703,6 +715,7 @@ class UsScanner {
         }
         isFloat = false
         hasUs = false
+        badUs = false
         p = this.pos
         while p < this.n {
             db = this.src.byteAt(p)
@@ -715,6 +728,7 @@ class UsScanner {
                 break
             }
         }
+        if hasUs && p > st && this.src.byteAt(p - 1) == 95 { badUs = true }
         this.col += (p - this.pos)
         this.pos = p
         if this.peekByte(0) == 46 && lexIsDigit(this.peekByte(1)) {
@@ -732,6 +746,7 @@ class UsScanner {
                     break
                 }
             }
+            if hasUs && p > st && this.src.byteAt(p - 1) == 95 { badUs = true }
             this.col += (p - this.pos)
             this.pos = p
         }
@@ -754,6 +769,7 @@ class UsScanner {
                         break
                     }
                 }
+                if hasUs && p > st && this.src.byteAt(p - 1) == 95 { badUs = true }
                 this.col += (p - this.pos)
                 this.pos = p
             } else {
@@ -770,6 +786,11 @@ class UsScanner {
         if this.isUpMode && this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) {
             while this.pos < this.n && lexIsAlnum(this.src.byteAt(this.pos)) { this.advByte() }
             this.diags.push(Diag("E_INVALID_NUMBER", "invalid trailing characters in numeric literal", "separate numeric literals and identifiers with a space or operator", this.file, sl, sc, st, this.pos))
+            if isFloat { return Tok(TokKind.Float, "0.0", sl, sc, st, this.pos, this.file) }
+            return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
+        }
+        if badUs {
+            this.diags.push(Diag("E_INVALID_NUMBER", "trailing underscore in numeric literal", "underscores may only separate digits inside a numeric literal", this.file, sl, sc, st, this.pos))
             if isFloat { return Tok(TokKind.Float, "0.0", sl, sc, st, this.pos, this.file) }
             return Tok(TokKind.Int, "0", sl, sc, st, this.pos, this.file)
         }

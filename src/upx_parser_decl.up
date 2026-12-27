@@ -252,6 +252,13 @@ func usParseTopLevel(p: UsParser, testIdx: int) -> int {
         p.depth -= 1
         return resDecl
     }
+    if t.kind == TokKind.Ident && (t.val == "pub" || t.val == "priv" || t.val == "prot") {
+        pkTop = p.peekKind()
+        if pkTop == TokKind.KwFunc || pkTop == UsTok.KwFunction || pkTop == TokKind.KwSide || pkTop == TokKind.KwClass || pkTop == TokKind.KwInterface || pkTop == TokKind.KwAbstract || pkTop == TokKind.KwEnum || pkTop == TokKind.KwConst || pkTop == UsTok.KwVar || pkTop == TokKind.KwType {
+            p.adv()
+            t = p.curTok
+        }
+    }
     if t.kind == TokKind.KwType && usIsIdentLike(p.peekKind()) {
         tid = p.parseTypeAlias(false)
         p.typeAliases.push(tid)

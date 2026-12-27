@@ -1,0 +1,390 @@
+# up v0.5.5 / upx v0.2.5 full syntax, parser, typechecker, narrowing, narrow-int cast, and stdlib parity tests.
+
+import os
+import file
+import path
+import compress
+import bytes
+import UsParser, usParseSource from upx_parser
+import UsTypeChecker from upx_types
+import TypeRegistry from upx_d_type
+import UsInterp from interp
+import sandboxTrusted, sandboxStrict from sandbox
+
+func runV055Upx(src: str, fname: str) -> UsInterp {
+    vm = UsInterp(src, fname, sandboxTrusted())
+    vm.disableFastPath = true
+    vm.runProgram()
+    return vm
+}
+
+func checkV055Diags(src: str, fname: str) -> List<str> {
+    p = usParseSource(src, fname)
+    codes = List<str>()
+    for i in range(len(p.diags)) { codes.push(p.diags[i].code) }
+    if len(codes) > 0 { return codes }
+    tc = UsTypeChecker(p, TypeRegistry())
+    tc.checkProgram()
+    for i in range(len(tc.diags)) { codes.push(tc.diags[i].code) }
+    return codes
+}
+
+test "v0.2.5 lexer & parser parity: trailing underscore, top-level pub/priv, bare try, strict upquery" {
+    badNums = [
+        "func main() { x = 1_000_ }\n",
+        "func main() { x = 0xFF_ }\n",
+        "func main() { x = 0b10_ }\n",
+        "func main() { x = 0o77_ }\n",
+        "func main() { x = 1_.5 }\n",
+        "func main() { x = 1.5_ }\n",
+        "func main() { x = 1e5_ }\n"
+    ]
+    for i in range(len(badNums)) {
+        cs = checkV055Diags(badNums[i], "num_" + str(i) + ".up")
+        assertTrue(cs.contains("E_INVALID_NUMBER"))
+    }
+
+    # Bare try {} rejected in .up mode
+    csTry = checkV055Diags("func main() { try { x = 1 } }\n", "bare_try.up")
+    assertTrue(csTry.contains("E_PARSE"))
+
+    # Strict UpQuery join on / group by into in .up mode
+    csJ1 = checkV055Diags("func main() { xs = [1]; ys = [1]; r = from x in xs join y in ys select x }\n", "uq_j1.up")
+    assertTrue(csJ1.contains("E_PARSE"))
+    csJ2 = checkV055Diags("func main() { xs = [1]; ys = [1]; r = from x in xs left join y in ys select x }\n", "uq_j2.up")
+    assertTrue(csJ2.contains("E_PARSE"))
+    csG1 = checkV055Diags("func main() { xs = [1]; r = from x in xs group x x into g select g }\n", "uq_g1.up")
+    assertTrue(csG1.contains("E_PARSE"))
+    csG2 = checkV055Diags("func main() { xs = [1]; r = from x in xs groupby x select x }\n", "uq_g2.up")
+    assertTrue(csG2.contains("E_PARSE"))
+
+    # Top-level pub / priv / prot declarations parse & run cleanly
+    topSrc = """
+pub type Val = int | str
+pub const C0: int = 10
+priv var g0: int = 5
+pub enum Color { Red = 1 }
+pub interface Named { func name() -> str }
+pub class Box : Named {
+    pub v: int
+    func init(v: int) { this.v = v }
+    pub func name() -> str => "b:" + str(this.v)
+}
+pub func add1(x: int) -> int => x + 1
+func main() {
+    b = Box(C0 + g0)
+    print(b.name() + "|" + str(add1(2)))
+}
+"""
+    assertEq(len(checkV055Diags(topSrc, "top_vis.up")), 0)
+    vm = runV055Upx(topSrc, "top_vis.up")
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs.join(","), "b:15|3")
+}
+
+test "v0.2.5 typechecker parity: nil/typeof narrowing, process/json/regex/xml/msgpack/cbor/xlsx, List HOFs, Bytes for..in" {
+    tcSrc = """
+import process
+import json
+import regex
+import bytes
+import xml
+import msgpack
+import cbor
+import xlsx
+
+func testNarrow(x: str?, y: unknown) -> str {
+    let timer: int? = 5
+    if timer != nil {
+        _ = timer + 1
+        timer = nil
+    }
+    let timer2: int? = 6
+    if timer2 != nil {
+        _ = (timer2 = nil)
+    }
+    if x != nil {
+        s: str = x
+        return s
+    }
+    if nil != x {
+        s2: str = x
+        return s2
+    }
+    if typeof y == "string" {
+        ys: str = y
+        return ys
+    }
+    if typeof y == "number" {
+        yn: float = y
+        return str(yn)
+    }
+    if typeof y == "boolean" {
+        yb: bool = y
+        return str(yb)
+    }
+    return ""
+}
+
+func main() {
+    q: str = process.shellQuote("a b")
+    e: str = json.escape("a\\\"b")
+    m1: bool = regex.match("[0-9]+", "123")
+    ms: List<str> = regex.findAll("[0-9]+", "1a2")
+    re = regex.compile("[0-9]+")
+    ms2: List<str> = re.findAll("1a2")
+    sp2: List<str> = re.split("1a2")
+    rp2: str = re.replaceFirst("1a2", "X")
+    s3: str = "foo-foo".replaceAll("foo", "bar")
+    xs: List<int> = [1, 2, 3, 2]
+    f1: int? = xs.find(v => v > 2)
+    fi: int = xs.findIndex(v => v == 2)
+    tk: List<int> = xs.take(2)
+    sk: List<int> = xs.skip(1)
+    uq: List<int> = xs.unique()
+    b = bytes.fromStr("AB")
+    tot: int = 0
+    for ch in b { tot += ch }
+    bb = bytes.buf()
+    bb.push(1)
+    for ch2 in bb { tot += ch2 }
+    xj = xml.parse("<root><a>1</a></root>")
+    xs2: str = xml.stringify(xj)
+    mb: Bytes = msgpack.encode(json.object())
+    mj = msgpack.decode(mb)
+    cb: Bytes = cbor.encode(json.object())
+    cj = cbor.decode(cb)
+    _ = q + e + str(m1) + str(len(ms)) + str(len(ms2)) + str(len(sp2)) + rp2 + s3 + str(f1) + str(fi) + str(len(tk)) + str(len(sk)) + str(len(uq)) + str(tot) + xs2 + mj.stringify() + cj.stringify()
+}
+"""
+    ds = checkV055Diags(tcSrc, "tc_v055.up")
+    assertEq(len(ds), 0)
+}
+
+test "v0.2.5 runtime parity: narrow-int float cast bounds, Bytes/ByteBuf for..in, List HOFs, Map.take" {
+    rtSrc = """
+import bytes
+
+func main() {
+    # Narrow-int safe casts reject out-of-range floats (matching up)
+    a1 = (300.0 as? uint8) ?? -1
+    a2 = ((-1.0) as? uint8) ?? -2
+    a3 = (255.0 as? uint8) ?? -3
+    a4 = (128.0 as? int8) ?? -4
+    a5 = ((-128.0) as? int8) ?? -5
+    a6 = (70000.0 as? uint16) ?? -6
+    a7 = ((-40000.0) as? int16) ?? -7
+    a8 = (16.0 as? uint4) ?? -8
+    a9 = ((-9.0) as? int4) ?? -9
+    a10 = (5000000000.0 as? int32) ?? -10
+    a11 = (5000000000.0 as? uint32) ?? -11
+    caught = 0
+    try { _ = 300.0 as uint8 } catch e { caught += 1 }
+    print(str(a1) + "," + str(a2) + "," + str(a3) + "," + str(a4) + "," + str(a5) + "," + str(a6) + "," + str(a7) + "," + str(a8) + "," + str(a9) + "," + str(a10) + "," + str(a11) + "," + str(caught))
+
+    # for..in over Bytes and ByteBuf
+    b = bytes.fromStr("ABC")
+    bsum = 0
+    for idx, bv in b { bsum += idx * 100 + bv }
+    bb = bytes.buf()
+    bb.push(10); bb.push(20)
+    bbsum = 0
+    for idx, bv in bb { bbsum += idx * 10 + bv }
+    print(str(bsum) + "|" + str(bbsum))
+
+    # List find / findIndex / flatMap / take / skip / unique
+    xs = [1, 2, 3, 2, 4, 1]
+    f1 = xs.find(v => v > 2)
+    fNone = xs.find(v => v > 99)
+    fi = xs.findIndex(v => v == 4)
+    fiNone = xs.findIndex(v => v == 99)
+    fm = [1, 2].flatMap(v => [v, v * 10])
+    tk = xs.take(3)
+    sk = xs.skip(4)
+    uq = xs.unique()
+    print(str(f1) + "|" + str(fNone) + "|" + str(fi) + "|" + str(fiNone) + "|" + fm.join(",") + "|" + tk.join(",") + "|" + sk.join(",") + "|" + uq.join(","))
+
+    # Map.take
+    m = Map<str, int>()
+    m["a"] = 10
+    m["b"] = 20
+    t1 = m.take("a")
+    t2 = m.take("missing")
+    print(str(t1) + "|" + str(t2) + "|" + str(m.has("a")) + "|" + str(m.len()))
+}
+"""
+    vm = runV055Upx(rtSrc, "rt_v055.up")
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 4)
+    assertEq(vm.outputs[0], "-1,-2,255,-4,-128,-6,-7,-8,-9,-10,-11,1")
+    assertEq(vm.outputs[1], "498|40")
+    assertEq(vm.outputs[2], "3|nil|4|-1|1,10,2,20|1,2,3|4,1|1,2,3,4")
+    assertEq(vm.outputs[3], "10|nil|false|1")
+}
+
+test "v0.2.5 stdlib parity: xml, msgpack, cbor, xlsx, csv delimiter, regex handle, compress codecs & archives" {
+    tmpDir = path.join(file.tempDir(), "upx_v055_std_" + str(os.pid()))
+    file.mkdirAll(tmpDir)
+    zipBytes = compress.zipPack(["hi.txt"], [bytes.fromStr("hello-archive")])
+    tarBytes = compress.tarPack(["hi.txt"], [bytes.fromStr("hello-archive")])
+    zipPath = path.join(tmpDir, "test.zip").replace("\\", "/")
+    tarPath = path.join(tmpDir, "test.tar").replace("\\", "/")
+    file.writeBytes(zipPath, zipBytes)
+    file.writeBytes(tarPath, tarBytes)
+
+    stdSrc = """
+import json
+import xml
+import msgpack
+import cbor
+import xlsx
+import csv
+import regex
+import compress
+import bytes
+import file
+
+func main() {
+    # xml
+    xj = xml.parse("<doc><item>ok</item></doc>")
+    xs = xml.stringify(xj)
+    assertTrue(xs.contains("item"))
+
+    # msgpack & cbor
+    jo = json.object()
+    jo.setStr("k", "val")
+    jo.setInt("n", 42)
+    mp = msgpack.encode(jo)
+    mpDec = msgpack.decode(mp)
+    assertEq(mpDec.getStr("k"), "val")
+    assertEq(mpDec.getInt("n"), 42)
+
+    cb = cbor.encode(jo)
+    cbDec = cbor.decode(cb)
+    assertEq(cbDec.getStr("k"), "val")
+    assertEq(cbDec.getInt("n"), 42)
+
+    # xlsx (pure in-memory Bytes <-> Json)
+    rows = json.array()
+    r0 = json.array(); r0.pushStr("Name"); r0.pushStr("Val")
+    r1 = json.array(); r1.pushStr("Alpha"); r1.pushInt(7)
+    rows.push(r0); rows.push(r1)
+    wb = json.object()
+    wb.set("Sales", rows)
+    xb = xlsx.write(wb)
+    assertTrue(xb.len() > 20)
+    names = xlsx.sheetNames(xb)
+    assertEq(len(names), 1)
+    assertEq(names[0], "Sales")
+    rd = xlsx.read(xb)
+    assertTrue(rd.isObject())
+    rdS = xlsx.readSheet(xb, "Sales")
+    assertEq(rdS.len(), 2)
+    xb2 = xlsx.writeSheet("S2", rows)
+    assertTrue(xb2.len() > 20)
+
+    # csv with custom delimiter
+    cj = csv.parse("a;b\\n1;2", ";")
+    assertEq(cj.len(), 2)
+    cr = csv.parseRecords("k;v\\nx;9", ";")
+    assertEq(cr.at(0).getStr("v"), "9")
+    ct = csv.parseTyped("k;v\\nx;9", ";")
+    assertEq(ct.at(0).getInt("v"), 9)
+    cs = csv.stringify(cj, ";")
+    assertTrue(cs.contains(";"))
+
+    # regex handle findAll / split / replaceFirst & module replaceFirst
+    re = regex.compile("[0-9]+")
+    assertEq(re.findAll("a1b22c333").join(","), "1,22,333")
+    assertEq(re.split("a1b22c").join("|"), "a|b|c")
+    assertEq(re.replaceFirst("a1b22", "#"), "a#b22")
+    assertEq(regex.replaceFirst("[0-9]+", "a1b22", "#"), "a#b22")
+
+    # compress extended codecs + zip/tar
+    raw = bytes.fromStr("aaaaabbbbbcccccdddddeeeeefffff1234567890aaaaabbbbb")
+    lz = compress.lz4Compress(raw)
+    assertEq(compress.lz4Decompress(lz, raw.len()).toStr(), raw.toStr())
+    lzf = compress.lz4FrameCompress(raw)
+    assertEq(compress.lz4FrameDecompress(lzf).toStr(), raw.toStr())
+    zs = compress.zstdCompress(raw)
+    assertEq(compress.zstdDecompress(zs).toStr(), raw.toStr())
+    sn = compress.snappyCompress(raw)
+    assertEq(compress.snappyDecompress(sn).toStr(), raw.toStr())
+    rl = compress.rleEncode(raw)
+    assertEq(compress.rleDecode(rl).toStr(), raw.toStr())
+
+    zb = file.readBytes(\"""" + zipPath + """\")
+    zl = compress.zipList(zb)
+    assertTrue(len(zl) >= 1)
+    assertEq(compress.zipExtract(zb, zl[0]).toStr(), "hello-archive")
+
+    tb = file.readBytes(\"""" + tarPath + """\")
+    tl = compress.tarList(tb)
+    assertTrue(len(tl) >= 1)
+    assertEq(compress.tarExtract(tb, tl[0]).toStr(), "hello-archive")
+
+    print("STDLIB_V055_OK")
+}
+"""
+    vm = runV055Upx(stdSrc, "std_v055.up")
+    if vm.hasError { print("ERR: " + vm.errMsg) }
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs.join(","), "STDLIB_V055_OK")
+
+    # Error-handling & edge-case coverage across new v0.2.5 stdlib & runtime paths
+    errSrc = """
+import xml
+import msgpack
+import cbor
+import xlsx
+import compress
+import bytes
+
+func main() {
+    errs = 0
+    bad = bytes.fromStr("not-valid-archive-or-stream")
+    try { _ = compress.lz4Decompress(bad, 1024) } catch e { errs += 1 }
+    try { _ = compress.lz4FrameDecompress(bad) } catch e { errs += 1 }
+    try { _ = compress.zstdDecompress(bad) } catch e { errs += 1 }
+    try { _ = compress.snappyDecompress(bad) } catch e { errs += 1 }
+    try { _ = compress.zipList(bad) } catch e { errs += 1 }
+    try { _ = compress.zipExtract(bad, "a") } catch e { errs += 1 }
+    try { _ = compress.tarExtract(bad, "a") } catch e { errs += 1 }
+    try { _ = msgpack.decode(bytes.fromStr("")) } catch e { errs += 1 }
+    try { _ = cbor.decode(bytes.fromStr("")) } catch e { errs += 1 }
+    try { _ = xlsx.read(bad) } catch e { errs += 1 }
+    try { _ = xlsx.readSheet(bad, "S1") } catch e { errs += 1 }
+    try { _ = xlsx.sheetNames(bad) } catch e { errs += 1 }
+    # Frozen Map.take error & take/skip negative/excess clamp
+    m = Map<str, int>(); m["k"] = 1
+    freeze m
+    try { _ = m.take("k") } catch e { errs += 1 }
+    xs = [1, 2, 3]
+    assertEq(len(xs.take(-1)), 0)
+    assertEq(len(xs.take(99)), 3)
+    assertEq(len(xs.skip(-1)), 3)
+    assertEq(len(xs.skip(99)), 0)
+    # Bytes/ByteBuf for..in with break & continue
+    b = bytes.fromStr("ABCD")
+    sumB = 0
+    for ch in b {
+        if ch == 66 { continue }
+        if ch == 68 { break }
+        sumB += ch
+    }
+    bb = bytes.buf(); bb.push(1); bb.push(2); bb.push(3)
+    sumBb = 0
+    for v in bb {
+        if v == 2 { continue }
+        if v == 3 { break }
+        sumBb += v
+    }
+    print(str(errs) + "|" + str(sumB) + "|" + str(sumBb))
+}
+"""
+    vmE = runV055Upx(errSrc, "err_v055.up")
+    assertFalse(vmE.hasError)
+    assertTrue(vmE.outputs[0].endsWith("|132|1"))
+
+    file.removeAll(tmpDir)
+}

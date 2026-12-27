@@ -398,7 +398,7 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         for ri in range(len(args)) { rargs.push(args[ri]) }
         return v05CallModMethod(vm, "Regex", mname, canon, rargs)
     }
-    if ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" {
+    if ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
         return v05CallModMethod(vm, ob.clsName, mname, canon, args)
     }
     return vNil()
@@ -425,6 +425,17 @@ func builtinCallMapMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, c
         return args[1]
     }
     if mname == "has" && len(args) >= 1 { return vBool(ob.vals.has(vm.valToStr(args[0]))) }
+    if mname == "take" && len(args) >= 1 {
+        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN: cannot mutate frozen Map"); return vNil() }
+        tk = vm.valToStr(args[0])
+        if !ob.vals.has(tk) { return vNil() }
+        tv = vClone(ob.vals[tk])
+        ob.vals.delete(tk)
+        nksT = List<str>()
+        for ki in range(len(ob.keys)) { if ob.keys[ki] != tk { nksT.push(ob.keys[ki]) } }
+        ob.keys = nksT
+        return tv
+    }
     if mname == "delete" && len(args) >= 1 {
         if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN: cannot mutate frozen Map"); return vNil() }
         dk = vm.valToStr(args[0])
@@ -519,7 +530,7 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             }
             return vNil()
         }
-        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" {
+        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
             return builtinCallStdMod(vm, ob, mname, canon, args)
         }
         mid = vm.findClassMethod(ob.clsName, mname)

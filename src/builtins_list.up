@@ -109,6 +109,90 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
         }
         return vBool(true)
     }
+    if mname == "find" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        i = 0
+        while i < len(lb.items) {
+            curItem = vClone(lb.items[i])
+            ca = List<UsVal>(); ca.push(curItem); ca.push(vInt(i))
+            r = vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if vIsTruthy(r) { return curItem }
+            i += 1
+        }
+        return vNil()
+    }
+    if (mname == "findIndex" || mname == "find_index") && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        i = 0
+        while i < len(lb.items) {
+            ca = List<UsVal>(); ca.push(vClone(lb.items[i])); ca.push(vInt(i))
+            r = vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if vIsTruthy(r) { return vInt(i) }
+            i += 1
+        }
+        return vInt(-1)
+    }
+    if (mname == "flatMap" || mname == "flat_map") && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+        outId = vm.newList()
+        if vm.hasError { return vNil() }
+        i = 0
+        while i < len(lb.items) {
+            ca = List<UsVal>(); ca.push(vClone(lb.items[i])); ca.push(vInt(i))
+            res = vm.invokeFunc(args[0].refId, ca, vNil())
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if res.kind == ValKind.VList && res.refId >= 0 {
+                sub = vm.lists[res.refId].items
+                for si in range(len(sub)) {
+                    if !vm.chargeMemBytes(16) { return vNil() }
+                    vm.lists[outId].items.push(vClone(sub[si]))
+                }
+            }
+            i += 1
+        }
+        return vListRef(outId)
+    }
+    if mname == "take" && len(args) >= 1 {
+        cnt = args[0].iv
+        if cnt < 0 { cnt = 0 }
+        if cnt > len(lb.items) { cnt = len(lb.items) }
+        outId = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(cnt) {
+            if !vm.chargeMemBytes(16) { return vNil() }
+            vm.lists[outId].items.push(vClone(lb.items[i]))
+        }
+        return vListRef(outId)
+    }
+    if mname == "skip" && len(args) >= 1 {
+        cnt = args[0].iv
+        if cnt < 0 { cnt = 0 }
+        if cnt > len(lb.items) { cnt = len(lb.items) }
+        outId = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(cnt, len(lb.items)) {
+            if !vm.chargeMemBytes(16) { return vNil() }
+            vm.lists[outId].items.push(vClone(lb.items[i]))
+        }
+        return vListRef(outId)
+    }
+    if mname == "unique" {
+        outId = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(lb.items)) {
+            if !vm.tickStep() { return vNil() }
+            el = lb.items[i]
+            dup = false
+            outIts = vm.lists[outId].items
+            for j in range(len(outIts)) {
+                if vm.valEq(outIts[j], el) { dup = true; break }
+            }
+            if !dup {
+                if !vm.chargeMemBytes(16) { return vNil() }
+                vm.lists[outId].items.push(vClone(el))
+            }
+        }
+        return vListRef(outId)
+    }
     if (mname == "includes" || mname == "contains") && len(args) >= 1 {
         for i in range(len(lb.items)) {
             if vm.valEq(lb.items[i], args[0]) { return vBool(true) }

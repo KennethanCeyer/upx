@@ -344,6 +344,9 @@ func usParseTryCatch(p: UsParser) -> int {
         p.adv()
         fb = p.parseBlock(0)
     }
+    if cb < 0 && fb < 0 && p.sc.isUpMode {
+        p.addErr("E_PARSE", "expected 'catch' or 'finally' after 'try' block", "add a `catch e { ... }` or `finally { ... }` clause", p.curTok)
+    }
     return p.addNode(NodeKind.TryCatch, evar, "", 0, tb, cb, fb, t)
 }
 

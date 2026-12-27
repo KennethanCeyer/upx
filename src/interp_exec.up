@@ -416,6 +416,32 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                     bi += clen
                     cidx += 1
                 }
+            } else if it.kind == ValKind.VBytes && it.refId >= 0 {
+                bv = vm.bytesArena[it.refId]
+                blen = bv.len()
+                for bi in range(blen) {
+                    if !vm.tickStep() { break }
+                    iterEnv = vm.newEnv(envId)
+                    if n.s2 != "" { vm.envDefine(iterEnv, n.s2, vInt(bi)) }
+                    vm.envDefine(iterEnv, n.s1, vInt(bv.get(bi)))
+                    vm.execStmt(n.c, iterEnv)
+                    if vm.sigKind == 2 { vm.sigKind = 0; break }
+                    if vm.sigKind == 3 { vm.sigKind = 0 }
+                    if vm.sigKind != 0 { break }
+                }
+            } else if it.kind == ValKind.VByteBuf && it.refId >= 0 {
+                bbv = vm.byteBufArena[it.refId]
+                bblen = bbv.len()
+                for bi in range(bblen) {
+                    if !vm.tickStep() { break }
+                    iterEnv = vm.newEnv(envId)
+                    if n.s2 != "" { vm.envDefine(iterEnv, n.s2, vInt(bi)) }
+                    vm.envDefine(iterEnv, n.s1, vInt(bbv.get(bi)))
+                    vm.execStmt(n.c, iterEnv)
+                    if vm.sigKind == 2 { vm.sigKind = 0; break }
+                    if vm.sigKind == 3 { vm.sigKind = 0 }
+                    if vm.sigKind != 0 { break }
+                }
             } else if it.kind == ValKind.VObj && it.refId >= 0 {
                 ob = vm.objs[it.refId]
                 snapKeys = List<str>()
@@ -2553,13 +2579,23 @@ func interpEvalCast(vm: UsInterp, v: UsVal, target: str, isSafe: bool) -> UsVal 
         hasIv = false
         if v.kind == ValKind.VInt { iv = v.iv; hasIv = true }
         else if v.kind == ValKind.VFloat {
-            if isFinite(v.fv) && v.fv >= -9223372036854775808.0 && v.fv < 9223372036854775808.0 {
+            loF = -9223372036854775808.0
+            hiF = 9223372036854775808.0
+            if db == "int4" { loF = -8.0; hiF = 8.0 }
+            else if db == "uint4" { loF = 0.0; hiF = 16.0 }
+            else if db == "int8" { loF = -128.0; hiF = 128.0 }
+            else if db == "uint8" || db == "byte" { loF = 0.0; hiF = 256.0 }
+            else if db == "int16" { loF = -32768.0; hiF = 32768.0 }
+            else if db == "uint16" { loF = 0.0; hiF = 65536.0 }
+            else if db == "int32" { loF = -2147483648.0; hiF = 2147483648.0 }
+            else if db == "uint32" { loF = 0.0; hiF = 4294967296.0 }
+            if isFinite(v.fv) && v.fv >= loF && v.fv < hiF {
                 iv = int(v.fv)
                 hasIv = true
             } else if isSafe {
                 return vNil()
             } else {
-                vm.raiseError("bad cast: float value out of 64-bit integer range for 'as " + db + "'")
+                vm.raiseError("bad cast: float value out of integer range for 'as " + db + "'")
                 return vNil()
             }
         } else if v.kind == ValKind.VBool {

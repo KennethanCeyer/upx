@@ -23,6 +23,10 @@ import csv
 import jsonl
 import ini
 import regex
+import xml
+import msgpack
+import cbor
+import xlsx
 import UsInterp, UsVal, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vNum, vClone from interp
 import upxCanonBuiltin from upx_types
 
@@ -809,6 +813,92 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             try { return v05PushBytes(vm, compress.zlibDecompressBounded(inB, capB)) }
             catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
+        if (canon == "lz4_compress_bytes" || canon == "lz4_compress") && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
+            try { return v05PushBytes(vm, compress.lz4CompressBytes(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "lz4_decompress" && len(args) >= 2 {
+            inB = v05AsBytes(vm, args[0])
+            capB = args[1].iv
+            if capB > 67108864 { capB = 67108864 }
+            try { return v05PushBytes(vm, compress.lz4Decompress(inB, capB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if (canon == "lz4_frame_compress_bytes" || canon == "lz4_frame_compress") && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
+            try { return v05PushBytes(vm, compress.lz4FrameCompressBytes(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "lz4_frame_decompress" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            try { return v05PushBytes(vm, compress.lz4FrameDecompress(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if (canon == "zstd_compress_bytes" || canon == "zstd_compress") && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
+            try { return v05PushBytes(vm, compress.zstdCompressBytes(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "zstd_decompress" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            try { return v05PushBytes(vm, compress.zstdDecompress(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if (canon == "snappy_compress_bytes" || canon == "snappy_compress") && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
+            try { return v05PushBytes(vm, compress.snappyCompressBytes(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "snappy_decompress" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            try { return v05PushBytes(vm, compress.snappyDecompress(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if (canon == "rle_encode_bytes" || canon == "rle_encode") && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            try { return v05PushBytes(vm, compress.rleEncode(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "rle_decode" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            try { return v05PushBytes(vm, compress.rleDecode(inB)) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "zip_list" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            try {
+                nsZ = compress.zipList(inB)
+                lidZ = vm.newList()
+                if vm.hasError { return vNil() }
+                for zi in range(len(nsZ)) { vm.lists[lidZ].items.push(vStr(nsZ[zi])) }
+                return vListRef(lidZ)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "zip_extract" && len(args) >= 2 {
+            inB = v05AsBytes(vm, args[0])
+            try { return v05PushBytes(vm, compress.zipExtract(inB, vm.valToStr(args[1]))) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "tar_list" && len(args) >= 1 {
+            inB = v05AsBytes(vm, args[0])
+            try {
+                nsT = compress.tarList(inB)
+                lidT = vm.newList()
+                if vm.hasError { return vNil() }
+                for ti in range(len(nsT)) { vm.lists[lidT].items.push(vStr(nsT[ti])) }
+                return vListRef(lidT)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "tar_extract" && len(args) >= 2 {
+            inB = v05AsBytes(vm, args[0])
+            try { return v05PushBytes(vm, compress.tarExtract(inB, vm.valToStr(args[1]))) }
+            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
         return vNil()
     }
     if clsName == "RegexMod" {
@@ -841,7 +931,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 }
                 return vListRef(lidA)
             }
-            if mname == "replace" && len(args) >= 3 {
+            if (mname == "replace" || canon == "replace_first") && len(args) >= 3 {
                 reR = regex.compile(vm.valToStr(args[0]))
                 txtR = vm.valToStr(args[1])
                 repR = vm.valToStr(args[2])
@@ -890,7 +980,28 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             if mname == "find" && len(args) >= 2 { return vStr(re.find(vm.valToStr(args[1]))) }
             if canon == "find_index" && len(args) >= 2 { return vInt(re.findIndex(vm.valToStr(args[1]))) }
             if mname == "count" && len(args) >= 2 { return vInt(re.count(vm.valToStr(args[1]))) }
+            if (mname == "replace" || canon == "replace_first") && len(args) >= 3 { return vStr(re.replaceFirst(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
             if canon == "replace_all" && len(args) >= 3 { return vStr(re.replaceAll(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
+            if canon == "find_all" && len(args) >= 2 {
+                ms = re.findAll(vm.valToStr(args[1]))
+                lidR = vm.newList()
+                if vm.hasError { return vNil() }
+                for mi in range(len(ms)) {
+                    if !vm.chargeMemBytes(len(ms[mi]) + 32) { return vNil() }
+                    vm.lists[lidR].items.push(vStr(ms[mi]))
+                }
+                return vListRef(lidR)
+            }
+            if mname == "split" && len(args) >= 2 {
+                ps = re.split(vm.valToStr(args[1]))
+                lidS2 = vm.newList()
+                if vm.hasError { return vNil() }
+                for pi in range(len(ps)) {
+                    if !vm.chargeMemBytes(len(ps[pi]) + 32) { return vNil() }
+                    vm.lists[lidS2].items.push(vStr(ps[pi]))
+                }
+                return vListRef(lidS2)
+            }
         } catch e {
             vm.raiseError("E_REGEX: " + str(e))
             return vNil()
@@ -919,14 +1030,89 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     }
     if clsName == "CsvMod" {
         try {
-            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(csv.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
-            if canon == "parse_records" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(csv.parseRecords(vm.valToStr(args[0]))); return vJsonRef(jid) }
-            if canon == "parse_typed" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(csv.parseTyped(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "parse" && len(args) >= 1 {
+                jid = len(vm.jsons)
+                if len(args) >= 2 { vm.jsons.push(csv.parse(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
+                else { vm.jsons.push(csv.parse(vm.valToStr(args[0]))) }
+                return vJsonRef(jid)
+            }
+            if canon == "parse_records" && len(args) >= 1 {
+                jid = len(vm.jsons)
+                if len(args) >= 2 { vm.jsons.push(csv.parseRecords(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
+                else { vm.jsons.push(csv.parseRecords(vm.valToStr(args[0]))) }
+                return vJsonRef(jid)
+            }
+            if canon == "parse_typed" && len(args) >= 1 {
+                jid = len(vm.jsons)
+                if len(args) >= 2 { vm.jsons.push(csv.parseTyped(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
+                else { vm.jsons.push(csv.parseTyped(vm.valToStr(args[0]))) }
+                return vJsonRef(jid)
+            }
             if canon == "parse_tsv" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(csv.parseTsv(vm.valToStr(args[0]))); return vJsonRef(jid) }
-            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(csv.stringify(vm.jsons[args[0].refId])) }
+            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 {
+                if len(args) >= 2 { return vStr(csv.stringify(vm.jsons[args[0].refId], vm.valToStr(args[1]))) }
+                return vStr(csv.stringify(vm.jsons[args[0].refId]))
+            }
             if canon == "stringify_tsv" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(csv.stringifyTsv(vm.jsons[args[0].refId])) }
         } catch e {
             vm.raiseError("E_CSV: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "XmlMod" {
+        try {
+            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(xml.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(xml.stringify(vm.jsons[args[0].refId])) }
+        } catch e {
+            vm.raiseError("E_XML: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "MsgpackMod" {
+        try {
+            if mname == "encode" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return v05PushBytes(vm, msgpack.encode(vm.jsons[args[0].refId])) }
+            if mname == "decode" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(msgpack.decode(v05AsBytes(vm, args[0]))); return vJsonRef(jid) }
+        } catch e {
+            vm.raiseError("E_MSGPACK: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "CborMod" {
+        try {
+            if mname == "encode" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return v05PushBytes(vm, cbor.encode(vm.jsons[args[0].refId])) }
+            if mname == "decode" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(cbor.decode(v05AsBytes(vm, args[0]))); return vJsonRef(jid) }
+        } catch e {
+            vm.raiseError("E_CBOR: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "XlsxMod" {
+        try {
+            if mname == "read" && len(args) >= 1 {
+                jid = len(vm.jsons); vm.jsons.push(xlsx.read(v05AsBytes(vm, args[0]))); return vJsonRef(jid)
+            }
+            if canon == "read_sheet" && len(args) >= 2 {
+                jid = len(vm.jsons); vm.jsons.push(xlsx.readSheet(v05AsBytes(vm, args[0]), vm.valToStr(args[1]))); return vJsonRef(jid)
+            }
+            if canon == "sheet_names" && len(args) >= 1 {
+                nsX = xlsx.sheetNames(v05AsBytes(vm, args[0]))
+                lidX = vm.newList()
+                if vm.hasError { return vNil() }
+                for xi in range(len(nsX)) { vm.lists[lidX].items.push(vStr(nsX[xi])) }
+                return vListRef(lidX)
+            }
+            if mname == "write" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 {
+                return v05PushBytes(vm, xlsx.write(vm.jsons[args[0].refId]))
+            }
+            if canon == "write_sheet" && len(args) >= 2 && args[1].kind == ValKind.VJson && args[1].refId >= 0 {
+                return v05PushBytes(vm, xlsx.writeSheet(vm.valToStr(args[0]), vm.jsons[args[1].refId]))
+            }
+        } catch e {
+            vm.raiseError("E_XLSX: " + str(e))
             return vNil()
         }
         return vNil()
