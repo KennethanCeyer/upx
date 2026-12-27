@@ -365,8 +365,12 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
                     vm.raiseError("E_SANDBOX: time.sleepSec is disallowed in sandboxed mode")
                     return vNil()
                 }
-                msS = int(vNum(args[0]) * 1000.0)
-                if msS > 0 { time.sleepMs(msS) }
+                secF = vNum(args[0])
+                if secF == secF && secF > 0.0 {
+                    if secF > 86400.0 { secF = 86400.0 }
+                    msS = int(secF * 1000.0)
+                    if msS > 0 { time.sleepMs(msS) }
+                }
             }
             return vNil()
         }
@@ -475,7 +479,11 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
                     if len(args) == 0 { return vInt(len(its)) }
                     cntG = 0
                     for gi in range(len(its)) {
-                        if args[0].kind == ValKind.VFunc && vIsTruthy(vm.invokeFunc(args[0].refId, [its[gi]], vNil())) { cntG += 1 }
+                        if args[0].kind == ValKind.VFunc {
+                            pvG = vm.invokeFunc(args[0].refId, [its[gi]], vNil())
+                            if vm.sigKind != 0 || vm.hasError { return vNil() }
+                            if vIsTruthy(pvG) { cntG += 1 }
+                        }
                     }
                     return vInt(cntG)
                 }
@@ -488,7 +496,10 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
                     bestI = 0
                     for gi in range(len(its)) {
                         ivG = its[gi]
-                        if len(args) >= 1 && args[0].kind == ValKind.VFunc { ivG = vm.invokeFunc(args[0].refId, [its[gi]], vNil()) }
+                        if len(args) >= 1 && args[0].kind == ValKind.VFunc {
+                            ivG = vm.invokeFunc(args[0].refId, [its[gi]], vNil())
+                            if vm.sigKind != 0 || vm.hasError { return vNil() }
+                        }
                         if ivG.kind != ValKind.VInt { allInt = false }
                         nvG = vNum(ivG)
                         sumF += nvG
@@ -559,6 +570,11 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
             if vm.hasError { return vNil() }
             for ki in range(len(ks)) { vm.lists[lid].items.push(vStr(ks[ki])) }
             return vListRef(lid)
+        }
+        isMutJson = canon == "set_str" || canon == "set_int" || canon == "set_float" || canon == "set_bool" || canon == "set" || canon == "push_str" || canon == "push_int" || canon == "push_float" || canon == "push_bool" || canon == "push"
+        if isMutJson && recv.frozen {
+            vm.raiseError("E_FROZEN: cannot mutate frozen Json")
+            return vNil()
         }
         if canon == "set_str" && len(args) >= 2 { jv.setStr(vm.valToStr(args[0]), vm.valToStr(args[1])); return recv }
         if canon == "set_int" && len(args) >= 2 { jv.setInt(vm.valToStr(args[0]), args[1].iv); return recv }

@@ -64,6 +64,15 @@ func v05CheckBytesRange(vm: UsInterp, bLen: int, off: int, width: int, opName: s
     return true
 }
 
+## Bounds-checks an element-indexed typed Bytes access (`idx * elemWidth`) without signed int64 multiplication overflow.
+func v05CheckBytesElem(vm: UsInterp, bLen: int, idx: int, elemWidth: int, opName: str) -> bool {
+    if idx < 0 || elemWidth <= 0 || idx >= bLen / elemWidth {
+        vm.raiseError("E_BOUNDS: " + opName + " index out of bounds")
+        return false
+    }
+    return true
+}
+
 ## Dispatches Bytes instance methods matching up v0.5.0.
 func v05CallBytesMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
     b = vm.bytesArena[recv.refId]
@@ -161,18 +170,18 @@ func v05CallBytesMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args:
     if canon == "read_f64_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.readF64Le") { return vNil() }; return vFloat(b.readF64Le(args[0].iv)) }
     if canon == "write_f64_be" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.writeF64Be") { return vNil() }; _ = b.writeF64Be(args[0].iv, vNum(args[1])); return recv }
     if canon == "read_f64_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv, 8, "Bytes.readF64Be") { return vNil() }; return vFloat(b.readF64Be(args[0].iv)) }
-    if canon == "set_u16" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 2, 2, "Bytes.setU16") { return vNil() }; _ = b.setU16(args[0].iv, args[1].iv); return recv }
-    if canon == "get_u16" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 2, 2, "Bytes.getU16") { return vNil() }; return vInt(b.getU16(args[0].iv)) }
-    if canon == "set_i16" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 2, 2, "Bytes.setI16") { return vNil() }; _ = b.setI16(args[0].iv, args[1].iv); return recv }
-    if canon == "get_i16" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 2, 2, "Bytes.getI16") { return vNil() }; return vInt(b.getI16(args[0].iv)) }
-    if canon == "set_f32" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 4, 4, "Bytes.setF32") { return vNil() }; _ = b.setF32(args[0].iv, vNum(args[1])); return recv }
-    if canon == "get_f32" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 4, 4, "Bytes.getF32") { return vNil() }; return vFloat(b.getF32(args[0].iv)) }
-    if canon == "set_f64" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 8, 8, "Bytes.setF64") { return vNil() }; _ = b.setF64(args[0].iv, vNum(args[1])); return recv }
-    if canon == "get_f64" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 8, 8, "Bytes.getF64") { return vNil() }; return vFloat(b.getF64(args[0].iv)) }
-    if canon == "set_u32" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 4, 4, "Bytes.setU32") { return vNil() }; _ = b.setU32(args[0].iv, args[1].iv); return recv }
-    if canon == "get_u32" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 4, 4, "Bytes.getU32") { return vNil() }; return vInt(b.getU32(args[0].iv)) }
-    if canon == "set_i32" && len(args) >= 2 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 4, 4, "Bytes.setI32") { return vNil() }; _ = b.setI32(args[0].iv, args[1].iv); return recv }
-    if canon == "get_i32" && len(args) >= 1 { if !v05CheckBytesRange(vm, bLen, args[0].iv * 4, 4, "Bytes.getI32") { return vNil() }; return vInt(b.getI32(args[0].iv)) }
+    if canon == "set_u16" && len(args) >= 2 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 2, "Bytes.setU16") { return vNil() }; _ = b.setU16(args[0].iv, args[1].iv); return recv }
+    if canon == "get_u16" && len(args) >= 1 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 2, "Bytes.getU16") { return vNil() }; return vInt(b.getU16(args[0].iv)) }
+    if canon == "set_i16" && len(args) >= 2 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 2, "Bytes.setI16") { return vNil() }; _ = b.setI16(args[0].iv, args[1].iv); return recv }
+    if canon == "get_i16" && len(args) >= 1 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 2, "Bytes.getI16") { return vNil() }; return vInt(b.getI16(args[0].iv)) }
+    if canon == "set_f32" && len(args) >= 2 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 4, "Bytes.setF32") { return vNil() }; _ = b.setF32(args[0].iv, vNum(args[1])); return recv }
+    if canon == "get_f32" && len(args) >= 1 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 4, "Bytes.getF32") { return vNil() }; return vFloat(b.getF32(args[0].iv)) }
+    if canon == "set_f64" && len(args) >= 2 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 8, "Bytes.setF64") { return vNil() }; _ = b.setF64(args[0].iv, vNum(args[1])); return recv }
+    if canon == "get_f64" && len(args) >= 1 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 8, "Bytes.getF64") { return vNil() }; return vFloat(b.getF64(args[0].iv)) }
+    if canon == "set_u32" && len(args) >= 2 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 4, "Bytes.setU32") { return vNil() }; _ = b.setU32(args[0].iv, args[1].iv); return recv }
+    if canon == "get_u32" && len(args) >= 1 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 4, "Bytes.getU32") { return vNil() }; return vInt(b.getU32(args[0].iv)) }
+    if canon == "set_i32" && len(args) >= 2 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 4, "Bytes.setI32") { return vNil() }; _ = b.setI32(args[0].iv, args[1].iv); return recv }
+    if canon == "get_i32" && len(args) >= 1 { if !v05CheckBytesElem(vm, bLen, args[0].iv, 4, "Bytes.getI32") { return vNil() }; return vInt(b.getI32(args[0].iv)) }
     return vNil()
 }
 
@@ -194,7 +203,11 @@ func v05CallByteBufMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         if ex > 0 && !vm.chargeMemBytes(ex) { return vNil() }
         _ = bb.reserve(ex); return recv
     }
-    if mname == "truncate" && len(args) >= 1 { _ = bb.truncate(args[0].iv); return recv }
+    if mname == "truncate" && len(args) >= 1 {
+        tLen = args[0].iv
+        if tLen < 0 { tLen = 0 }
+        _ = bb.truncate(tLen); return recv
+    }
     if mname == "get" && len(args) >= 1 {
         if !v05CheckBytesRange(vm, bbLen, args[0].iv, 1, "ByteBuf.get") { return vNil() }
         return vInt(bb.get(args[0].iv))
@@ -765,8 +778,17 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "zlib_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.zlibDecompress(inB).toStr()) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            if inB.len() > 67108864 || (vm.policy.maxMemoryBytes > 0 && inB.len() > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: zlibDecompressStr input exceeds memory limit")
+                return vNil()
+            }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.zlibDecompressBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return vStr(outB.toStr())
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "zlib_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -806,10 +828,12 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 if vm.hasError { return vNil() }
                 posA = 0
                 while posA <= len(txtA) {
+                    if !vm.tickStep() { return vNil() }
                     subA = txtA.readN(posA, len(txtA) - posA).toStr()
                     idxA = reA.findIndex(subA)
                     if idxA < 0 { break }
                     mA = reA.find(subA)
+                    if !vm.chargeMemBytes(len(mA) + 32) { return vNil() }
                     vm.lists[lidA].items.push(vStr(mA))
                     advA = len(mA)
                     if advA <= 0 { advA = 1 }
@@ -834,13 +858,17 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 if vm.hasError { return vNil() }
                 posS = 0
                 while posS <= len(txtS) {
+                    if !vm.tickStep() { return vNil() }
                     subS = txtS.readN(posS, len(txtS) - posS).toStr()
                     idxS = reS.findIndex(subS)
                     if idxS < 0 {
+                        if !vm.chargeMemBytes(len(subS) + 32) { return vNil() }
                         vm.lists[lidS].items.push(vStr(subS))
                         break
                     }
-                    vm.lists[lidS].items.push(vStr(subS.readN(0, idxS).toStr()))
+                    segS = subS.readN(0, idxS).toStr()
+                    if !vm.chargeMemBytes(len(segS) + 32) { return vNil() }
+                    vm.lists[lidS].items.push(vStr(segS))
                     mS = reS.find(subS)
                     advS = len(mS)
                     if advS <= 0 { advS = 1 }
@@ -1214,7 +1242,9 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 return vNil()
             }
             try {
-                resp1 = http.getUrl(u1)
+                tmo1 = 30000
+                if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmo1 { tmo1 = vm.policy.maxTimeMs }
+                resp1 = http.getUrl(u1, Map<str, str>(), tmo1)
                 if !vm.chargeMemBytes(resp1.bodyBytes().len() + 64) { return vNil() }
                 hid = len(vm.httpRespArena)
                 vm.httpRespArena.push(resp1)
@@ -1231,7 +1261,9 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 return vNil()
             }
             try {
-                resp2 = http.postUrl(u2, vm.valToStr(args[1]))
+                tmo2 = 30000
+                if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmo2 { tmo2 = vm.policy.maxTimeMs }
+                resp2 = http.postUrl(u2, vm.valToStr(args[1]), Map<str, str>(), tmo2)
                 if !vm.chargeMemBytes(resp2.bodyBytes().len() + 64) { return vNil() }
                 hid = len(vm.httpRespArena)
                 vm.httpRespArena.push(resp2)

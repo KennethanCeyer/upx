@@ -61,6 +61,7 @@ func tick(v: int) -> int {
     for k in range(n) {
         total += eng.callInt("tick", k)
     }
+    eng.close()
     return total
 }
 
@@ -123,6 +124,45 @@ test "memory leak: frontend, bytecode VM, JIT, UpEngine, interpreter, and studio
         assertEq(runVmAndJitRound(5), 25)
         assertEq(runInterpRound(), "20:A:90")
         assertTrue(runStudioBridgeRound())
+    }
+    assertEq(memLive(), base)
+}
+
+## Runs error-path rounds across parse error, typecheck error, div-zero, sandbox fuel, and try/catch unwind.
+func runErrorPathRound() -> int {
+    hits = 0
+    pBad = usParseSource("func broken( { { x = 1 + }", "leak_bad.up")
+    if len(pBad.errs) > 0 || len(pBad.diags) > 0 { hits += 1 }
+    pTy = usParseSource("func f(x: int) -> int { return \"nope\" }\n", "leak_ty.up")
+    reg = TypeRegistry()
+    ds = usCheckProgram(pTy, reg)
+    if len(ds) > 0 { hits += 1 }
+    pDiv = usParseSource("func main() { z = 0; print(10 / z) }\n", "leak_div.up")
+    bcDiv = bcCompileProgram(pDiv, "leak_div.up")
+    if bcDiv.ok {
+        outs1 = List<str>()
+        e1 = bcRun(bcDiv, sandboxStrict(), outs1)
+        if e1 != "" { hits += 1 }
+        outs2 = List<str>()
+        jr = jitRun(bcDiv, sandboxStrict(), outs2)
+        if !jr.supported || jr.err != "" { hits += 1 }
+    }
+    vm1 = UsInterp("func main() { try { throw \"err\" } catch e { print(str(e)) } finally { x = 1 } }\n", "leak_try.up", sandboxStrict())
+    vm1.runProgram()
+    if !vm1.hasError && len(vm1.outputs) == 1 { hits += 1 }
+    polFuel = sandboxStrict()
+    polFuel.maxSteps = 50
+    vm2 = UsInterp("func main() { while true { x = 1 } }\n", "leak_fuel.up", polFuel)
+    vm2.runProgram()
+    if vm2.hasError { hits += 1 }
+    return hits
+}
+
+test "memory leak: error paths (parse/type errors, VM/JIT traps, sandbox fuel, try/catch unwind) leak zero objects" {
+    assertEq(runErrorPathRound(), 6)
+    base = memLive()
+    for _ in range(5) {
+        assertEq(runErrorPathRound(), 6)
     }
     assertEq(memLive(), base)
 }

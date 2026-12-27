@@ -1,0 +1,325 @@
+# Aggressive Extreme Hardening Suite (v3) for `upx` (Frontend, Interpreter, Bytecode VM, FastVM, JIT, Sandbox).
+# Attacks:
+# 1. Signed int64 multiplication overflow -> OOB memory access in Bytes typed accessors (`1 << 61`, `1 << 62`, `1 << 63`)
+# 2. Format specifier width OOM / O(N^2) DoS bombs under sandboxStrict()
+# 3. Zip-bomb / memory caps in `compress.zlibDecompressStr` & fuel/memory caps in `regex.findAll` / `regex.split`
+# 4. Post-`E_SANDBOX` execution halt across Ternary, PipeExpr, RangeExpr, SwitchStmt, MatchStmt, UpQueryGroup
+# 5. Windows FS sandbox escape (`C:\Windows\win.ini`, `//server/share`) and `@embed` Windows device paths (`CON`, `NUL`, `COM1`, `\\.\...`)
+# 6. Generic class casts (`b as Box<int>`), transitive interface hierarchies (`ILeaf -> IMid -> IBase`),
+#    `as object` primitive rejection, parenthesized `freeze (bytesVal)` / `freeze jsonObj`, `UpEngine.call` 0-arg `-> float`
+# 7. 3-way differential parity (Interp vs BcVM vs JIT vs FastVM) on huge float `//`, NaN, Inf, `[1] == [1.0]`, and error-stack preservation in `finally`/`with`
+
+import time
+import usParseSource from upx_parser
+import TypeRegistry from upx_d_type
+import usCheckProgram from upx_types
+import sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRun from bytecode
+import jitRun from jit
+import UsVal, UsInterp, UpEngine from interp
+import fastCompileUp, fastRunVm from upx_fast
+
+test "adversarial v3 upx overflow: Bytes typed accessor int64 multiplication overflow & ByteBuf truncate" {
+    src = """
+import bytes
+func main() {
+    b = bytes.alloc(16)
+    hits = 0
+    # (1 << 61) * 8 overflows signed int64 to 0 — MUST be caught by E_BOUNDS, never OOB read/write!
+    big61 = 2305843009213693952
+    big62 = 4611686018427387904
+    neg1 = -1
+    try { _ = b.getF64(big61) } catch e { hits += 1 }
+    try { _ = b.setF64(big61, 1.0) } catch e { hits += 1 }
+    try { _ = b.getF32(big62) } catch e { hits += 1 }
+    try { _ = b.setF32(big62, 1.0) } catch e { hits += 1 }
+    try { _ = b.getU32(big62) } catch e { hits += 1 }
+    try { _ = b.setU32(big62, 1) } catch e { hits += 1 }
+    try { _ = b.getI32(big62) } catch e { hits += 1 }
+    try { _ = b.setI32(big62, 1) } catch e { hits += 1 }
+    try { _ = b.getU16(big62) } catch e { hits += 1 }
+    try { _ = b.setU16(big62, 1) } catch e { hits += 1 }
+    try { _ = b.getI16(big62) } catch e { hits += 1 }
+    try { _ = b.setI16(big62, 1) } catch e { hits += 1 }
+    try { _ = b.getF64(neg1) } catch e { hits += 1 }
+    try { _ = b.getF64(2) } catch e { hits += 1 }
+    # Valid access still works
+    _ = b.setF64(0, 3.25)
+    _ = b.setU32(2, 0x12345678)
+    # Negative ByteBuf.truncate clamps cleanly to 0
+    bb = bytes.buf(8)
+    bb.push(65)
+    bb.push(66)
+    bb.truncate(-10)
+    print(str(hits) + ":" + str(b.getF64(0)) + ":" + str(b.getU32(2)) + ":" + str(bb.len()))
+}
+"""
+    vm = UsInterp(src, "v3_bytes_ovf.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 1)
+    assertEq(vm.outputs[0], "14:3.25:305419896:0")
+}
+
+test "adversarial v3 upx DoS: format width OOM bomb, regex fuel cap, and zlibDecompressStr zip-bomb" {
+    # 1. Template / format width OOM bomb must abort instantly with E_SANDBOX_MEM (never hang or OOM)
+    bombs = [
+        "func main() { s = `{1:>999999999}`; print(len(s)) }\n",
+        "func main() { s = `{1:0999999999}`; print(len(s)) }\n",
+        "func main() { s = `{\"x\":^999999999}`; print(len(s)) }\n",
+        "func main() { s = `{1:99999999999999999999999999}`; print(len(s)) }\n",
+    ]
+    for bi in range(len(bombs)) {
+        pol = sandboxStrict()
+        pol.maxSteps = 500
+        pol.maxTimeMs = 200
+        pol.maxMemoryBytes = 65536
+        t0 = time.nowMs()
+        vm = UsInterp(bombs[bi], "v3_fmt_bomb_" + str(bi) + ".up", pol)
+        vm.runProgram()
+        assertLt(time.nowMs() - t0, 1000)
+        assertTrue(vm.hasError)
+        assertTrue(vm.errMsg.startsWith("E_SANDBOX_MEM"))
+    }
+
+    # 2. regex.findAll & regex.split must obey sandbox maxSteps fuel budget
+    polRe = sandboxStrict()
+    polRe.maxSteps = 120
+    vmRe1 = UsInterp("import regex\nfunc main() { s = \"a\".repeat(5000); _ = regex.findAll(\"a\", s) }\n", "v3_re1.up", polRe)
+    vmRe1.runProgram()
+    assertTrue(vmRe1.hasError)
+    assertTrue(vmRe1.errMsg.startsWith("E_SANDBOX"))
+
+    polRe2 = sandboxStrict()
+    polRe2.maxSteps = 120
+    vmRe2 = UsInterp("import regex\nfunc main() { s = \"a,\".repeat(5000); _ = regex.split(\",\", s) }\n", "v3_re2.up", polRe2)
+    vmRe2.runProgram()
+    assertTrue(vmRe2.hasError)
+    assertTrue(vmRe2.errMsg.startsWith("E_SANDBOX"))
+
+    # 3. compress.zlibDecompressStr must enforce maxMemoryBytes cap (zip-bomb defense)
+    polZ = sandboxStrict()
+    polZ.maxMemoryBytes = 2048
+    vmZ = UsInterp("""
+import compress
+import bytes
+func main() {
+    big = "A".repeat(4000)
+    z = compress.zlibCompressBytes(bytes.fromStr(big))
+    _ = compress.zlibDecompressStr(z)
+}
+""", "v3_zbomb.up", polZ)
+    vmZ.runProgram()
+    assertTrue(vmZ.hasError)
+    assertTrue(vmZ.errMsg.startsWith("E_SANDBOX_MEM") || vmZ.errMsg.startsWith("E_COMPRESS"))
+}
+
+test "adversarial v3 upx sandbox: immediate halt after E_SANDBOX across Ternary, Pipe, Range, Switch, Match, UpQuery" {
+    # Every construct MUST halt immediately when its condition/operand raises E_SANDBOX (never run sibling print!)
+    # Note: `file` is pre-registered as a global module object, so calling `file.readAll(...)` triggers E_SANDBOX inside the expression itself.
+    cases = [
+        "func main() { _ = file.readAll(\"/etc/passwd\") ? print(\"ESCAPED\") : print(\"ESCAPED\") }\n",
+        "func f(x: any) { print(\"ESCAPED\") }\nfunc main() { _ = file.readAll(\"/etc/passwd\") |> f }\n",
+        "func badSide() -> int { print(\"ESCAPED\"); return 1 }\nfunc main() { xs = len(file.readAll(\"/etc/passwd\"))..badSide(); print(len(xs)) }\n",
+        "func main() { switch (1) { case file.readAll(\"/etc/passwd\"): print(\"ESCAPED\") default: print(\"ESCAPED\") } }\n",
+        "func main() { match 1 { x if file.readAll(\"/etc/passwd\") => print(\"ESCAPED\") _ => print(\"ESCAPED\") } }\n",
+        "func main() { xs = [1, 2]; gs = from x in xs groupby x into g select g.count((v: int) => { _ = file.readAll(\"/etc/passwd\"); print(\"ESCAPED\"); return true }) }\n",
+    ]
+    for ci in range(len(cases)) {
+        vm = UsInterp(cases[ci], "v3_sbx_halt_" + str(ci) + ".up", sandboxStrict())
+        vm.runProgram()
+        assertTrue(vm.hasError)
+        assertTrue(vm.errMsg.startsWith("E_SANDBOX"))
+        assertEq(len(vm.outputs), 0)
+    }
+
+    # Windows FS sandbox escape defense when allowedFsRoots contains "."
+    polFs = sandboxStrict()
+    polFs.allowFs = true
+    polFs.allowedFsRoots.push(".")
+    assertFalse(polFs.canAccessPath("C:\\Windows\\win.ini", false))
+    assertFalse(polFs.canAccessPath("C:/Windows/System32/drivers/etc/hosts", false))
+    assertFalse(polFs.canAccessPath("d:/secret.txt", true))
+    assertFalse(polFs.canAccessPath("//evil-server/share/file.txt", false))
+    assertFalse(polFs.canAccessPath("\\\\evil-server\\share\\file.txt", false))
+    assertFalse(polFs.canAccessPath("../outside.txt", false))
+    assertTrue(polFs.canAccessPath("local_safe.txt", false))
+
+    # @embed / @embedBytes Windows device path blocking
+    devPaths = ["CON", "NUL", "PRN", "AUX", "COM1", "LPT9", "sub/nul.txt", "\\\\\\\\.\\\\PhysicalDrive0", "//./NUL"]
+    for di in range(len(devPaths)) {
+        pDev = usParseSource("func main() { x = @embed(\"" + devPaths[di] + "\") }\n", "v3_dev_" + str(di) + ".up")
+        assertGt(len(pDev.diags) + len(pDev.errs), 0)
+    }
+}
+
+test "adversarial v3 upx types & casting: generic casts, transitive interfaces, as object, freeze aliases, and JIT 0-arg float" {
+    src = """
+import bytes
+import json
+
+interface IBase { func id() -> int }
+interface IMid : IBase { func tag() -> str }
+interface ILeaf : IMid { func leaf() -> int }
+
+class LeafImpl : ILeaf {
+    v: int
+    func init(v: int) { this.v = v }
+    func id() -> int { return this.v }
+    func tag() -> str { return "leaf" }
+    func leaf() -> int { return this.v * 2 }
+}
+
+class Unrelated { x: int; func init(x: int) { this.x = x } }
+class Box<T> { val: T; func init(v: T) { this.val = v } }
+class Other<T> { val: T; func init(v: T) { this.val = v } }
+
+func main() {
+    # 1. Generic class cast `as` & `as?` (matching `is`)
+    b = Box<int>(42)
+    assert(b is Box<int>)
+    b2 = b as Box<int>
+    b3 = b as? Box<int>
+    assert(b2.val == 42 && b3 != nil && b3.val == 42)
+    assert((b as? Other<int>) == nil)
+    badGenCast = false
+    try { _ = b as Other<int> } catch e { badGenCast = true }
+    assert(badGenCast)
+
+    # 2. Transitive interface inheritance (`LeafImpl -> ILeaf -> IMid -> IBase`)
+    lf = LeafImpl(9)
+    assert(lf is ILeaf)
+    assert(lf is IMid)
+    assert(lf is IBase)
+    asBase = lf as IBase
+    assert(asBase.id() == 9)
+    u = Unrelated(1)
+    assert(!(u is IBase))
+    assert((u as? IBase) == nil)
+    badIfCast = false
+    try { _ = u as IBase } catch e { badIfCast = true }
+    assert(badIfCast)
+
+    # 3. `as object` rejects primitives, accepts objects/lists
+    objErrs = 0
+    try { _ = 42 as object } catch e { objErrs += 1 }
+    try { _ = "hi" as object } catch e { objErrs += 1 }
+    try { _ = true as object } catch e { objErrs += 1 }
+    assert(objErrs == 3)
+    assert((42 as? object) == nil)
+    assert((lf as object) != nil)
+
+    # 4. Parenthesized `freeze (b)` aliases for Bytes, ByteBuf, and frozen Json
+    raw = bytes.alloc(4)
+    rawAlias = raw
+    _ = freeze (raw)
+    frzErrs = 0
+    try { _ = rawAlias.set(0, 1) } catch e { frzErrs += 1 }
+    bb = bytes.buf(4)
+    bbAlias = bb
+    _ = freeze (bb)
+    try { _ = bbAlias.push(1) } catch e { frzErrs += 1 }
+    j = json.object()
+    jf = freeze (j)
+    try { _ = jf.setStr("k", "v") } catch e { frzErrs += 1 }
+    assert(frzErrs == 3)
+    print("OK")
+}
+"""
+    vm = UsInterp(src, "v3_types_cast.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 1)
+    assertEq(vm.outputs[0], "OK")
+
+    # 5. UpEngine.call 0-arg `-> float` JIT invocation + clean eng.close()
+    eng = UpEngine("func getPi() -> float { return 3.14159265 }\nfunc getSeven() -> int { return 7 }\n", "v3_jit_f0.up", sandboxStrict())
+    vPi = eng.call("getPi", List<UsVal>())
+    v7 = eng.call("getSeven", List<UsVal>())
+    eng.close()
+    assertFalse(eng.vm.hasError)
+    assertTrue(vPi.fv > 3.14159 && vPi.fv < 3.14160)
+    assertEq(v7.iv, 7)
+}
+
+test "adversarial v3 upx differential parity: float //, [1]==[1.0], finally errStack, and malformed matrix" {
+    # 1. Float floor-division `//` parity across Interp, BcVM, JIT, FastVM (huge floats, negatives, NaN)
+    srcDiv = """
+func main() {
+    a = 1e308 // 1.0
+    b = -7.5 // 2.0
+    c = 7.5 // -2.0
+    d = Math.sqrt(-1.0) // 1.0
+    print(str(a > 1e300) + ":" + str(b) + ":" + str(c) + ":" + str(d != d))
+}
+"""
+    vmD = UsInterp(srcDiv, "v3_fdiv.up", sandboxStrict())
+    vmD.runProgram()
+    assertFalse(vmD.hasError)
+    assertEq(len(vmD.outputs), 1)
+
+    pD = usParseSource(srcDiv, "v3_fdiv.up")
+    bcD = bcCompileProgram(pD, "v3_fdiv.up")
+    if bcD.ok {
+        outsBc = List<str>()
+        assertEq(bcRun(bcD, sandboxStrict(), outsBc), "")
+        assertEq(outsBc[0], vmD.outputs[0])
+        outsJit = List<str>()
+        jrD = jitRun(bcD, sandboxStrict(), outsJit)
+        if jrD.supported && jrD.err == "" {
+            assertEq(outsJit[0], vmD.outputs[0])
+        }
+    }
+
+    # 2. FastVM `[1] == [1.0]` parity with UsInterp and BcVM
+    srcEq = """
+func main() {
+    a = [1, 2, 3]
+    b = [1.0, 2.0, 3.0]
+    print(str(a == b) + ":" + str(a != b))
+}
+"""
+    vmE = UsInterp(srcEq, "v3_eq.up", sandboxStrict())
+    vmE.runProgram()
+    assertFalse(vmE.hasError)
+    assertEq(vmE.outputs[0], "true:false")
+    fpE = fastCompileUp(srcEq)
+    if fpE.ok {
+        outsFast = List<str>()
+        fErr = fastRunVm(fpE, sandboxStrict(), outsFast)
+        assertEq(fErr, "")
+        assertEq(outsFast[0], "true:false")
+    }
+
+    # 3. TryCatch `finally` preserves original `errStack` on runtime error
+    srcFin = """
+func inner() { z = 0; _ = 1 / z }
+func outer() {
+    try { inner() } finally { clean = 1 }
+}
+func main() { outer() }
+"""
+    vmF = UsInterp(srcFin, "v3_fin_stack.up", sandboxStrict())
+    vmF.runProgram()
+    assertTrue(vmF.hasError)
+    assertTrue(vmF.errMsg.contains("E_DIV_ZERO"))
+    assertGt(len(vmF.errStack), 0)
+
+    # 4. Malformed syntax torture matrix across both UsParser and FastCompiler (must never crash/hang)
+    badProgs = [
+        "func main() { a = 1 + }",
+        "func main() { if true { }",
+        "enum E { A = - }",
+        "class C : { func m( }",
+        "func main() { match x { 1 => } }",
+        "func main() { s = `unterminated {1+2` }",
+        "func main() { x = 9999999999999999999999999999 }",
+        "func main() { for x in range(5) |> rev { } }",
+    ]
+    for bi in range(len(badProgs)) {
+        pB = usParseSource(badProgs[bi], "v3_bad_" + str(bi) + ".up")
+        regB = TypeRegistry()
+        _ = usCheckProgram(pB, regB)
+        _ = fastCompileUp(badProgs[bi])
+    }
+}

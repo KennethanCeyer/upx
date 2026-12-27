@@ -737,6 +737,7 @@ class UsInterp {
 
     ## Performs tick step on UsInterp and returns bool.
     func tickStep() -> bool {
+        if this.hasError { return false }
         this.steps += 1
         if this.policy.maxSteps > 0 && this.steps > this.policy.maxSteps {
             this.raiseError("E_SANDBOX_FUEL: script exceeded maxSteps (" + str(this.policy.maxSteps) + ")")
@@ -1171,7 +1172,7 @@ class UpEngine {
         if this.jitMod.hasFn(fnName, argc) {
             rt = this.jitMod.fnRetTy[fnName]
             if argc == 0 {
-                raw = this.jitMod.callInt0(fnName)
+                raw = this.jitMod.callRaw0(fnName)
                 if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
                 return this.wrapJitRet(rt, raw)
             }

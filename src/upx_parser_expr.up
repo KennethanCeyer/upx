@@ -1714,7 +1714,15 @@ func usParsePrimary(p: UsParser) -> int {
             }
             normP = cleanSegs.join("/")
             if isAbsNorm { normP = "/" + normP }
-            isSpecial = normP == "" || normP == "/" || normP == "/dev" || normP.startsWith("/dev/") || normP == "/proc" || normP.startsWith("/proc/") || normP == "/sys" || normP.startsWith("/sys/")
+            isSpecial = normP == "" || normP == "/" || normP == "/dev" || normP.startsWith("/dev/") || normP == "/proc" || normP.startsWith("/proc/") || normP == "/sys" || normP.startsWith("/sys/") || normSrc.startsWith("//./") || normSrc.startsWith("//?/")
+            if !isSpecial && len(cleanSegs) > 0 {
+                lastSeg = cleanSegs[len(cleanSegs) - 1].toUpper()
+                dotPosD = lastSeg.indexOf(".")
+                if dotPosD > 0 { lastSeg = lastSeg.slice(0, dotPosD) }
+                if lastSeg == "CON" || lastSeg == "NUL" || lastSeg == "PRN" || lastSeg == "AUX" || lastSeg == "CONIN$" || lastSeg == "CONOUT$" || (len(lastSeg) == 4 && (lastSeg.startsWith("COM") || lastSeg.startsWith("LPT")) && lastSeg.byteAt(3) >= 49 && lastSeg.byteAt(3) <= 57) {
+                    isSpecial = true
+                }
+            }
             if isSpecial {
                 p.addErr("E_EMBED_NOT_FOUND", "embedded asset must be a regular file: '" + fullP + "'", "embed only regular project asset files", t)
                 if en == "embed" { return p.addNode(NodeKind.StrLit, "", "", 0, -1, -1, -1, t) }

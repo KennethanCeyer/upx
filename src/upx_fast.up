@@ -1662,6 +1662,26 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
                     }
                 }
                 if op == FOP_EQ { res = eqL } else { res = !eqL }
+            } else if ((kb == 5 && kc == 6) || (kb == 6 && kc == 5)) && (op == FOP_EQ || op == FOP_NE) {
+                if kb == 5 {
+                    laI = intLists[regsI[ib]]; lbF = fltLists[regsI[ic]]
+                    eqL = len(laI) == len(lbF)
+                    if eqL {
+                        for li in range(len(laI)) {
+                            if float(laI[li]) != lbF[li] { eqL = false; break }
+                        }
+                    }
+                    if op == FOP_EQ { res = eqL } else { res = !eqL }
+                } else {
+                    laF = fltLists[regsI[ib]]; lbI = intLists[regsI[ic]]
+                    eqL = len(laF) == len(lbI)
+                    if eqL {
+                        for li in range(len(laF)) {
+                            if laF[li] != float(lbI[li]) { eqL = false; break }
+                        }
+                    }
+                    if op == FOP_EQ { res = eqL } else { res = !eqL }
+                }
             } else if (op == FOP_EQ || op == FOP_NE) && kb != kc {
                 res = (op == FOP_NE)
             } else if kb == 0 && kc == 0 && (op == FOP_EQ || op == FOP_NE) {
@@ -1733,6 +1753,7 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         }
         if op == FOP_FOR_STEP {
             ia = fp + a; ib = fp + b
+            if regsK[ia] != 1 || regsK[ib] != 1 { return "E_TYPE: range loop bounds must be integers" }
             if regsI[ia] == 9223372036854775807 { continue }
             nv = regsI[ia] + 1
             regsK[ia] = 1

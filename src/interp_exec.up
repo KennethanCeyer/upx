@@ -62,6 +62,10 @@ func interpHoistDecl(vm: UsInterp, nid: int, envId: int) -> nil {
         }
         return
     }
+    if n.kind == UsNode.InterfaceDecl {
+        vm.clsDecls[n.s1] = nid
+        return
+    }
     if n.kind == UsNode.UsClassDecl {
         vm.clsDecls[n.s1] = nid
         fid = len(vm.funcs)
@@ -687,7 +691,11 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
             cs = vm.p.nodes[n.kids[i]]
             if !matched {
                 if cs.a < 0 { matched = true }
-                else if vm.valEq(disc, vm.evalExpr(cs.a, envId)) { matched = true }
+                else {
+                    cv = vm.evalExpr(cs.a, envId)
+                    if vm.sigKind != 0 || vm.hasError { return vNil() }
+                    if vm.valEq(disc, cv) { matched = true }
+                }
             }
             if matched {
                 for si in range(len(cs.kids)) {
@@ -728,6 +736,8 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
             savedErrMsg = vm.errMsg
             savedErrLine = vm.errLine
             savedErrCol = vm.errCol
+            savedErrStack = List<str>()
+            for esi in range(len(vm.errStack)) { savedErrStack.push(vm.errStack[esi]) }
             vm.sigKind = 0
             vm.hasError = false
             vm.errMsg = ""
@@ -739,6 +749,7 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
                 vm.errMsg = savedErrMsg
                 vm.errLine = savedErrLine
                 vm.errCol = savedErrCol
+                vm.errStack = savedErrStack
             }
         }
         return vNil()
@@ -778,6 +789,8 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
                 savedErrMsg = vm.errMsg
                 savedErrLine = vm.errLine
                 savedErrCol = vm.errCol
+                savedErrStackW = List<str>()
+                for esw in range(len(vm.errStack)) { savedErrStackW.push(vm.errStack[esw]) }
                 vm.sigKind = 0
                 vm.hasError = false
                 vm.errMsg = ""
@@ -789,6 +802,7 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
                     vm.errMsg = savedErrMsg
                     vm.errLine = savedErrLine
                     vm.errCol = savedErrCol
+                    vm.errStack = savedErrStackW
                 }
             }
         }
@@ -904,7 +918,9 @@ func interpEvalMatch(vm: UsInterp, n: Node, envId: int) -> UsVal {
                 pn = vm.p.nodes[arm.kids[pi]]
                 if pn.kind == UsNode.RangeExpr {
                     lo = vm.evalExpr(pn.a, envId)
+                    if vm.sigKind != 0 || vm.hasError { return vNil() }
                     hi = vm.evalExpr(pn.b, envId)
+                    if vm.sigKind != 0 || vm.hasError { return vNil() }
                     if subj.kind == ValKind.VInt && lo.kind == ValKind.VInt && hi.kind == ValKind.VInt {
                         hiOkI = subj.iv < hi.iv
                         if pn.i1 == 1 { hiOkI = subj.iv <= hi.iv }
@@ -927,6 +943,7 @@ func interpEvalMatch(vm: UsInterp, n: Node, envId: int) -> UsVal {
                     break
                 } else {
                     pv = vm.evalExpr(arm.kids[pi], envId)
+                    if vm.sigKind != 0 || vm.hasError { return vNil() }
                     if vm.valEq(subj, pv) {
                         matched = true
                         break
@@ -935,7 +952,9 @@ func interpEvalMatch(vm: UsInterp, n: Node, envId: int) -> UsVal {
             }
         }
         if matched && arm.b >= 0 {
-            if !vIsTruthy(vm.evalExpr(arm.b, armEnv)) { matched = false }
+            gv = vm.evalExpr(arm.b, armEnv)
+            if vm.sigKind != 0 || vm.hasError { return vNil() }
+            if !vIsTruthy(gv) { matched = false }
         }
         if matched {
             return vm.execStmt(arm.a, armEnv)
@@ -1229,9 +1248,12 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
             return vm.envGet(envId, vm.p.nodes[n.a].s1)
         }
         v = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         v.frozen = true
         if v.kind == ValKind.VList && v.refId >= 0 { vm.lists[v.refId].frozen = true }
         if v.kind == ValKind.VObj && v.refId >= 0 { vm.objs[v.refId].frozen = true }
+        if v.kind == ValKind.VBytes && v.refId >= 0 { vm.frozenBytes[v.refId] = true }
+        if v.kind == ValKind.VByteBuf && v.refId >= 0 { vm.frozenByteBufs[v.refId] = true }
         return v
     }
     if k == UsNode.TmplLit {
@@ -1368,12 +1390,16 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
         return vm.evalBinary(n, envId)
     }
     if k == UsNode.Ternary {
-        if vIsTruthy(vm.evalExpr(n.a, envId)) { return vm.evalExpr(n.b, envId) }
+        cvT = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
+        if vIsTruthy(cvT) { return vm.evalExpr(n.b, envId) }
         return vm.evalExpr(n.c, envId)
     }
     if k == UsNode.PipeExpr {
         lv = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         rv = vm.evalExpr(n.b, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
         if rv.kind == ValKind.VFunc {
             args = List<UsVal>()
             args.push(lv)
@@ -1382,8 +1408,12 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
         return rv
     }
     if k == UsNode.RangeExpr {
-        lo = vm.evalExpr(n.a, envId).iv
-        hi = vm.evalExpr(n.b, envId).iv
+        loV = vm.evalExpr(n.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
+        hiV = vm.evalExpr(n.b, envId)
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
+        lo = loV.iv
+        hi = hiV.iv
         endV = hi
         if n.i1 == 1 {
             if hi == 9223372036854775807 {
@@ -1685,7 +1715,7 @@ func interpEvalBinary(vm: UsInterp, n: Node, envId: int) -> UsVal {
         }
         d = vNum(rv)
         if d == 0.0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
-        return vFloat(float(usFloorInt(vNum(lv) / d)))
+        return vFloat(math.floor(vNum(lv) / d))
     }
     if op == TokKind.Pow {
         if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 {
@@ -2237,16 +2267,54 @@ func interpInitClassHierarchy(vm: UsInterp, clsName: str, oid: int) -> nil {
 ## Checks whether subclass runtime (including implemented interfaces along the inheritance chain).
 func interpIsSubclassRuntime(vm: UsInterp, sub: str, sup: str) -> bool {
     if sub == sup { return true }
-    cur = sub
-    steps = 0
-    while cur != "" && vm.clsDecls.has(cur) && steps < 64 {
-        cn = vm.p.nodes[vm.clsDecls[cur]]
-        if cn.s2 == sup { return true }
-        for ti in range(len(cn.tlist)) {
-            if cn.tlist[ti] == sup { return true }
+    q = List<str>()
+    seen = Map<str, bool>()
+    q.push(sub)
+    seen[sub] = true
+    qi = 0
+    while qi < len(q) && qi < 128 {
+        cur = q[qi]
+        qi += 1
+        if cur == sup { return true }
+        if vm.clsDecls.has(cur) {
+            cn = vm.p.nodes[vm.clsDecls[cur]]
+            if cn.s2 != "" {
+                if cn.kind == UsNode.InterfaceDecl {
+                    iParts = cn.s2.split(",")
+                    for ipi in range(len(iParts)) {
+                        ipn = iParts[ipi].trim()
+                        ltI = ipn.indexOf("<")
+                        if ltI > 0 { ipn = ipn.readN(0, ltI).toStr().trim() }
+                        if ipn == sup { return true }
+                        if ipn != "" && !seen.has(ipn) {
+                            seen[ipn] = true
+                            q.push(ipn)
+                        }
+                    }
+                } else {
+                    supCls = cn.s2
+                    ltC = supCls.indexOf("<")
+                    if ltC > 0 { supCls = supCls.readN(0, ltC).toStr().trim() }
+                    if supCls == sup { return true }
+                    if supCls != "" && !seen.has(supCls) {
+                        seen[supCls] = true
+                        q.push(supCls)
+                    }
+                }
+            }
+            if cn.kind == UsNode.UsClassDecl {
+                for ti in range(len(cn.tlist)) {
+                    ifaceN = cn.tlist[ti]
+                    ltT = ifaceN.indexOf("<")
+                    if ltT > 0 { ifaceN = ifaceN.readN(0, ltT).toStr().trim() }
+                    if ifaceN == sup { return true }
+                    if ifaceN != "" && !seen.has(ifaceN) {
+                        seen[ifaceN] = true
+                        q.push(ifaceN)
+                    }
+                }
+            }
         }
-        cur = cn.s2
-        steps += 1
     }
     return false
 }
@@ -2528,7 +2596,13 @@ func interpEvalCast(vm: UsInterp, v: UsVal, target: str, isSafe: bool) -> UsVal 
     if db == "bool" {
         return vBool(vIsTruthy(v))
     }
-    if db == "any" || db == "unknown" || db == "object" { return v }
+    if db == "any" || db == "unknown" { return v }
+    if db == "object" {
+        if v.kind == ValKind.VObj || v.kind == ValKind.VList || v.kind == ValKind.VFunc { return v }
+        if isSafe { return vNil() }
+        vm.raiseError("bad cast: cannot cast primitive value to object")
+        return vNil()
+    }
     if db == "Json" {
         if v.kind == ValKind.VJson { return v }
         if isSafe { return vNil() }
@@ -2574,10 +2648,13 @@ func interpEvalCast(vm: UsInterp, v: UsVal, target: str, isSafe: bool) -> UsVal 
         vm.raiseError("bad cast: cannot cast value to " + db)
         return vNil()
     }
-    if v.kind == ValKind.VObj && v.refId >= 0 && vm.isSubclassRuntime(vm.objs[v.refId].clsName, db) {
+    baseDbC = db
+    ltPosC = db.indexOf("<")
+    if ltPosC > 0 { baseDbC = db.slice(0, ltPosC) }
+    if v.kind == ValKind.VObj && v.refId >= 0 && vm.isSubclassRuntime(vm.objs[v.refId].clsName, baseDbC) {
         return v
     }
-    if vm.clsDecls.has(db) {
+    if vm.clsDecls.has(baseDbC) {
         if isSafe { return vNil() }
         vm.raiseError("bad cast: cannot cast value to " + db)
         return vNil()

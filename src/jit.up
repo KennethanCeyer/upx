@@ -297,14 +297,11 @@ class JitModule {
         return this.lastFnP0 == JT_INT && this.lastFnRet == JT_INT
     }
 
-    ## Invokes a 0-arg compiled function.
-    func callInt0(name: str) -> int {
+    ## Low-level 0-arg JIT call returning raw 64-bit value (caller must validate signature).
+    func callRaw0(name: str) -> int {
         this.lastErr = ""
         off = this.resolveOff(name, 0)
         if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
-        if this.lastFnRet != JT_INT && this.lastFnRet != JT_BOOL {
-            this.lastErr = "E_JIT_TYPE: return type mismatch for " + name; return 0
-        }
         this.ctx.writeI64(112, c.handleOf(this.host).addr())
         this.callSlot[0] = this.mem.addr() + off
         fn = c.fromHandle<(Ptr) -> int>(c.handleOf(this.callSlot))
@@ -313,6 +310,17 @@ class JitModule {
         rc = int(this.ctx.readI64(24))
         if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0 }
         return res
+    }
+
+    ## Invokes a 0-arg compiled function.
+    func callInt0(name: str) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 0)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        if this.lastFnRet != JT_INT && this.lastFnRet != JT_BOOL {
+            this.lastErr = "E_JIT_TYPE: return type mismatch for " + name; return 0
+        }
+        return this.callRaw0(name)
     }
 
     ## Low-level 1-arg JIT call (caller must validate signature).

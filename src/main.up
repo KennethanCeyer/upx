@@ -2,6 +2,7 @@
 import os
 import upxRunCli from cli
 
+## Entrypoint for the `upx` command-line executable.
 func main() {
     rc = upxRunCli(os.args())
     if rc != 0 { os.exit(rc) }

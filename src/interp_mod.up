@@ -91,6 +91,7 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
     } else {
         return
     }
+    if !vm.chargeMemBytes(len(modSrc) + 64) { return }
     vm.importStack.push(mod)
     subP = usParseSource(modSrc, mod)
     if len(subP.diags) > 0 {
@@ -219,10 +220,15 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
         align = ">"
         pos += 1
     }
-    wStart = pos
-    while pos < sn && spec.byteAt(pos) >= 48 && spec.byteAt(pos) <= 57 { pos += 1 }
     width = 0
-    if pos > wStart { width = spec.readN(wStart, pos - wStart).toStr().toInt() }
+    while pos < sn && spec.byteAt(pos) >= 48 && spec.byteAt(pos) <= 57 {
+        width = width * 10 + (spec.byteAt(pos) - 48)
+        if width > 1048576 || (vm.policy.maxMemoryBytes > 0 && width > vm.policy.maxMemoryBytes) {
+            vm.raiseError("E_SANDBOX_MEM: format width exceeds memory limit")
+            return ""
+        }
+        pos += 1
+    }
     useComma = false
     if pos < sn && spec.byteAt(pos) == 44 { useComma = true; pos += 1 }
     prec = -1
@@ -336,28 +342,47 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
     }
     if zeroPad && prefix != "" && width > len(prefix) + len(out) {
         padN = width - len(prefix) - len(out)
-        pL = ""
-        for _ in range(padN) { pL = pL + "0" }
-        return prefix + pL + out
+        if !vm.chargeMemBytes(width + 32) { return "" }
+        sbZ = StrBuf()
+        sbZ.append(prefix)
+        for zi in range(padN) {
+            if (zi & 4095) == 0 && !vm.tickStep() { return "" }
+            sbZ.appendByte(byte(48))
+        }
+        sbZ.append(out)
+        return sbZ.str()
     }
     out = prefix + out
     if width > len(out) {
         padN = width - len(out)
+        if !vm.chargeMemBytes(width + 32) { return "" }
+        sbP = StrBuf()
         if align == "<" || (align == "" && !isNum) {
-            for _ in range(padN) { out = out + fill }
+            sbP.append(out)
+            for pi in range(padN) {
+                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
+                sbP.append(fill)
+            }
         } else if align == "^" {
             leftN = padN / 2
             rightN = padN - leftN
-            pL = ""
-            pR = ""
-            for _ in range(leftN) { pL = pL + fill }
-            for _ in range(rightN) { pR = pR + fill }
-            out = pL + out + pR
+            for pi in range(leftN) {
+                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
+                sbP.append(fill)
+            }
+            sbP.append(out)
+            for pi in range(rightN) {
+                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
+                sbP.append(fill)
+            }
         } else {
-            pL = ""
-            for _ in range(padN) { pL = pL + fill }
-            out = pL + out
+            for pi in range(padN) {
+                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
+                sbP.append(fill)
+            }
+            sbP.append(out)
         }
+        return sbP.str()
     }
     return out
 }

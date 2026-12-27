@@ -402,9 +402,11 @@ class SandboxPolicy {
         if sandboxHasTraversal(targetPath) || sandboxHasAnyDotDot(targetPath) { return false }
         normTarget = sandboxNormalizePath(targetPath)
         if normTarget == "" { return false }
+        isWinDriveTgt = len(normTarget) >= 2 && normTarget.byteAt(1) == 58 && ((normTarget.byteAt(0) >= 65 && normTarget.byteAt(0) <= 90) || (normTarget.byteAt(0) >= 97 && normTarget.byteAt(0) <= 122))
+        isUncTgt = normTarget.startsWith("//")
         for i in range(len(this.allowedFsRoots)) {
             root = this.allowedFsRoots[i]
-            inRoot = normTarget == root || (root == "/" && normTarget.startsWith("/")) || normTarget.startsWith(root + "/") || (root == "." && !normTarget.startsWith("/") && normTarget != ".." && !normTarget.startsWith("../"))
+            inRoot = normTarget == root || (root == "/" && normTarget.startsWith("/")) || normTarget.startsWith(root + "/") || (root == "." && !normTarget.startsWith("/") && !isWinDriveTgt && !isUncTgt && normTarget != ".." && !normTarget.startsWith("../"))
             if inRoot {
                 if sandboxHasSymlinkInsideRoot(root, normTarget) { return false }
                 return true
