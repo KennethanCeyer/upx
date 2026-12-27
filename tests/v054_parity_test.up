@@ -224,3 +224,32 @@ print("ALL_OK")
 """
     assertEq(runUpxOut(src), "[WARN] shown|ALL_OK")
 }
+
+test "v0.5.4 typechecker: Bytes/ByteBuf ptr() and Ptr/CMem methods" {
+    src = """
+func ptrDemo(b: Bytes, bb: ByteBuf) -> Ptr {
+    p1: Ptr = b.ptr()
+    p2: Ptr = bb.ptr()
+    p3: Ptr = p1.offset(8)
+    _ = p2.isNull()
+    _ = p3.readF64()
+    _ = p3.readStr()
+    p3.writeI64(1)
+    _ = p3.readI64()
+    f: float = b.getF64(0)
+    _ = f
+    _ = b.setF64(0, 1.5).setU16(0, 1).setI16(0, -1)
+    return p3
+}
+"""
+    p = usParseSource(src, "ptr_check.up")
+    assertEq(len(p.errs), 0)
+    diags = usCheckProgram(p, TypeRegistry())
+    assertEq(len(diags), 0)
+
+    # @c.extern block flattens declarations directly into top-level p.stmts
+    ceSrc = "@c.extern(lib = \"m\") {\n    func extA(x: float) -> float\n    func extB(x: int) -> int\n}\n"
+    pCe = usParseSource(ceSrc, "ce_flat.up")
+    assertEq(len(pCe.errs), 0)
+    assertEq(len(pCe.stmts), 2)
+}

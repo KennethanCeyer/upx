@@ -39,10 +39,16 @@ func usParseProgram(p: UsParser) -> nil {
         st = p.parseTopLevel(testIdx)
         if st >= 0 {
             nd = p.nodes[st]
-            if nd.kind == NodeKind.FuncDecl && nd.i1 == 1 {
-                testIdx += 1
+            if nd.kind == NodeKind.Block && nd.s1 == "c_extern" {
+                for ci in range(len(nd.kids)) {
+                    p.stmts.push(nd.kids[ci])
+                }
+            } else {
+                if nd.kind == NodeKind.FuncDecl && nd.i1 == 1 {
+                    testIdx += 1
+                }
+                p.stmts.push(st)
             }
-            p.stmts.push(st)
         }
         stmtCnt += 1
         if p.sc.pos == beforePos && p.curTok.startByte == beforeTok && p.curTok.kind != TokKind.EOF {
@@ -138,7 +144,7 @@ func usParseTopLevel(p: UsParser, testIdx: int) -> int {
         }
         if blockCExtern >= 0 {
             p.adv()
-            blkOut = p.addNode(NodeKind.Block, "", "", 0, -1, -1, -1, t)
+            blkOut = p.addNode(NodeKind.Block, "c_extern", "", 0, -1, -1, -1, t)
             while p.curTok.kind != TokKind.RBrace && p.curTok.kind != TokKind.EOF {
                 p.skipSemi()
                 if p.curTok.kind == TokKind.RBrace || p.curTok.kind == TokKind.EOF { break }

@@ -1990,17 +1990,27 @@ class UsTypeChecker {
             if this.p.sc.isUpMode && recvT.startsWith("Array[") && (mname == "push" || mname == "pop" || mname == "insert" || mname == "remove" || mname == "clear") {
                 this.addErr("E_FIXED_ARRAY_MUT", "cannot mutate length of fixed-length array '" + recvT + "' via ." + mname + "()", "use List<T> for growable collections", n)
             }
+            if recvT == "Ptr" || recvT == "CMem" {
+                if canon == "is_null" { return "bool" }
+                if canon == "ptr" || canon == "offset" || canon == "read_ptr" { return "Ptr" }
+                if canon == "read_f32" || canon == "read_f64" { return "float" }
+                if canon == "read_str" || canon == "read_str_n" || canon == "read_utf16" || canon == "read_utf16_n" { return "str" }
+                if canon.startsWith("write_") || canon == "copy_from" || canon == "fill" || canon == "zero" { return "nil" }
+                return "int"
+            }
             if recvT == "ByteBuf" {
+                if canon == "ptr" || canon == "c_ptr" { return "Ptr" }
                 if canon == "len" || canon == "cap" || canon == "get" { return "int" }
                 if canon == "to_bytes" { return "Bytes" }
                 if canon == "to_str" { return "str" }
                 return "ByteBuf"
             }
             if recvT == "Bytes" {
+                if canon == "ptr" || canon == "c_ptr" { return "Ptr" }
                 if canon == "to_str" || canon == "to_hex" { return "str" }
-                if canon == "slice" || canon == "fill" || canon == "concat" || canon == "xor" || canon == "set" || canon == "copy_from" || canon.startsWith("write_") || canon == "set_f32" || canon == "set_u32" || canon == "set_i32" { return "Bytes" }
+                if canon == "slice" || canon == "fill" || canon == "concat" || canon == "xor" || canon == "set" || canon == "copy_from" || canon.startsWith("write_") || canon == "set_f32" || canon == "set_f64" || canon == "set_u16" || canon == "set_i16" || canon == "set_u32" || canon == "set_i32" { return "Bytes" }
                 if canon == "equals" { return "bool" }
-                if canon == "read_f32_le" || canon == "read_f32_be" || canon == "read_f64_le" || canon == "read_f64_be" || canon == "get_f32" { return "float" }
+                if canon == "read_f32_le" || canon == "read_f32_be" || canon == "read_f64_le" || canon == "read_f64_be" || canon == "get_f32" || canon == "get_f64" { return "float" }
                 return "int"
             }
             if recvT == "Date" {
