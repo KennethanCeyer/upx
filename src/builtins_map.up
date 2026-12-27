@@ -14,7 +14,7 @@ import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vFlow
 import builtinCallStrMethod, builtinCallNumMethod from builtins_str
 import builtinCallListMethod from builtins_list
 import interpFindClassMethodOwner from interp_exec
-import v05CallBytesMethod, v05CallByteBufMethod, v05CallDateMethod, v05CallHandleMethod, v05CallModMethod, v05CallExtendedMod from builtins_v05
+import v05CallBytesMethod, v05CallByteBufMethod, v05CallDateMethod, v05CallHandleMethod, v05CallModMethod, v05CallExtendedMod, v05CallPtrMethod from builtins_v05
 
 ## Dispatches methods on StrBuf, Error, StrSpan, Bytes, and CryptoMod objects.
 func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, canon: str, args: List<UsVal>) -> UsVal {
@@ -41,7 +41,7 @@ func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str
         if mname == "len" { return vInt(len(curS)) }
         if mname == "clear" {
             if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen StrBuf"); return vNil() }
-            ob.setKey("_buf", vStr("")); return vNil()
+            ob.setKey("_buf", vStr("")); return recv
         }
     }
     if ob.clsName == "Error" {
@@ -398,7 +398,7 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         for ri in range(len(args)) { rargs.push(args[ri]) }
         return v05CallModMethod(vm, "Regex", mname, canon, rargs)
     }
-    if ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
+    if ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
         return v05CallModMethod(vm, ob.clsName, mname, canon, args)
     }
     return vNil()
@@ -476,6 +476,7 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
     if recv.kind != ValKind.VObj || recv.refId < 0 { return vNil() }
     ob = vm.objs[recv.refId]
     if ob.clsName != "" {
+        if ob.clsName == "Ptr" { return v05CallPtrMethod(vm, recv, ob, mname, canon, args) }
         if ob.clsName == "StrBuf" || ob.clsName == "Error" || ob.clsName == "StrSpan" || ob.clsName == "Bytes" || ob.clsName == "CryptoMod" {
             return builtinCallCoreObjTypes(vm, recv, ob, mname, canon, args)
         }
@@ -530,7 +531,7 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             }
             return vNil()
         }
-        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
+        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
             return builtinCallStdMod(vm, ob, mname, canon, args)
         }
         mid = vm.findClassMethod(ob.clsName, mname)

@@ -1304,19 +1304,14 @@ func fastValStrFull(k: int, iv: int, fv: float, sv: str, intLists: List<List<int
     return fastValStr(k, iv, fv, sv)
 }
 
-## Computes exact IEEE-754 float floor-modulo matching bc_vm and interpreter semantics.
+## Computes exact IEEE-754 float remainder matching up LLVM frem / C fmod semantics.
 func fastFloatMod(fb: float, fc: float) -> float {
     if !isFinite(fb) || fc != fc { return 0.0 / 0.0 }
     if !isFinite(fc) {
         if fb == 0.0 { return 0.0 }
-        if (fb < 0.0) != (fc < 0.0) { return fc }
         return fb
     }
-    r = math.fmod(fb, fc)
-    if r != 0.0 && ((r < 0.0) != (fc < 0.0)) {
-        r = r + fc
-    }
-    return r
+    return math.fmod(fb, fc)
 }
 
 ## Validates FastProg instruction tables, jump targets, constant indices, and register bounds.

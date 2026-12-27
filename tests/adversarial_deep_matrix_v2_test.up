@@ -533,9 +533,9 @@ test "adversarial upx v2 coverage: FastVM validator/ops, runtime is/as, parser e
     assertTrue(fastFloatMod(infV, 2.0) != fastFloatMod(infV, 2.0))
     assertTrue(fastFloatMod(1.0, nanV) != fastFloatMod(1.0, nanV))
     assertEq(fastFloatMod(0.0, infV), 0.0)
-    assertEq(fastFloatMod(-1.0, infV), infV)
+    assertEq(fastFloatMod(-1.0, infV), -1.0)
     assertEq(fastFloatMod(1.0, infV), 1.0)
-    assertEq(fastFloatMod(-1.0, 3.0), 2.0)
+    assertEq(fastFloatMod(-1.0, 3.0), -1.0)
 
     # fastValidateProg rejection matrix
     fpEmpty = FastProg(); assertTrue(fastValidateProg(fpEmpty).contains("E_INVALID_BYTECODE"))
@@ -1442,7 +1442,7 @@ func main() {
     infV = 1e308 * 10.0
     assertEq(0.0 % infV, 0.0)
     assertEq(1.0 % infV, 1.0)
-    assertEq(-1.0 % infV, infV)
+    assertEq(-1.0 % infV, -1.0)
     assertTrue(math.isNaN(infV % 2.0))
     assertEq(5.5 // 2.0, 2.0)
     f = 5.5

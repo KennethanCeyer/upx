@@ -1,0 +1,420 @@
+# up v0.5.6 / upx v0.2.6 full syntax, parser, typechecker, narrowing, equality, sort, and stdlib parity tests.
+
+import file
+import http
+import os
+import UpEngine, UsInterp from interp
+import sandboxTrusted, sandboxStrict from sandbox
+import usParseSource from upx_parser
+import UsTypeChecker from upx_types
+import TypeRegistry from upx_d_type
+
+## Runs a trusted upx HTTP client script on a worker flow and returns the first stdout line.
+func runV056HttpClient(src: str) -> str {
+    eng = UpEngine(src, "v056_http.up", sandboxTrusted())
+    _ = eng.run()
+    out = eng.vm.errMsg
+    if out == "" && len(eng.vm.outputs) > 0 { out = eng.vm.outputs[0] }
+    eng.close()
+    return out
+}
+
+## Runs up source and returns captured stdout lines.
+func runUpSrcV056(src: str, fname: str) -> List<str> {
+    eng = UpEngine(src, fname, sandboxTrusted())
+    _ = eng.run()
+    assertEq(eng.vm.errMsg, "")
+    outs = List<str>()
+    for i in range(len(eng.vm.outputs)) { outs.push(eng.vm.outputs[i]) }
+    eng.close()
+    return outs
+}
+
+test "v0.2.6 parser parity: as/is before ternary and bitwise OR, !is, freeze expr, template bitwise OR" {
+    src = """
+func main() {
+    a = "hello"
+    r1 = a is str ? "yes" : "no"
+    r2 = a !is int ? "not-int" : "int"
+    r3 = a !is str ? "bad" : "is-str"
+    n = 3.9 as int | 4
+    arr = freeze [1, 2, 3]
+    print(r1 + "|" + r2 + "|" + r3 + "|" + str(n) + "|" + str(len(arr)) + "|" + `{1 | 2}` + "|" + `{"  ok  " | trim | upper}`)
+}
+"""
+    p = usParseSource(src, "v056_parse.up")
+    assertEq(len(p.diags), 0)
+    outs = runUpSrcV056(src, "v056_parse.up")
+    assertEq(len(outs), 1)
+    assertEq(outs[0], "yes|not-int|is-str|7|3|3|OK")
+}
+
+test "v0.2.6 typechecker parity: else/&& narrowing, Map for..in, enum ordered cmp, v0.5.6 stdlib types" {
+    src = """
+import bytes
+import compress
+import math
+import os
+import process
+import strings
+
+enum Color {
+    Red = 0
+    Green = 1
+    Blue = 2
+}
+
+func checkNarrow(a: str?, b: int?) -> int {
+    if a != nil && b != nil {
+        return len(a) + b
+    }
+    if a == nil {
+        return 0
+    } else {
+        return len(a)
+    }
+}
+
+func main() {
+    c1 = Color.Red
+    c2 = Color.Blue
+    okOrd = c1 < c2 && c2 >= c1
+    m = {"k": 10}
+    total = 0
+    for k, v in m {
+        total += len(k) + v
+    }
+    bs = bytes.fromList([65, 66])
+    _ = bs.toList()
+    _ = bs.clone()
+    _ = bs.indexOf(bs)
+    _ = bytes.fnv1a32(bs)
+    _ = strings.fnv1a32("hi")
+    _ = strings.utf8SnapBoundary("hi", 1)
+    bb = bytes.buf()
+    _ = bb.isEmpty()
+    _ = bb.slice(0, 0)
+    _ = bb.readU16Le(0)
+    _ = math.bitsToF16(0x3C00)
+    _ = math.f16ToBits(1.0)
+    _ = compress.crc32Ogg(bs)
+    _ = os.umask(0o022)
+    _ = process.isAlive(1)
+    print(str(okOrd) + "|" + str(total) + "|" + str(checkNarrow("abc", 4)) + "|" + str(checkNarrow("xy", nil)))
+}
+"""
+    p = usParseSource(src, "v056_types.up")
+    assertEq(len(p.diags), 0)
+    tc = UsTypeChecker(p, TypeRegistry())
+    tc.checkProgram()
+    assertEq(len(tc.diags), 0)
+}
+
+test "v0.2.6 runtime parity: structural Map/Set/List/Bytes ==, O(N log N) sort, str.replaceAll, fmod, //=, callInt3/callInts" {
+    src = """
+import bytes
+func add3(a: int, b: int, c: int) -> int => a + b * 10 + c * 100
+func sum4(a: int, b: int, c: int, d: int) -> int => a + b + c + d
+func main() {
+    m1 = {"a": 1, "b": 2}
+    m2 = {"b": 2, "a": 1}
+    m3 = {"a": 1, "b": 3}
+    s1 = {1, 2, 3}
+    s2 = {3, 2, 1}
+    assertEq(m1 == m2, true)
+    assertEq(m1 == m3, false)
+    assertEq(s1 == s2, true)
+    assertEq([1, 2] == [1, 2], true)
+    assertEq(bytes.fromStr("ab") == bytes.fromStr("ab"), true)
+    assertEq("a-b-a".replaceAll("a", "x"), "x-b-x")
+    assertEq(-7.5 % 2.0, -1.5)
+    f = 7.5
+    f //= 2.0
+    assertEq(f, 3.0)
+    # Trigger O(N log N) merge sort path (>16 elements) both default and custom comparator
+    xs = List<int>()
+    for i in range(40) { xs.push(40 - i) }
+    xs.sort()
+    assertEq(xs[0], 1)
+    assertEq(xs[39], 40)
+    xs.sort((a, b) => b - a)
+    assertEq(xs[0], 40)
+    assertEq(xs[39], 1)
+    print("PARITY_OK")
+}
+"""
+    eng = UpEngine(src, "v056_rt.up", sandboxTrusted())
+    _ = eng.run()
+    assertEq(eng.vm.errMsg, "")
+    assertEq(len(eng.vm.outputs), 1)
+    assertEq(eng.vm.outputs[0], "PARITY_OK")
+    assertEq(eng.callInt3("add3", 1, 2, 3), 321)
+    assertEq(eng.callInts("sum4", [10, 20, 30, 40]), 100)
+    eng.close()
+}
+
+test "v0.2.6 stdlib parity: Bytes, ByteBuf, compress.lz4Decompress(1-arg)/crc32Ogg, math f16, strings, os.umask, process.isAlive" {
+    src = """
+import bytes
+import compress
+import math
+import os
+import process
+import strings
+func main() {
+    b = bytes.fromList([65, 66, 67, 68])
+    assertEq(b.toStr(), "ABCD")
+    assertEq(b.toList() == [65, 66, 67, 68], true)
+    c = b.clone()
+    _ = c.set(0, 90)
+    assertEq(b.get(0), 65)
+    assertEq(b.indexOf(bytes.fromStr("BC")), 1)
+    pcm = bytes.alloc(3)
+    _ = pcm.writeI24Le(0, -12345)
+    assertEq(pcm.readI24Le(0), -12345)
+    assertEq(bytes.fnv1a32(bytes.fromStr("hello")), 1335831723)
+    assertEq(strings.fnv1a32("hello"), 1335831723)
+    assertEq(strings.utf8SnapBoundary("A가B", 2), 1)
+
+    bb = bytes.buf()
+    assertEq(bb.isEmpty(), true)
+    _ = bb.pushU16Le(0x1234)
+    _ = bb.pushU16Be(0x5678)
+    _ = bb.pushU32Le(0x11223344)
+    _ = bb.pushU32Be(0x55667788)
+    _ = bb.pushI64Le(-9876543210)
+    _ = bb.pushI64Be(1234567890)
+    assertEq(bb.isEmpty(), false)
+    assertEq(bb.readU16Le(0), 0x1234)
+    assertEq(bb.readU16Be(2), 0x5678)
+    assertEq(bb.readU32Le(4), 0x11223344)
+    assertEq(bb.readU32Be(8), 0x55667788)
+    assertEq(bb.readI64Le(12), -9876543210)
+    assertEq(bb.readI64Be(20), 1234567890)
+    sl = bb.slice(0, 4)
+    assertEq(sl.len(), 4)
+    assertEq(sl.readU16Le(0), 0x1234)
+
+    lz = compress.lz4CompressBytes(bytes.fromStr("hello hello hello hello"))
+    assertEq(compress.lz4Decompress(lz).toStr(), "hello hello hello hello")
+    p9 = bytes.fromStr("123456789")
+    assertEq(compress.crc32Ogg(p9), 0x89A1897F)
+    assertEq(compress.crc32Custom(p9, 0xEDB88320, 0xFFFFFFFF, true, 0xFFFFFFFF), 0xCBF43926)
+
+    assertEq(math.f16ToBits(1.0), 0x3C00)
+    assertEq(math.bitsToF16(0x3C00), 1.0)
+    oldM = os.umask(0o022)
+    _ = os.umask(oldM)
+    assertTrue(oldM >= 0)
+    assertTrue(process.isAlive(os.pid()))
+    assertFalse(process.isAlive(0))
+    assertEq(process.kill(0, 0), -1)
+    print("STDLIB_OK")
+}
+"""
+    outs = runUpSrcV056(src, "v056_stdlib.up")
+    assertEq(len(outs), 1)
+    assertEq(outs[0], "STDLIB_OK")
+}
+
+test "v0.2.6 coverage: string merge-sort, ByteBuf/Bytes bounds, http sandbox, and !is else-narrowing" {
+    # 1. String merge-sort (>16 items), Map/Set inequality, ByteBuf slice clamp, Ptr.null typecheck
+    src = """
+import bytes
+func checkNotIs(x: int | str) -> int {
+    if x !is str { return 1 }
+    else { return len(x) }
+}
+func main() {
+    ss = List<str>()
+    for i in range(20) { ss.push("k" + str(99 - i)) }
+    ss.sort()
+    assertEq(ss[0], "k80")
+    assertEq(ss[19], "k99")
+    m1 = {"a": 1}
+    m2 = {"b": 1}
+    assertFalse(m1 == m2)
+    assertFalse(m1 == {"a": 1, "b": 2})
+    bb = bytes.buf()
+    _ = bb.push(1)
+    _ = bb.push(2)
+    assertEq(bb.slice(-5, 99).len(), 2)
+    assertEq(bb.slice(5, 2).len(), 0)
+    for k in m1 { _ = k }
+    assertEq(checkNotIs("abcd"), 4)
+    print("COV_OK")
+}
+"""
+    p = usParseSource(src, "v056_cov.up")
+    assertEq(len(p.diags), 0)
+    tc = UsTypeChecker(p, TypeRegistry())
+    tc.checkProgram()
+    assertEq(len(tc.diags), 0)
+    outs = runUpSrcV056(src, "v056_cov.up")
+    assertEq(len(outs), 1)
+    assertEq(outs[0], "COV_OK")
+
+    # 2. Typecheck Ptr.null()/fromAddr() statically
+    pPtr = usParseSource("func main() { p0 = Ptr.null(); p1 = Ptr.fromAddr(0); _ = p0; _ = p1 }\n", "v056_ptr.up")
+    assertEq(len(pPtr.diags), 0)
+    tcPtr = UsTypeChecker(pPtr, TypeRegistry())
+    tcPtr.checkProgram()
+    assertEq(len(tcPtr.diags), 0)
+
+    # 3. Sandbox blocks for http.getUrl/postUrl/putUrl/patchUrl/deleteUrl/downloadFile and os.umask
+    blockedSnips = [
+        "import http\nfunc main() { _ = http.getUrl(\"http://127.0.0.1:1/\", {\"X-A\": \"1\"}, 100) }\n",
+        "import http\nfunc main() { _ = http.deleteUrl(\"http://127.0.0.1:1/\") }\n",
+        "import http\nfunc main() { _ = http.putUrl(\"http://127.0.0.1:1/\", \"b\", {\"X-A\": \"1\"}, 100) }\n",
+        "import http\nfunc main() { _ = http.patchUrl(\"http://127.0.0.1:1/\", \"b\") }\n",
+        "import http\nfunc main() { _ = http.downloadFile(\"http://127.0.0.1:1/\", \"/tmp/x\") }\n",
+        "import os\nfunc main() { _ = os.umask(0o022) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.readI24Le(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.writeI24Le(0, 1) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.readU16Le(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.readU16Be(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.readU32Le(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.readU32Be(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.readI64Le(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.readI64Be(0) }\n"
+    ]
+    for si in range(len(blockedSnips)) {
+        vmB = UsInterp(blockedSnips[si], "blk_" + str(si) + ".up", sandboxStrict())
+        vmB.disableFastPath = true
+        _ = vmB.runProgram()
+        assertTrue(vmB.errMsg != "")
+    }
+
+    # 4. Live HTTP roundtrip for getUrl/deleteUrl/postUrl/putUrl/patchUrl/downloadFile with headers & timeout
+    srv = http.bind("127.0.0.1", 0)
+    port = srv.port()
+    dlPath = file.tempDir() + "/upx_v056_dl_" + str(os.pid()) + ".txt"
+    dlEsc = dlPath.replace("\\", "\\\\")
+    if file.exists(dlPath) { _ = file.remove(dlPath) }
+    httpSrc = "import file\nimport http\nfunc main() {\n" +
+        "    base = \"http://127.0.0.1:" + str(port) + "\"\n" +
+        "    h = {\"X-Test\": \"v056\"}\n" +
+        "    r1 = http.getUrl(base + \"/g\", h, 5000)\n" +
+        "    r2 = http.deleteUrl(base + \"/d\", h, 5000)\n" +
+        "    r3 = http.postUrl(base + \"/p\", \"p-body\", h, 5000)\n" +
+        "    r4 = http.putUrl(base + \"/u\", \"u-body\", h, 5000)\n" +
+        "    r5 = http.patchUrl(base + \"/k\", \"k-body\", h, 5000)\n" +
+        "    dlN = http.downloadFile(base + \"/dl\", \"" + dlEsc + "\", h, 5000)\n" +
+        "    assertEq(r1.body(), \"g-ok\")\n" +
+        "    assertEq(r2.body(), \"d-ok\")\n" +
+        "    assertEq(r3.body(), \"p-ok\")\n" +
+        "    assertEq(r4.body(), \"u-ok\")\n" +
+        "    assertEq(r5.body(), \"k-ok\")\n" +
+        "    assertEq(dlN, 200)\n" +
+        "    assertEq(file.readAll(\"" + dlEsc + "\"), \"dl-data\")\n" +
+        "    print(\"HTTP_V056_OK\")\n" +
+        "}\n"
+    flH = up runV056HttpClient(httpSrc)
+    rq1 = srv.accept(); _ = rq1.status(200).send("g-ok")
+    rq2 = srv.accept(); _ = rq2.status(200).send("d-ok")
+    rq3 = srv.accept(); _ = rq3.status(200).send("p-ok")
+    rq4 = srv.accept(); _ = rq4.status(200).send("u-ok")
+    rq5 = srv.accept(); _ = rq5.status(200).send("k-ok")
+    rq6 = srv.accept(); _ = rq6.status(200).send("dl-data")
+    srv.close()
+    resH = down flH
+    assertEq(resH, "HTTP_V056_OK")
+    if file.exists(dlPath) { _ = file.remove(dlPath) }
+
+    # 5. downloadFile path sandbox check + HTTP/LZ4 error catch paths
+    pNetOnly = sandboxStrict()
+    pNetOnly.allowNet = true
+    pNetOnly.allowedNetHosts = ["127.0.0.1"]
+    vmDlBlk = UsInterp("import http\nfunc main() { _ = http.downloadFile(\"http://127.0.0.1:1/\", \"/tmp/no.txt\") }\n", "dlblk.up", pNetOnly)
+    vmDlBlk.disableFastPath = true
+    _ = vmDlBlk.runProgram()
+    assertTrue(vmDlBlk.errMsg != "")
+
+    vmDlErr = UsInterp("import http\nfunc main() { assertEq(http.downloadFile(\"http://127.0.0.1:1/\", \"" + dlEsc + "\", {\"X-A\": \"1\"}, 50), 0) }\n", "dlerr.up", sandboxTrusted())
+    vmDlErr.disableFastPath = true
+    _ = vmDlErr.runProgram()
+    assertEq(vmDlErr.errMsg, "")
+
+    vmLzErr = UsInterp("import compress\nimport bytes\nfunc main() { _ = compress.lz4Decompress(bytes.fromStr(\"bad\")) }\n", "lzerr.up", sandboxTrusted())
+    vmLzErr.disableFastPath = true
+    _ = vmLzErr.runProgram()
+    assertTrue(vmLzErr.errMsg != "")
+
+    # 6. Extra structural equality (Set/Obj/Bytes), float merge-sort, crc32Custom int reflect, and narrowing typechecks
+    extraSrc = """
+import bytes
+import compress
+import http
+
+class Pt {
+    x: int = 0
+    y: int = 0
+}
+
+func narrowExtra(a: str?, b: int | str) -> int {
+    if nil != a { return len(a) }
+    if nil == a {
+        if b is str { return len(b) }
+        if b is int { return b }
+        return 0
+    } else {
+        return len(a)
+    }
+}
+
+func main() {
+    s1 = {1, 2}
+    s2 = {1, 3}
+    s3 = {1, 2, 3}
+    assertFalse(s1 == s2)
+    assertFalse(s1 == s3)
+    p1 = Pt(1, 2)
+    p2 = Pt(1, 2)
+    assertTrue(p1 == p1)
+    assertFalse(p1 == p2)
+    o1 = {"x": 1, "y": 2}
+    o2 = {"x": 1, "y": 2}
+    o3 = {"x": 1, "z": 2}
+    assertTrue(o1 == o2)
+    assertFalse(o1 == o3)
+    assertFalse(bytes.fromStr("ab") == bytes.fromStr("ac"))
+    fs = List<float>()
+    for i in range(20) { fs.push(float(20 - i) + 0.5) }
+    fs.sort()
+    assertEq(fs[0], 1.5)
+    assertEq(fs[19], 20.5)
+    assertEq(compress.crc32Custom(bytes.fromStr("123456789"), 0xEDB88320, 0xFFFFFFFF, 1, 0xFFFFFFFF), 0xCBF43926)
+    _ = narrowExtra("abc", 1)
+    _ = narrowExtra(nil, "xy")
+    _ = narrowExtra(nil, 5)
+    print("EXTRA_OK")
+}
+"""
+    pEx = usParseSource(extraSrc, "v056_extra.up")
+    assertEq(len(pEx.diags), 0)
+    tcEx = UsTypeChecker(pEx, TypeRegistry())
+    tcEx.checkProgram()
+    assertEq(len(tcEx.diags), 0)
+    outsEx = runUpSrcV056(extraSrc, "v056_extra.up")
+    assertEq(len(outsEx), 1)
+    assertEq(outsEx[0], "EXTRA_OK")
+
+    # 7. Typecheck http.putUrl/deleteUrl/patchUrl/downloadFile and builtins (println, randInt, randFloat)
+    tcBuilt = """
+import http
+func checkAll() {
+    _ = http.putUrl("http://127.0.0.1:1/", "a")
+    _ = http.patchUrl("http://127.0.0.1:1/", "a")
+    _ = http.deleteUrl("http://127.0.0.1:1/")
+    _ = http.downloadFile("http://127.0.0.1:1/", "/tmp/x")
+    println("hi")
+    _ = randInt(1, 10)
+    _ = randFloat()
+}
+"""
+    pB = usParseSource(tcBuilt, "v056_built.up")
+    assertEq(len(pB.diags), 0)
+    tcB = UsTypeChecker(pB, TypeRegistry())
+    tcB.checkProgram()
+    assertEq(len(tcB.diags), 0)
+}

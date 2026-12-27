@@ -2,6 +2,7 @@
 
 import math
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vClone, vIsTruthy, vNum, usStrCmp, UsListBox, UsInterp from interp
+import v05MakePtr from builtins_v05
 
 ## Dispatches functional/query methods on List values (map, filter, reduce, forEach, any, all, includes, slice, join).
 func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: List<UsVal>) -> UsVal {
@@ -255,31 +256,69 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         if hasCmp { cmpFid = args[0].refId }
         # Sort on a snapshot copy so comparator mutations (e.g. xs.clear()) cannot cause OOB panics
         snap = List<UsVal>()
-        for ii in range(len(lb.items)) { snap.push(vClone(lb.items[ii])) }
-        nItems = len(snap); si = 1
-        while si < nItems {
-            if !vm.tickStep() { return vNil() }
-            keyV = vClone(snap[si]); sj = si - 1
-            while sj >= 0 {
+        nItems = len(lb.items)
+        for ii in range(nItems) { snap.push(vClone(lb.items[ii])) }
+        if nItems <= 16 {
+            si = 1
+            while si < nItems {
                 if !vm.tickStep() { return vNil() }
-                curV = vClone(snap[sj])
-                greater = false
-                if hasCmp {
-                    cargs = List<UsVal>()
-                    cargs.push(curV)
-                    cargs.push(keyV)
-                    cr = vm.invokeFunc(cmpFid, cargs, vNil())
-                    if vm.hasError || vm.sigKind != 0 { return vNil() }
-                    greater = vNum(cr) > 0.0
-                } else if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr {
-                    greater = usStrCmp(curV.sv, keyV.sv) > 0
-                } else {
-                    greater = vNum(curV) > vNum(keyV)
+                keyV = vClone(snap[si]); sj = si - 1
+                while sj >= 0 {
+                    if !vm.tickStep() { return vNil() }
+                    curV = vClone(snap[sj])
+                    greater = false
+                    if hasCmp {
+                        cargs = List<UsVal>(); cargs.push(curV); cargs.push(keyV)
+                        cr = vm.invokeFunc(cmpFid, cargs, vNil())
+                        if vm.hasError || vm.sigKind != 0 { return vNil() }
+                        greater = vNum(cr) > 0.0
+                    } else if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr {
+                        greater = usStrCmp(curV.sv, keyV.sv) > 0
+                    } else {
+                        greater = vNum(curV) > vNum(keyV)
+                    }
+                    if !greater { break }
+                    snap[sj + 1] = curV; sj -= 1
                 }
-                if !greater { break }
-                snap[sj + 1] = curV; sj -= 1
+                snap[sj + 1] = keyV; si += 1
             }
-            snap[sj + 1] = keyV; si += 1
+        } else {
+            # O(N log N) stable bottom-up merge sort
+            width = 1
+            while width < nItems {
+                aux = List<UsVal>()
+                aux.reserve(nItems)
+                left = 0
+                while left < nItems {
+                    mid = left + width
+                    if mid > nItems { mid = nItems }
+                    right = left + width * 2
+                    if right > nItems { right = nItems }
+                    iL = left; iR = mid
+                    while iL < mid && iR < right {
+                        if (len(aux) & 63) == 0 && !vm.tickStep() { return vNil() }
+                        lv = vClone(snap[iL]); rv = vClone(snap[iR])
+                        takeRight = false
+                        if hasCmp {
+                            cargs = List<UsVal>(); cargs.push(vClone(lv)); cargs.push(vClone(rv))
+                            cr = vm.invokeFunc(cmpFid, cargs, vNil())
+                            if vm.hasError || vm.sigKind != 0 { return vNil() }
+                            takeRight = vNum(cr) > 0.0
+                        } else if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr {
+                            takeRight = usStrCmp(lv.sv, rv.sv) > 0
+                        } else {
+                            takeRight = vNum(lv) > vNum(rv)
+                        }
+                        if takeRight { aux.push(rv); iR += 1 }
+                        else { aux.push(lv); iL += 1 }
+                    }
+                    while iL < mid { aux.push(vClone(snap[iL])); iL += 1 }
+                    while iR < right { aux.push(vClone(snap[iR])); iR += 1 }
+                    left += width * 2
+                }
+                snap = aux
+                width = width * 2
+            }
         }
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot sort frozen list"); return vNil() }
         lb.items = snap
@@ -452,6 +491,24 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot pop from frozen list"); return vNil() }
         if len(lb.items) == 0 { return vNil() }
         return lb.items.pop()
+    }
+    if mname == "readN" || mname == "read_n" {
+        off = len(args) >= 1 ? args[0].iv : 0
+        cnt = len(args) >= 2 ? args[1].iv : 0
+        nL = len(lb.items)
+        if off < 0 { off = 0 }
+        if off > nL { off = nL }
+        if cnt < 0 { cnt = 0 }
+        endI = off + cnt
+        if endI > nL { endI = nL }
+        lidR = vm.newList()
+        if vm.hasError { return vNil() }
+        if !vm.chargeMemBytes((endI - off) * 16 + 32) { return vNil() }
+        for ri in range(off, endI) { vm.lists[lidR].items.push(vClone(lb.items[ri])) }
+        return vListRef(lidR)
+    }
+    if mname == "cPtr" || mname == "c_ptr" {
+        return v05MakePtr(vm, "list", recv.refId, 0)
     }
     return builtinCallListFunctional(vm, lb, mname, args)
 }

@@ -444,6 +444,29 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                 }
             } else if it.kind == ValKind.VObj && it.refId >= 0 {
                 ob = vm.objs[it.refId]
+                if ob.clsName == "StrSpan" {
+                    spStr = ob.vals.has("_buf") ? ob.vals["_buf"].sv : ""
+                    spLen = len(spStr)
+                    si = 0
+                    ci = 0
+                    while si < spLen {
+                        if !vm.tickStep() { break }
+                        b0 = spStr.byteAt(si)
+                        step = 1
+                        if b0 >= 240 && si + 3 < spLen { step = 4 }
+                        else if b0 >= 224 && si + 2 < spLen { step = 3 }
+                        else if b0 >= 192 && si + 1 < spLen { step = 2 }
+                        iterEnv = vm.newEnv(envId)
+                        if n.s2 != "" { vm.envDefine(iterEnv, n.s2, vInt(ci)) }
+                        vm.envDefine(iterEnv, n.s1, vStr(spStr.readN(si, step).toStr()))
+                        vm.execStmt(n.c, iterEnv)
+                        if vm.sigKind == 2 { vm.sigKind = 0; break }
+                        if vm.sigKind == 3 { vm.sigKind = 0 }
+                        if vm.sigKind != 0 { break }
+                        si += step
+                        ci += 1
+                    }
+                } else {
                 snapKeys = List<str>()
                 for ski in range(len(ob.keys)) { snapKeys.push(ob.keys[ski]) }
                 for i in range(len(snapKeys)) {
@@ -463,6 +486,7 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                     if vm.sigKind == 2 { vm.sigKind = 0; break }
                     if vm.sigKind == 3 { vm.sigKind = 0 }
                     if vm.sigKind != 0 { break }
+                }
                 }
             }
         }
@@ -1653,11 +1677,9 @@ func interpEvalArithOp(vm: UsInterp, op: int, lv: UsVal, rv: UsVal, exactIntDiv:
         if !isFinite(aF) || d != d { return vFloat(0.0 / 0.0) }
         if !isFinite(d) {
             if aF == 0.0 { return vFloat(0.0) }
-            if (aF < 0.0) != (d < 0.0) { return vFloat(d) }
             return vFloat(aF)
         }
         rm = math.fmod(aF, d)
-        if rm != 0.0 && ((rm < 0.0) != (d < 0.0)) { rm = rm + d }
         return vFloat(rm)
     }
     return rv
@@ -1818,7 +1840,7 @@ func interpApplyCompoundOp(vm: UsInterp, op: int, cur: UsVal, rhs: UsVal) -> UsV
         }
         d = vNum(rhs)
         if d == 0.0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
-        return vFloat(float(usFloorInt(vNum(cur) / d)))
+        return vFloat(math.floor(vNum(cur) / d))
     }
     if op == UsTok.AndLogAssign { if !vIsTruthy(cur) { return cur }; return rhs }
     if op == UsTok.OrLogAssign { if vIsTruthy(cur) { return cur }; return rhs }
@@ -2329,7 +2351,9 @@ func interpIsSubclassRuntime(vm: UsInterp, sub: str, sup: str) -> bool {
                 }
             }
             if cn.kind == UsNode.UsClassDecl {
-                for ti in range(len(cn.tlist)) {
+                nIfaces = cn.c
+                if nIfaces < 0 || nIfaces > len(cn.tlist) { nIfaces = 0 }
+                for ti in range(nIfaces) {
                     ifaceN = cn.tlist[ti]
                     ltT = ifaceN.indexOf("<")
                     if ltT > 0 { ifaceN = ifaceN.readN(0, ltT).toStr().trim() }
@@ -2560,15 +2584,23 @@ func interpEvalCast(vm: UsInterp, v: UsVal, target: str, isSafe: bool) -> UsVal 
         }
     }
     if usIsFloatType(db) {
-        if v.kind == ValKind.VFloat { return v }
-        if v.kind == ValKind.VInt { return vFloat(float(v.iv)) }
-        if v.kind == ValKind.VBool { if v.bv { return vFloat(1.0) }; return vFloat(0.0) }
-        if v.kind == ValKind.VStr {
+        outF = 0.0
+        hasOutF = false
+        if v.kind == ValKind.VFloat { outF = v.fv; hasOutF = true }
+        else if v.kind == ValKind.VInt { outF = float(v.iv); hasOutF = true }
+        else if v.kind == ValKind.VBool { outF = v.bv ? 1.0 : 0.0; hasOutF = true }
+        else if v.kind == ValKind.VStr {
             pf = v.sv as? float
-            if pf.isSome() { return vFloat(pf ?: 0.0) }
-            if isSafe { return vNil() }
-            vm.raiseError("bad cast: cannot parse str as " + db)
-            return vNil()
+            if pf.isSome() { outF = pf ?: 0.0; hasOutF = true }
+            else {
+                if isSafe { return vNil() }
+                vm.raiseError("bad cast: cannot parse str as " + db)
+                return vNil()
+            }
+        }
+        if hasOutF {
+            if db == "float32" { return vFloat(math.bitsToF32(math.f32ToBits(outF))) }
+            return vFloat(outF)
         }
         if isSafe { return vNil() }
         vm.raiseError("bad cast: cannot cast value to " + db)

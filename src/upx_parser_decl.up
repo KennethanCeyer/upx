@@ -800,7 +800,7 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
         }
     }
     p.expect(TokKind.LBrace)
-    cid = p.addNode(UsNode.UsClassDecl, cname, parent, flags, -1, -1, -1, t0)
+    cid = p.addNode(UsNode.UsClassDecl, cname, parent, flags, -1, -1, len(implList), t0)
     for ii in range(len(implList)) {
         p.pushT(cid, implList[ii])
     }

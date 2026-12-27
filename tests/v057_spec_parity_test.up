@@ -1,0 +1,422 @@
+# up v0.5.7 / upx v0.2.7 deep specification parity tests:
+# - IEEE-754 fmod parity across AST interpreter, Bytecode VM, and FastPath VM (including % +Inf)
+# - Class implemented interfaces vs field types separation (prevents false-positive `is`/`as`)
+# - Map<K, V>() == {"a": 1} structural equality
+# - Sandbox-safe Ptr runtime: Ptr.null(), Ptr.fromAddr(), Bytes.ptr(), ByteBuf.ptr(), List.cPtr(), bytes.fromPtr(), file.writePtr()
+# - StrBuf.clear() fluent return & static typing
+# - List.readN(), StrSpan for..in iteration, range() |> pipe in for..in, template `|` fill char
+# - Stdlib E_ARITY validation, HTTP header CRLF rejection, compress LZW/LTZ/LZ4/Zstd/Snappy *Str, float32 cast rounding, truthy optional narrowing
+
+import file
+import os
+import UpEngine, UsInterp from interp
+import sandboxTrusted, sandboxStrict from sandbox
+import usParseSource from upx_parser
+import UsTypeChecker from upx_types
+import TypeRegistry from upx_d_type
+import bcCompileProgram, bcRun from bytecode
+import fastFloatMod, fastRunVm, FastProg, FOP_LOAD_FLOAT, FOP_MOD, FOP_PRINT, FOP_HALT from upx_fast
+
+## Runs up source through UpEngine in trusted mode and returns stdout lines.
+func runV057(src: str, fname: str) -> List<str> {
+    eng = UpEngine(src, fname, sandboxTrusted())
+    _ = eng.run()
+    assertEq(eng.vm.errMsg, "")
+    outs = List<str>()
+    for i in range(len(eng.vm.outputs)) { outs.push(eng.vm.outputs[i]) }
+    eng.close()
+    return outs
+}
+
+test "v0.2.7 P0: float % fmod parity across AST, Bytecode VM, and FastPath VM (incl. +Inf)" {
+    src = """
+func main() {
+    a = -7.5 % 2.0
+    b = 7.5 % -2.0
+    infV = 1e308 * 10.0
+    c = -7.5 % infV
+    d = 7.5 % infV
+    print(a)
+    print(b)
+    print(c)
+    print(d)
+}
+"""
+    # 1. AST interpreter
+    vmA = UsInterp(src, "v057_mod_ast.up", sandboxTrusted())
+    vmA.disableFastPath = true
+    _ = vmA.runProgram()
+    assertEq(vmA.errMsg, "")
+    assertEq(len(vmA.outputs), 4)
+    assertEq(vmA.outputs[0] + "|" + vmA.outputs[1] + "|" + vmA.outputs[2] + "|" + vmA.outputs[3], "-1.5|1.5|-7.5|7.5")
+
+    # 2. Bytecode VM
+    pBc = usParseSource(src, "v057_mod_bc.up")
+    assertEq(len(pBc.diags), 0)
+    ch = bcCompileProgram(pBc, "v057_mod_bc.up")
+    assertTrue(ch.ok)
+    bcOuts = List<str>()
+    assertEq(bcRun(ch, sandboxTrusted(), bcOuts), "")
+    assertEq(len(bcOuts), 4)
+    assertEq(bcOuts[0] + "|" + bcOuts[1] + "|" + bcOuts[2] + "|" + bcOuts[3], "-1.5|1.5|-7.5|7.5")
+
+    # 3. FastPath VM direct helper & FOP_MOD bytecode execution
+    infV = 1.0 / 0.0
+    assertEq(fastFloatMod(-7.5, 2.0), -1.5)
+    assertEq(fastFloatMod(7.5, -2.0), 1.5)
+    assertEq(fastFloatMod(-7.5, infV), -7.5)
+    assertEq(fastFloatMod(7.5, infV), 7.5)
+    fp = FastProg()
+    fp.fconsts.push(-7.5); fp.fconsts.push(2.0); fp.fconsts.push(7.5); fp.fconsts.push(-2.0)
+    _ = fp.emit(FOP_LOAD_FLOAT, 0, 0, 0)
+    _ = fp.emit(FOP_LOAD_FLOAT, 1, 1, 0)
+    _ = fp.emit(FOP_MOD, 2, 0, 1)
+    _ = fp.emit(FOP_PRINT, 2, 1, 0)
+    _ = fp.emit(FOP_LOAD_FLOAT, 3, 2, 0)
+    _ = fp.emit(FOP_LOAD_FLOAT, 4, 3, 0)
+    _ = fp.emit(FOP_MOD, 5, 3, 4)
+    _ = fp.emit(FOP_PRINT, 5, 1, 0)
+    _ = fp.emit(FOP_HALT, 0, 0, 0)
+    fpOuts = List<str>()
+    assertEq(fastRunVm(fp, sandboxTrusted(), fpOuts), "")
+    assertEq(len(fpOuts), 2)
+    assertEq(fpOuts[0] + "|" + fpOuts[1], "-1.5|1.5")
+}
+
+test "v0.2.7 P0: UsClassDecl field types never pollute implemented interfaces (is/!is/as)" {
+    src = """
+interface Named {
+    func getName() -> str
+}
+class Person {
+    name: str
+    func init(name: str) { this.name = name }
+}
+class Dog implements Named {
+    owner: Person
+    func init(owner: Person) { this.owner = owner }
+    func getName() -> str => this.owner.name
+}
+func checkDyn(x: unknown) -> bool {
+    return (x as? Person) == nil
+}
+func main() {
+    p = Person("alice")
+    d: Named = Dog(p)
+    assertTrue(d is Dog)
+    assertTrue(d is Named)
+    assertFalse(d is Person)
+    assertTrue(d !is Person)
+    assertTrue(checkDyn(d))
+    print("IFACE_OK")
+}
+"""
+    p = usParseSource(src, "v057_iface.up")
+    assertEq(len(p.diags), 0)
+    tc = UsTypeChecker(p, TypeRegistry())
+    tc.checkProgram()
+    assertEq(len(tc.diags), 0)
+    assertFalse(tc.isAssignable("Person", "Dog"))
+    assertTrue(tc.isAssignable("Named", "Dog"))
+    outs = runV057(src, "v057_iface.up")
+    assertEq(len(outs), 1)
+    assertEq(outs[0], "IFACE_OK")
+
+    # Statically casting concrete Dog to field type Person must be rejected with E_INVALID_CAST
+    badSrc = "class Person { name: str }\nclass Dog { owner: Person }\nfunc f(d: Dog) -> bool => d is Person\n"
+    pBad = usParseSource(badSrc, "v057_iface_bad.up")
+    tcBad = UsTypeChecker(pBad, TypeRegistry())
+    tcBad.checkProgram()
+    hasInvalidCast = false
+    for di in range(len(tcBad.diags)) {
+        if tcBad.diags[di].code == "E_INVALID_CAST" { hasInvalidCast = true }
+    }
+    assertTrue(hasInvalidCast)
+}
+
+test "v0.2.7 P0: Map<K,V>() == literal, full Ptr runtime (Bytes/ByteBuf/List/null/fromAddr/errors), StrBuf.clear() chaining" {
+    tmpP = file.tempDir() + "/upx_v057_ptr_" + str(os.pid()) + ".bin"
+    tmpEsc = tmpP.replace("\\", "\\\\")
+    if file.exists(tmpP) { _ = file.remove(tmpP) }
+    src = "import bytes\nimport file\nfunc main() {\n" +
+        "    m = Map<str, int>()\n" +
+        "    m[\"a\"] = 1\n" +
+        "    m[\"b\"] = 2\n" +
+        "    assertTrue(m == {\"a\": 1, \"b\": 2})\n" +
+        "    assertTrue({\"b\": 2, \"a\": 1} == m)\n" +
+        "    assertFalse(m == {\"a\": 1})\n" +
+        "    p0 = Ptr.null()\n" +
+        "    assertTrue(p0.isNull())\n" +
+        "    assertEq(p0.addr(), 0)\n" +
+        "    assertTrue(p0.offset(4).isNull())\n" +
+        "    assertTrue(Ptr.fromAddr(0).isNull())\n" +
+        "    assertTrue(p0 == Ptr.null())\n" +
+        "    buf = bytes.alloc(40)\n" +
+        "    p = buf.ptr()\n" +
+        "    assertFalse(p.isNull())\n" +
+        "    p.writeI8(0, -5)\n" +
+        "    assertEq(p.readI8(0), -5)\n" +
+        "    p.writeU8(1, 250)\n" +
+        "    assertEq(p.readU8(1), 250)\n" +
+        "    p.writeI16(2, -1234)\n" +
+        "    assertEq(p.readI16(2), -1234)\n" +
+        "    p.writeU16(4, 0xABCD)\n" +
+        "    assertEq(p.readU16(4), 0xABCD)\n" +
+        "    p.writeU16Be(6, 0x1234)\n" +
+        "    assertEq(p.readU16Be(6), 0x1234)\n" +
+        "    p.writeI32(8, -99999)\n" +
+        "    assertEq(p.readI32(8), -99999)\n" +
+        "    p.writeU32(12, 0x11223344)\n" +
+        "    assertEq(p.readU32(12), 0x11223344)\n" +
+        "    p.writeU32Be(16, 0xCAFEBABE)\n" +
+        "    assertEq(p.readU32Be(16), 0xCAFEBABE)\n" +
+        "    p.writeI64(20, -123456789012)\n" +
+        "    assertEq(p.readI64(20), -123456789012)\n" +
+        "    p.writeF32(28, 1.5)\n" +
+        "    assertEq(p.readF32(28), 1.5)\n" +
+        "    p.writeF64(32, 3.25)\n" +
+        "    assertEq(p.readF64(32), 3.25)\n" +
+        "    pStr = bytes.fromStr(\"hello\").ptr()\n" +
+        "    assertEq(pStr.readStrN(5), \"hello\")\n" +
+        "    p2 = Ptr.fromAddr(p.offset(16).addr())\n" +
+        "    assertEq(p2.readU32Be(0), 0xCAFEBABE)\n" +
+        "    cp = bytes.fromPtr(p.offset(16), 4)\n" +
+        "    assertEq(cp.readU32Be(0), 0xCAFEBABE)\n" +
+        "    assertEq(bytes.fromPtr(Ptr.null(), 0).len(), 0)\n" +
+        "    bs = [true, false, true]\n" +
+        "    lp = bs.cPtr()\n" +
+        "    assertEq(lp.readI64(0), 1)\n" +
+        "    assertEq(lp.readI64(8), 0)\n" +
+        "    assertEq(lp.readI64(16), 1)\n" +
+        "    lp.writeI64(8, 1)\n" +
+        "    assertTrue(bs[1])\n" +
+        "    lsI = [10, 20]\n" +
+        "    lpI = Ptr.fromAddr(lsI.cPtr().addr())\n" +
+        "    assertEq(lpI.readI64(0), 10)\n" +
+        "    lpI.writeI64(8, 99)\n" +
+        "    assertEq(lsI[1], 99)\n" +
+        "    lsF = [1.25, 2.5]\n" +
+        "    lpF = lsF.cPtr()\n" +
+        "    assertEq(lpF.readF64(0), 1.25)\n" +
+        "    lpF.writeF64(8, 4.75)\n" +
+        "    assertEq(lsF[1], 4.75)\n" +
+        "    assertTrue(lpF.readI64(0) != 0)\n" +
+        "    bb = bytes.buf()\n" +
+        "    _ = bb.pushU16Le(0x3412)\n" +
+        "    _ = bb.pushU16Be(0x5678)\n" +
+        "    _ = bb.pushU32Le(0x11223344)\n" +
+        "    _ = bb.pushU32Be(0xCAFEBABE)\n" +
+        "    _ = bb.pushI64Le(-42)\n" +
+        "    bbp = Ptr.fromAddr(bb.ptr().addr())\n" +
+        "    assertEq(bbp.readU8(0), 0x12)\n" +
+        "    assertEq(bbp.readU16(0), 0x3412)\n" +
+        "    assertEq(bbp.readU16Be(2), 0x5678)\n" +
+        "    assertEq(bbp.readU32(4), 0x11223344)\n" +
+        "    assertEq(bbp.readU32Be(8), 0xCAFEBABE)\n" +
+        "    assertEq(bbp.readI64(12), -42)\n" +
+        "    bbp.writeU8(0, 0xFF)\n" +
+        "    assertEq(bbp.readU8(0), 0xFF)\n" +
+        "    assertEq(bytes.fromPtr(bbp, 4).len(), 4)\n" +
+        "    _ = file.writePtr(\"" + tmpEsc + "\", p.offset(16), 4)\n" +
+        "    assertEq(file.readBytes(\"" + tmpEsc + "\").readU32Be(0), 0xCAFEBABE)\n" +
+        "    _ = file.writeByteList(\"" + tmpEsc + "\", [65, 66, 67])\n" +
+        "    assertEq(file.readAll(\"" + tmpEsc + "\"), \"ABC\")\n" +
+        "    sb = StrBuf()\n" +
+        "    assertEq(sb.append(\"old\").clear().append(\"ok\").toStr(), \"ok\")\n" +
+        "    print(\"PTR_MAP_SB_OK\")\n" +
+        "}\n"
+    p = usParseSource(src, "v057_ptr_map.up")
+    assertEq(len(p.diags), 0)
+    tc = UsTypeChecker(p, TypeRegistry())
+    tc.checkProgram()
+    assertEq(len(tc.diags), 0)
+    outs = runV057(src, "v057_ptr_map.up")
+    if file.exists(tmpP) { _ = file.remove(tmpP) }
+    assertEq(len(outs), 1)
+    assertEq(outs[0], "PTR_MAP_SB_OK")
+
+    # Ptr error guards: null deref, invalid addr, OOB, frozen write, wrong arg type
+    ptrErrSnips = [
+        "func main() { p = Ptr.null(); _ = p.readU8(0) }\n",
+        "func main() { p = Ptr.fromAddr(9999999); _ = p.readU8(0) }\n",
+        "import bytes\nfunc main() { _ = bytes.fromPtr(Ptr.null(), 4) }\n",
+        "import bytes\nfunc main() { _ = bytes.fromPtr(123, 1) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(4); _ = bytes.fromPtr(b.ptr(), -1) }\n",
+        "import bytes\nfunc main() { b = freeze bytes.alloc(4); b.ptr().writeU8(0, 1) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.push(1); f = freeze bb; f.ptr().writeU8(0, 2) }\n",
+        "func main() { xs = freeze [1, 2]; xs.cPtr().writeI64(0, 9) }\n",
+        "func main() { xs = [1, 2]; _ = xs.cPtr().readI64(99) }\n",
+        "func main() { xs = [1, 2]; xs.cPtr().writeI64(99, 1) }\n",
+        "func main() { xs = [1, 2]; _ = xs.cPtr().readU8(0) }\n",
+        "import bytes\nfunc main() { xs = [1, 2]; _ = bytes.fromPtr(xs.cPtr(), 4) }\n",
+        "import file\nfunc main() { _ = file.writePtr(\"/tmp/upx_bad_ptr.bin\", Ptr.null(), 4) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.ptr().readU32(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.ptr().readU32Be(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.ptr().readI64(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.ptr().readF32(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.ptr().readF64(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(2); _ = b.ptr().readStrN(9) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.ptr().readU16(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.ptr().readU16Be(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.ptr().readU32(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.ptr().readU32Be(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.ptr().readI64(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); _ = bb.ptr().readU8(0) }\n",
+        "import bytes\nfunc main() { bb = bytes.buf(); bb.ptr().writeU8(9, 1) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(1); _ = b.ptr().readI8(9) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(1); _ = b.ptr().readU16(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(1); _ = b.ptr().readU16Be(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(1); _ = b.ptr().readI16(0) }\n",
+        "import bytes\nfunc main() { b = bytes.alloc(1); _ = b.ptr().readI32(0) }\n",
+        "import compress\nfunc main() { _ = compress.lz4DecompressStr(\"bad\") }\n",
+        "import compress\nfunc main() { _ = compress.lz4FrameDecompressStr(\"bad\") }\n",
+        "import compress\nfunc main() { _ = compress.zstdDecompressStr(\"bad\") }\n",
+        "import compress\nfunc main() { _ = compress.snappyDecompressStr(\"bad\") }\n",
+        "import compress\nfunc main() { _ = compress.lzwDecompress(\"bad\") }\n",
+        "import compress\nfunc main() { _ = compress.lzwDecompressStr(\"bad\") }\n",
+        "import compress\nfunc main() { _ = compress.ltzDecompress(\"bad\") }\n",
+        "import compress\nfunc main() { _ = compress.ltzDecompressStr(\"bad\") }\n"
+    ]
+    for ei in range(len(ptrErrSnips)) {
+        vmE = UsInterp(ptrErrSnips[ei], "ptr_err_" + str(ei) + ".up", sandboxStrict())
+        vmE.disableFastPath = true
+        _ = vmE.runProgram()
+        assertTrue(vmE.errMsg != "")
+    }
+
+    # Additional List Ptr type branches (readF64 on int/bool, readI64 on str) + process.killGroup(0)
+    extraCovSrc = """
+import process
+func main() {
+    li = [4611686018427387904]
+    assertEq(li.cPtr().readF64(0), 2.0)
+    lb = [true]
+    assertEq(lb.cPtr().readF64(0), 1.0)
+    ls = ["hi"]
+    assertEq(ls.cPtr().readI64(0), 0)
+    assertEq(process.killGroup(0), 0)
+    print("EXTRA_COV_OK")
+}
+"""
+    extraOuts = runV057(extraCovSrc, "v057_extra_cov.up")
+    assertEq(len(extraOuts), 1)
+    assertEq(extraOuts[0], "EXTRA_COV_OK")
+}
+
+test "v0.2.7 P1: StrSpan for..in, List.readN, range() |> pipe, template fill '|', stdlib E_ARITY, compress, float32 cast, CRLF guard" {
+    src = """
+import bytes
+import compress
+
+func dblList(xs: List<int>) -> List<int> {
+    out = List<int>()
+    for x in xs { out.push(x * 2) }
+    return out
+}
+
+func checkTruthyOpt(s: str?) -> int {
+    if s { return len(s) }
+    return 0
+}
+
+func main() {
+    # StrSpan for..in
+    sp = "A가B".readN(0, 5)
+    chars = List<str>()
+    for ch in sp { chars.push(ch) }
+    assertEq(len(chars), 3)
+    assertEq(chars[0] + chars[1] + chars[2], "A가B")
+
+    # List.readN
+    xs = [10, 20, 30, 40]
+    sl = xs.readN(1, 2)
+    assertEq(len(sl), 2)
+    assertEq(sl[0], 20)
+    assertEq(sl[1], 30)
+
+    # range() |> pipe in for..in
+    acc = 0
+    for v in range(1, 5) |> dblList { acc += v }
+    assertEq(acc, 20)
+
+    # Template `|` fill char & bitwise OR preservation
+    mask = 2
+    assertEq(`{1 | mask}`, "3")
+    assertEq(`{"hi":|>5}`, "|||hi")
+
+    # float32 cast precision truncation (1.0 + 1e-12 rounds to 1.0 in binary32)
+    f32 = (1.0 + 1.0e-12) as float32
+    assertEq(f32, 1.0)
+
+    # Compress *Str & LZW/LTZ parity
+    raw = bytes.fromStr("hello hello hello hello")
+    assertEq(compress.lz4DecompressStr(compress.lz4CompressBytes(raw)), "hello hello hello hello")
+    assertEq(compress.lz4FrameDecompressStr(compress.lz4FrameCompressBytes(raw)), "hello hello hello hello")
+    assertEq(compress.zstdDecompressStr(compress.zstdCompressBytes(raw)), "hello hello hello hello")
+    assertEq(compress.snappyDecompressStr(compress.snappyCompressBytes(raw)), "hello hello hello hello")
+    assertEq(compress.lzwDecompress(compress.lzwCompressBytes(raw)).toStr(), "hello hello hello hello")
+    assertEq(compress.lzwDecompressStr(compress.lzwCompressBytes(raw)), "hello hello hello hello")
+    assertEq(compress.ltzDecompress(compress.ltzCompressBytes(raw)).toStr(), "hello hello hello hello")
+    assertEq(compress.ltzDecompressStr(compress.ltzCompressBytes(raw)), "hello hello hello hello")
+
+    assertEq(checkTruthyOpt("abcd"), 4)
+    assertEq(checkTruthyOpt(nil), 0)
+    print("P1_PARITY_OK")
+}
+"""
+    p = usParseSource(src, "v057_p1.up")
+    assertEq(len(p.diags), 0)
+    tc = UsTypeChecker(p, TypeRegistry())
+    tc.checkProgram()
+    assertEq(len(tc.diags), 0)
+    outs = runV057(src, "v057_p1.up")
+    assertEq(len(outs), 1)
+    assertEq(outs[0], "P1_PARITY_OK")
+
+    # Stdlib E_ARITY matrix across modules matching up v0.5.6+
+    arityBad = [
+        "import file\nfunc main() { _ = file.copy(\"only_one\") }\n",
+        "import file\nfunc main() { _ = file.writePtr(\"a\", Ptr.null()) }\n",
+        "import file\nfunc main() { _ = file.exists() }\n",
+        "import file\nfunc main() { _ = file.tempDir(\"x\") }\n",
+        "import bytes\nfunc main() { _ = bytes.alloc() }\n",
+        "import bytes\nfunc main() { _ = bytes.concat(bytes.alloc(1)) }\n",
+        "import bytes\nfunc main() { _ = bytes.slice(bytes.alloc(1), 0) }\n",
+        "func main() { _ = Ptr.null(1) }\n",
+        "func main() { _ = Ptr.fromAddr() }\n",
+        "import process\nfunc main() { _ = process.kill(1) }\n",
+        "import process\nfunc main() { _ = process.isAlive() }\n",
+        "import compress\nfunc main() { _ = compress.crc32Custom(bytes.alloc(1), 1) }\n",
+        "import compress\nfunc main() { _ = compress.inflateBounded(bytes.alloc(1)) }\n",
+        "import compress\nfunc main() { _ = compress.crc32() }\n",
+        "import http\nfunc main() { _ = http.downloadFile(\"http://127.0.0.1/\") }\n",
+        "import http\nfunc main() { _ = http.getUrl() }\n",
+        "import http\nfunc main() { _ = http.postUrl() }\n",
+        "import os\nfunc main() { _ = os.umask() }\n",
+        "import os\nfunc main() { _ = os.pid(1) }\n"
+    ]
+    for ai in range(len(arityBad)) {
+        pBad = usParseSource(arityBad[ai], "v057_arity_" + str(ai) + ".up")
+        assertEq(len(pBad.diags), 0)
+        tcBad = UsTypeChecker(pBad, TypeRegistry())
+        tcBad.checkProgram()
+        hasArity = false
+        for di in range(len(tcBad.diags)) {
+            if tcBad.diags[di].code == "E_ARITY" { hasArity = true }
+        }
+        assertTrue(hasArity)
+    }
+
+    # HTTP CRLF and illegal header-name injection guards on getUrl/postUrl/downloadFile
+    badHdrSnips = [
+        "import http\nfunc main() { _ = http.getUrl(\"http://127.0.0.1:1/\", {\"X-Bad\": \"a\\r\\nInjected: 1\"}, 100) }\n",
+        "import http\nfunc main() { _ = http.postUrl(\"http://127.0.0.1:1/\", \"b\", {\"Bad:Name\": \"ok\"}, 100) }\n",
+        "import http\nfunc main() { _ = http.downloadFile(\"http://127.0.0.1:1/\", \"/tmp/upx_bad_hdr.txt\", {\"X-Bad\": \"a\\nB\"}, 100) }\n"
+    ]
+    for hi in range(len(badHdrSnips)) {
+        vmHdr = UsInterp(badHdrSnips[hi], "v057_hdr_" + str(hi) + ".up", sandboxTrusted())
+        vmHdr.disableFastPath = true
+        _ = vmHdr.runProgram()
+        assertTrue(vmHdr.errMsg.contains("E_HTTP"))
+    }
+}

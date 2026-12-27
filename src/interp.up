@@ -555,6 +555,7 @@ class UsInterp {
         this.envDefine(0, "msgpack", vObjRef(this.newObj("MsgpackMod"), "MsgpackMod"))
         this.envDefine(0, "cbor", vObjRef(this.newObj("CborMod"), "CborMod"))
         this.envDefine(0, "xlsx", vObjRef(this.newObj("XlsxMod"), "XlsxMod"))
+        this.envDefine(0, "Ptr", vObjRef(this.newObj("PtrMod"), "PtrMod"))
         # Built-in stdlib namespace registration should not consume user script sandbox memory budget
         this.policy.maxMemoryBytes = savedMaxMem
         this.memBytesUsed = 0
@@ -945,6 +946,28 @@ class UsInterp {
         if a.kind == ValKind.VDate && a.refId >= 0 && b.refId >= 0 {
             return this.dateArena[a.refId].unix() == this.dateArena[b.refId].unix()
         }
+        if a.kind == ValKind.VObj && a.refId >= 0 && b.refId >= 0 {
+            if a.refId == b.refId { return true }
+            oa = this.objs[a.refId]
+            ob = this.objs[b.refId]
+            if oa.clsName == "Ptr" && ob.clsName == "Ptr" {
+                addrA = oa.vals.has("_addr") ? oa.vals["_addr"].iv : 0
+                addrB = ob.vals.has("_addr") ? ob.vals["_addr"].iv : 0
+                return addrA == addrB
+            }
+            aIsMap = oa.clsName == "Map" || oa.clsName == "" || oa.clsName == "Object"
+            bIsMap = ob.clsName == "Map" || ob.clsName == "" || ob.clsName == "Object"
+            if (aIsMap && bIsMap) || (oa.clsName == "Set" && ob.clsName == "Set") {
+                if len(oa.keys) != len(ob.keys) { return false }
+                for ki in range(len(oa.keys)) {
+                    kk = oa.keys[ki]
+                    if !ob.vals.has(kk) { return false }
+                    if !this.valEqDepth(oa.vals[kk], ob.vals[kk], depth + 1) { return false }
+                }
+                return true
+            }
+            return false
+        }
         return a.refId == b.refId
     }
 
@@ -1153,6 +1176,24 @@ class UpEngine {
             return res
         }
         args = List<UsVal>(); args.push(vInt(arg0)); args.push(vInt(arg1))
+        v = this.call(fnName, args)
+        return v.iv
+    }
+
+    ## Calls a 3-integer script function directly without manual bit-packing.
+    func callInt3(fnName: str, arg0: int, arg1: int, arg2: int) -> int {
+        args = List<UsVal>()
+        args.push(vInt(arg0))
+        args.push(vInt(arg1))
+        args.push(vInt(arg2))
+        v = this.call(fnName, args)
+        return v.iv
+    }
+
+    ## Calls a script function with an arbitrary list of integer arguments.
+    func callInts(fnName: str, intArgs: List<int>) -> int {
+        args = List<UsVal>()
+        for i in range(len(intArgs)) { args.push(vInt(intArgs[i])) }
         v = this.call(fnName, args)
         return v.iv
     }

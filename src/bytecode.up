@@ -201,19 +201,14 @@ func bcPowI64(base: int, exp: int) -> int {
     return r
 }
 
-## Computes exact IEEE-754 float floor-modulo matching interpreter semantics (handles Inf and large |a/b|).
+## Computes exact IEEE-754 float remainder matching up LLVM frem / C fmod semantics.
 func bcFloatMod(fb: float, fc: float) -> float {
     if !isFinite(fb) || fc != fc { return 0.0 / 0.0 }
     if !isFinite(fc) {
         if fb == 0.0 { return 0.0 }
-        if (fb < 0.0) != (fc < 0.0) { return fc }
         return fb
     }
-    r = math.fmod(fb, fc)
-    if r != 0.0 && ((r < 0.0) != (fc < 0.0)) {
-        r = r + fc
-    }
-    return r
+    return math.fmod(fb, fc)
 }
 
 ## Capability-enforced host context invoked by BcOp.HostCall inside the Bytecode VM.

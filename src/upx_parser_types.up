@@ -72,6 +72,69 @@ func usParseInterType(p: UsParser) -> str {
     return left
 }
 
+## Returns true if token `tk` looks like a type after `|` or `&` inside `as`/`is` expression types.
+func usIsExprUnionRhsType(tk: Tok) -> bool {
+    k = tk.kind
+    if k == TokKind.KwNil || k == UsTok.KwNull || k == UsTok.KwUndefined || k == UsTok.KwVoid || k == TokKind.LParen || k == TokKind.LBrace || k == TokKind.LBracket || k == TokKind.Str || k == TokKind.KwTrue || k == TokKind.KwFalse || k == UsTok.KwReadonly || k == UsTok.KwKeyof || k == UsTok.KwTypeof {
+        return true
+    }
+    if k == TokKind.Ident {
+        v = tk.val
+        if v == "int" || v == "float" || v == "str" || v == "bool" || v == "byte" || v == "nil" || v == "null" || v == "undefined" || v == "void" || v == "any" || v == "unknown" || v == "never" || v == "string" || v == "number" || v == "boolean" || v == "object" || v == "symbol" || v == "bigint" || v == "int4" || v == "uint4" || v == "int8" || v == "uint8" || v == "int16" || v == "uint16" || v == "int32" || v == "uint32" || v == "int64" || v == "uint64" || v == "uint" || v == "float32" || v == "float64" {
+            return true
+        }
+        if len(v) > 0 && v.byteAt(0) >= 65 && v.byteAt(0) <= 90 { return true }
+    }
+    return false
+}
+
+## Parses a single postfix expression-position type (primary + [] / adjacent ?).
+func usParseExprPostfixType(p: UsParser) -> str {
+    base = p.parsePrimaryType()
+    while true {
+        if p.curTok.kind == TokKind.LBracket && p.curTok.line == p.prevTok.line {
+            p.adv()
+            if p.curTok.kind == TokKind.RBracket {
+                p.adv()
+                base = "List<" + base + ">"
+            } else {
+                idxT = p.parseTypeExpr()
+                p.expect(TokKind.RBracket)
+                base = base + "[" + idxT + "]"
+            }
+            continue
+        }
+        if p.curTok.kind == TokKind.Question && p.curTok.startByte == p.prevTok.endByte {
+            if base.endsWith("?") { break }
+            p.adv()
+            base = base + "?"
+            continue
+        }
+        break
+    }
+    while p.curTok.kind == TokKind.Amp && usIsExprUnionRhsType(p.peekTok()) {
+        p.adv()
+        rhs = usParseExprPostfixType(p)
+        base = base + " & " + rhs
+    }
+    return base
+}
+
+## Parses an expression-position type for `as`/`is`/`!is` matching `up`'s `parseExprTypeStr`:
+## avoids greedily consuming ternary `?` after whitespace or bitwise `|`/`&` expressions
+## while preserving TypeScript union (`T | undefined`) and intersection (`T & { ... }`) casts.
+func usParseExprTypeStr(p: UsParser) -> str {
+    if p.curTok.kind == TokKind.Pipe && usIsExprUnionRhsType(p.peekTok()) { p.adv() }
+    if p.curTok.kind == TokKind.Amp && usIsExprUnionRhsType(p.peekTok()) { p.adv() }
+    base = usParseExprPostfixType(p)
+    while p.curTok.kind == TokKind.Pipe && usIsExprUnionRhsType(p.peekTok()) {
+        p.adv()
+        rhs = usParseExprPostfixType(p)
+        base = base + " | " + rhs
+    }
+    return base
+}
+
 ## Parses postfix type.
 func usParsePostfixType(p: UsParser) -> str {
     base = p.parsePrimaryType()

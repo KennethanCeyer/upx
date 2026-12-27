@@ -77,7 +77,7 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             return vInt(b0)
         }
         if canon == "last_index_of" && len(args) >= 1 { return vInt(s.lastIndexOf(vm.valToStr(args[0]))) }
-        if mname == "replace" && len(args) >= 2 {
+        if (mname == "replace" || canon == "replace_all") && len(args) >= 2 {
             oldS = vm.valToStr(args[0])
             newS = vm.valToStr(args[1])
             if len(newS) > len(oldS) {

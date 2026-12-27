@@ -7,6 +7,7 @@ import Diag from diag
 import UsTok, usIsIdentLike, usIsAssignOp from upx_tok
 import UsNode, usFlagStatic, usFlagAsync, usFlagGen, usFlagGet, usFlagSet, usFlagPrivate, usFlagReadonly, usFlagOptional, usFlagExport, usFlagSide, usFlagRecv from upx_ast
 import UsParser, usDecodeJsxEntities from upx_parser
+import usParseExprTypeStr from upx_parser_types
 
 ## Parses expr.
 func usParseExpr(p: UsParser) -> int {
@@ -254,6 +255,10 @@ func usBinOpPrec(p: UsParser, k: int) -> int {
         TokKind.Plus, TokKind.Minus => return 11
         TokKind.Shl, TokKind.Shr, UsTok.UShr, TokKind.Ushr => return 10
         TokKind.Lt, TokKind.Gt, TokKind.Le, TokKind.Ge, UsTok.KwInstanceof, TokKind.KwIs, UsTok.KwSatisfies, UsTok.RangeDot, TokKind.DotDotEq => return 9
+        TokKind.Bang => {
+            if p.peekTok().kind == TokKind.KwIs && p.peekTok().line == p.curTok.line { return 9 }
+            return 0
+        }
         TokKind.KwIn => {
             if !p.noIn { return 9 }
             return 0
@@ -291,7 +296,7 @@ func usParseBinPrecFrom(p: UsParser, initLeft: int, minPrec: int) -> int {
     left = initLeft
     while true {
         k = p.curTok.kind
-        if (k == TokKind.At || k == TokKind.KwIs) && p.curTok.line != p.prevTok.line { break }
+        if (k == TokKind.At || k == TokKind.KwIs || k == TokKind.Bang) && p.curTok.line != p.prevTok.line { break }
         prec = p.binOpPrec(k)
         if prec < minPrec { break }
         if k == TokKind.PipeFwd {
@@ -369,9 +374,17 @@ func usParseBinPrecFrom(p: UsParser, initLeft: int, minPrec: int) -> int {
             left = p.addNode(NodeKind.Binary, "??", "", UsTok.Nullish, left, right, -1, t)
             continue
         }
+        if k == TokKind.Bang {
+            t = p.adv()
+            p.adv()
+            ts = usParseExprTypeStr(p)
+            isId = p.addNode(NodeKind.IsExpr, ts, "", 0, left, -1, -1, t)
+            left = p.addNode(NodeKind.Unary, "!", "", TokKind.Bang, isId, -1, -1, t)
+            continue
+        }
         if k == TokKind.KwIs {
             t = p.adv()
-            ts = p.parseTypeExpr()
+            ts = usParseExprTypeStr(p)
             left = p.addNode(NodeKind.IsExpr, ts, "", 0, left, -1, -1, t)
             continue
         }
@@ -382,7 +395,7 @@ func usParseBinPrecFrom(p: UsParser, initLeft: int, minPrec: int) -> int {
                 p.adv()
                 isSafe = 1
             }
-            ts = p.parseTypeExpr()
+            ts = usParseExprTypeStr(p)
             left = p.addNode(NodeKind.CastExpr, ts, "", isSafe, left, -1, -1, t)
             continue
         }
@@ -884,7 +897,7 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
             expr = p.addNode(UsNode.PostfixOp, t.val, "", t.kind, expr, -1, -1, t)
             continue
         }
-        if t.kind == TokKind.Bang && t.line == p.prevTok.line {
+        if t.kind == TokKind.Bang && t.line == p.prevTok.line && p.peekKind() != TokKind.KwIs {
             p.adv()
             expr = p.addNode(UsNode.NonNull, "", "", 0, expr, -1, -1, t)
             continue
@@ -1005,7 +1018,7 @@ func usParsePostfixLoop(p: UsParser, startExpr: int) -> int {
                 p.adv()
                 expr = p.addNode(NodeKind.CastExpr, "record", "", 0, expr, -1, -1, t)
             } else {
-                ts = p.parseTypeExpr()
+                ts = usParseExprTypeStr(p)
                 expr = p.addNode(NodeKind.CastExpr, ts, "", isSafe, expr, -1, -1, t)
             }
             continue
@@ -1227,7 +1240,18 @@ func usParseTemplateLit(p: UsParser, tagExpr: int) -> int {
                 srcN = p.sc.n
                 while posR < srcN {
                     rb = p.sc.src.byteAt(posR)
-                    if rb == 125 || rb == 124 || rb == 10 || rb == 13 { break }
+                    if rb == 125 || rb == 10 || rb == 13 { break }
+                    if rb == 124 {
+                        # Allow `|` as fill character immediately before alignment `<` `>` `^` `=` at start of format spec
+                        if posR == specStart && posR + 1 < srcN {
+                            nb = p.sc.src.byteAt(posR + 1)
+                            if nb == 60 || nb == 62 || nb == 94 || nb == 61 {
+                                posR += 2
+                                continue
+                            }
+                        }
+                        break
+                    }
                     posR += 1
                 }
                 specStr = ""
@@ -1499,6 +1523,10 @@ func usParsePrimaryIdent(p: UsParser, t: Tok) -> int {
         p.advance()
         inner = p.parseAssignExpr()
         p.expectSkip(TokKind.RParen)
+        return p.addNode(NodeKind.FreezeExpr, "", "", 0, inner, -1, -1, t)
+    } else if b0 == 102 && t.val == "freeze" && p.peekTok().line == t.line && p.peekKind() != TokKind.EOF && p.peekKind() != TokKind.RBrace && p.peekKind() != TokKind.RParen && p.peekKind() != TokKind.Comma && p.peekKind() != TokKind.Semicolon && p.peekKind() != TokKind.Assign && p.peekKind() != TokKind.Dot && p.peekKind() != TokKind.Colon {
+        p.advance()
+        inner = p.parseUnary()
         return p.addNode(NodeKind.FreezeExpr, "", "", 0, inner, -1, -1, t)
     }
     p.advance()

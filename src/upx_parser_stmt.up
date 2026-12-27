@@ -633,9 +633,8 @@ func usParseForStmt(p: UsParser) -> int {
             }
         }
         p.expect(TokKind.RParen)
-        # If postfix/binary tokens follow `range(...)` (e.g. `range(5).slice(1, 4)`), fall back to general iterable loop
-        nkR = p.curTok.kind
-        if nkR == TokKind.Dot || nkR == TokKind.LBracket || nkR == TokKind.Plus || nkR == UsTok.OptChain {
+        # If any non-`{` token follows `range(...)` (e.g. `.slice(...)`, `|> f`, `+ ...`), fall back to general iterable loop
+        if p.curTok.kind != TokKind.LBrace {
             p.restore(stRange)
         } else {
             body = p.parseSubStmt()

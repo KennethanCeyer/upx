@@ -926,9 +926,11 @@ class UsTypeChecker {
         }
         if n.kind == UsNode.UsClassDecl {
             this.clsParents[n.s1] = n.s2
-            if len(n.tlist) > 0 {
+            nIfs = n.c
+            if nIfs < 0 || nIfs > len(n.tlist) { nIfs = 0 }
+            if nIfs > 0 {
                 ifs = List<str>()
-                for ii in range(len(n.tlist)) { ifs.push(n.tlist[ii]) }
+                for ii in range(nIfs) { ifs.push(n.tlist[ii]) }
                 this.clsIfaces[n.s1] = ifs
             }
             this.bindVar(n.s1, "class:" + n.s1)
@@ -1175,51 +1177,100 @@ class UsTypeChecker {
         }
         if k == NodeKind.IfStmt {
             this.checkExpr(n.a)
-            narrowVar = ""
-            narrowType = ""
+            thenVars = List<str>()
+            thenTypes = List<str>()
+            elseVars = List<str>()
+            elseTypes = List<str>()
             if n.a >= 0 {
-                cn = this.p.nodes[n.a]
-                if cn.kind == NodeKind.IsExpr && cn.a >= 0 {
-                    vn = this.p.nodes[cn.a]
-                    if vn.kind == NodeKind.Ident {
-                        narrowVar = vn.s1
-                        narrowType = usNormalizeType(cn.s1)
+                # Collect narrowing predicates across top-level `&&` conjunctions
+                cands = List<int>()
+                cands.push(n.a)
+                ci = 0
+                while ci < len(cands) && ci < 32 {
+                    cid = cands[ci]
+                    ci += 1
+                    if cid < 0 || cid >= len(this.p.nodes) { continue }
+                    cn = this.p.nodes[cid]
+                    if cn.kind == NodeKind.Binary && cn.i1 == TokKind.And && cn.a >= 0 && cn.b >= 0 {
+                        cands.push(cn.a)
+                        cands.push(cn.b)
+                        continue
                     }
-                } else if cn.kind == NodeKind.Binary && (cn.i1 == TokKind.Ne || cn.i1 == UsTok.StrictNe) && cn.a >= 0 && cn.b >= 0 {
-                    ln = this.p.nodes[cn.a]
-                    rn = this.p.nodes[cn.b]
-                    if ln.kind == NodeKind.Ident && rn.kind == NodeKind.NilLit {
-                        curT = this.lookupVar(ln.s1)
-                        if curT != "" && curT != "unknown" {
-                            narrowVar = ln.s1
-                            narrowType = usStripOpt(curT)
+                    if cn.kind == NodeKind.IsExpr && cn.a >= 0 {
+                        vn = this.p.nodes[cn.a]
+                        if vn.kind == NodeKind.Ident {
+                            thenVars.push(vn.s1)
+                            thenTypes.push(usNormalizeType(cn.s1))
                         }
-                    } else if rn.kind == NodeKind.Ident && ln.kind == NodeKind.NilLit {
-                        curT = this.lookupVar(rn.s1)
-                        if curT != "" && curT != "unknown" {
-                            narrowVar = rn.s1
-                            narrowType = usStripOpt(curT)
+                    } else if cn.kind == NodeKind.Ident {
+                        curTO = this.lookupVar(cn.s1)
+                        if curTO.endsWith("?") && usStripOpt(curTO) != "bool" {
+                            thenVars.push(cn.s1)
+                            thenTypes.push(usStripOpt(curTO))
                         }
-                    }
-                } else if cn.kind == NodeKind.Binary && (cn.i1 == TokKind.Eq || cn.i1 == UsTok.StrictEq) && cn.a >= 0 && cn.b >= 0 {
-                    ln = this.p.nodes[cn.a]
-                    rn = this.p.nodes[cn.b]
-                    if ln.kind == NodeKind.Unary && ln.i1 == UsTok.KwTypeof && ln.a >= 0 && this.p.nodes[ln.a].kind == NodeKind.Ident && rn.kind == NodeKind.StrLit {
-                        if rn.s1 == "string" { narrowVar = this.p.nodes[ln.a].s1; narrowType = "str" }
-                        else if rn.s1 == "number" { narrowVar = this.p.nodes[ln.a].s1; narrowType = "float" }
-                        else if rn.s1 == "boolean" { narrowVar = this.p.nodes[ln.a].s1; narrowType = "bool" }
+                    } else if cn.kind == NodeKind.Unary && cn.i1 == TokKind.Bang && cn.a >= 0 && len(cands) == 1 {
+                        un = this.p.nodes[cn.a]
+                        if un.kind == NodeKind.IsExpr && un.a >= 0 && this.p.nodes[un.a].kind == NodeKind.Ident {
+                            elseVars.push(this.p.nodes[un.a].s1)
+                            elseTypes.push(usNormalizeType(un.s1))
+                        }
+                    } else if cn.kind == NodeKind.Binary && (cn.i1 == TokKind.Ne || cn.i1 == UsTok.StrictNe) && cn.a >= 0 && cn.b >= 0 {
+                        ln = this.p.nodes[cn.a]
+                        rn = this.p.nodes[cn.b]
+                        if ln.kind == NodeKind.Ident && rn.kind == NodeKind.NilLit {
+                            curT = this.lookupVar(ln.s1)
+                            if curT != "" && curT != "unknown" {
+                                thenVars.push(ln.s1)
+                                thenTypes.push(usStripOpt(curT))
+                            }
+                        } else if rn.kind == NodeKind.Ident && ln.kind == NodeKind.NilLit {
+                            curT = this.lookupVar(rn.s1)
+                            if curT != "" && curT != "unknown" {
+                                thenVars.push(rn.s1)
+                                thenTypes.push(usStripOpt(curT))
+                            }
+                        }
+                    } else if cn.kind == NodeKind.Binary && (cn.i1 == TokKind.Eq || cn.i1 == UsTok.StrictEq) && cn.a >= 0 && cn.b >= 0 {
+                        ln = this.p.nodes[cn.a]
+                        rn = this.p.nodes[cn.b]
+                        if ln.kind == NodeKind.Unary && ln.i1 == UsTok.KwTypeof && ln.a >= 0 && this.p.nodes[ln.a].kind == NodeKind.Ident && rn.kind == NodeKind.StrLit {
+                            if rn.s1 == "string" { thenVars.push(this.p.nodes[ln.a].s1); thenTypes.push("str") }
+                            else if rn.s1 == "number" { thenVars.push(this.p.nodes[ln.a].s1); thenTypes.push("float") }
+                            else if rn.s1 == "boolean" { thenVars.push(this.p.nodes[ln.a].s1); thenTypes.push("bool") }
+                        } else if len(cands) == 1 && ln.kind == NodeKind.Ident && rn.kind == NodeKind.NilLit {
+                            curT = this.lookupVar(ln.s1)
+                            if curT != "" && curT != "unknown" {
+                                elseVars.push(ln.s1)
+                                elseTypes.push(usStripOpt(curT))
+                            }
+                        } else if len(cands) == 1 && rn.kind == NodeKind.Ident && ln.kind == NodeKind.NilLit {
+                            curT = this.lookupVar(rn.s1)
+                            if curT != "" && curT != "unknown" {
+                                elseVars.push(rn.s1)
+                                elseTypes.push(usStripOpt(curT))
+                            }
+                        }
                     }
                 }
             }
-            if narrowVar != "" && narrowType != "" {
+            if len(thenVars) > 0 {
                 this.pushScope()
-                this.bindNarrowedVar(narrowVar, narrowType)
+                for ni in range(len(thenVars)) { this.bindNarrowedVar(thenVars[ni], thenTypes[ni]) }
                 this.checkStmt(n.b)
                 this.popScope()
             } else {
                 this.checkStmt(n.b)
             }
-            if n.c >= 0 { this.checkStmt(n.c) }
+            if n.c >= 0 {
+                if len(elseVars) > 0 {
+                    this.pushScope()
+                    for ei in range(len(elseVars)) { this.bindNarrowedVar(elseVars[ei], elseTypes[ei]) }
+                    this.checkStmt(n.c)
+                    this.popScope()
+                } else {
+                    this.checkStmt(n.c)
+                }
+            }
             return
         }
         if k == NodeKind.WhileStmt {
@@ -1242,8 +1293,33 @@ class UsTypeChecker {
                 this.checkStmt(n.c)
             } else {
                 it = this.checkExpr(n.a)
-                if n.s2 != "" { this.bindVar(n.s2, "int") }
-                this.bindVar(n.s1, usListElemType(it))
+                itB = usStripOpt(usNormalizeType(it))
+                if itB.startsWith("Map<") && itB.endsWith(">") {
+                    mInner = itB.slice(4, len(itB) - 1)
+                    kT = "str"
+                    vT = "unknown"
+                    mDepth = 0
+                    mSplit = -1
+                    for mi in range(len(mInner)) {
+                        mb = mInner.byteAt(mi)
+                        if mb == 60 || mb == 40 || mb == 91 || mb == 123 { mDepth += 1 }
+                        else if mb == 62 || mb == 41 || mb == 93 || mb == 125 { mDepth -= 1 }
+                        else if mb == 44 && mDepth == 0 { mSplit = mi; break }
+                    }
+                    if mSplit > 0 {
+                        kT = usNormalizeType(mInner.slice(0, mSplit).trim())
+                        vT = usNormalizeType(mInner.slice(mSplit + 1, len(mInner)).trim())
+                    }
+                    if n.s2 != "" {
+                        this.bindVar(n.s2, kT)
+                        this.bindVar(n.s1, vT)
+                    } else {
+                        this.bindVar(n.s1, kT)
+                    }
+                } else {
+                    if n.s2 != "" { this.bindVar(n.s2, "int") }
+                    this.bindVar(n.s1, usListElemType(it))
+                }
                 this.checkStmt(n.c)
             }
             this.popScope()
@@ -1428,7 +1504,7 @@ class UsTypeChecker {
         if name == "" { return true }
         match name {
             "this", "self", "super", "arguments", "it",
-            "print", "eprint", "write", "format", "input", "read_line", "readLine", "dbg",
+            "print", "println", "eprint", "write", "format", "input", "read_line", "readLine", "dbg", "randInt", "randFloat",
             "str", "int", "float", "byte", "bool", "chr", "ord", "len", "cap", "clear", "copy",
             "abs", "sqrt", "min", "max", "clamp", "floor", "ceil", "round", "trunc", "pow", "sign",
             "is_nan", "isNaN", "is_inf", "isInf", "is_finite", "isFinite",
@@ -1448,7 +1524,7 @@ class UsTypeChecker {
             "io", "os", "file", "process", "math", "time", "date", "json", "http", "net", "bytes",
             "tcp", "udp", "crypto", "regex", "random", "sys", "env", "path", "fmt", "sync",
             "chan", "atomic", "strings", "errors", "log", "lock", "dynlib", "term",
-            "asyncio", "cancel", "signal", "reflect", "mock", "c", "fs",
+            "asyncio", "cancel", "signal", "reflect", "mock", "c", "fs", "accel", "Accel", "Simd",
             "encoding", "compress", "toml", "yaml", "csv", "xml", "ini", "jsonl", "cbor", "msgpack", "xlsx",
             "console", "Math", "JSON", "Object", "String", "Number", "Boolean", "Symbol", "BigInt", "Function", "MediaQueryList",
             "Date", "RegExp", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError",
@@ -1544,8 +1620,8 @@ class UsTypeChecker {
                     this.addErr("E_TYPE_MISMATCH", "cannot mix " + lt + " and " + rt + " without explicit cast", "cast explicitly with `as float` or `as int`", n)
                 }
                 if op == TokKind.Lt || op == TokKind.Gt || op == TokKind.Le || op == TokKind.Ge {
-                    lOrd = usIsIntType(lb) || usIsFloatType(lb) || lb == "str" || lb == "StrSpan" || lb == "unknown" || lb == "any" || lb == ""
-                    rOrd = usIsIntType(rb) || usIsFloatType(rb) || rb == "str" || rb == "StrSpan" || rb == "unknown" || rb == "any" || rb == ""
+                    lOrd = usIsIntType(lb) || usIsFloatType(lb) || this.enums.has(lb) || lb == "str" || lb == "StrSpan" || lb == "unknown" || lb == "any" || lb == ""
+                    rOrd = usIsIntType(rb) || usIsFloatType(rb) || this.enums.has(rb) || rb == "str" || rb == "StrSpan" || rb == "unknown" || rb == "any" || rb == ""
                     if !lOrd || !rOrd || ((lb == "str" || lb == "StrSpan") != (rb == "str" || rb == "StrSpan") && lb != "unknown" && rb != "unknown" && lb != "any" && rb != "any" && lb != "" && rb != "") {
                         this.addErr("E_TYPE_MISMATCH", "cannot compare " + lt + " and " + rt + " with ordered operator", "ordered comparisons require matching numeric or string types", n)
                     }
@@ -1935,24 +2011,31 @@ class UsTypeChecker {
             } else if (recvT == "" || recvT == "unknown") && n.a >= 0 && this.p.nodes[n.a].kind == NodeKind.Ident {
                 modIdent = this.p.nodes[n.a].s1
             }
+            if modIdent != "" {
+                this.checkStdlibArity(modIdent, canon, len(argTypes), n)
+            }
             if modIdent == "json" {
                 if mname == "parse" || mname == "object" || mname == "array" { return "Json" }
                 if mname == "quote" || mname == "stringify" || mname == "escape" { return "str" }
+            } else if modIdent == "Ptr" {
+                if mname == "null" || canon == "from_addr" { return "Ptr" }
             } else if modIdent == "bytes" {
                 if mname == "buf" || canon == "buf_with_cap" { return "ByteBuf" }
                 if canon == "to_str" || canon == "to_hex" { return "str" }
-                if mname == "fnv1a64" { return "int" }
+                if mname == "fnv1a64" || mname == "fnv1a32" { return "int" }
                 return "Bytes"
             } else if modIdent == "date" {
                 return "Date"
             } else if modIdent == "process" {
                 if mname == "run" || canon == "run_env" { return "ProcessResult" }
                 if mname == "spawn" || canon == "spawn_env" { return "ChildProcess" }
-                if mname == "exec" || canon == "run_inherit" || canon == "spawn_detached" || canon == "spawn_bg" || canon == "kill_group" { return "int" }
+                if canon == "is_alive" { return "bool" }
+                if mname == "exec" || mname == "kill" || canon == "run_inherit" || canon == "spawn_detached" || canon == "spawn_bg" || canon == "kill_group" { return "int" }
                 if mname == "capture" || canon == "shell_quote" { return "str" }
             } else if modIdent == "http" {
                 if mname == "bind" { return "HttpServer" }
-                if mname == "request" || canon == "request_tls" || mname == "get" || mname == "post" || canon == "get_url" || canon == "post_url" || canon == "make_response" { return "HttpResponse" }
+                if canon == "download_file" { return "int" }
+                if mname == "request" || canon == "request_tls" || mname == "get" || mname == "post" || canon == "get_url" || canon == "post_url" || canon == "put_url" || canon == "delete_url" || canon == "patch_url" || canon == "make_response" { return "HttpResponse" }
             } else if modIdent == "chan" {
                 if mname == "new" { return "Chan" }
                 if canon == "is_closed" { return "bool" }
@@ -1971,7 +2054,7 @@ class UsTypeChecker {
                 return "int"
             } else if modIdent == "strings" {
                 if canon == "utf8_codepoints" { return "List<int>" }
-                if canon == "utf8_byte_len" || canon == "char_width" || canon == "utf8_prev" || canon == "utf8_next" || canon == "display_width" || mname == "levenshtein" || mname == "fnv1a64" { return "int" }
+                if canon == "utf8_byte_len" || canon == "char_width" || canon == "utf8_prev" || canon == "utf8_next" || canon == "utf8_snap_boundary" || canon == "display_width" || mname == "levenshtein" || mname == "fnv1a64" || mname == "fnv1a32" { return "int" }
                 return "str"
             } else if modIdent == "errors" {
                 if mname == "new" || mname == "ok" || mname == "wrap" { return "Error" }
@@ -2017,7 +2100,7 @@ class UsTypeChecker {
                 if canon == "write_all" || canon == "write_bytes" || canon == "write_ptr" || canon == "write_hex" || canon == "write_byte_list" || canon == "append" || canon == "append_bytes" || canon == "size" || canon == "file_size" || mname == "mode" || mname == "mtime" { return "int" }
                 return "bool"
             } else if modIdent == "os" {
-                if canon == "pid" || canon == "ppid" || canon == "cpu_count" || canon == "rss_bytes" { return "int" }
+                if canon == "pid" || canon == "ppid" || canon == "cpu_count" || canon == "rss_bytes" || mname == "umask" { return "int" }
                 if canon == "has_env" || canon == "set_env" || canon == "unset_env" { return "bool" }
                 if canon == "args" { return "List<str>" }
                 if mname == "exit" { return "nil" }
@@ -2038,7 +2121,7 @@ class UsTypeChecker {
                 return "int"
             } else if modIdent == "math" {
                 if canon == "is_nan" || canon == "is_inf" || canon == "is_finite" { return "bool" }
-                if canon == "float_to_bits" || canon == "f32_to_bits" { return "int" }
+                if canon == "float_to_bits" || canon == "f32_to_bits" || canon == "f16_to_bits" { return "int" }
                 return "float"
             } else if modIdent == "toml" || modIdent == "yaml" || modIdent == "csv" || modIdent == "jsonl" || modIdent == "ini" {
                 if canon == "count" { return "int" }
@@ -2066,6 +2149,11 @@ class UsTypeChecker {
                 if canon == "get" || canon == "at" || canon == "set" || canon == "set_str" || canon == "set_int" || canon == "set_float" || canon == "set_bool" || canon == "push" || canon == "push_str" || canon == "push_int" || canon == "push_float" || canon == "push_bool" { return "Json" }
                 if canon == "keys" { return "List<str>" }
             }
+            if recvT == "StrBuf" {
+                if mname == "append" || canon == "append_byte" || mname == "clear" { return "StrBuf" }
+                if mname == "str" || canon == "to_str" { return "str" }
+                if mname == "len" { return "int" }
+            }
             if recvT == "Error" {
                 if mname == "code" { return "int" }
                 if mname == "message" { return "str" }
@@ -2085,15 +2173,17 @@ class UsTypeChecker {
             }
             if recvT == "ByteBuf" {
                 if canon == "ptr" || canon == "c_ptr" { return "Ptr" }
-                if canon == "len" || canon == "cap" || canon == "get" { return "int" }
-                if canon == "to_bytes" { return "Bytes" }
+                if canon == "is_empty" { return "bool" }
+                if canon == "len" || canon == "cap" || canon == "get" || canon.startsWith("read_") { return "int" }
+                if canon == "to_bytes" || canon == "slice" { return "Bytes" }
                 if canon == "to_str" { return "str" }
                 return "ByteBuf"
             }
             if recvT == "Bytes" {
                 if canon == "ptr" || canon == "c_ptr" { return "Ptr" }
+                if canon == "to_list" { return "List<int>" }
                 if canon == "to_str" || canon == "to_hex" { return "str" }
-                if canon == "slice" || canon == "fill" || canon == "concat" || canon == "xor" || canon == "set" || canon == "copy_from" || canon.startsWith("write_") || canon == "set_f32" || canon == "set_f64" || canon == "set_u16" || canon == "set_i16" || canon == "set_u32" || canon == "set_i32" { return "Bytes" }
+                if canon == "slice" || canon == "clone" || canon == "fill" || canon == "concat" || canon == "xor" || canon == "set" || canon == "copy_from" || canon.startsWith("write_") || canon == "set_f32" || canon == "set_f64" || canon == "set_u16" || canon == "set_i16" || canon == "set_u32" || canon == "set_i32" { return "Bytes" }
                 if canon == "equals" { return "bool" }
                 if canon == "read_f32_le" || canon == "read_f32_be" || canon == "read_f64_le" || canon == "read_f64_be" || canon == "get_f32" || canon == "get_f64" { return "float" }
                 return "int"
@@ -2145,6 +2235,8 @@ class UsTypeChecker {
             }
             if recvT.startsWith("List<") || recvT.startsWith("Array<") || recvT.startsWith("Array[") {
                 etL = usListElemType(recvT)
+                if canon == "read_n" { return "Span<" + etL + ">" }
+                if canon == "c_ptr" { return "Ptr" }
                 if mname == "find" {
                     if etL.endsWith("?") { return etL }
                     return etL + "?"
@@ -2302,6 +2394,43 @@ class UsTypeChecker {
             return "ReactElement"
         }
         return "unknown"
+    }
+
+    ## Validates required argument counts on standard library module calls and emits E_ARITY on mismatch.
+    func checkStdlibArity(modIdent: str, canon: str, argc: int, n: Node) -> nil {
+        minA = -1
+        maxA = -1
+        if modIdent == "file" {
+            if canon == "copy" || canon == "copy_dir" || canon == "rename" || canon == "symlink" || canon == "write_all" || canon == "write_bytes" || canon == "write_hex" || canon == "write_byte_list" || canon == "append" || canon == "append_bytes" || canon == "chmod" || canon == "set_mtime" { minA = 2; maxA = 2 }
+            else if canon == "write_ptr" || canon == "read_bytes_range" { minA = 3; maxA = 3 }
+            else if canon == "read_all" || canon == "try_read_all" || canon == "read_bytes" || canon == "read_hex" || canon == "exists" || canon == "remove" || canon == "remove_all" || canon == "mkdir" || canon == "mkdir_all" || canon == "rmdir" || canon == "is_dir" || canon == "is_file" || canon == "is_symlink" || canon == "size" || canon == "file_size" || canon == "mode" || canon == "mtime" || canon == "read_link" || canon == "list_dir" { minA = 1; maxA = 1 }
+            else if canon == "temp_dir" { minA = 0; maxA = 0 }
+        } else if modIdent == "bytes" {
+            if canon == "alloc" || canon == "from_str" || canon == "from_hex" || canon == "from_list" || canon == "to_str" || canon == "to_hex" || canon == "fnv1a32" || canon == "fnv1a64" { minA = 1; maxA = 1 }
+            else if canon == "concat" || canon == "from_ptr" { minA = 2; maxA = 2 }
+            else if canon == "slice" { minA = 3; maxA = 3 }
+        } else if modIdent == "Ptr" {
+            if canon == "null" { minA = 0; maxA = 0 }
+            else if canon == "from_addr" { minA = 1; maxA = 1 }
+        } else if modIdent == "process" {
+            if canon == "kill" { minA = 2; maxA = 2 }
+            else if canon == "is_alive" || canon == "kill_group" || canon == "exec" || canon == "capture" || canon == "spawn_bg" || canon == "shell_quote" { minA = 1; maxA = 1 }
+        } else if modIdent == "compress" {
+            if canon == "crc32_custom" { minA = 5; maxA = 5 }
+            else if canon == "inflate_bounded" || canon == "gzip_decompress_bounded" || canon == "zlib_decompress_bounded" || canon == "zip_extract" || canon == "tar_extract" { minA = 2; maxA = 2 }
+            else if canon == "crc32" || canon == "crc32_bytes" || canon == "crc32_ogg" || canon == "adler32" || canon == "adler32_bytes" || canon == "xxhash64" || canon == "xxhash64_bytes" { minA = 1; maxA = 1 }
+        } else if modIdent == "http" {
+            if canon == "download_file" { minA = 2; maxA = 4 }
+            else if canon == "get_url" || canon == "delete_url" { minA = 1; maxA = 3 }
+            else if canon == "post_url" || canon == "put_url" || canon == "patch_url" { minA = 1; maxA = 4 }
+        } else if modIdent == "os" {
+            if canon == "umask" { minA = 1; maxA = 1 }
+            else if canon == "pid" || canon == "ppid" || canon == "cpu_count" || canon == "rss_bytes" || canon == "platform" || canon == "arch" || canon == "cwd" || canon == "home_dir" || canon == "args" { minA = 0; maxA = 0 }
+        }
+        if minA >= 0 && (argc < minA || (maxA >= 0 && argc > maxA)) {
+            expS = minA == maxA ? str(minA) : (str(minA) + ".." + str(maxA))
+            this.addErr("E_ARITY", "'" + modIdent + "." + canon + "' expects " + expS + " argument(s), got " + str(argc), "pass " + expS + " argument(s)", n)
+        }
     }
 }
 
