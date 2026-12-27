@@ -226,27 +226,22 @@ jobs:
             image: ubuntu:24.04
             distro: ubuntu
             musl: false
-            needs_zig: false
           - label: Debian 12 (glibc)
             image: debian:bookworm-slim
             distro: debian
             musl: false
-            needs_zig: true
           - label: Alpine 3.20 (musl)
             image: alpine:3.20
             distro: alpine
             musl: true
-            needs_zig: true
           - label: Fedora 41 (glibc)
             image: fedora:41
             distro: fedora
             musl: false
-            needs_zig: false
           - label: Arch Linux (glibc)
             image: archlinux:latest
             distro: arch
             musl: false
-            needs_zig: false
     container:
       image: ${{ matrix.image }}
     steps:
@@ -255,13 +250,18 @@ jobs:
         run: |
           set -eu
           case "${{ matrix.distro }}" in
-            ubuntu|debian)
+            ubuntu)
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends bash ca-certificates curl git tar xz-utils diffutils coreutils
               ;;
+            debian)
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends bash ca-certificates curl git tar xz-utils diffutils coreutils clang
+              ;;
             alpine)
-              apk add --no-cache bash ca-certificates curl git tar xz diffutils coreutils
+              apk add --no-cache bash ca-certificates curl git tar xz diffutils coreutils llvm18-libs lld gcc musl-dev
               ;;
             fedora)
               dnf install -y -q bash ca-certificates curl-minimal git-core tar xz diffutils coreutils findutils
@@ -290,19 +290,7 @@ jobs:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
 
-      - name: Install Zig 0.13.0 (musl / legacy glibc fallback)
-        if: matrix.needs_zig
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.local/opt" "$HOME/.local/bin"
-          curl -fsSL "https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz" \
-            | tar -xJ -C "$HOME/.local/opt"
-          ln -sf "$HOME/.local/opt/zig-linux-x86_64-0.13.0/zig" "$HOME/.local/bin/zig"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/zig" version
-
-      - name: Install standalone up v0.5.5, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.5.7, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail
