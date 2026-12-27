@@ -361,14 +361,15 @@ class SandboxPolicy {
         if modName == "net" || modName == "http" || modName == "https" || modName == "tcp" || modName == "udp" || modName == "node:http" || modName == "node:https" {
             return this.allowNet
         }
-        if modName == "process" || modName == "os" || modName == "node:child_process" || modName == "syscall" {
+        if modName == "process" || modName == "os" || modName == "sys" || modName == "node:child_process" || modName == "syscall" {
             return this.allowProcess
         }
         if modName == "c" || modName == "ffi" || modName == "dynlib" || modName == "ctypes" {
             return this.allowFfi
         }
         if modName == "env" { return this.allowEnv }
-        if modName == "threads" || modName == "worker_threads" { return this.allowThreads }
+        if modName == "fmt" { return true }
+        if modName == "threads" || modName == "thread" || modName == "sync" || modName == "worker_threads" { return this.allowThreads }
         for i in range(len(this.allowedModules)) {
             if this.allowedModules[i] == modName { return true }
         }

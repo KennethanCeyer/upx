@@ -14,7 +14,7 @@ import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vFlow
 import builtinCallStrMethod, builtinCallNumMethod from builtins_str
 import builtinCallListMethod from builtins_list
 import interpFindClassMethodOwner from interp_exec
-import v05CallBytesMethod, v05CallByteBufMethod, v05CallDateMethod, v05CallHandleMethod, v05CallModMethod, v05CallExtendedMod, v05CallPtrMethod from builtins_v05
+import v05CallBytesMethod, v05CallByteBufMethod, v05CallDateMethod, v05CallHandleMethod, v05CallModMethod, v05CallExtendedMod, v05CallPtrMethod, v05PushBytes, v05AsBytes from builtins_v05
 
 ## Dispatches methods on StrBuf, Error, StrSpan, Bytes, and CryptoMod objects.
 func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, canon: str, args: List<UsVal>) -> UsVal {
@@ -290,6 +290,30 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         return v05CallExtendedMod(vm, ob.clsName, mname, canon, args)
     }
     if ob.clsName == "NetMod" {
+        if mname == "localIpv4" || canon == "local_ipv4" {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:localIpv4")); return vNil() }
+            return vStr(net.localIpv4())
+        }
+        if canon == "close_fd" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:closeFd")); return vNil() }
+            return vInt(net.closeFd(args[0].iv))
+        }
+        if canon == "read_fd" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:readFd")); return vNil() }
+            return vStr(net.readFd(args[0].iv, args[1].iv))
+        }
+        if canon == "write_fd" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:writeFd")); return vNil() }
+            return vInt(net.writeFd(args[0].iv, vm.valToStr(args[1])))
+        }
+        if canon == "read_bytes_fd" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:readBytesFd")); return vNil() }
+            return v05PushBytes(vm, net.readBytesFd(args[0].iv, args[1].iv))
+        }
+        if canon == "write_bytes_fd" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:writeBytesFd")); return vNil() }
+            return vInt(net.writeBytesFd(args[0].iv, v05AsBytes(vm, args[1])))
+        }
         if len(args) >= 1 {
             target = vm.valToStr(args[0])
             if !vm.policy.canAccessNet(target) {
@@ -301,7 +325,16 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
                 try { return vStr(net.resolve(target)) }
                 catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
             }
-            return vStr("allowed:" + target)
+            if mname == "connect" && len(args) >= 2 {
+                try { return vInt(net.connect(target, args[1].iv)) }
+                catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
+            }
+            if canon == "connect_timeout" && len(args) >= 3 {
+                try { return vInt(net.connectTimeout(target, args[1].iv, args[2].iv)) }
+                catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
+            }
+            vm.raiseError("E_UNSUPPORTED: net." + mname + " is not supported in upx")
+            return vNil()
         }
         vm.raiseError(vm.policy.describeViolation("net:" + mname))
         return vNil()
@@ -398,7 +431,7 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         for ri in range(len(args)) { rargs.push(args[ri]) }
         return v05CallModMethod(vm, "Regex", mname, canon, rargs)
     }
-    if ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
+    if ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" || ob.clsName == "EnvMod" || ob.clsName == "SysMod" || ob.clsName == "FmtMod" || ob.clsName == "SyncMod" || ob.clsName == "ThreadMod" {
         return v05CallModMethod(vm, ob.clsName, mname, canon, args)
     }
     return vNil()
@@ -531,7 +564,7 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             }
             return vNil()
         }
-        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" {
+        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" || ob.clsName == "EnvMod" || ob.clsName == "SysMod" || ob.clsName == "FmtMod" || ob.clsName == "SyncMod" || ob.clsName == "ThreadMod" {
             return builtinCallStdMod(vm, ob, mname, canon, args)
         }
         mid = vm.findClassMethod(ob.clsName, mname)

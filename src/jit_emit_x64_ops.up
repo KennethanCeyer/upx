@@ -381,14 +381,28 @@ func jitX64EmitSubMulDiv(jc: JitCompiler, st: JitEmitState, op: int, a: int, b: 
     }
 
     if op == BcOp.Div {
+        if jc.pcDstTy[st.pc] == JT_INT {
+            gc = jc.loadGpr(st.fn, c, RCX)
+            if gc != RCX { jc.asm.movRR(RCX, gc) }
+            jc.asm.testRR(RCX, RCX)
+            jc.trapDivPatches.push(jc.asm.jccRel32(JCC_E))
+            gb = jc.loadGpr(st.fn, b, RAX)
+            jc.asm.movRR(RAX, gb)
+            jc.asm.cmpRI(RCX, -1)
+            jNotM1 = jc.asm.jccRel32(JCC_NE)
+            jc.asm.negR(RAX)
+            jDivDone = jc.asm.jmpRel32()
+            jc.asm.patchRel32(jNotM1, jc.asm.pos)
+            jc.asm.cqo()
+            jc.asm.idivR(RCX)
+            jc.asm.patchRel32(jDivDone, jc.asm.pos)
+            jc.storeGpr(st.fn, a, RAX)
+            st.cValid[a] = 0; st.fcReg[a] = -1; st.fcNonZero[a] = 0
+            st.pc += 1
+            return true
+        }
         xb = jc.loadFlt(st.fn, b, jc.pcBTy[st.pc], 14, st.fcReg)
         xc = jc.loadFlt(st.fn, c, jc.pcCTy[st.pc], 15, st.fcReg)
-        # Elide zero check when divisor is a known non-zero float constant
-        if !(st.fcNonZero[c] == 1 && st.fcReg[c] >= 0) {
-            jc.asm.movqRX(RAX, xc)
-            jc.asm.shlRI(RAX, 1)
-            jc.trapDivPatches.push(jc.asm.jccRel32(JCC_E))
-        }
         dx = st.fn.vlocFlt[a]
         if dx >= 0 {
             if jc.useAvx {

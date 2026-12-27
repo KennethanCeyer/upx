@@ -27,6 +27,7 @@ import xml
 import msgpack
 import cbor
 import xlsx
+import sync
 import UsInterp, UsVal, UsObjBox, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vNum, vClone from interp
 import upxCanonBuiltin from upx_types
 
@@ -529,6 +530,24 @@ func v05CallHandleMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args
             if !vm.chargeMemBytes(len(outE) + 16) { return vNil() }
             return vStr(outE)
         }
+        if canon == "read_bytes" {
+            mb = 4096
+            if len(args) >= 1 { mb = args[0].iv }
+            if mb < 0 { mb = 0 }
+            if mb > 16777216 { mb = 16777216 }
+            outB = ch.readBytes(mb)
+            if !vm.chargeMemBytes(len(outB) + 16) { return vNil() }
+            return v05PushBytes(vm, outB)
+        }
+        if canon == "read_stderr_bytes" {
+            mb = 4096
+            if len(args) >= 1 { mb = args[0].iv }
+            if mb < 0 { mb = 0 }
+            if mb > 16777216 { mb = 16777216 }
+            outEB = ch.readStderrBytes(mb)
+            if !vm.chargeMemBytes(len(outEB) + 16) { return vNil() }
+            return v05PushBytes(vm, outEB)
+        }
         if mname == "kill" { return vBool(ch.kill()) }
         if mname == "wait" { return vInt(ch.wait()) }
         if mname == "close" { ch.close(); return vNil() }
@@ -628,6 +647,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             return v05PushBytes(vm, bytes.fromList(rawInts))
         }
         if mname == "fnv1a32" && len(args) >= 1 { return vInt(bytes.fnv1a32(v05AsBytes(vm, args[0]))) }
+        if canon == "fnv1a32_update" && len(args) >= 2 { return vInt(bytes.fnv1a32Update(args[0].iv, args[1].iv)) }
         if canon == "to_str" && len(args) >= 1 { return vStr(bytes.toStr(v05AsBytes(vm, args[0]))) }
         if canon == "to_hex" && len(args) >= 1 { return vStr(bytes.toHex(v05AsBytes(vm, args[0]))) }
         if mname == "slice" && len(args) >= 3 {
@@ -743,17 +763,21 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         return vNil()
     }
     if clsName == "StringsMod" {
-        if canon == "pad_left" && len(args) >= 3 {
+        if canon == "pad_left" && len(args) >= 2 {
             sP = vm.valToStr(args[0]); wP = args[1].iv
             if wP > 16777216 { vm.raiseError("E_SANDBOX_MEM: padLeft width exceeds safety limit"); return vNil() }
             if wP > len(sP) && !vm.chargeMemBytes(wP + 16) { return vNil() }
-            return vStr(strings.padLeft(sP, wP, vm.valToStr(args[2])))
+            padS = " "
+            if len(args) >= 3 { padS = vm.valToStr(args[2]) }
+            return vStr(strings.padLeft(sP, wP, padS))
         }
-        if canon == "pad_right" && len(args) >= 3 {
+        if canon == "pad_right" && len(args) >= 2 {
             sP = vm.valToStr(args[0]); wP = args[1].iv
             if wP > 16777216 { vm.raiseError("E_SANDBOX_MEM: padRight width exceeds safety limit"); return vNil() }
             if wP > len(sP) && !vm.chargeMemBytes(wP + 16) { return vNil() }
-            return vStr(strings.padRight(sP, wP, vm.valToStr(args[2])))
+            padS = " "
+            if len(args) >= 3 { padS = vm.valToStr(args[2]) }
+            return vStr(strings.padRight(sP, wP, padS))
         }
         if canon == "from_code_point" && len(args) >= 1 { return vStr(strings.fromCodePoint(args[0].iv)) }
         if canon == "utf8_byte_len" && len(args) >= 1 { return vInt(strings.utf8ByteLen(args[0].iv)) }
@@ -786,6 +810,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if mname == "fnv1a64" && len(args) >= 1 { return vInt(strings.fnv1a64(vm.valToStr(args[0]))) }
         if mname == "fnv1a32" && len(args) >= 1 { return vInt(strings.fnv1a32(vm.valToStr(args[0]))) }
+        if canon == "fnv1a32_update" && len(args) >= 2 { return vInt(strings.fnv1a32Update(args[0].iv, vm.valToStr(args[1]))) }
         if mname == "repeat" && len(args) >= 2 {
             sR = vm.valToStr(args[0]); nR = args[1].iv
             if nR < 0 { nR = 0 }
@@ -819,7 +844,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         return vNil()
     }
     if clsName == "IoMod" {
-        if !vm.policy.allowFs && (canon == "read_line" || canon == "read_all" || canon == "read_all_bytes" || canon == "read_exact" || canon == "write_bytes" || canon == "stdin_ready") {
+        if !vm.policy.allowFs && (canon == "read_line" || canon == "read_all" || canon == "read_all_bytes" || canon == "read_exact" || canon == "write_bytes" || canon == "ewrite_bytes" || canon == "stdin_ready") {
             vm.raiseError(vm.policy.describeViolation("io:" + mname))
             return vNil()
         }
@@ -847,6 +872,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             return v05PushBytes(vm, io.readExact(nEx))
         }
         if canon == "write_bytes" && len(args) >= 1 { return vInt(io.writeBytes(v05AsBytes(vm, args[0]))) }
+        if canon == "ewrite_bytes" && len(args) >= 1 { return vInt(io.ewriteBytes(v05AsBytes(vm, args[0]))) }
         if mname == "eprint" || mname == "eprintln" || mname == "flush" {
             if !vm.policy.canCallBuiltin("print") || !vm.policy.canCallBuiltin("eprint") {
                 vm.raiseError(vm.policy.describeViolation("io:" + mname))
@@ -947,8 +973,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     if clsName == "CompressMod" {
         if mname == "crc32" && len(args) >= 1 { return vInt(compress.crc32(vm.valToStr(args[0]))) }
         if canon == "crc32_bytes" && len(args) >= 1 { return vInt(compress.crc32Bytes(v05AsBytes(vm, args[0]))) }
+        if canon == "crc32_slice" && len(args) >= 3 { return vInt(compress.crc32Slice(v05AsBytes(vm, args[0]), args[1].iv, args[2].iv)) }
         if mname == "adler32" && len(args) >= 1 { return vInt(compress.adler32(vm.valToStr(args[0]))) }
         if canon == "adler32_bytes" && len(args) >= 1 { return vInt(compress.adler32Bytes(v05AsBytes(vm, args[0]))) }
+        if canon == "adler32_slice" && len(args) >= 3 { return vInt(compress.adler32Slice(v05AsBytes(vm, args[0]), args[1].iv, args[2].iv)) }
         if mname == "xxhash64" && len(args) >= 1 { return vInt(compress.xxhash64(vm.valToStr(args[0]))) }
         if canon == "xxhash64_bytes" && len(args) >= 1 { return vInt(compress.xxhash64Bytes(v05AsBytes(vm, args[0]))) }
         if (canon == "deflate_bytes" || mname == "deflate") && len(args) >= 1 {
@@ -1410,6 +1438,86 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             }
         } catch e {
             vm.raiseError("E_XLSX: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "EnvMod" {
+        if !vm.policy.allowEnv { vm.raiseError(vm.policy.describeViolation("env:" + mname)); return vNil() }
+        if mname == "get" && len(args) >= 1 { return vStr(os.env(vm.valToStr(args[0]))) }
+        if mname == "has" && len(args) >= 1 { return vBool(os.hasEnv(vm.valToStr(args[0]))) }
+        if mname == "set" && len(args) >= 2 { return vBool(os.setEnv(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
+        if mname == "unset" && len(args) >= 1 { return vBool(os.unsetEnv(vm.valToStr(args[0]))) }
+        return vNil()
+    }
+    if clsName == "SysMod" {
+        if !vm.policy.allowProcess { vm.raiseError(vm.policy.describeViolation("sys:" + mname)); return vNil() }
+        if mname == "platform" { return vStr(os.platform()) }
+        if mname == "arch" { return vStr(os.arch()) }
+        if mname == "cwd" { return vStr(os.cwd()) }
+        if mname == "pid" { return vInt(os.pid()) }
+        if canon == "cpu_count" { return vInt(os.cpuCount()) }
+        if canon == "rss_bytes" { return vInt(os.rssBytes()) }
+        if mname == "args" {
+            asL = os.args()
+            lidS = vm.newList()
+            if vm.hasError { return vNil() }
+            for si in range(len(asL)) { vm.lists[lidS].items.push(vStr(asL[si])) }
+            return vListRef(lidS)
+        }
+        if mname == "exit" && len(args) >= 1 {
+            vm.raiseError("E_SANDBOX: sys.exit is disallowed inside upx VM")
+            return vNil()
+        }
+        return vNil()
+    }
+    if clsName == "FmtMod" {
+        if mname == "join" && len(args) >= 2 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+            sep = vm.valToStr(args[1])
+            its = vm.lists[args[0].refId].items
+            sb = StrBuf()
+            for i in range(len(its)) {
+                if i > 0 { sb.append(sep) }
+                sb.append(vm.valToStr(its[i]))
+            }
+            return vStr(sb.str())
+        }
+        if mname == "repeat" && len(args) >= 2 {
+            sR = vm.valToStr(args[0]); nR = args[1].iv
+            if nR < 0 { nR = 0 }
+            if len(sR) > 0 && (nR > 16777216 || len(sR) > 16777216 / (nR + 1)) {
+                vm.raiseError("E_SANDBOX_MEM: fmt.repeat size exceeds safety limit"); return vNil()
+            }
+            return vStr(sR.repeat(nR))
+        }
+        if canon == "pad_left" && len(args) >= 2 {
+            padS = " "
+            if len(args) >= 3 { padS = vm.valToStr(args[2]) }
+            return vStr(strings.padLeft(vm.valToStr(args[0]), args[1].iv, padS))
+        }
+        if canon == "pad_right" && len(args) >= 2 {
+            padS = " "
+            if len(args) >= 3 { padS = vm.valToStr(args[2]) }
+            return vStr(strings.padRight(vm.valToStr(args[0]), args[1].iv, padS))
+        }
+        return vNil()
+    }
+    if clsName == "SyncMod" {
+        if !vm.policy.allowThreads { vm.raiseError(vm.policy.describeViolation("sync:" + mname)); return vNil() }
+        if mname == "mutex" { return vInt(sync.mutex()) }
+        if canon == "mutex_free" && len(args) >= 1 { sync.mutexFree(args[0].iv); return vNil() }
+        if canon == "atomic_new" && len(args) >= 1 { return vInt(sync.atomicNew(args[0].iv)) }
+        if canon == "atomic_load" && len(args) >= 1 { return vInt(sync.atomicLoad(args[0].iv)) }
+        if canon == "atomic_store" && len(args) >= 2 { sync.atomicStore(args[0].iv, args[1].iv); return vNil() }
+        if canon == "atomic_add" && len(args) >= 2 { return vInt(sync.atomicAdd(args[0].iv, args[1].iv)) }
+        if canon == "atomic_cas" && len(args) >= 3 { return vBool(sync.atomicCas(args[0].iv, args[1].iv, args[2].iv)) }
+        if canon == "atomic_free" && len(args) >= 1 { sync.atomicFree(args[0].iv); return vNil() }
+        return vNil()
+    }
+    if clsName == "ThreadMod" {
+        if !vm.policy.allowThreads { vm.raiseError(vm.policy.describeViolation("thread:" + mname)); return vNil() }
+        if canon == "sleep_ms" && len(args) >= 1 {
+            if !vm.policy.deterministicClock && args[0].iv > 0 { time.sleepMs(args[0].iv) }
             return vNil()
         }
         return vNil()

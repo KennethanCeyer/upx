@@ -366,6 +366,7 @@ func main() {
     p = 3 ** 38
     pf = 2.0 ** 3.0
     pn = 2 ** -1
+    pnf = 2.0 ** -1
     q = 2
     q **= 10
     u = (-1) >>> 60
@@ -378,13 +379,13 @@ func main() {
     for i in 1..5 { acc += i }
     inc = 0
     for j in 1..=5 { inc += j }
-    print(s, s2, len(s0), p, pf, pn, q, u, u0, v, fd, acc, inc)
+    print(s, s2, len(s0), p, pf, pn, pnf, q, u, u0, v, fd, acc, inc)
 }
 """
     pVm = usParseSource(vmSrc, "vm_v052.up")
     assertEq(len(pVm.errs), 0)
     outI = runUpxOut(vmSrc, "vm_v052.up")
-    assertEq(outI, "ababab xyxy 0 1350851717672992089 8 0.5 1024 15 7 15 3 10 15")
+    assertEq(outI, "ababab xyxy 0 1350851717672992089 8 0 0.5 1024 15 7 15 3 10 15")
     # Default fast-path execution (Bytecode VM + JIT) must match interpreter identically
     vmFast = UsInterp(vmSrc, "vm_v052.up", sandboxTrusted())
     vmFast.runProgram()

@@ -274,6 +274,8 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
                         greater = vNum(cr) > 0.0
                     } else if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr {
                         greater = usStrCmp(curV.sv, keyV.sv) > 0
+                    } else if curV.kind == ValKind.VInt && keyV.kind == ValKind.VInt {
+                        greater = curV.iv > keyV.iv
                     } else {
                         greater = vNum(curV) > vNum(keyV)
                     }
@@ -306,6 +308,8 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
                             takeRight = vNum(cr) > 0.0
                         } else if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr {
                             takeRight = usStrCmp(lv.sv, rv.sv) > 0
+                        } else if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+                            takeRight = lv.iv > rv.iv
                         } else {
                             takeRight = vNum(lv) > vNum(rv)
                         }
@@ -322,6 +326,35 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         }
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot sort frozen list"); return vNil() }
         lb.items = snap
+        return vNil()
+    }
+    if canon == "sort_range" && len(args) >= 2 {
+        if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot sort frozen list"); return vNil() }
+        nTotal = len(lb.items)
+        lo = args[0].iv
+        hi = args[1].iv
+        if lo < 0 { lo = 0 }
+        if hi > nTotal { hi = nTotal }
+        if hi - lo <= 1 { return vNil() }
+        si = lo + 1
+        while si < hi {
+            if !vm.tickStep() { return vNil() }
+            keyV = vClone(lb.items[si])
+            sj = si - 1
+            while sj >= lo {
+                if !vm.tickStep() { return vNil() }
+                curV = lb.items[sj]
+                greater = false
+                if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr { greater = usStrCmp(curV.sv, keyV.sv) > 0 }
+                else if curV.kind == ValKind.VInt && keyV.kind == ValKind.VInt { greater = curV.iv > keyV.iv }
+                else { greater = vNum(curV) > vNum(keyV) }
+                if !greater { break }
+                lb.items[sj + 1] = curV
+                sj -= 1
+            }
+            lb.items[sj + 1] = keyV
+            si += 1
+        }
         return vNil()
     }
     if mname == "clone" {

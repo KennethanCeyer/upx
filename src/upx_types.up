@@ -841,6 +841,8 @@ class UsTypeChecker {
         }
         if n.kind == UsNode.UsImportDecl {
             modSpec = n.s1
+            if modSpec.startsWith("std.") { modSpec = modSpec.slice(4, len(modSpec)) }
+            else if modSpec.startsWith("std/") { modSpec = modSpec.slice(4, len(modSpec)) }
             if n.s2.startsWith("*:") {
                 ns = n.s2.readN(2, len(n.s2) - 2).toStr()
                 this.bindVar(ns, "module:" + modSpec)
@@ -897,9 +899,12 @@ class UsTypeChecker {
             return
         }
         if n.kind == NodeKind.ImportDecl {
+            modN = n.s1
+            if modN.startsWith("std.") { modN = modN.slice(4, len(modN)) }
+            else if modN.startsWith("std/") { modN = modN.slice(4, len(modN)) }
             alias = n.s2
-            if alias == "" { alias = n.s1 }
-            this.bindVar(alias, "module:" + n.s1)
+            if alias == "" { alias = modN }
+            this.bindVar(alias, "module:" + modN)
             return
         }
         if n.kind == UsNode.TypeAliasDecl {
@@ -1522,8 +1527,8 @@ class UsTypeChecker {
             "List", "Array", "Bytes", "ByteBuf", "Map", "Set", "Weak", "Span", "StrSpan",
             "UpFlow", "Side", "Pipe", "FlowGroup", "Chan", "CancelToken", "DateTime", "Ptr", "CMem",
             "io", "os", "file", "process", "math", "time", "date", "json", "http", "net", "bytes",
-            "tcp", "udp", "crypto", "regex", "random", "sys", "env", "path", "fmt", "sync",
-            "chan", "atomic", "strings", "errors", "log", "lock", "dynlib", "term",
+            "tcp", "udp", "crypto", "regex", "random", "sys", "env", "path", "fmt", "sync", "thread",
+            "chan", "atomic", "strings", "errors", "log", "lock", "dynlib", "term", "__upxTplDefault",
             "asyncio", "cancel", "signal", "reflect", "mock", "c", "fs", "accel", "Accel", "Simd",
             "encoding", "compress", "toml", "yaml", "csv", "xml", "ini", "jsonl", "cbor", "msgpack", "xlsx",
             "console", "Math", "JSON", "Object", "String", "Number", "Boolean", "Symbol", "BigInt", "Function", "MediaQueryList",
@@ -2022,7 +2027,7 @@ class UsTypeChecker {
             } else if modIdent == "bytes" {
                 if mname == "buf" || canon == "buf_with_cap" { return "ByteBuf" }
                 if canon == "to_str" || canon == "to_hex" { return "str" }
-                if mname == "fnv1a64" || mname == "fnv1a32" { return "int" }
+                if mname == "fnv1a64" || mname == "fnv1a32" || canon == "fnv1a32_update" { return "int" }
                 return "Bytes"
             } else if modIdent == "date" {
                 return "Date"
@@ -2054,7 +2059,7 @@ class UsTypeChecker {
                 return "int"
             } else if modIdent == "strings" {
                 if canon == "utf8_codepoints" { return "List<int>" }
-                if canon == "utf8_byte_len" || canon == "char_width" || canon == "utf8_prev" || canon == "utf8_next" || canon == "utf8_snap_boundary" || canon == "display_width" || mname == "levenshtein" || mname == "fnv1a64" || mname == "fnv1a32" { return "int" }
+                if canon == "utf8_byte_len" || canon == "char_width" || canon == "utf8_prev" || canon == "utf8_next" || canon == "utf8_snap_boundary" || canon == "display_width" || mname == "levenshtein" || mname == "fnv1a64" || mname == "fnv1a32" || canon == "fnv1a32_update" { return "int" }
                 return "str"
             } else if modIdent == "errors" {
                 if mname == "new" || mname == "ok" || mname == "wrap" { return "Error" }
@@ -2112,8 +2117,25 @@ class UsTypeChecker {
                 if canon == "read_all" || canon == "read_line" { return "str" }
                 if canon == "read_all_bytes" || canon == "read_exact" { return "Bytes" }
                 if canon == "stdin_ready" { return "bool" }
-                if canon == "read_byte" || canon == "write_bytes" { return "int" }
+                if canon == "read_byte" || canon == "write_bytes" || canon == "ewrite_bytes" { return "int" }
                 return "nil"
+            } else if modIdent == "env" {
+                if mname == "get" { return "str" }
+                return "bool"
+            } else if modIdent == "sys" {
+                if mname == "platform" || mname == "arch" || mname == "cwd" { return "str" }
+                if mname == "args" { return "List<str>" }
+                if mname == "exit" { return "nil" }
+                return "int"
+            } else if modIdent == "fmt" {
+                return "str"
+            } else if modIdent == "sync" {
+                if canon == "atomic_cas" { return "bool" }
+                if canon == "mutex_free" || canon == "atomic_store" || canon == "atomic_free" { return "nil" }
+                return "int"
+            } else if modIdent == "thread" {
+                if canon == "sleep_ms" { return "nil" }
+                return "int"
             } else if modIdent == "net" {
                 if canon == "resolve" || canon == "read_fd" || canon == "peer_host" || canon == "local_ipv4" { return "str" }
                 if canon == "read_bytes_fd" { return "Bytes" }
@@ -2200,6 +2222,7 @@ class UsTypeChecker {
             }
             if recvT == "ChildProcess" {
                 if canon == "read" || canon == "read_stderr" || canon == "read_line" { return "str" }
+                if canon == "read_bytes" || canon == "read_stderr_bytes" { return "Bytes" }
                 if canon == "alive" || canon == "kill" { return "bool" }
                 if canon == "pid" || canon == "write" || canon == "write_bytes" || canon == "wait" { return "int" }
                 return "nil"
@@ -2407,7 +2430,7 @@ class UsTypeChecker {
             else if canon == "temp_dir" { minA = 0; maxA = 0 }
         } else if modIdent == "bytes" {
             if canon == "alloc" || canon == "from_str" || canon == "from_hex" || canon == "from_list" || canon == "to_str" || canon == "to_hex" || canon == "fnv1a32" || canon == "fnv1a64" { minA = 1; maxA = 1 }
-            else if canon == "concat" || canon == "from_ptr" { minA = 2; maxA = 2 }
+            else if canon == "concat" || canon == "from_ptr" || canon == "fnv1a32_update" { minA = 2; maxA = 2 }
             else if canon == "slice" { minA = 3; maxA = 3 }
         } else if modIdent == "Ptr" {
             if canon == "null" { minA = 0; maxA = 0 }
@@ -2417,6 +2440,7 @@ class UsTypeChecker {
             else if canon == "is_alive" || canon == "kill_group" || canon == "exec" || canon == "capture" || canon == "spawn_bg" || canon == "shell_quote" { minA = 1; maxA = 1 }
         } else if modIdent == "compress" {
             if canon == "crc32_custom" { minA = 5; maxA = 5 }
+            else if canon == "crc32_slice" || canon == "adler32_slice" { minA = 3; maxA = 3 }
             else if canon == "inflate_bounded" || canon == "gzip_decompress_bounded" || canon == "zlib_decompress_bounded" || canon == "zip_extract" || canon == "tar_extract" { minA = 2; maxA = 2 }
             else if canon == "crc32" || canon == "crc32_bytes" || canon == "crc32_ogg" || canon == "adler32" || canon == "adler32_bytes" || canon == "xxhash64" || canon == "xxhash64_bytes" { minA = 1; maxA = 1 }
         } else if modIdent == "http" {

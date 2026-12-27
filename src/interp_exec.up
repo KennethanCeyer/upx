@@ -615,6 +615,40 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
         return vNil()
     }
     if k == NodeKind.ImportDecl || k == UsNode.UsImportDecl {
+        rawMod = n.s1
+        stdMod = ""
+        if rawMod.startsWith("std.") { stdMod = rawMod.slice(4, len(rawMod)) }
+        else if rawMod.startsWith("std/") { stdMod = rawMod.slice(4, len(rawMod)) }
+        if stdMod != "" {
+            if !vm.policy.canImport(stdMod) {
+                vm.raiseError(vm.policy.describeViolation("import:" + rawMod))
+                return vNil()
+            }
+            modObj = vm.envGet(0, stdMod)
+            if modObj.kind != ValKind.VNil {
+                if k == NodeKind.ImportDecl {
+                    aliasS = n.s2
+                    if aliasS == "" { aliasS = stdMod }
+                    vm.envDefine(envId, aliasS, vClone(modObj))
+                } else {
+                    if n.s2.startsWith("def:") {
+                        vm.envDefine(envId, n.s2.slice(4, len(n.s2)), vClone(modObj))
+                    } else if n.s2.startsWith("*:") {
+                        vm.envDefine(envId, n.s2.slice(2, len(n.s2)), vClone(modObj))
+                    }
+                    if len(n.slist) > 0 && modObj.kind == ValKind.VObj && modObj.refId >= 0 {
+                        for si in range(len(n.slist)) {
+                            origS = n.slist[si]
+                            locS = n.tlist[si]
+                            if vm.objs[modObj.refId].vals.has(origS) {
+                                vm.envDefine(envId, locS, vClone(vm.objs[modObj.refId].vals[origS]))
+                            }
+                        }
+                    }
+                }
+            }
+            return vNil()
+        }
         interpExecImport(vm, n.s1, envId)
         return vNil()
     }
@@ -1657,13 +1691,20 @@ func interpEvalArithOp(vm: UsInterp, op: int, lv: UsVal, rv: UsVal, exactIntDiv:
         return vFloat(vNum(lv) * vNum(rv))
     }
     if op == TokKind.Slash || op == TokKind.DivAssign {
-        d = vNum(rv)
-        if d == 0.0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
-        if exactIntDiv && lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
-            if lv.iv == -9223372036854775807 - 1 && rv.iv == -1 { return vFloat(vNum(lv) / d) }
-            if (lv.iv % rv.iv) == 0 { return vInt(lv.iv / rv.iv) }
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+            if rv.iv == 0 { vm.raiseError("E_DIV_ZERO: division by zero"); return vNil() }
+            isWebFile = vm.file.endsWith(".upx") || vm.file.endsWith(".ts") || vm.file.endsWith(".tsx") || vm.file.endsWith(".js") || vm.file.endsWith(".jsx")
+            if !isWebFile {
+                if lv.iv == -9223372036854775807 - 1 && rv.iv == -1 { return vInt(lv.iv) }
+                return vInt(lv.iv / rv.iv)
+            }
+            if exactIntDiv {
+                if lv.iv == -9223372036854775807 - 1 && rv.iv == -1 { return vFloat(vNum(lv) / vNum(rv)) }
+                if (lv.iv % rv.iv) == 0 { return vInt(lv.iv / rv.iv) }
+            }
+            return vFloat(vNum(lv) / vNum(rv))
         }
-        return vFloat(vNum(lv) / d)
+        return vFloat(vNum(lv) / vNum(rv))
     }
     if op == TokKind.Percent || op == TokKind.ModAssign {
         if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
@@ -1766,7 +1807,8 @@ func interpEvalBinary(vm: UsInterp, n: Node, envId: int) -> UsVal {
         return vFloat(math.floor(vNum(lv) / d))
     }
     if op == TokKind.Pow {
-        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt && rv.iv >= 0 {
+        if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
+            if rv.iv < 0 { return vInt(0) }
             bP = lv.iv
             eP = rv.iv
             rP = 1

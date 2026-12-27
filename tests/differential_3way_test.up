@@ -127,7 +127,7 @@ test "3-way differential: IEEE-754 floats, NaN, -0.0, Infinity, and conversions 
     a += assert3Way("a = 0.0\nb = -a\nprint(a == b, b == 0.0, a < b, a > b, a <= b, a >= b)", "true true false false true true")
     a += assert3Way("z = 0.0\nnan = (1e308 * 10.0) - (1e308 * 10.0)\nprint(nan == nan, nan != nan, nan < 0.0, nan > 0.0, nan <= 0.0, nan >= 0.0)", "false true false false false false")
     a += assert3Way("inf = 1e308 * 10.0\nninf = -inf\nprint(inf == inf, ninf < inf, inf > 1e300, ninf < -1e300, inf != ninf)", "true true true true true")
-    a += assert3Way("print(3 + 0.5, 0.5 + 3, 10 - 2.5, 2.5 * 4, 9 / 2)", "3.5 3.5 7.5 10 4.5")
+    a += assert3Way("print(3 + 0.5, 0.5 + 3, 10 - 2.5, 2.5 * 4, 9 / 2, 9.0 / 2.0)", "3.5 3.5 7.5 10 4 4.5")
     a += assert3Way("x = -3.75\nprint(-x, abs(x), abs(2.5), int(x), int(3.9), float(7))", "3.75 3.75 2.5 -3 3 7")
     a += assert3Way("func fsum(n: int) -> float { s = 0.0; for i in range(n) { s += float(i) * 0.5 }; return s }\nprint(fsum(10), fsum(20))", "22.5 95")
     a += assert3Way("func fcmp(a: float, b: float) -> int { r = 0; if a < b { r += 1 }; if a <= b { r += 2 }; if a > b { r += 4 }; if a >= b { r += 8 }; if a == b { r += 16 }; if a != b { r += 32 }; return r }\nprint(fcmp(1.5, 2.5), fcmp(2.5, 2.5), fcmp(3.5, 2.5))", "35 26 44")
@@ -238,9 +238,9 @@ print(sieve(100), sieve(1000))"""
 test "3-way differential: runtime traps & error parity across all 3 engines (10 cases)" {
     a = 0
     a += assert3WayError("x = 10\ny = 0\nprint(x / y)", "E_DIV_ZERO", 0, 0)
-    a += assert3WayError("x = 10.0\ny = 0.0\nprint(x / y)", "E_DIV_ZERO", 0, 0)
     a += assert3WayError("x = 10\ny = 0\nprint(x // y)", "E_DIV_ZERO", 0, 0)
     a += assert3WayError("x = 10\ny = 0\nprint(x % y)", "E_DIV_ZERO", 0, 0)
+    a += assert3Way("x = 10.0\ny = 0.0\nprint((x / y) > 1000000.0)", "true")
     a += assert3WayError("for i in range(100000) { x = i }", "E_SANDBOX", 50, 0)
     a += assert3WayError("i = 0\nwhile true { i += 1 }", "E_SANDBOX", 60, 0)
     a += assert3WayError("func rec(n: int) -> int { return rec(n + 1) + 1 }\nprint(rec(0))", "E_SANDBOX", 0, 12)

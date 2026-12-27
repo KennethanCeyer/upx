@@ -782,6 +782,11 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         if a.kind == ValKind.VByteBuf && a.refId >= 0 { return vBool(vm.frozenByteBufs.has(a.refId)) }
         return vBool(false)
     }
+    if name == "__upxTplDefault" && len(args) >= 2 {
+        sv = vm.valToStr(args[0])
+        if sv == "" { return vStr(vm.valToStr(args[1])) }
+        return vStr(sv)
+    }
     if name == "Error" {
         eid = vm.newObj("Error"); ec = -1; em = ""
         if vm.hasError { return vNil() }

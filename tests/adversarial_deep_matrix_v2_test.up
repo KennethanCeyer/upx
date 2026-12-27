@@ -1121,7 +1121,7 @@ func main() {
 func main() {
     assertTrue(net.canConnect("example.com"))
     _ = net.resolve("localhost")
-    _ = net.connect("example.com")
+    _ = net.localIpv4()
     assertEq(crypto.sha1B64("hello"), "qvTGHdzF6KLavt4PO0gs2a6pQ00=")
     assertTrue(crypto.constEq("abc", "abc"))
     print("net_ok")

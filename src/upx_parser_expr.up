@@ -1071,10 +1071,11 @@ func usBuildTplFilterCall(p: UsParser, lhs: int, fn: str, fargs: List<int>, tok:
         return mc
     }
     if fn == "default" && len(fargs) >= 1 {
-        # `(str(lhs) == "" ? arg0 : str(lhs))`
-        emptyLit = p.addNode(NodeKind.StrLit, "", "", 0, -1, -1, -1, tok)
-        cond = p.addNode(NodeKind.Binary, "==", "", TokKind.Eq, strLhs, emptyLit, -1, tok)
-        return p.addNode(UsNode.Ternary, "", "", 0, cond, fargs[0], strLhs, tok)
+        # Evaluate `str(lhs)` once (parity with up's single-eval default filter)
+        cidD = p.addNode(NodeKind.Call, "__upxTplDefault", "", 0, -1, -1, -1, tok)
+        p.pushKid(cidD, strLhs); p.pushS(cidD, "")
+        p.pushKid(cidD, fargs[0]); p.pushS(cidD, "")
+        return cidD
     }
     if fn == "repeat" && len(fargs) >= 1 {
         mc = p.addNode(NodeKind.MethodCall, "repeat", "", 0, strLhs, -1, -1, tok)

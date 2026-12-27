@@ -127,17 +127,21 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             if !vm.chargeMemBytes(len(s) * rcnt + 16) { return vNil() }
             return vStr(s.repeat(rcnt))
         }
-        if canon == "pad_left" && len(args) >= 2 {
+        if canon == "pad_left" && len(args) >= 1 {
             pw = args[0].iv
             if pw > 67108864 { vm.raiseError("E_SANDBOX_MEM: padLeft width exceeds maximum"); return vNil() }
             if pw > len(s) && !vm.chargeMemBytes(pw + 16) { return vNil() }
-            return vStr(s.padLeft(pw, vm.valToStr(args[1])))
+            padS = " "
+            if len(args) >= 2 { padS = vm.valToStr(args[1]) }
+            return vStr(s.padLeft(pw, padS))
         }
-        if canon == "pad_right" && len(args) >= 2 {
+        if canon == "pad_right" && len(args) >= 1 {
             pw = args[0].iv
             if pw > 67108864 { vm.raiseError("E_SANDBOX_MEM: padRight width exceeds maximum"); return vNil() }
             if pw > len(s) && !vm.chargeMemBytes(pw + 16) { return vNil() }
-            return vStr(s.padRight(pw, vm.valToStr(args[1])))
+            padS = " "
+            if len(args) >= 2 { padS = vm.valToStr(args[1]) }
+            return vStr(s.padRight(pw, padS))
         }
         if mname == "lines" {
             parts = s.lines()

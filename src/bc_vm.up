@@ -341,12 +341,21 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         return true
     } else if op == BcOp.Div {
         kb = regsK[ib]; kc = regsK[ic]
+        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+            dv = regsI[ic]
+            if dv == 0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
+            lv = regsI[ib]
+            if regsK[ia] == 3 { regsS[ia] = "" }
+            regsK[ia] = 1
+            if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = lv }
+            else { regsI[ia] = lv / dv }
+            return true
+        }
         if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
             st.fail(curPc, "E_TYPE: non-numeric operand in division"); return false
         }
         fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
         fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
-        if fc == 0.0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
         if regsK[ia] == 3 { regsS[ia] = "" }
         regsK[ia] = 2; regsF[ia] = fb / fc
         return true
@@ -512,9 +521,11 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             st.fail(curPc, "E_TYPE: numeric operands required for exponentiation")
             return false
         }
-        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) && regsI[ic] >= 0 {
+        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
             if regsK[ia] == 3 { regsS[ia] = "" }
-            regsK[ia] = 1; regsI[ia] = bcPowI64(regsI[ib], regsI[ic])
+            regsK[ia] = 1
+            if regsI[ic] < 0 { regsI[ia] = 0 }
+            else { regsI[ia] = bcPowI64(regsI[ib], regsI[ic]) }
             return true
         }
         fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }

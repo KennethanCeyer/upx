@@ -1546,12 +1546,20 @@ func fastRunVm(ch: FastProg, pol: SandboxPolicy, outputs: List<str>) -> str {
         if op == FOP_DIV {
             ia = fp + a; ib = fp + b; ic = fp + c
             kb = regsK[ib]; kc = regsK[ic]
+            if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+                dv = regsI[ic]
+                if dv == 0 { return "E_DIV_ZERO: division by zero" }
+                lv = regsI[ib]
+                regsK[ia] = 1
+                if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = lv }
+                else { regsI[ia] = lv / dv }
+                continue
+            }
             if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
                 return "E_TYPE: non-numeric operand in division"
             }
             fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
             fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
-            if fc == 0.0 { return "E_DIV_ZERO: division by zero" }
             regsK[ia] = 2; regsF[ia] = fb / fc
             continue
         }

@@ -201,7 +201,7 @@ func main() {
 
 test "jit div mod and floordiv by zero traps" {
     cases = [
-        "func f(z: float) -> float { return 1.0 / z }\nfunc main() { print(f(0.0)) }",
+        "func f(z: int) -> int { return 10 / z }\nfunc main() { print(f(0)) }",
         "func f(z: int) -> int { return 10 % z }\nfunc main() { print(f(0)) }",
         "func f(z: int) -> int { return 10 // z }\nfunc main() { print(f(0)) }",
     ]
@@ -214,6 +214,25 @@ test "jit div mod and floordiv by zero traps" {
             assertTrue(r.supported)
             assertTrue(r.err.contains("E_DIV_ZERO"))
         }
+    }
+    # Float division by zero yields IEEE-754 +Inf (no trap), and INT64_MIN / -1 does not crash
+    pFlt = usParseSource("func f(z: float) -> float { return 1.0 / z }\nfunc main() { print(f(0.0) > 1e300) }", "fdiv0.up")
+    bcFlt = bcCompileProgram(pFlt, "fdiv0.up")
+    outsFlt = List<str>()
+    rFlt = jitRunDirect(bcFlt, sandboxTrusted(), outsFlt)
+    if jitIsX64Linux() {
+        assertTrue(rFlt.supported)
+        assertEq(rFlt.err, "")
+        assertEq(outsFlt[0], "true")
+    }
+    pMin = usParseSource("func f(a: int, b: int) -> int { return a / b }\nfunc main() { m = -9223372036854775807 - 1; print(f(m, -1) == m) }", "imin.up")
+    bcMin = bcCompileProgram(pMin, "imin.up")
+    outsMin = List<str>()
+    rMin = jitRunDirect(bcMin, sandboxTrusted(), outsMin)
+    if jitIsX64Linux() {
+        assertTrue(rMin.supported)
+        assertEq(rMin.err, "")
+        assertEq(outsMin[0], "true")
     }
 }
 

@@ -1,0 +1,318 @@
+# up v0.5.8 / upx v0.2.8 full spec parity tests across AST Interpreter, Bytecode VM, Fast VM, and TypeChecker.
+
+import os
+import bytes
+import compress
+import strings
+import usParseSource from upx_parser
+import usCheckProgram, usCheckProgramWeb from upx_types
+import TypeRegistry from upx_d_type
+import UsInterp from interp
+import sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRun from bytecode
+import fastCompileUp, fastRunVm from upx_fast
+
+test "v0.2.8 parity: integer division (/ and /=), float div-by-zero IEEE-754, and negative int pow across AST/BC/FastVM" {
+    src = """
+func main() {
+    a = 7 / 2
+    b = 6 / 2
+    c = -7 / 2
+    x = 7
+    x /= 2
+    y = 6
+    y /= 2
+    p = 2 ** -1
+    pf = 2.0 ** -1
+    infVal = 1.0 / 0.0
+    print(a, b, c, x, y, p, pf, infVal > 1e300)
+}
+"""
+    # 1. AST Interpreter
+    vm = UsInterp(src, "div_pow_parity.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "3 3 -3 3 3 0 0.5 true")
+
+    # 2. Bytecode VM
+    p = usParseSource(src, "div_pow_parity.up")
+    assertEq(len(p.diags), 0)
+    bc = bcCompileProgram(p, "div_pow_parity.up")
+    assertTrue(bc.ok)
+    bcOuts = List<str>()
+    bcErr = bcRun(bc, sandboxStrict(), bcOuts)
+    assertEq(bcErr, "")
+    assertEq(bcOuts[0], "3 3 -3 3 3 0 0.5 true")
+
+    # 3. Fast VM (simple integer / float division subset)
+    srcFast = """
+func main() {
+    a = 7 / 2
+    b = 6 / 2
+    c = -7 / 2
+    f = 7.0 / 2.0
+    infV = 1.0 / 0.0
+    big = infV > 1000000.0
+    print(a, b, c, f, big)
+}
+"""
+    fp = fastCompileUp(srcFast)
+    assertTrue(fp.ok)
+    fOuts = List<str>()
+    fErr = fastRunVm(fp, sandboxStrict(), fOuts)
+    assertEq(fErr, "")
+    assertEq(fOuts[0], "3 3 -3 3.5 true")
+}
+
+test "v0.2.8 parity: List.sort exact 64-bit int precision, List.sortRange, and template default single-eval" {
+    src = """
+var evalCnt = 0
+func nextTag() -> str {
+    evalCnt += 1
+    return "v" + str(evalCnt)
+}
+func main() {
+    # 64-bit integers above 2^53 (9007199254740992) must sort strictly accurately
+    big = [9007199254740995, 9007199254740993, 9007199254740994, 9007199254740992]
+    big.sort()
+    assert big[0] == 9007199254740992
+    assert big[1] == 9007199254740993
+    assert big[2] == 9007199254740994
+    assert big[3] == 9007199254740995
+
+    # List.sortRange
+    xs = [9, 8, 5, 1, 4, 2, 0]
+    xs.sortRange(1, 6)
+    assert xs == [9, 1, 2, 4, 5, 8, 0]
+
+    # Template default filter evaluates LHS exactly once
+    t = `{nextTag() | default("fallback")}`
+    assert t == "v1"
+    assert evalCnt == 1
+
+    # 1-arg padLeft / padRight and UTF-8 pad char
+    assert "7".padLeft(3) == "  7"
+    assert "7".padRight(3) == "7  "
+    assert "a".padLeft(3, "★") == "★★a"
+    print("ok_list_tpl")
+}
+"""
+    vm = UsInterp(src, "list_tpl_parity.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "ok_list_tpl")
+}
+
+test "v0.2.8 parity: std.* imports, env/sys/fmt/sync/thread, slice CRC32/Adler32, incremental FNV1a32, ChildProcess.readBytes, and NetMod" {
+    src = """
+import std.process as stdProc
+import std.strings as stdStr
+import bytes
+import compress
+import strings
+import io
+import env
+import sys
+import fmt
+import sync
+import thread
+import net
+
+func main() {
+    assert stdProc.shellQuote("hello world") == "'hello world'"
+    assert stdStr.padLeft("7", 3) == "  7"
+
+    raw = bytes.fromStr("xxhello worldyy")
+    sub = raw.slice(2, 13)
+    assert compress.crc32Slice(raw, 2, 11) == compress.crc32Bytes(sub)
+    assert compress.adler32Slice(raw, 2, 11) == compress.adler32Bytes(sub)
+
+    h = 2166136261
+    h = strings.fnv1a32Update(h, "hello")
+    h = strings.fnv1a32Update(h, " world")
+    assert h == strings.fnv1a32("hello world")
+
+    hb = 2166136261
+    for i in range(len(sub)) { hb = bytes.fnv1a32Update(hb, sub.get(i)) }
+    assert hb == bytes.fnv1a32(sub)
+
+    # fmt / sys / env / sync / thread
+    assert fmt.join(["a", "b"], "-") == "a-b"
+    assert fmt.repeat("x", 3) == "xxx"
+    assert fmt.padLeft("7", 3, "0") == "007"
+    assert fmt.padRight("7", 3, ".") == "7.."
+    assert len(sys.platform()) > 0
+    assert len(sys.arch()) > 0
+    assert sys.pid() > 0
+    assert sys.cpuCount() >= 1
+
+    ek = "UPX_V028_ENV_" + str(sys.pid())
+    assert env.set(ek, "ok28")
+    assert env.has(ek)
+    assert env.get(ek) == "ok28"
+    assert env.unset(ek)
+
+    m = sync.mutex()
+    assert m != 0
+    sync.mutexFree(m)
+    a = sync.atomicNew(10)
+    assert sync.atomicLoad(a) == 10
+    sync.atomicStore(a, 20)
+    assert sync.atomicAdd(a, 5) == 25
+    assert sync.atomicCas(a, 25, 42)
+    assert sync.atomicLoad(a) == 42
+    sync.atomicFree(a)
+    thread.sleepMs(1)
+
+    assert io.ewriteBytes(bytes.alloc(0)) == 0
+    assert net.canConnect("example.com")
+    _ = net.localIpv4()
+    _ = sys.cwd()
+    _ = sys.rssBytes()
+    _ = sys.args()
+    print("ok_v028_stdlib")
+}
+"""
+    p = usParseSource(src, "v028_stdlib.up")
+    assertEq(len(p.diags), 0)
+    td = usCheckProgram(p, TypeRegistry())
+    assertEq(len(td), 0)
+
+    vm = UsInterp(src, "v028_stdlib.up", sandboxTrusted())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "ok_v028_stdlib")
+
+    # Sandbox enforcement for env, sys, sync, thread, and sys.exit
+    vmDenyEnv = UsInterp("import env\nfunc main() { _ = env.get(\"PATH\") }\n", "deny_env.up", sandboxStrict())
+    vmDenyEnv.runProgram()
+    assertTrue(vmDenyEnv.hasError)
+    vmDenySys = UsInterp("import sys\nfunc main() { _ = sys.platform() }\n", "deny_sys.up", sandboxStrict())
+    vmDenySys.runProgram()
+    assertTrue(vmDenySys.hasError)
+    vmDenyExit = UsInterp("import sys\nfunc main() { sys.exit(1) }\n", "deny_exit.up", sandboxTrusted())
+    vmDenyExit.runProgram()
+    assertTrue(vmDenyExit.hasError)
+    vmDenySync = UsInterp("import sync\nfunc main() { _ = sync.mutex() }\n", "deny_sync.up", sandboxStrict())
+    vmDenySync.runProgram()
+    assertTrue(vmDenySync.hasError)
+    vmDenyThread = UsInterp("import thread\nfunc main() { thread.sleepMs(1) }\n", "deny_thr.up", sandboxStrict())
+    vmDenyThread.runProgram()
+    assertTrue(vmDenyThread.hasError)
+
+    # NetMod must NOT return fake "allowed:..." string on unsupported method
+    vmBadNet = UsInterp("import net\nfunc main() { print(net.bogusMethod(\"example.com\")) }\n", "bad_net.up", sandboxTrusted())
+    vmBadNet.runProgram()
+    assertTrue(vmBadNet.hasError)
+    assertTrue(vmBadNet.errMsg.contains("E_UNSUPPORTED"))
+
+    # Cover NetMod sandbox denies & fd/connect error paths cleanly
+    denyNetCases = [
+        "import net\nfunc main() { _ = net.localIpv4() }\n",
+        "import net\nfunc main() { _ = net.closeFd(-1) }\n",
+        "import net\nfunc main() { _ = net.readFd(-1, 4) }\n",
+        "import net\nfunc main() { _ = net.writeFd(-1, \"a\") }\n",
+        "import net\nfunc main() { _ = net.readBytesFd(-1, 4) }\n",
+        "import net\nfunc main() { import bytes; _ = net.writeBytesFd(-1, bytes.alloc(1)) }\n",
+        "import net\nfunc main() { _ = net.resolve() }\n",
+    ]
+    for di in range(len(denyNetCases)) {
+        vd = UsInterp(denyNetCases[di], "deny_net.up", sandboxStrict())
+        vd.runProgram()
+        assertTrue(vd.hasError)
+    }
+
+    # Trusted NetMod fd error paths + fmt.repeat OOM/negative + ChildProcess.readBytes/readStderrBytes
+    cmdExpr = "[\"sh\", \"-c\", \"printf OUT58; printf ERR58 >&2\"]"
+    if os.platform() == "windows" {
+        cmdExpr = "[\"cmd\", \"/c\", \"echo OUT58 & echo ERR58 1>&2\"]"
+    }
+    extSrc = """
+import std.process as sp
+import net
+import bytes
+import fmt
+import env
+import sys
+import sync
+import thread
+func main() {
+    cp = sp.spawn(""" + cmdExpr + """)
+    ob = cp.readBytes(64)
+    eb = cp.readStderrBytes(64)
+    rc = cp.wait()
+    cp.close()
+    assert rc == 0
+    assert ob.toStr().contains("OUT58")
+    assert eb.toStr().contains("ERR58")
+    assert fmt.repeat("ab", -1) == ""
+    assert fmt.padLeft("7", 3) == "  7"
+    assert fmt.padRight("7", 3) == "7  "
+    _ = net.closeFd(-1)
+    _ = net.readFd(-1, 4)
+    _ = net.writeFd(-1, "x")
+    _ = net.readBytesFd(-1, 4)
+    _ = net.writeBytesFd(-1, bytes.alloc(0))
+    _ = env.unknownOp()
+    _ = sys.unknownOp()
+    _ = fmt.unknownOp()
+    _ = sync.unknownOp()
+    _ = thread.unknownOp()
+    print("ext_ok")
+}
+"""
+    vmExt = UsInterp(extSrc, "ext_v028.up", sandboxTrusted())
+    vmExt.runProgram()
+    assertFalse(vmExt.hasError)
+    assertEq(vmExt.outputs[0], "ext_ok")
+
+    vmFmtOom = UsInterp("import fmt\nfunc main() { _ = fmt.repeat(\"a\", 99999999) }\n", "fmt_oom.up", sandboxStrict())
+    vmFmtOom.runProgram()
+    assertTrue(vmFmtOom.hasError)
+
+    vmConnErr = UsInterp("import net\nfunc main() { _ = net.connect(\"127.0.0.1\", 1) }\n", "conn_err.up", sandboxTrusted())
+    vmConnErr.runProgram()
+    vmConnTmoErr = UsInterp("import net\nfunc main() { _ = net.connectTimeout(\"127.0.0.1\", 1, 10) }\n", "connt_err.up", sandboxTrusted())
+    vmConnTmoErr.runProgram()
+
+    # List.sortRange on floats, strings, clamped bounds, and frozen rejection
+    srSrc = """
+func main() {
+    fs = [9.0, 3.5, 1.2, 2.8, 0.0]
+    fs.sortRange(1, 4)
+    assert fs[1] == 1.2 && fs[2] == 2.8 && fs[3] == 3.5
+    ss = ["z", "d", "b", "c", "a"]
+    ss.sortRange(1, 4)
+    assert ss[1] == "b" && ss[2] == "c" && ss[3] == "d"
+    ss.sortRange(-5, 99)
+    ss.sortRange(3, 1)
+    print("sr_ok")
+}
+"""
+    vmSr = UsInterp(srSrc, "sr_v028.up", sandboxStrict())
+    vmSr.runProgram()
+    assertFalse(vmSr.hasError)
+    assertEq(vmSr.outputs[0], "sr_ok")
+}
+
+test "v0.2.8 parity: complete DOM TypeRegistry members and fixed arities in web mode" {
+    webSrc = """
+func handle(ev: Event, el: HTMLElement, inp: HTMLInputElement, res: Response, url: URL) -> str {
+    ev.preventDefault()
+    _ = ev.detail
+    _ = el.offsetHeight + el.scrollTop
+    el.addEventListener("click", (e: MouseEvent) => { _ = e.clientX }, { passive: true })
+    window.addEventListener("resize", () => {}, { passive: true })
+    window.scrollTo(0, 0)
+    _ = Math.min(1, 2, 3) + Math.max(4, 5, 6) + Math.pow(2, 3)
+    _ = navigator.standalone
+    _ = res.status + (res.ok ? 1 : 0)
+    _ = url.searchParams.get("q")
+    return inp.value
+}
+"""
+    p = usParseSource(webSrc, "dom_check.up")
+    assertEq(len(p.diags), 0)
+    td = usCheckProgramWeb(p, TypeRegistry())
+    assertEq(len(td), 0)
+}

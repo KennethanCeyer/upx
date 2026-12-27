@@ -555,6 +555,11 @@ class UsInterp {
         this.envDefine(0, "msgpack", vObjRef(this.newObj("MsgpackMod"), "MsgpackMod"))
         this.envDefine(0, "cbor", vObjRef(this.newObj("CborMod"), "CborMod"))
         this.envDefine(0, "xlsx", vObjRef(this.newObj("XlsxMod"), "XlsxMod"))
+        this.envDefine(0, "env", vObjRef(this.newObj("EnvMod"), "EnvMod"))
+        this.envDefine(0, "sys", vObjRef(this.newObj("SysMod"), "SysMod"))
+        this.envDefine(0, "fmt", vObjRef(this.newObj("FmtMod"), "FmtMod"))
+        this.envDefine(0, "sync", vObjRef(this.newObj("SyncMod"), "SyncMod"))
+        this.envDefine(0, "thread", vObjRef(this.newObj("ThreadMod"), "ThreadMod"))
         this.envDefine(0, "Ptr", vObjRef(this.newObj("PtrMod"), "PtrMod"))
         # Built-in stdlib namespace registration should not consume user script sandbox memory budget
         this.policy.maxMemoryBytes = savedMaxMem

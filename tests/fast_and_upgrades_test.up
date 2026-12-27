@@ -112,9 +112,11 @@ test "fast compiler error handling traps and clean fallback on unsupported const
     assertTrue(fpMod.ok)
     assertTrue(fastRunVm(fpMod, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
 
-    fpFdiv = fastCompileUp("func main() {\n    x = 10.0 / 0.0\n    print(x)\n}\n")
+    fpFdiv = fastCompileUp("func main() {\n    x = 10.0 / 0.0\n    print(x > 1000000.0)\n}\n")
     assertTrue(fpFdiv.ok)
-    assertTrue(fastRunVm(fpFdiv, sandboxTrusted(), List<str>()).contains("E_DIV_ZERO"))
+    oFdiv = List<str>()
+    assertEq(fastRunVm(fpFdiv, sandboxTrusted(), oFdiv), "")
+    assertEq(oFdiv[0], "true")
 
     fpOob = fastCompileUp("func main() {\n    a = listFill(2, 1)\n    print(a[5])\n}\n")
     assertTrue(fpOob.ok)
