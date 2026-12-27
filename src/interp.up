@@ -386,6 +386,9 @@ class UsInterp {
     httpRespArena: List<HttpResponse>
     cancelArena: List<bool>
     cancelDeadlines: List<int>
+    cancelReasons: List<str>
+    cancelParents: List<int>
+    logLevel: int
     frozenBytes: Map<int, bool>
     frozenByteBufs: Map<int, bool>
     # Receiver methods: "TypeName.methodName" -> funcId
@@ -458,6 +461,9 @@ class UsInterp {
         this.httpRespArena = List<HttpResponse>()
         this.cancelArena = List<bool>()
         this.cancelDeadlines = List<int>()
+        this.cancelReasons = List<str>()
+        this.cancelParents = List<int>()
+        this.logLevel = 0
         this.frozenBytes = Map<int, bool>()
         this.frozenByteBufs = Map<int, bool>()
         this.recvFuncs = Map<str, int>()
@@ -542,6 +548,7 @@ class UsInterp {
         this.envDefine(0, "log", vObjRef(this.newObj("LogMod"), "LogMod"))
         this.envDefine(0, "cancel", vObjRef(this.newObj("CancelMod"), "CancelMod"))
         this.envDefine(0, "pipe", vObjRef(this.newObj("PipeMod"), "PipeMod"))
+        this.envDefine(0, "errors", vObjRef(this.newObj("ErrorsMod"), "ErrorsMod"))
     }
 
     ## Returns a type-tagged key string for Set elements so `1` and `"1"` never collide.
@@ -566,6 +573,8 @@ class UsInterp {
         id = len(this.cancelArena)
         this.cancelArena.push(false)
         this.cancelDeadlines.push(0)
+        this.cancelReasons.push("")
+        this.cancelParents.push(-1)
         return id
     }
 

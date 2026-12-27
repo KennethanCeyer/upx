@@ -696,7 +696,8 @@ func usParseEnum(p: UsParser) -> int {
         if p.curTok.kind == TokKind.RBrace || p.curTok.kind == TokKind.EOF { break }
         beforePos = p.sc.pos
         beforeTok = p.curTok.startByte
-        mname = p.expectIdentName().val
+        mTok = p.expectIdentName()
+        mname = mTok.val
         if p.sc.pos == beforePos && p.curTok.startByte == beforeTok {
             p.adv()
             continue
@@ -719,12 +720,19 @@ func usParseEnum(p: UsParser) -> int {
                 nextV += 1
             } else {
                 if p.curTok.kind == TokKind.Plus { p.adv() }
-                nextV = p.adv().val.toInt()
+                valTok = p.adv()
+                if p.sc.isUpMode && valTok.kind == TokKind.Int && valTok.val == "9223372036854775808" {
+                    p.addErr("E_INVALID_NUMBER", "enum integer value overflows int64", "use a signed 64-bit integer value", valTok)
+                }
+                nextV = valTok.val.toInt()
                 mval = str(nextV)
-                nextV += 1
+                if nextV < 9223372036854775807 { nextV += 1 }
             }
         } else {
-            nextV += 1
+            if p.sc.isUpMode && isStr == 0 && len(p.nodes[eid].slist) > 0 && mval == "9223372036854775807" && p.nodes[eid].tlist[len(p.nodes[eid].tlist) - 1] == "9223372036854775807" {
+                p.addErr("E_INVALID_NUMBER", "enum auto-increment overflows int64", "assign an explicit smaller value", mTok)
+            }
+            if nextV < 9223372036854775807 { nextV += 1 }
         }
         p.pushS(eid, mname)
         p.pushT(eid, mval)
@@ -843,7 +851,8 @@ func usParseClass(p: UsParser, isExp: bool) -> int {
         } else if p.curTok.kind == TokKind.Str {
             mname = p.adv().val
         } else {
-            mname = p.expectIdentName().val
+            mTok = p.expectIdentName()
+        mname = mTok.val
         }
         if p.curTok.kind == TokKind.Question {
             mflags = mflags | usFlagOptional()

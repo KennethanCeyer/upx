@@ -338,6 +338,7 @@ class SandboxPolicy {
         this.allowedModules.push("log")
         this.allowedModules.push("cancel")
         this.allowedModules.push("pipe")
+        this.allowedModules.push("errors")
         this.allowedModules.push("regex")
         this.allowedModules.push("io")
         this.allowedFsRoots = List<str>()

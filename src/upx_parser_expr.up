@@ -704,7 +704,7 @@ func usParsePostfixCall(p: UsParser, expr: int, t: Tok) -> int {
     return cid2
 }
 
-## Parses optional chaining postfix `?.prop`, `?.[idx]`, `?.(args)`, `?.method(args)`.
+## Parses optional chaining postfix `?.prop`, `?.[idx]`, `?.(args)`, `?.method(args)`, `?.method<T>(args)`.
 func usParsePostfixOptChain(p: UsParser, expr: int, t: Tok) -> int {
     p.adv()
     if p.curTok.kind == TokKind.LBracket {
@@ -719,6 +719,16 @@ func usParsePostfixOptChain(p: UsParser, expr: int, t: Tok) -> int {
         return cid
     }
     mt = p.expectIdentName()
+    if p.curTok.kind == TokKind.Lt {
+        st = p.save()
+        ta = p.parseTypeArgList()
+        if len(p.diags) == st.diagLen && p.curTok.kind == TokKind.LParen {
+            mid = p.addNode(NodeKind.MethodCall, mt.val, ta, 1, expr, -1, -1, mt)
+            p.parseCallArgs(mid)
+            return mid
+        }
+        p.restore(st)
+    }
     if p.curTok.kind == TokKind.LParen {
         mid = p.addNode(NodeKind.MethodCall, mt.val, "", 1, expr, -1, -1, mt)
         p.parseCallArgs(mid)
@@ -736,14 +746,26 @@ func usParsePostfixDot(p: UsParser, expr: int) -> int {
     }
     if p.curTok.kind == TokKind.Float {
         ft = p.adv()
-        dotPos = ft.val.indexOf(".")
-        if dotPos > 0 && dotPos + 1 < len(ft.val) {
-            i0 = ft.val.readN(0, dotPos).toStr()
-            i1 = ft.val.readN(dotPos + 1, len(ft.val) - dotPos - 1).toStr()
-            e1 = p.addNode(NodeKind.Index, "", "", 0, expr, p.addNode(NodeKind.IntLit, i0, "", 0, -1, -1, -1, ft), -1, ft)
-            return p.addNode(NodeKind.Index, "", "", 0, e1, p.addNode(NodeKind.IntLit, i1, "", 0, -1, -1, -1, ft), -1, ft)
+        parts = ft.val.split(".")
+        badTupleIdx = len(parts) < 2
+        for pi in range(len(parts)) {
+            pt = parts[pi]
+            if pt == "" { badTupleIdx = true; break }
+            for ciT in range(len(pt)) {
+                cbT = pt.byteAt(ciT)
+                if cbT < 48 || cbT > 57 { badTupleIdx = true; break }
+            }
+            if badTupleIdx { break }
         }
-        return p.addNode(NodeKind.Index, "", "", 0, expr, p.addNode(NodeKind.IntLit, ft.val, "", 0, -1, -1, -1, ft), -1, ft)
+        if badTupleIdx {
+            p.addErr("E_PARSE", "invalid tuple index '." + ft.val + "'", "use integer tuple indices like `.0` or `.0.1`", ft)
+            return expr
+        }
+        curE = expr
+        for pi in range(len(parts)) {
+            curE = p.addNode(NodeKind.Index, "", "", 0, curE, p.addNode(NodeKind.IntLit, parts[pi], "", 0, -1, -1, -1, ft), -1, ft)
+        }
+        return curE
     }
     mt = p.expectIdentName()
     mname = mt.val
@@ -1576,6 +1598,7 @@ func usParsePrimaryUpQuery(p: UsParser, t: Tok) -> int {
         extA.push(havE)
         extB.push(-1)
     }
+    if p.curTok.kind == TokKind.Ident && p.curTok.val == "distinct" { p.adv(); isDistinct = 1 }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "orderby" {
         p.adv()
         orderE = p.parseAssignExpr()
@@ -1595,6 +1618,7 @@ func usParsePrimaryUpQuery(p: UsParser, t: Tok) -> int {
             extB.push(-1)
         }
     }
+    if p.curTok.kind == TokKind.Ident && p.curTok.val == "distinct" { p.adv(); isDistinct = 1 }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "skip" { p.adv(); skipE = p.parseAssignExpr() }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "take" { p.adv(); takeE = p.parseAssignExpr() }
     if p.curTok.kind == TokKind.Ident && p.curTok.val == "distinct" { p.adv(); isDistinct = 1 }

@@ -391,7 +391,7 @@ func usParseMatchStmt(p: UsParser) -> int {
         } else {
             ak = p.curTok.kind
             st = -1
-            if ak == TokKind.KwReturn || ak == TokKind.KwBreak || ak == TokKind.KwContinue || ak == TokKind.KwThrow || ak == TokKind.KwIf || ak == TokKind.KwFor || ak == TokKind.KwWhile || ak == TokKind.KwMatch || ak == TokKind.KwTry || ak == TokKind.KwOut || ak == TokKind.KwWith || ak == TokKind.KwAssert || ak == TokKind.KwConst || ak == UsTok.KwSwitch || ak == UsTok.KwDo || ak == UsTok.KwLet || ak == UsTok.KwVar {
+            if ak == TokKind.KwReturn || ak == TokKind.KwBreak || ak == TokKind.KwContinue || ak == TokKind.KwThrow || ak == TokKind.KwIf || ak == TokKind.KwFor || ak == TokKind.KwWhile || ak == TokKind.KwMatch || ak == TokKind.KwTry || ak == TokKind.KwOut || ak == TokKind.KwWith || ak == TokKind.KwAssert || ak == TokKind.KwConst || ak == TokKind.KwNo || ak == TokKind.KwDrop || ak == TokKind.KwPass || ak == TokKind.KwType || ak == TokKind.KwClass || ak == TokKind.KwEnum || ak == TokKind.KwInterface || ak == UsTok.KwSwitch || ak == UsTok.KwDo || ak == UsTok.KwLet || ak == UsTok.KwVar {
                 st = p.parseStmt()
             } else {
                 armT = p.cur()

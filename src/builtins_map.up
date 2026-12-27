@@ -394,7 +394,7 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         for ri in range(len(args)) { rargs.push(args[ri]) }
         return v05CallModMethod(vm, "Regex", mname, canon, rargs)
     }
-    if ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" {
+    if ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" {
         return v05CallModMethod(vm, ob.clsName, mname, canon, args)
     }
     return vNil()
@@ -508,7 +508,7 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             }
             return vNil()
         }
-        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" {
+        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" {
             return builtinCallStdMod(vm, ob, mname, canon, args)
         }
         mid = vm.findClassMethod(ob.clsName, mname)
@@ -535,6 +535,12 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
         if canon == "is_valid" { return vBool(jv.isValid()) }
         if canon == "kind" { return vStr(jv.kind()) }
         if canon == "is_null" { return vBool(jv.isNull()) }
+        if canon == "is_bool" { return vBool(jv.isBool()) }
+        if canon == "is_int" { return vBool(jv.isInt()) }
+        if canon == "is_float" { return vBool(jv.isFloat()) }
+        if canon == "is_str" { return vBool(jv.isStr()) }
+        if canon == "is_array" { return vBool(jv.isArray()) }
+        if canon == "is_object" { return vBool(jv.isObject()) }
         if canon == "len" { return vInt(jv.len()) }
         if canon == "as_str" { return vStr(jv.asStr()) }
         if canon == "as_int" { return vInt(jv.asInt()) }
@@ -543,6 +549,10 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
         if canon == "stringify" { return vStr(jv.stringify()) }
         if canon == "has" && len(args) >= 1 { return vBool(jv.has(vm.valToStr(args[0]))) }
         if canon == "get" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(jv.get(vm.valToStr(args[0]))); return vJsonRef(jid) }
+        if canon == "get_str" && len(args) >= 1 { return vStr(jv.getStr(vm.valToStr(args[0]))) }
+        if canon == "get_int" && len(args) >= 1 { return vInt(jv.getInt(vm.valToStr(args[0]))) }
+        if canon == "get_float" && len(args) >= 1 { return vFloat(jv.getFloat(vm.valToStr(args[0]))) }
+        if canon == "get_bool" && len(args) >= 1 { return vBool(jv.getBool(vm.valToStr(args[0]))) }
         if canon == "at" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(jv.at(args[0].iv)); return vJsonRef(jid) }
         if canon == "keys" {
             ks = jv.keys(); lid = vm.newList()
@@ -565,6 +575,8 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
         }
         if canon == "push_str" && len(args) >= 1 { jv.pushStr(vm.valToStr(args[0])); return recv }
         if canon == "push_int" && len(args) >= 1 { jv.pushInt(args[0].iv); return recv }
+        if canon == "push_float" && len(args) >= 1 { jv.pushFloat(vNum(args[0])); return recv }
+        if canon == "push_bool" && len(args) >= 1 { jv.pushBool(vIsTruthy(args[0])); return recv }
         if canon == "push" && len(args) >= 1 {
             v = args[0]
             if v.kind == ValKind.VStr { jv.pushStr(v.sv) }

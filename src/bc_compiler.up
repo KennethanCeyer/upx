@@ -362,6 +362,14 @@ class BcCompiler {
             if n.i1 == TokKind.Plus { return true }
             if n.i1 == TokKind.Minus { this.chunk.emit(BcOp.Neg, dst, dst, 0); return true }
             if n.i1 == TokKind.Bang { this.chunk.emit(BcOp.Not, dst, dst, 0); return true }
+            if n.i1 == TokKind.Tilde {
+                savedT = this.nextReg
+                rNeg1 = this.allocReg()
+                this.chunk.emit(BcOp.LoadInt, rNeg1, -1, 0)
+                this.chunk.emit(BcOp.BitXor, dst, dst, rNeg1)
+                this.nextReg = savedT
+                return true
+            }
             this.failed = true
             return false
         }
@@ -448,6 +456,13 @@ class BcCompiler {
         rLim = this.allocReg()
         if isRangeLit {
             rn = this.p.nodes[n.a]
+            if rn.i1 == 1 {
+                # Bail out to interpreter if inclusive upper bound can overflow INT64_MAX when incremented
+                if rn.b < 0 || rn.b >= len(this.p.nodes) || this.p.nodes[rn.b].kind != NodeKind.IntLit || this.p.nodes[rn.b].s1 == "9223372036854775807" {
+                    this.failed = true
+                    return false
+                }
+            }
             rStart = this.allocReg()
             if !this.compileExpr(rn.a, rStart) { return false }
             if !this.compileExpr(rn.b, rLim) { return false }
@@ -497,6 +512,19 @@ class BcCompiler {
             return true
         }
         if k == NodeKind.VarAssign || k == NodeKind.IndexAssign { return this.compileAssignStmt(n) }
+        if k == UsNode.VarDecl {
+            if n.a < 0 || n.a >= len(this.p.nodes) || n.s2.startsWith("Array[") { this.failed = true; return false }
+            vn = this.p.nodes[n.a]
+            vnm = ""
+            if vn.kind == UsNode.DestructPat && vn.s1 == "ident" { vnm = vn.s2 }
+            else if vn.kind == NodeKind.Ident { vnm = vn.s1 }
+            if vnm == "" { this.failed = true; return false }
+            if this.inFunc && this.topVars.has(vnm) && !this.locals.has(vnm) { this.failed = true; return false }
+            rV = this.ensureLocal(vnm)
+            if n.b >= 0 { return this.compileExpr(n.b, rV) }
+            this.chunk.emit(BcOp.LoadNil, rV, 0, 0)
+            return true
+        }
         if k == NodeKind.IfStmt {
             saved = this.nextReg
             rc = this.allocReg()
@@ -566,7 +594,8 @@ class BcCompiler {
         }
         if k == UsNode.VarDecl && n.a >= 0 && n.a < len(this.p.nodes) {
             vn = this.p.nodes[n.a]
-            if vn.kind == NodeKind.Ident && vn.s1 != "" { this.topVars[vn.s1] = true }
+            if vn.kind == UsNode.DestructPat && vn.s1 == "ident" && vn.s2 != "" { this.topVars[vn.s2] = true }
+            else if vn.kind == NodeKind.Ident && vn.s1 != "" { this.topVars[vn.s1] = true }
             return
         }
         if k == NodeKind.Block {

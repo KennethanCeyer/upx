@@ -1104,9 +1104,17 @@ class UsTypeChecker {
             return
         }
         if k == NodeKind.MultiAssign {
-            this.checkExpr(n.a)
+            rhsT = usStripOpt(this.checkExpr(n.a))
+            tParts = List<str>()
+            if rhsT.startsWith("(") && rhsT.endsWith(")") {
+                tParts = usSplitTopLevel(rhsT.slice(1, len(rhsT) - 1))
+            }
             for i in range(len(n.slist)) {
-                if n.slist[i] != "_" { this.bindVar(n.slist[i], "unknown") }
+                if n.slist[i] != "_" {
+                    bindT = "unknown"
+                    if i < len(tParts) { bindT = usNormalizeType(tParts[i]) }
+                    this.bindVar(n.slist[i], bindT)
+                }
             }
             return
         }
@@ -1563,8 +1571,15 @@ class UsTypeChecker {
             }
             return et
         }
-        if k == UsNode.NonNull || k == NodeKind.TryProp {
+        if k == UsNode.NonNull {
             return usStripOpt(this.checkExpr(n.a))
+        }
+        if k == NodeKind.TryProp {
+            innerT = this.checkExpr(n.a)
+            if this.p.sc.isUpMode && !this.webJsCompat && this.curFnRet != "" && this.curFnRet != "unknown" && !this.curFnRet.endsWith("?") && !this.curFnRet.contains("| nil") && !this.curFnRet.contains("| null") && !this.curFnRet.contains("| undefined") {
+                this.addErr("E_TRY_INCOMPATIBLE", "cannot use '?' operator in function returning non-optional '" + this.curFnRet + "'", "change the return type to '" + this.curFnRet + "?' or handle nil with '??'", n)
+            }
+            return usStripOpt(innerT)
         }
         if k == UsNode.AwaitExpr {
             t = this.checkExpr(n.a)
@@ -1665,6 +1680,7 @@ class UsTypeChecker {
             return sb.str()
         }
         if k == UsNode.ObjLit || k == NodeKind.MapLit {
+            setElemT = "unknown"
             for i in range(len(n.kids)) {
                 pr = this.p.nodes[n.kids[i]]
                 if pr.kind == UsNode.ObjProp {
@@ -1677,10 +1693,11 @@ class UsTypeChecker {
                         }
                     }
                 } else {
-                    this.checkExpr(n.kids[i])
+                    etS = this.checkExpr(n.kids[i])
+                    if setElemT == "unknown" && etS != "" && etS != "unknown" { setElemT = etS }
                 }
             }
-            if n.i1 == 1 { return "Set<unknown>" }
+            if n.i1 == 1 { return "Set<" + setElemT + ">" }
             return "object"
         }
         if k == NodeKind.NewGen {
@@ -1871,8 +1888,19 @@ class UsTypeChecker {
                 if mname == "seed" { return "nil" }
                 return "int"
             } else if modIdent == "strings" {
+                if canon == "utf8_codepoints" { return "List<int>" }
                 if canon == "utf8_byte_len" || canon == "char_width" || canon == "utf8_prev" || canon == "utf8_next" || canon == "display_width" || mname == "levenshtein" || mname == "fnv1a64" { return "int" }
                 return "str"
+            } else if modIdent == "errors" {
+                if mname == "new" || mname == "ok" || mname == "wrap" { return "Error" }
+            } else if modIdent == "process" {
+                if mname == "run" || canon == "run_env" { return "ProcessResult" }
+                if mname == "spawn" || canon == "spawn_env" { return "ChildProcess" }
+                if mname == "capture" || canon == "shell_quote" { return "str" }
+                return "int"
+            } else if modIdent == "log" {
+                if mname == "level" { return "int" }
+                return "nil"
             } else if modIdent == "path" {
                 if canon == "is_abs" { return "bool" }
                 return "str"
@@ -1946,12 +1974,21 @@ class UsTypeChecker {
                 return "str"
             }
             if recvT == "Json" {
-                if canon == "is_valid" || canon == "has" || canon == "as_bool" || canon == "is_null" { return "bool" }
-                if canon == "kind" || canon == "as_str" || canon == "stringify" { return "str" }
-                if canon == "len" || canon == "as_int" { return "int" }
-                if canon == "as_float" { return "float" }
-                if canon == "get" || canon == "at" || canon == "set" || canon == "set_str" || canon == "set_int" || canon == "set_float" || canon == "set_bool" || canon == "push" || canon == "push_str" || canon == "push_int" { return "Json" }
+                if canon == "is_valid" || canon == "has" || canon == "as_bool" || canon == "is_null" || canon == "is_bool" || canon == "is_int" || canon == "is_float" || canon == "is_str" || canon == "is_array" || canon == "is_object" || canon == "get_bool" { return "bool" }
+                if canon == "kind" || canon == "as_str" || canon == "stringify" || canon == "get_str" { return "str" }
+                if canon == "len" || canon == "as_int" || canon == "get_int" { return "int" }
+                if canon == "as_float" || canon == "get_float" { return "float" }
+                if canon == "get" || canon == "at" || canon == "set" || canon == "set_str" || canon == "set_int" || canon == "set_float" || canon == "set_bool" || canon == "push" || canon == "push_str" || canon == "push_int" || canon == "push_float" || canon == "push_bool" { return "Json" }
                 if canon == "keys" { return "List<str>" }
+            }
+            if recvT == "Error" {
+                if mname == "code" { return "int" }
+                if mname == "message" { return "str" }
+                if canon == "is_ok" || canon == "is_err" { return "bool" }
+                if mname == "wrap" { return "Error" }
+            }
+            if this.p.sc.isUpMode && recvT.startsWith("Array[") && (mname == "push" || mname == "pop" || mname == "insert" || mname == "remove" || mname == "clear") {
+                this.addErr("E_FIXED_ARRAY_MUT", "cannot mutate length of fixed-length array '" + recvT + "' via ." + mname + "()", "use List<T> for growable collections", n)
             }
             if recvT == "ByteBuf" {
                 if canon == "len" || canon == "cap" || canon == "get" { return "int" }

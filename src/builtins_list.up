@@ -1,5 +1,6 @@
 # upx builtins submodule: List and Array methods (mutators + functional chains).
 
+import math
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vClone, vIsTruthy, vNum, usStrCmp, UsListBox, UsInterp from interp
 
 ## Dispatches functional/query methods on List values (map, filter, reduce, forEach, any, all, includes, slice, join).
@@ -255,6 +256,86 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         best = lb.items[0]
         for i in range(1, len(lb.items)) { if vNum(lb.items[i]) > vNum(best) { best = lb.items[i] } }
         return vClone(best)
+    }
+    if mname == "dot" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+        ob = vm.lists[args[0].refId].items
+        n = len(lb.items)
+        if len(ob) < n { n = len(ob) }
+        acc = 0.0
+        for i in range(n) { acc += vNum(lb.items[i]) * vNum(ob[i]) }
+        return vFloat(acc)
+    }
+    if mname == "norm" {
+        acc = 0.0
+        for i in range(len(lb.items)) { x = vNum(lb.items[i]); acc += x * x }
+        return vFloat(math.sqrt(acc))
+    }
+    if mname == "scale" && len(args) >= 1 {
+        s = vNum(args[0])
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(lb.items)) { vm.lists[lid].items.push(vFloat(vNum(lb.items[i]) * s)) }
+        return vListRef(lid)
+    }
+    if mname == "fma" && len(args) >= 2 && args[1].kind == ValKind.VList && args[1].refId >= 0 {
+        aF = vNum(args[0])
+        ob = vm.lists[args[1].refId].items
+        n = len(lb.items)
+        if len(ob) < n { n = len(ob) }
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(n) { vm.lists[lid].items.push(vFloat(vNum(lb.items[i]) * aF + vNum(ob[i]))) }
+        return vListRef(lid)
+    }
+    if mname == "relu" {
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(lb.items)) { x = vNum(lb.items[i]); if x < 0.0 { x = 0.0 }; vm.lists[lid].items.push(vFloat(x)) }
+        return vListRef(lid)
+    }
+    if mname == "sigmoid" {
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(lb.items)) { x = vNum(lb.items[i]); vm.lists[lid].items.push(vFloat(1.0 / (1.0 + math.exp(-x)))) }
+        return vListRef(lid)
+    }
+    if mname == "softmax" {
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        n = len(lb.items)
+        if n == 0 { return vListRef(lid) }
+        mx = vNum(lb.items[0])
+        for i in range(1, n) { v = vNum(lb.items[i]); if v > mx { mx = v } }
+        exps = List<float>()
+        tot = 0.0
+        for i in range(n) { e = math.exp(vNum(lb.items[i]) - mx); exps.push(e); tot += e }
+        if tot == 0.0 { tot = 1.0 }
+        for i in range(n) { vm.lists[lid].items.push(vFloat(exps[i] / tot)) }
+        return vListRef(lid)
+    }
+    if mname == "abs" {
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(lb.items)) { x = vNum(lb.items[i]); if x < 0.0 { x = -x }; vm.lists[lid].items.push(vFloat(x)) }
+        return vListRef(lid)
+    }
+    if mname == "sqrt" {
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(lb.items)) { vm.lists[lid].items.push(vFloat(math.sqrt(vNum(lb.items[i])))) }
+        return vListRef(lid)
+    }
+    if mname == "clamp" && len(args) >= 2 {
+        lo = vNum(args[0]); hi = vNum(args[1])
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(lb.items)) {
+            x = vNum(lb.items[i])
+            if x < lo { x = lo }
+            if x > hi { x = hi }
+            vm.lists[lid].items.push(vFloat(x))
+        }
+        return vListRef(lid)
     }
     if mname == "push" {
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot push to frozen list"); return vNil() }

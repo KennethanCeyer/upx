@@ -117,7 +117,7 @@ func main() {
 
     # Unsupported bytecode patterns cleanly fail compilation (falling back to tree-walk VM)
     fallbacks = [
-        "func main() { x = ~5; print(x) }",
+        "func main() { x = typeof 5; print(x) }",
         "func main() { unknownCallee(1) }",
         "func main() { xs = List<str>(); print(len(xs)) }",
         "func main() { xs = []; print(len(xs)) }",

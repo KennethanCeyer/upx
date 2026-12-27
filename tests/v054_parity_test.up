@@ -1,0 +1,226 @@
+# up v0.5.4 / upx v0.2.4 full syntax, parser, typechecker, bytecode, and stdlib parity tests.
+
+import SandboxPolicy, sandboxTrusted from sandbox
+import usParseSource from upx_parser
+import usCheckProgram from upx_types
+import TypeRegistry from upx_d_type
+import UsInterp from interp
+import bcCompileProgram, bcRunResult from bytecode
+
+func runUpxOut(src: str) -> str {
+    vm = UsInterp(src, "v054_parity.up", sandboxTrusted())
+    vm.disableFastPath = true
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    return vm.outputs.join("|")
+}
+
+test "v0.2.4 parser parity: nested tuple index, opt-chain generic, upquery distinct positions, match single-line arms, enum & T?? checks" {
+    # Nested tuple indexing t.0.1 and invalid t.1e5
+    assertEq(runUpxOut("t = ((10, 20), (30, 40))\nprint(t.0.1, t.1.0)"), "20 30")
+    pBadTup = usParseSource("t = (1, 2)\nx = t.1e5", "bad_tup.up")
+    assertTrue(len(pBadTup.errs) > 0)
+
+    # Optional chaining with generic type args
+    pOptGen = usParseSource("func f(x: str?) { _ = x?.to<Bytes>() }", "opt_gen.up")
+    assertEq(len(pOptGen.errs), 0)
+
+    # UpQuery distinct before orderby, after orderby, after take, and after select
+    qSrc = """
+xs = [3, 1, 2, 1, 3]
+r1 = from x in xs distinct orderby x asc select x
+r2 = from x in xs orderby x asc distinct select x
+r3 = from x in xs orderby x asc take 3 distinct select x
+r4 = from x in xs select distinct x
+print(len(r1), len(r2), len(r3), len(r4))
+"""
+    assertEq(runUpxOut(qSrc), "3 3 3 3")
+
+    # Match single-line arm statements (pass) and exact int64 range comparison (> 2^53)
+    mSrc = """
+big = 9007199254740993
+hit = 0
+match big {
+    9007199254740992..9007199254740993 => hit = 1,
+    9007199254740993..=9007199254740993 => hit = 2,
+    _ => pass
+}
+print(hit)
+"""
+    assertEq(runUpxOut(mSrc), "2")
+
+    # Nested optional T?? rejected in .up mode
+    pOpt2 = usParseSource("func f(x: int??) {}", "opt2.up")
+    assertTrue(len(pOpt2.errs) > 0)
+    pOpt3 = usParseSource("func f(x: int?) {}", "opt3.up")
+    assertEq(len(pOpt3.errs), 0)
+
+    # Enum overflow checks in .up mode
+    pEnum1 = usParseSource("enum E { A = 9223372036854775808 }", "enum1.up")
+    assertTrue(len(pEnum1.errs) > 0)
+    pEnum2 = usParseSource("enum E { A = 9223372036854775807, B }", "enum2.up")
+    assertTrue(len(pEnum2.errs) > 0)
+}
+
+test "v0.2.4 typechecker parity: Set literal inference, tuple MultiAssign, TryProp E_TRY_INCOMPATIBLE, E_FIXED_ARRAY_MUT" {
+    # Set literal element inference + tuple MultiAssign
+    pOk = usParseSource("s = {1, 2, 3}\na, b = (42, \"ok\")\nfunc f(x: int?) -> int? { return x? }", "ok_v054.up")
+    assertEq(len(pOk.errs), 0)
+    dOk = usCheckProgram(pOk, TypeRegistry())
+    assertEq(len(dOk), 0)
+
+    # TryProp in non-optional function -> E_TRY_INCOMPATIBLE
+    pTry = usParseSource("func f(x: int?) -> int { return x? }", "bad_try.up")
+    dTry = usCheckProgram(pTry, TypeRegistry())
+    assertTrue(len(dTry) > 0)
+    assertEq(dTry[0].code, "E_TRY_INCOMPATIBLE")
+
+    # Fixed array mutation -> E_FIXED_ARRAY_MUT
+    pArr = usParseSource("func f(a: Array[int|3]) { a.push(1) }", "bad_arr.up")
+    dArr = usCheckProgram(pArr, TypeRegistry())
+    assertTrue(len(dArr) > 0)
+    assertEq(dArr[0].code, "E_FIXED_ARRAY_MUT")
+}
+
+test "v0.2.4 bytecode compiler parity: const/let VarDecl, unary ~, and inclusive INT64_MAX safety" {
+    bcSrc = """
+const BASE = 10
+x = ~0
+y = ~BASE
+print(x, y, BASE)
+"""
+    p = usParseSource(bcSrc, "bc_v054.up")
+    bc = bcCompileProgram(p, "bc_v054.up")
+    assertTrue(bc.ok)
+    outs = List<str>()
+    res = bcRunResult(bc, sandboxTrusted(), outs)
+    assertTrue(res.ok)
+    assertEq(outs.join("|"), "-1 -11 10")
+
+    # Inclusive range with INT64_MAX safely bails out of bytecode to interpreter (no wraparound!)
+    pMax = usParseSource("c = 0\nfor i in 9223372036854775806..=9223372036854775807 { c += 1 }\nprint(c)", "bc_max.up")
+    bcMax = bcCompileProgram(pMax, "bc_max.up")
+    assertFalse(bcMax.ok)
+    assertEq(runUpxOut("c = 0\nfor i in 9223372036854775806..=9223372036854775807 { c += 1 }\nprint(c)"), "2")
+}
+
+test "v0.2.4 stdlib parity: Bytes/ByteBuf, Json, errors, process.shellQuote, strings.utf8Codepoints, log, cancel, pipe, compress, List vector" {
+    src = """
+import bytes
+import json
+import errors
+import process
+import strings
+import log
+import cancel
+import pipe
+import compress
+
+b = bytes.alloc(16)
+b.writeU64Le(0, 0x0102030405060708)
+b.writeU64Be(8, 0x1122334455667788)
+assertEq(b.readU64Le(0), 0x0102030405060708)
+assertEq(b.readU64Be(8), 0x1122334455667788)
+b.setU16(0, 0xBEEF)
+assertEq(b.getU16(0), 0xBEEF)
+b.setI16(1, -123)
+assertEq(b.getI16(1), -123)
+b.setF64(1, 3.25)
+assertEq(b.getF64(1), 3.25)
+
+bb = bytes.buf()
+bb.reserve(64)
+bb.pushU8(0xAA)
+bb.pushI16Le(-5)
+bb.pushI16Be(-6)
+bb.pushI32Le(-100)
+bb.pushI32Be(-200)
+bb.pushU64Le(123456789)
+bb.pushU64Be(987654321)
+assertEq(bb.len(), 29)
+bb.truncate(5)
+assertEq(bb.len(), 5)
+
+j = json.object()
+j.setStr("s", "hi")
+j.setInt("i", 7)
+j.setFloat("f", 1.5)
+j.setBool("b", true)
+a = json.array()
+a.pushFloat(2.25)
+a.pushBool(false)
+j.set("a", a)
+assertTrue(j.isObject())
+assertTrue(j.get("s").isStr())
+assertTrue(j.get("i").isInt())
+assertTrue(j.get("f").isFloat())
+assertTrue(j.get("b").isBool())
+assertTrue(j.get("a").isArray())
+assertEq(j.getStr("s"), "hi")
+assertEq(j.getInt("i"), 7)
+assertEq(j.getFloat("f"), 1.5)
+assertTrue(j.getBool("b"))
+
+eOk = errors.ok()
+assertTrue(eOk.isOk())
+assertFalse(eOk.isErr())
+e1 = errors.new(404, "not found")
+assertEq(e1.code(), 404)
+assertEq(e1.message(), "not found")
+e2 = errors.wrap(e1, "open")
+assertEq(e2.message(), "open: not found")
+e3 = e1.wrap("ctx")
+assertEq(e3.message(), "ctx: not found")
+
+assertEq(process.shellQuote("a'b"), "'a'\\\\''b'")
+cps = strings.utf8Codepoints("A한🚀")
+assertEq(len(cps), 3)
+assertEq(cps[0], 65)
+assertEq(cps[1], 54620)
+assertEq(cps[2], 128640)
+
+log.setLevel(2)
+assertEq(log.level(), 2)
+log.info("hidden")
+log.warn("shown")
+
+t0 = cancel.withTimeout(5000)
+assertTrue(cancel.remainingMs(t0) >= 0)
+tc = cancel.child(t0)
+tc2 = cancel.childWithTimeout(t0, 5000)
+cancel.triggerReason(t0, "stop")
+assertTrue(cancel.isCancelled(tc))
+assertTrue(cancel.isCancelled(tc2))
+assertEq(cancel.reason(t0), "stop")
+cancel.free(tc)
+
+pp = pipe.new()
+pipe.send(pp, 77)
+assertEq(pipe.len(pp), 1)
+assertEq(pipe.tryRecv(pp), 77)
+assertEq(pipe.tryRecv(pp), 0)
+pipe.free(pp)
+
+z = compress.zlibCompress("hello world")
+assertEq(compress.zlibDecompressStr(z), "hello world")
+gz = compress.gzipCompress("hello gzip")
+assertEq(compress.gzipDecompressStr(gz), "hello gzip")
+df = compress.deflate("hello raw")
+assertEq(compress.inflateStr(df), "hello raw")
+
+v = [3.0, -4.0]
+assertEq(v.norm(), 5.0)
+assertEq(v.dot([1.0, 2.0]), -5.0)
+assertEq(v.scale(2.0)[0], 6.0)
+assertEq(v.fma(2.0, [1.0, 1.0])[0], 7.0)
+assertEq(v.relu()[1], 0.0)
+assertEq(v.abs()[1], 4.0)
+assertEq([4.0, 9.0].sqrt()[1], 3.0)
+assertEq(v.clamp(0.0, 2.0)[0], 2.0)
+assertTrue(v.sigmoid()[0] > 0.9)
+sm = [1.0, 1.0].softmax()
+assertTrue(sm[0] > 0.49 && sm[0] < 0.51)
+print("ALL_OK")
+"""
+    assertEq(runUpxOut(src), "[WARN] shown|ALL_OK")
+}

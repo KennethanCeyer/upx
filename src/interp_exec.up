@@ -905,11 +905,20 @@ func interpEvalMatch(vm: UsInterp, n: Node, envId: int) -> UsVal {
                 if pn.kind == UsNode.RangeExpr {
                     lo = vm.evalExpr(pn.a, envId)
                     hi = vm.evalExpr(pn.b, envId)
-                    hiOk = vNum(subj) < vNum(hi)
-                    if pn.i1 == 1 { hiOk = vNum(subj) <= vNum(hi) }
-                    if vNum(subj) >= vNum(lo) && hiOk {
-                        matched = true
-                        break
+                    if subj.kind == ValKind.VInt && lo.kind == ValKind.VInt && hi.kind == ValKind.VInt {
+                        hiOkI = subj.iv < hi.iv
+                        if pn.i1 == 1 { hiOkI = subj.iv <= hi.iv }
+                        if subj.iv >= lo.iv && hiOkI {
+                            matched = true
+                            break
+                        }
+                    } else {
+                        hiOk = vNum(subj) < vNum(hi)
+                        if pn.i1 == 1 { hiOk = vNum(subj) <= vNum(hi) }
+                        if vNum(subj) >= vNum(lo) && hiOk {
+                            matched = true
+                            break
+                        }
                     }
                 } else if pn.kind == NodeKind.Ident && !vm.envHas(envId, pn.s1) {
                     # Variable binding pattern with optional guard `n if n > 10`
