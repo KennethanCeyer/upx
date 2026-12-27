@@ -1,0 +1,387 @@
+# v0.2.11 spec unification tests:
+# 1. Primitive type annotation coercion (AST, BcVM, JIT parity with up)
+# 2. Unified E_BOUNDS string indexing on negative & OOB indices (AST & BcVM)
+# 3. 2D matrix @ matrix and matrix @ vector multiplication
+# 4. Genuinely lazy side coroutines (infinite generators, lazy side effects, .done() lookahead)
+# 5. @embed / @embedBytes zero-FS sandbox probe protection & relative-only path enforcement
+# 6. Script-mode top-level variables visible to functions + full v0.5.11 control-flow narrowing
+
+import upxParseSource, upxCheckProgram from upx_frontend
+import UsInterp, UpEngine from interp
+import sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRun from bytecode
+import jitCompileModule, jitRun from jit
+
+test "v0.2.11 primitive type annotations coerced identically across AST, BcVM, and JIT" {
+    src = """
+func half() -> float {
+    x: float = 1
+    return x / 2
+}
+func main() {
+    a: float = 1
+    b: float = a / 2
+    print(str(b) + "|" + str(half()))
+}
+"""
+    # AST
+    vm = UsInterp(src, "prim_ast.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "0.5|0.5")
+
+    # BcVM
+    p = upxParseSource(src, "prim_bc.up")
+    assertEq(len(p.diags), 0)
+    ch = bcCompileProgram(p, "prim_bc.up")
+    assertTrue(ch.ok)
+    bcOut = List<str>()
+    errBc = bcRun(ch, sandboxStrict(), bcOut)
+    assertEq(errBc, "")
+    assertEq(bcOut[0], "0.5|0.5")
+
+    # Narrow int annotations + Frozen/optional float annotations + typed function parameter coercion in AST
+    srcN = """
+func halfParam(x: float) -> float { return x / 2 }
+b: byte = 257
+s8: int8 = 128
+s16: int16 = 32768
+u16: uint16 = 65537
+s32: int32 = 2147483648
+u32: uint32 = 4294967297
+ff: Frozen<float> = 3
+of: float? = 5
+ofn: float? = nil
+alreadyF: float = 2.5
+print(str(b) + "|" + str(s8) + "|" + str(s16) + "|" + str(u16) + "|" + str(s32) + "|" + str(u32) + "|" + str(halfParam(1)) + "|" + str(ff / 2) + "|" + str(of) + "|" + str(ofn == nil) + "|" + str(alreadyF))
+"""
+    vmN = UsInterp(srcN, "narrow_int.up", sandboxStrict())
+    vmN.runProgram()
+    assertFalse(vmN.hasError)
+    assertEq(vmN.outputs[0], "1|-128|-32768|1|-2147483648|1|0.5|1.5|5|true|2.5")
+}
+
+test "v0.2.11 unified E_BOUNDS string indexing across AST and BcVM" {
+    negSrc = """
+func main() {
+    s = "abc"
+    c = s[-1]
+    print(c)
+}
+"""
+    vmNeg = UsInterp(negSrc, "str_neg.up", sandboxStrict())
+    vmNeg.runProgram()
+    assertTrue(vmNeg.hasError)
+    assertTrue(vmNeg.errMsg.contains("E_BOUNDS"))
+
+    pNeg = upxParseSource(negSrc, "str_neg_bc.up")
+    chNeg = bcCompileProgram(pNeg, "str_neg_bc.up")
+    assertTrue(chNeg.ok)
+    bcOutNeg = List<str>()
+    errNeg = bcRun(chNeg, sandboxStrict(), bcOutNeg)
+    assertTrue(errNeg.contains("E_BOUNDS"))
+
+    oobSrc = """
+func main() {
+    s = "abc"
+    c = s[99]
+    print(c)
+}
+"""
+    vmOob = UsInterp(oobSrc, "str_oob.up", sandboxStrict())
+    vmOob.runProgram()
+    assertTrue(vmOob.hasError)
+    assertTrue(vmOob.errMsg.contains("E_BOUNDS"))
+
+    pOob = upxParseSource(oobSrc, "str_oob_bc.up")
+    chOob = bcCompileProgram(pOob, "str_oob_bc.up")
+    assertTrue(chOob.ok)
+    bcOutOob = List<str>()
+    errOob = bcRun(chOob, sandboxStrict(), bcOutOob)
+    assertTrue(errOob.contains("E_BOUNDS"))
+}
+
+test "v0.2.11 2D matrix @ matrix and matrix @ vector multiplication" {
+    src = """
+a = [[1, 2, 3], [4, 5, 6]]
+b = [[7, 8], [9, 10], [11, 12]]
+c = a @ b
+print(c[0][0], c[0][1], c[1][0], c[1][1])
+af = [[1.5, 2.0], [3.0, 4.0]]
+vf = [2.0, 0.5]
+mv = af @ vf
+print(mv[0], mv[1])
+"""
+    vm = UsInterp(src, "matmul.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "58 64 139 154")
+    assertEq(vm.outputs[1], "4 8")
+
+    # Float 2D matrix @ matrix + int matrix @ vector + error paths (ragged & dimension mismatch)
+    src2 = """
+fa = [[1.5, 2.0], [0.5, 4.0]]
+fb = [[2.0, 0.0], [1.0, 3.0]]
+fc = fa @ fb
+im = [[1, 2], [3, 4]] @ [5, 6]
+print(fc[0][0], fc[0][1], fc[1][0], fc[1][1], im[0], im[1])
+"""
+    vm2 = UsInterp(src2, "matmul2.up", sandboxStrict())
+    vm2.runProgram()
+    assertFalse(vm2.hasError)
+    assertEq(vm2.outputs[0], "5 6 5 12 17 39")
+
+    # Dimension mismatch & ragged matrices trap E_SHAPE
+    for badSrc in [
+        "a = [[1, 2]]; b = [[1], [2], [3]]; c = a @ b",
+        "a = [[1, 2], [3]]; b = [[1], [2]]; c = a @ b",
+        "a = [[1, 2]]; b = [[1, 2], [3]]; c = a @ b",
+        "a = [[1, 2]]; v = [1, 2, 3]; c = a @ v",
+        "a = [[1, 2], [3]]; v = [1, 2]; c = a @ v",
+    ] {
+        vmBad = UsInterp(badSrc, "matmul_bad.up", sandboxStrict())
+        vmBad.runProgram()
+        assertTrue(vmBad.hasError)
+        assertTrue(vmBad.errMsg.contains("E_SHAPE"))
+    }
+}
+
+test "v0.2.11 genuinely lazy side coroutines support infinite generators and deferred side effects" {
+    # Infinite generator MUST NOT hang or exhaust steps on creation!
+    infSrc = """
+side func nats(start: int) -> int {
+    i = start
+    while true {
+        down i
+        i += 1
+    }
+}
+g = side nats(10)
+a = down g
+b = down g
+d1 = g.done()
+c = down g
+print(a, b, d1, c)
+"""
+    vmInf = UsInterp(infSrc, "inf_side.up", sandboxStrict())
+    vmInf.runProgram()
+    assertFalse(vmInf.hasError)
+    assertEq(vmInf.outputs[0], "10 11 false 12")
+
+    # Side effects must happen lazily on demand, not eagerly on creation
+    lazySrc = """
+log = List<int>()
+side func traceGen() -> int {
+    log.push(1)
+    down 100
+    log.push(2)
+    down 200
+    log.push(3)
+}
+g = side traceGen()
+s0 = len(log)
+v1 = down g
+s1 = len(log)
+v2 = down g
+s2 = len(log)
+dEnd = g.done()
+s3 = len(log)
+print(s0, v1, s1, v2, s2, dEnd, s3)
+"""
+    vmLazy = UsInterp(lazySrc, "lazy_side.up", sandboxStrict())
+    vmLazy.runProgram()
+    assertFalse(vmLazy.hasError)
+    assertEq(vmLazy.outputs[0], "0 100 1 200 2 true 3")
+
+    # Nested for/if/break/continue, inclusive a..=b, step<0, list/str/map iter, return, method & indirect side calls
+    forSrc = """
+side func evens(n: int) -> int {
+    for i in range(0, n) {
+        if i % 2 != 0 { continue }
+        if i > 6 { break }
+        down i
+    }
+}
+side func diverse(xs: List<int>, s: str, m: Map<str, int>) -> int {
+    for i in range(4, 0, -2) { down i }
+    for j in 1..=2 { down (j * 10) }
+    for idx, v in xs { down (idx + v) }
+    for ch in s { down len(ch) }
+    for k, v in m { down v }
+    if false { down 999 } else { down 77 }
+    { down 88 }
+    return 0
+    down 555
+}
+class GenBox {
+    base: int
+    func init(b: int) { this.base = b }
+    side func emit2() -> int {
+        down this.base
+        down (this.base + 1)
+    }
+}
+g = side evens(20)
+out = List<int>()
+while !g.done() { out.push(g.next()) }
+g2 = side diverse([5], "ab", {"k": 9})
+out2 = List<int>()
+while !g2.done() { out2.push(g2.next()) }
+gb = GenBox(40)
+gm = side gb.emit2()
+fnRef = evens
+gi = side fnRef(4)
+print(out.join(","), "|", out2.join(","), "|", down gm, down gm, gm.done(), "|", down gi, down gi)
+"""
+    vmFor = UsInterp(forSrc, "for_side.up", sandboxStrict())
+    vmFor.runProgram()
+    assertFalse(vmFor.hasError)
+    assertEq(vmFor.outputs[0], "0,2,4,6 | 4,2,10,20,5,1,1,9,77,88 | 40 41 true | 0 2")
+
+    # Edge branches for lazy side: default params, helper yield, fallback non-call, step=0 error, done-after-end
+    edgeSideSrc = """
+func emitHelp(v: int) { down v }
+side func withDef(x: int = 7) -> int {
+    emitHelp(x)
+    down (x + 1)
+}
+g = side withDef()
+a = down g
+b = down g
+c = down g
+d = g.done()
+fb = side (1 + 2)
+fd = fb.done()
+fn = fb.next()
+print(a, b, c == nil, d, fd, fn == nil)
+"""
+    vmEdge = UsInterp(edgeSideSrc, "side_edge.up", sandboxStrict())
+    vmEdge.runProgram()
+    assertFalse(vmEdge.hasError)
+    assertEq(vmEdge.outputs[0], "7 8 true true true true")
+
+    step0Src = """
+side func badStep() -> int {
+    for i in range(0, 5, 0) { down i }
+}
+g = side badStep()
+_ = down g
+"""
+    vmS0 = UsInterp(step0Src, "side_step0.up", sandboxStrict())
+    vmS0.runProgram()
+    assertTrue(vmS0.hasError)
+    assertTrue(vmS0.errMsg.contains("E_RANGE_STEP"))
+
+    # Extra lazy side coverage: multi-yield helper buffer, double .done() peek, 1-arg range,
+    # 2-var range/string loops, while break/continue, list break/continue, error unwinding, fuel cap
+    extraSideSrc = """
+func emitPair(x: int) {
+    down x
+    down (x + 10)
+}
+side func multiYield() -> int {
+    emitPair(1)
+    for i in range(2) { down i }
+    for idx, i in range(0, 2) { down (idx * 10 + i) }
+    w = 0
+    while w < 5 {
+        w += 1
+        if w == 2 { continue }
+        if w == 4 { break }
+        down w
+    }
+    for v in [10, 20, 30] {
+        if v == 20 { continue }
+        if v == 30 { break }
+        down v
+    }
+}
+gm = side multiYield()
+dA = gm.done()
+dB = gm.done()
+vals = List<int>()
+while !gm.done() { vals.push(down gm) }
+dC = gm.done()
+print(dA, dB, dC, vals.join(","))
+"""
+    vmEx = UsInterp(extraSideSrc, "side_extra.up", sandboxStrict())
+    vmEx.runProgram()
+    assertFalse(vmEx.hasError)
+    assertEq(vmEx.outputs[0], "false false true 1,11,0,1,0,11,1,3,10")
+
+    # Lazy side error propagation across down, if, range, inclusive-range, for-iter, and fuel limit
+    for errSide in [
+        "side func f() -> int { down (1 / 0) }; g = side f(); _ = down g",
+        "side func f() -> int { if (1 / 0) > 0 { down 1 } }; g = side f(); _ = down g",
+        "side func f() -> int { for i in range(0, 1 / 0) { down i } }; g = side f(); _ = down g",
+        "side func f() -> int { for i in 0..=(1 / 0) { down i } }; g = side f(); _ = down g",
+        "side func f() -> int { for x in (1 / 0) { down x } }; g = side f(); _ = down g",
+    ] {
+        vmErrS = UsInterp(errSide, "side_err.up", sandboxStrict())
+        vmErrS.runProgram()
+        assertTrue(vmErrS.hasError)
+    }
+
+    polFuel = sandboxStrict()
+    polFuel.maxSteps = 40
+    vmFuel = UsInterp("side func inf() -> int { while true { down 1 } }; g = side inf(); while true { _ = down g }", "side_fuel.up", polFuel)
+    vmFuel.runProgram()
+    assertTrue(vmFuel.hasError)
+}
+
+test "v0.2.11 @embed rejects absolute paths and checks sandbox before FS probe" {
+    absSrc = "x = @embed(\"/etc/passwd\")"
+    vmAbs = UsInterp(absSrc, "emb_abs.up", sandboxTrusted())
+    vmAbs.runProgram()
+    assertTrue(vmAbs.hasError)
+    assertTrue(vmAbs.errMsg.contains("E_EMBED_NOT_FOUND"))
+
+    # Under strict sandbox (zero FS), even an existing relative path must report E_SANDBOX without leaking FS state
+    sbxSrc = "x = @embed(\"README.md\")"
+    vmSbx = UsInterp(sbxSrc, "emb_sbx.up", sandboxStrict())
+    vmSbx.runProgram()
+    assertTrue(vmSbx.hasError)
+    assertTrue(vmSbx.errMsg.contains("E_SANDBOX"))
+}
+
+test "v0.2.11 canonical up frontend: script top-level vars in funcs & full control-flow narrowing" {
+    scriptSrc = """
+base = 10
+scale: float = 2.5
+func compute(v: int?) -> float {
+    if v == nil { return 0.0 }
+    return float(v + base) * scale
+}
+print(compute(4), compute(nil))
+"""
+    p = upxParseSource(scriptSrc, "script_vars.up")
+    diags = upxCheckProgram(p)
+    assertEq(len(diags), 0)
+    vm = UsInterp(scriptSrc, "script_vars.up", sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs[0], "35 0")
+
+    # Literal equality, || disjunction, and else-branch union subtraction via canonical TypeChecker
+    narSrc = """
+type Val = int | str
+func describe(u: Val) -> int {
+    if u == "hi" || u == "hey" {
+        return len(u)
+    }
+    if u is int {
+        return u * 2
+    } else {
+        return len(u) + 10
+    }
+}
+print(describe("hey"), describe(7), describe("abc"))
+"""
+    p2 = upxParseSource(narSrc, "nar_upx.up")
+    diags2 = upxCheckProgram(p2)
+    assertEq(len(diags2), 0)
+    vm2 = UsInterp(narSrc, "nar_upx.up", sandboxStrict())
+    vm2.runProgram()
+    assertFalse(vm2.hasError)
+    assertEq(vm2.outputs[0], "3 14 13")
+}

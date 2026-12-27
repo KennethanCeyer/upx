@@ -25,7 +25,7 @@ import JitModule, jitRun, jitCompileModule from jit
 import JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit_cfg
 import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
 import interpDbgValType, interpDbgFmtVal, interpDbgEvalInEnv, interpDbgEvalCond, interpDbgShowMem, interpDbgShowScopes, interpDbgShowLeaks, interpDbgOnStmt, interpProfRecordSample, interpProfReport from interp_dbg
-import interpCallByName, interpEvalExternalExpr, interpHoistDecl, interpExecStmt, interpEvalMatch, interpEvalExpr, interpEvalArithOp, interpEvalCmpOp, interpEvalBinary, interpApplyCompoundOp, interpEvalArgs, interpEvalUpFlow, interpJoinFlow, interpJoinFlowsParallel, interpEvalSideCall, interpNextSide, interpEvalUpQuery, interpInstantiateClass, interpInitClassHierarchy, interpIsSubclassRuntime, interpEvalIs, interpEvalCast, interpFindClassMethod, interpInvokeFunc, interpGetField from interp_exec
+import interpCallByName, interpEvalExternalExpr, interpHoistDecl, interpExecStmt, interpEvalMatch, interpEvalExpr, interpEvalArithOp, interpEvalCmpOp, interpEvalBinary, interpApplyCompoundOp, interpEvalArgs, interpEvalUpFlow, interpJoinFlow, interpJoinFlowsParallel, interpEvalSideCall, interpNextSide, interpSideDone, interpEvalUpQuery, interpInstantiateClass, interpInitClassHierarchy, interpIsSubclassRuntime, interpEvalIs, interpEvalCast, interpFindClassMethod, interpInvokeFunc, interpGetField from interp_exec
 import interpCallNamed from interp_mod
 import builtinCallMethod from builtins_map
 
@@ -299,14 +299,49 @@ class UsFlowBox {
     }
 }
 
+## Represents a single suspended control-flow frame inside a lazy `side` coroutine.
+class UsSideFrame {
+    kind: int        # 0=Block, 1=While, 2=ForRange, 3=ForIter
+    nodeId: int
+    idx: int
+    envId: int
+    endVal: int
+    stepVal: int
+    iterIdx: int
+    iterVals: List<UsVal>
+    iterKeys: List<UsVal>
+
+    func init(kind: int, nodeId: int, idx: int, envId: int) {
+        this.kind = kind
+        this.nodeId = nodeId
+        this.idx = idx
+        this.envId = envId
+        this.endVal = 0
+        this.stepVal = 1
+        this.iterIdx = 0
+        this.iterVals = List<UsVal>()
+        this.iterKeys = List<UsVal>()
+    }
+}
+
 ## Represents us side box state and operations.
 class UsSideBox {
     yields: List<UsVal>
     cursor: int
+    isLazy: bool
+    done: bool
+    hasPeek: bool
+    peekVal: UsVal
+    frames: List<UsSideFrame>
 
     func init() {
         this.yields = List<UsVal>()
         this.cursor = 0
+        this.isLazy = false
+        this.done = false
+        this.hasPeek = false
+        this.peekVal = vNil()
+        this.frames = List<UsSideFrame>()
     }
 }
 
@@ -1158,6 +1193,8 @@ class UsInterp {
     func evalSideCall(exprId: int, envId: int) -> UsVal { return interpEvalSideCall(this, exprId, envId) }
     ## Delegates nextSide to interp_exec.
     func nextSide(sideId: int) -> UsVal { return interpNextSide(this, sideId) }
+    ## Delegates sideDone to interp_exec.
+    func sideDone(sideId: int) -> bool { return interpSideDone(this, sideId) }
     ## Delegates evalUpQuery to interp_exec.
     func evalUpQuery(n: Node, envId: int) -> UsVal { return interpEvalUpQuery(this, n, envId) }
     ## Delegates instantiateClass to interp_exec.

@@ -652,7 +652,7 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
     }
     if recv.kind == ValKind.VSide && recv.refId >= 0 {
         if mname == "next" { return vm.nextSide(recv.refId) }
-        if mname == "done" { return vBool(vm.sides[recv.refId].cursor >= len(vm.sides[recv.refId].yields)) }
+        if mname == "done" { return vBool(vm.sideDone(recv.refId)) }
     }
     if recv.kind == ValKind.VPipe && recv.refId >= 0 {
         pb = vm.pipes[recv.refId]

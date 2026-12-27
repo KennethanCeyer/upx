@@ -781,7 +781,6 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
         }
         if kb == 3 {
             s = regsS[ib]
-            if idx < 0 { idx = len(s) + idx }
             if idx < 0 || idx >= len(s) { st.fail(curPc, "E_BOUNDS: string index out of bounds"); return false }
             regsK[ia] = 3; regsS[ia] = s.readN(idx, 1).toStr(); return true
         }

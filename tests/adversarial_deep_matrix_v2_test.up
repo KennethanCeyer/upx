@@ -1009,7 +1009,7 @@ func main() {
     _ = chBc.emit(BcOp.Shl, 2, 0, 1)
     _ = chBc.emit(BcOp.Shr, 2, 0, 1)
     _ = chBc.emit(BcOp.LoadStr, 3, 0, 0)
-    _ = chBc.emit(BcOp.LoadInt, 4, -1, 0)
+    _ = chBc.emit(BcOp.LoadInt, 4, 4, 0)
     _ = chBc.emit(BcOp.ListGet, 5, 3, 4)
     _ = chBc.emit(BcOp.LoadFloat, 6, 0, 0)
     _ = chBc.emit(BcOp.ListGet, 5, 3, 6)

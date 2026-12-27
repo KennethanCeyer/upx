@@ -859,7 +859,7 @@ func main() {
     s = "hello"
     sAdd = s + 1
     c0 = s[0]
-    cn = s[-1]
+    cn = s[len(s) - 1]
     xs = [1, 2]
     same = xs == xs
     print(str(q) + "|" + str(m) + "|" + str(q2) + "|" + str(m2) + "|" + str(fAdd) + "|" + str(fSub) + "|" + sAdd + "|" + c0 + cn + "|" + str(same))
