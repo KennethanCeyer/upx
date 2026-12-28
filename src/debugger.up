@@ -2,25 +2,11 @@
 # Pure debugger state, breakpoint/watchpoint spec parsing, source formatting, and REPL I/O.
 
 import io
+import json
+import UdbBreakSpec, udbIsDigits, udbBaseName, udbFileMatches, udbFormatDelta, udbPadLeft, udbParseBreakSpec, udbFormatSourceLines from dbg_common
 
-## Represents upx break spec state and operations.
-class UpxBreakSpec {
-    file: str
-    line: int
-    fn: str
-    cond: str
-    valid: bool
-    err: str
-
-    func init(file: str, line: int, fn: str, cond: str, valid: bool, err: str) {
-        this.file = file
-        this.line = line
-        this.fn = fn
-        this.cond = cond
-        this.valid = valid
-        this.err = err
-    }
-}
+## Represents upx break spec state and operations (shared `UdbBreakSpec`).
+type UpxBreakSpec = UdbBreakSpec
 
 ## Represents upx dbg state state and operations.
 class UpxDbgState {
@@ -146,14 +132,8 @@ class UpxDbgState {
             ph = "B"
             if this.trKind[i] == 2 { ph = "E" }
             tsUs = format("{:.3f}", float(this.trTs[i]) / 1000.0)
-            escFn = this.trFn[i].replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
-            escSb = StrBuf()
-            for ci in range(len(escFn)) {
-                cb = escFn.byteAt(ci)
-                if cb < 32 { escSb.append(" ") } else { escSb.appendByte(byte(cb)) }
-            }
-            escFn = escSb.str()
-            sb.append("    {\"name\": \"" + escFn + "\", \"cat\": \"upx.fn\", \"ph\": \"" + ph + "\", \"ts\": " + tsUs + ", \"pid\": 1, \"tid\": 1, \"args\": {\"line\": " + str(this.trLine[i]) + ", \"lists\": " + str(this.trLists[i]) + ", \"objs\": " + str(this.trObjs[i]) + "}}")
+            escFn = json.quote(this.trFn[i])
+            sb.append("    {\"name\": " + escFn + ", \"cat\": \"upx.fn\", \"ph\": \"" + ph + "\", \"ts\": " + tsUs + ", \"pid\": 1, \"tid\": 1, \"args\": {\"line\": " + str(this.trLine[i]) + ", \"lists\": " + str(this.trLists[i]) + ", \"objs\": " + str(this.trObjs[i]) + "}}")
         }
         sb.append("\n  ]\n}\n")
         return sb.str()
@@ -257,30 +237,10 @@ func upxDbgDecodeLine(bytes: List<int>, eof: bool) -> str {
 }
 
 ## Performs is digits and returns bool.
-func upxDbgIsDigits(s: str) -> bool {
-    if len(s) == 0 { return false }
-    for i in range(len(s)) {
-        b = s.byteAt(i)
-        if b < 48 || b > 57 { return false }
-    }
-    return true
-}
+func upxDbgIsDigits(s: str) -> bool { return udbIsDigits(s) }
 
 ## Performs base name and returns str.
-func upxDbgBaseName(p: str) -> str {
-    n = len(p)
-    i = n - 1
-    slash = -1
-    while i >= 0 {
-        if p.byteAt(i) == 47 {
-            slash = i
-            break
-        }
-        i -= 1
-    }
-    if slash >= 0 { return p.slice(slash + 1, n) }
-    return p
-}
+func upxDbgBaseName(p: str) -> str { return udbBaseName(p) }
 
 ## Performs slice trim and returns str.
 func upxDbgSliceTrim(s: str, start: int, end: int) -> str {
@@ -288,94 +248,26 @@ func upxDbgSliceTrim(s: str, start: int, end: int) -> str {
 }
 
 ## Performs file match and returns bool.
-func upxDbgFileMatch(bpFile: str, curFile: str) -> bool {
-    if bpFile == "" || bpFile == curFile { return true }
-    if curFile.endsWith("/" + bpFile) { return true }
-    return upxDbgBaseName(bpFile) == upxDbgBaseName(curFile)
-}
+func upxDbgFileMatch(bpFile: str, curFile: str) -> bool { return udbFileMatches(bpFile, curFile) }
 
 ## Performs delta and returns str.
-func upxDbgDelta(cur: int, prev: int) -> str {
-    d = cur - prev
-    if d >= 0 { return "+" + str(d) }
-    return str(d)
-}
+func upxDbgDelta(cur: int, prev: int) -> str { return udbFormatDelta(cur, prev) }
 
 ## Performs pad left and returns str.
-func upxDbgPadLeft(s: str, width: int) -> str {
-    if len(s) >= width { return s }
-    sb = StrBuf()
-    for i in range(width - len(s)) { sb.append(" ") }
-    sb.append(s)
-    return sb.str()
-}
+func upxDbgPadLeft(s: str, width: int) -> str { return udbPadLeft(s, width) }
 
 ## Performs parse break and returns UpxBreakSpec.
-func upxDbgParseBreak(rawArg: str, defaultFile: str) -> UpxBreakSpec {
-    s = rawArg.trim()
-    if s == "" {
-        return UpxBreakSpec("", 0, "", "", false, "usage: break <line | file:line | func> [if <cond>]")
-    }
-    cond = ""
-    ifPos = s.indexOf(" if ")
-    if ifPos >= 0 {
-        cond = s.slice(ifPos + 4, len(s)).trim()
-        s = s.slice(0, ifPos).trim()
-    }
-    if s == "" || s.startsWith("if ") {
-        return UpxBreakSpec("", 0, "", "", false, "missing breakpoint location")
-    }
-    if upxDbgIsDigits(s) {
-        ln = s.toInt()
-        if ln <= 0 {
-            return UpxBreakSpec("", 0, "", "", false, "line number must be positive")
-        }
-        return UpxBreakSpec(defaultFile, ln, "", cond, true, "")
-    }
-    cp = s.indexOf(":")
-    if cp >= 0 {
-        fPart = s.slice(0, cp).trim()
-        lPart = s.slice(cp + 1, len(s)).trim()
-        if fPart == "" || !upxDbgIsDigits(lPart) {
-            return UpxBreakSpec("", 0, "", "", false, "invalid file:line breakpoint: " + s)
-        }
-        ln = lPart.toInt()
-        if ln <= 0 {
-            return UpxBreakSpec("", 0, "", "", false, "line number must be positive")
-        }
-        return UpxBreakSpec(fPart, ln, "", cond, true, "")
-    }
-    if s.contains(" ") {
-        return UpxBreakSpec("", 0, "", "", false, "invalid breakpoint target: " + s)
-    }
-    return UpxBreakSpec("", 0, s, cond, true, "")
-}
+func upxDbgParseBreak(rawArg: str, defaultFile: str) -> UpxBreakSpec { return udbParseBreakSpec(rawArg, defaultFile) }
 
 ## Performs format source and returns List<str>.
 func upxDbgFormatSource(src: str, curLine: int, centerLine: int, radius: int, dbg: UpxDbgState, curFile: str) -> List<str> {
-    out = List<str>()
-    lines = src.split("\n")
-    total = len(lines)
-    st = centerLine - radius
-    if st < 1 { st = 1 }
-    en = centerLine + radius
-    if en > total { en = total }
-    ln = st
-    while ln <= en {
-        isBp = false
-        for bi in range(len(dbg.bpActive)) {
-            if dbg.bpActive[bi] != 0 && dbg.bpLine[bi] == ln && upxDbgFileMatch(dbg.bpFile[bi], curFile) {
-                isBp = true
-            }
+    bpLines = List<int>()
+    for bi in range(len(dbg.bpActive)) {
+        if dbg.bpActive[bi] != 0 && upxDbgFileMatch(dbg.bpFile[bi], curFile) {
+            bpLines.push(dbg.bpLine[bi])
         }
-        mark = "   "
-        if ln == curLine && isBp { mark = "*->" }
-        else if ln == curLine { mark = " ->" }
-        else if isBp { mark = " * " }
-        out.push(mark + " " + upxDbgPadLeft(str(ln), 4) + " | " + lines[ln - 1])
-        ln += 1
     }
-    return out
+    return udbFormatSourceLines(src, curLine, centerLine, radius, bpLines)
 }
 
 ## Performs help lines and returns List<str>.

@@ -2,19 +2,16 @@
 
 import bytes
 import file
+import fmt
+import strings
 import time
 import NodeKind, Node from ast
 import upCanonBuiltin from type_helpers
 import upxParseSource from upx_frontend
-import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usSafeFloatToInt, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
 
-## Safely converts a float to int64 without LLVM fptosi UB on NaN/Inf/overflow.
-func interpSafeFloatToInt(fv: float) -> int {
-    if !isFinite(fv) { return 0 }
-    if fv >= 9223372036854775808.0 { return 9223372036854775807 }
-    if fv <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
-    return int(fv)
-}
+## Safely converts a float to int64 without LLVM fptosi UB on NaN/Inf/overflow (delegates to `usSafeFloatToInt`).
+func interpSafeFloatToInt(fv: float) -> int { return usSafeFloatToInt(fv) }
 
 ## Normalizes module import keys so `./a.up`, `sub/../a.up`, and `a//b.up` map to the same cycle-detection key.
 func interpNormModKey(mod: str) -> str {
@@ -135,6 +132,15 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
         mk = mvKeys[mvK]
         vm.p.classMemberVis[mk] = subP.classMemberVis[mk]
     }
+    # Record top-level `priv` declarations from this module so they are never exported to importers
+    ptKeys = subP.privateTopSyms.keys()
+    for pti in range(len(ptKeys)) {
+        pkFull = ptKeys[pti]
+        bar = pkFull.indexOf("|")
+        symPriv = pkFull
+        if bar >= 0 { symPriv = pkFull.readN(bar + 1, len(pkFull) - bar - 1).toStr() }
+        vm.loadedModulePrivSyms[modKey + "|" + symPriv] = true
+    }
     for si in range(len(subP.stmts)) {
         vm.hoistDecl(subP.stmts[si] + base, modEnv)
     }
@@ -150,6 +156,7 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
             mkeys = vm.envs[modEnv].vars.keys()
             for mk in range(len(mkeys)) {
                 kn = mkeys[mk]
+                if vm.loadedModulePrivSyms.has(modKey + "|" + kn) { continue }
                 vm.envDefine(envId, kn, vClone(vm.envs[modEnv].vars[kn]))
             }
         }
@@ -175,6 +182,10 @@ func interpExecImportNode(vm: UsInterp, n: Node, envId: int) -> nil {
     if n.i1 == 1 && len(n.slist) > 0 {
         for si in range(len(n.slist)) {
             origS = n.slist[si]
+            if vm.loadedModulePrivSyms.has(modKey + "|" + origS) {
+                vm.raiseError("E_PRIVATE_SYMBOL: cannot import private symbol '" + origS + "' from module '" + mod + "'")
+                return
+            }
             locS = origS
             if si < len(n.tlist) && n.tlist[si] != "" { locS = n.tlist[si] }
             if vm.envs[modEnv].vars.has(origS) {
@@ -189,112 +200,36 @@ func interpExecImportNode(vm: UsInterp, n: Node, envId: int) -> nil {
         mkeys = vm.envs[modEnv].vars.keys()
         for mk in range(len(mkeys)) {
             kn = mkeys[mk]
+            if vm.loadedModulePrivSyms.has(modKey + "|" + kn) { continue }
             vm.objs[nsObj].setKey(kn, vClone(vm.envs[modEnv].vars[kn]))
         }
         vm.envDefine(envId, n.s2, vObjRef(nsObj, "Module:" + modKey))
         return
     }
-    # Bare re-import of already-loaded module: bind symbols into caller scope
+    # Bare re-import of already-loaded module: bind public symbols into caller scope
     mkeys2 = vm.envs[modEnv].vars.keys()
     for mk in range(len(mkeys2)) {
         kn = mkeys2[mk]
+        if vm.loadedModulePrivSyms.has(modKey + "|" + kn) { continue }
         vm.envDefine(envId, kn, vClone(vm.envs[modEnv].vars[kn]))
     }
 }
 
-## Formats an integer in base 2/8/16 with optional uppercase hex and alternate prefix.
-func interpIntToBase(v: int, base: int, upper: bool, alt: bool) -> str {
-    neg = v < 0
-    isMin = v == (-9223372036854775807 - 1)
-    u = v
-    if neg && !isMin { u = -v }
-    digits = "0123456789abcdef"
-    if upper { digits = "0123456789ABCDEF" }
-    rev = List<int>()
-    if isMin {
-        # Exact magnitude 2^63 without signed overflow
-        rem0 = (9223372036854775807 % base) + 1
-        carry = rem0 / base
-        rev.push(digits.byteAt(rem0 % base))
-        u = (9223372036854775807 / base) + carry
-        while u > 0 {
-            rev.push(digits.byteAt(u % base))
-            u = u / base
-        }
-    } else if u == 0 {
-        rev.push(48)
-    } else {
-        while u > 0 {
-            rev.push(digits.byteAt(u % base))
-            u = u / base
-        }
-    }
-    sb = StrBuf()
-    if neg { sb.append("-") }
-    if alt {
-        if base == 16 && upper { sb.append("0X") }
-        else if base == 16 { sb.append("0x") }
-        else if base == 2 { sb.append("0b") }
-        else if base == 8 { sb.append("0o") }
-    }
-    i = len(rev) - 1
-    while i >= 0 {
-        sb.appendByte(byte(rev[i]))
-        i -= 1
-    }
-    return sb.str()
-}
-
-## Inserts ASCII comma thousands separators into a decimal digit string.
-func interpFmtGroupCommas(digits: str) -> str {
-    n = len(digits)
-    if n <= 3 { return digits }
-    sb = StrBuf()
-    for i in range(n) {
-        if i > 0 && ((n - i) % 3) == 0 { sb.appendByte(byte(44)) }
-        sb.appendByte(byte(digits.byteAt(i)))
-    }
-    return sb.str()
-}
-
-## Formats a value with full up v0.5.1 / Python-style format specifiers (`:.2f`, `:,.2f`, `:x`, `:#X`, `:b`, `:o`, `:05d`, `:+d`, `: d`, `:,d`, `:.2e`, `:.2E`, `:>8`, `:<8`, `:^8`, `:.3`).
+## Formats a value with `up`'s canonical format engine (`fmt.formatInt`/`formatFloat`/`formatStr`) after enforcing sandbox width & memory budgets.
 func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
     if !rawSpec.startsWith(":") { return vm.valToStr(val) }
     spec = rawSpec.readN(1, len(rawSpec) - 1).toStr()
     if spec == "" { return vm.valToStr(val) }
-    fill = " "
-    align = ""
     pos = 0
     sn = len(spec)
-    if sn >= 2 {
-        b1 = spec.byteAt(1)
-        if b1 == 60 || b1 == 62 || b1 == 94 {
-            fill = spec.readN(0, 1).toStr()
-            align = spec.readN(1, 1).toStr()
-            pos = 2
-        }
+    if sn >= 2 && (spec.byteAt(1) == 60 || spec.byteAt(1) == 62 || spec.byteAt(1) == 94) {
+        pos = 2
+    } else if pos < sn && (spec.byteAt(pos) == 60 || spec.byteAt(pos) == 62 || spec.byteAt(pos) == 94) {
+        pos = 1
     }
-    if align == "" && pos < sn {
-        b0 = spec.byteAt(pos)
-        if b0 == 60 || b0 == 62 || b0 == 94 {
-            align = spec.readN(pos, 1).toStr()
-            pos += 1
-        }
-    }
-    signCh = ""
-    if pos < sn && (spec.byteAt(pos) == 43 || spec.byteAt(pos) == 45 || spec.byteAt(pos) == 32) {
-        signCh = spec.readN(pos, 1).toStr()
-        pos += 1
-    }
-    alt = false
-    if pos < sn && spec.byteAt(pos) == 35 { alt = true; pos += 1 }
-    zeroPad = false
-    if pos < sn && spec.byteAt(pos) == 48 && align == "" {
-        zeroPad = true
-        fill = "0"
-        align = ">"
-        pos += 1
-    }
+    if pos < sn && (spec.byteAt(pos) == 43 || spec.byteAt(pos) == 45 || spec.byteAt(pos) == 32) { pos += 1 }
+    if pos < sn && spec.byteAt(pos) == 35 { pos += 1 }
+    if pos < sn && spec.byteAt(pos) == 48 { pos += 1 }
     width = 0
     while pos < sn && spec.byteAt(pos) >= 48 && spec.byteAt(pos) <= 57 {
         width = width * 10 + (spec.byteAt(pos) - 48)
@@ -304,162 +239,29 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
         }
         pos += 1
     }
-    useComma = false
-    if pos < sn && spec.byteAt(pos) == 44 { useComma = true; pos += 1 }
-    prec = -1
+    if width > 0 && !vm.chargeMemBytes(width + 32) { return "" }
+    if pos < sn && spec.byteAt(pos) == 44 { pos += 1 }
     if pos < sn && spec.byteAt(pos) == 46 {
         pos += 1
-        pStart = pos
         while pos < sn && spec.byteAt(pos) >= 48 && spec.byteAt(pos) <= 57 { pos += 1 }
-        if pos > pStart { prec = spec.readN(pStart, pos - pStart).toStr().toInt() }
-        else { prec = 0 }
     }
-    kind = ""
-    if pos < sn { kind = spec.readN(pos, 1).toStr() }
-    out = ""
-    prefix = ""
-    isNum = val.kind == ValKind.VInt || val.kind == ValKind.VFloat
-    if kind == "f" || kind == "F" {
-        pVal = prec
-        if pVal < 0 { pVal = 6 }
-        if pVal > 64 { pVal = 64 }
-        nv = vNum(val)
-        if nv < 0.0 { prefix = "-"; nv = -nv }
-        else if signCh == "+" { prefix = "+" }
-        else if signCh == " " { prefix = " " }
-        out = nv.toFloat(pVal)
-        if alt && pVal == 0 && out.indexOf(".") < 0 { out = out + "." }
-        if useComma {
-            dot = out.indexOf(".")
-            if dot >= 0 { out = interpFmtGroupCommas(out.slice(0, dot)) + out.slice(dot, len(out)) }
-            else { out = interpFmtGroupCommas(out) }
+    kindB = 0
+    if pos < sn { kindB = spec.byteAt(pos) }
+    try {
+        if val.kind == ValKind.VInt {
+            return fmt.formatInt(val.iv, false, spec)
         }
-    } else if kind == "e" || kind == "E" {
-        pVal = prec
-        if pVal < 0 { pVal = 6 }
-        if pVal > 64 { pVal = 64 }
-        nv = vNum(val)
-        if nv < 0.0 { prefix = "-"; nv = -nv }
-        else if signCh == "+" { prefix = "+" }
-        else if signCh == " " { prefix = " " }
-        exp = 0
-        mant = nv
-        if mant > 0.0 && mant == mant && (mant - mant) == 0.0 {
-            while mant >= 10.0 { mant = mant / 10.0; exp += 1 }
-            while mant < 1.0 { mant = mant * 10.0; exp -= 1 }
+        if val.kind == ValKind.VFloat {
+            if kindB == 120 || kindB == 88 || kindB == 98 || kindB == 111 || kindB == 100 {
+                return fmt.formatInt(usSafeFloatToInt(val.fv), false, spec)
+            }
+            return fmt.formatFloat(val.fv, spec)
         }
-        eSign = "+"
-        eMag = exp
-        if eMag < 0 { eSign = "-"; eMag = -eMag }
-        eStr = str(eMag)
-        if len(eStr) == 1 { eStr = "0" + eStr }
-        mantOut = mant.toFloat(pVal)
-        if alt && pVal == 0 && mantOut.indexOf(".") < 0 { mantOut = mantOut + "." }
-        out = mantOut + kind + eSign + eStr
-    } else if kind == "x" || kind == "X" || kind == "b" || kind == "o" {
-        iv = interpSafeFloatToInt(vNum(val))
-        isMinV = iv == (-9223372036854775807 - 1)
-        magIv = iv
-        if iv < 0 {
-            prefix = "-"
-            if !isMinV { magIv = 0 - iv }
-        }
-        else if signCh == "+" { prefix = "+" }
-        else if signCh == " " { prefix = " " }
-        if alt {
-            if kind == "x" { prefix = prefix + "0x" }
-            else if kind == "X" { prefix = prefix + "0X" }
-            else if kind == "b" { prefix = prefix + "0b" }
-            else { prefix = prefix + "0o" }
-        }
-        baseN = 16
-        if kind == "b" { baseN = 2 } else if kind == "o" { baseN = 8 }
-        if isMinV {
-            sMin = interpIntToBase(iv, baseN, kind == "X", false)
-            if sMin.startsWith("-") { out = sMin.slice(1, len(sMin)) } else { out = sMin }
-        } else {
-            out = interpIntToBase(magIv, baseN, kind == "X", false)
-        }
-    } else if kind == "d" || (val.kind == ValKind.VInt && (signCh != "" || useComma || zeroPad)) {
-        iv = interpSafeFloatToInt(vNum(val))
-        if iv == (-9223372036854775807 - 1) {
-            prefix = "-"
-            out = "9223372036854775808"
-        } else if iv < 0 { prefix = "-"; out = str(0 - iv) }
-        else {
-            if signCh == "+" { prefix = "+" }
-            else if signCh == " " { prefix = " " }
-            out = str(iv)
-        }
-        if useComma { out = interpFmtGroupCommas(out) }
-    } else if val.kind == ValKind.VFloat && (signCh != "" || useComma || zeroPad || prec >= 0) {
-        nv = vNum(val)
-        if nv < 0.0 { prefix = "-"; nv = -nv }
-        else if signCh == "+" { prefix = "+" }
-        else if signCh == " " { prefix = " " }
-        if prec >= 0 {
-            pVal = prec
-            if pVal > 64 { pVal = 64 }
-            out = nv.toFloat(pVal)
-        } else {
-            out = vm.valToStr(vFloat(nv))
-        }
-        if useComma {
-            dot = out.indexOf(".")
-            if dot >= 0 { out = interpFmtGroupCommas(out.slice(0, dot)) + out.slice(dot, len(out)) }
-            else { out = interpFmtGroupCommas(out) }
-        }
-    } else {
-        out = vm.valToStr(val)
-        if prec >= 0 && !isNum && prec < len(out) {
-            out = out.slice(0, prec)
-        }
+        return fmt.formatStr(vm.valToStr(val), spec)
+    } catch e {
+        vm.raiseError("E_SANDBOX_MEM: " + str(e))
+        return ""
     }
-    if zeroPad && prefix != "" && width > len(prefix) + len(out) {
-        padN = width - len(prefix) - len(out)
-        if !vm.chargeMemBytes(width + 32) { return "" }
-        sbZ = StrBuf()
-        sbZ.append(prefix)
-        for zi in range(padN) {
-            if (zi & 4095) == 0 && !vm.tickStep() { return "" }
-            sbZ.appendByte(byte(48))
-        }
-        sbZ.append(out)
-        return sbZ.str()
-    }
-    out = prefix + out
-    if width > len(out) {
-        padN = width - len(out)
-        if !vm.chargeMemBytes(width + 32) { return "" }
-        sbP = StrBuf()
-        if align == "<" || (align == "" && !isNum) {
-            sbP.append(out)
-            for pi in range(padN) {
-                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
-                sbP.append(fill)
-            }
-        } else if align == "^" {
-            leftN = padN / 2
-            rightN = padN - leftN
-            for pi in range(leftN) {
-                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
-                sbP.append(fill)
-            }
-            sbP.append(out)
-            for pi in range(rightN) {
-                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
-                sbP.append(fill)
-            }
-        } else {
-            for pi in range(padN) {
-                if (pi & 4095) == 0 && !vm.tickStep() { return "" }
-                sbP.append(fill)
-            }
-            sbP.append(out)
-        }
-        return sbP.str()
-    }
-    return out
 }
 
 ## Dispatches I/O, type conversion, container, and utility built-in functions; sets handled[0]=true on match.
@@ -673,13 +475,13 @@ func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsV
     if name == "min" && len(args) >= 2 {
         a = args[0]; b = args[1]
         if a.kind == ValKind.VInt && b.kind == ValKind.VInt { if a.iv <= b.iv { return a }; return b }
-        if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if usStrCmp(a.sv, b.sv) <= 0 { return a }; return b }
+        if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if a.sv <= b.sv { return a }; return b }
         if vNum(a) <= vNum(b) { return a }; return b
     }
     if name == "max" && len(args) >= 2 {
         a = args[0]; b = args[1]
         if a.kind == ValKind.VInt && b.kind == ValKind.VInt { if a.iv >= b.iv { return a }; return b }
-        if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if usStrCmp(a.sv, b.sv) >= 0 { return a }; return b }
+        if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if a.sv >= b.sv { return a }; return b }
         if vNum(a) >= vNum(b) { return a }; return b
     }
     if name == "clamp" && len(args) >= 3 {
@@ -688,7 +490,7 @@ func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsV
             if x.iv < lo.iv { return lo }; if x.iv > hi.iv { return hi }; return x
         }
         if x.kind == ValKind.VStr && lo.kind == ValKind.VStr && hi.kind == ValKind.VStr {
-            if usStrCmp(x.sv, lo.sv) < 0 { return lo }; if usStrCmp(x.sv, hi.sv) > 0 { return hi }; return x
+            if x.sv < lo.sv { return lo }; if x.sv > hi.sv { return hi }; return x
         }
         xv = vNum(x); lov = vNum(lo); hiv = vNum(hi)
         if xv < lov { return lo }; if xv > hiv { return hi }; return x
@@ -800,10 +602,7 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
                 return vStr("")
             }
             ch = " "; if fa2 != "" { ch = fa2 }
-            sbP = StrBuf()
-            while len(s) + sbP.len() < w { sbP.append(ch) }
-            sbP.append(s)
-            return vStr(sbP.str())
+            return vStr(s.padLeft(w, ch))
         }
         if fnm == "pad_right" || fnm == "padRight" {
             w = fa1.toInt()
@@ -812,18 +611,19 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
                 return vStr("")
             }
             ch = " "; if fa2 != "" { ch = fa2 }
-            sbP = StrBuf()
-            sbP.append(s)
-            while sbP.len() < w { sbP.append(ch) }
-            return vStr(sbP.str())
+            return vStr(s.padRight(w, ch))
         }
-        if fnm == "reverse" || fnm == "rev" {
-            sbR = StrBuf()
-            ri = len(s) - 1
-            while ri >= 0 { sbR.appendByte(byte(s.byteAt(ri))); ri -= 1 }
-            return vStr(sbR.str())
+        if fnm == "reverse" || fnm == "rev" { return vStr(strings.reverse(s)) }
+        if fnm == "replace" {
+            if fa1 != "" && len(fa2) > len(fa1) {
+                estRep = len(s) + (len(s) / len(fa1) + 1) * (len(fa2) - len(fa1))
+                if estRep > 67108864 || (vm.policy.maxMemoryBytes > 0 && estRep > vm.policy.maxMemoryBytes) {
+                    vm.raiseError("E_SANDBOX_MEM: template replace output exceeds memory limit")
+                    return vStr("")
+                }
+            }
+            return vStr(s.replace(fa1, fa2))
         }
-        if fnm == "replace" { return vStr(s.replace(fa1, fa2)) }
         if fnm == "truncate" {
             lim = fa1.toInt()
             if lim < 0 { lim = 0 }
@@ -838,9 +638,7 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
                 vm.raiseError("E_SANDBOX_MEM: repeat length exceeds memory limit")
                 return vStr("")
             }
-            sbRep = StrBuf()
-            for _ in range(cnt) { sbRep.append(s) }
-            return vStr(sbRep.str())
+            return vStr(s.repeat(cnt))
         }
         return vStr(s)
     }

@@ -163,26 +163,28 @@ func main() {
         }
     }
 
-    # 3. x86-64 JIT ForStep INT64_MAX wrap-around MUST preserve 9223372036854775807 (not -9223372036854775808!)
+    # 3. x86-64 JIT ForStep INT64_MAX wrap-around MUST preserve 9223372036854775807 and keep outer `i` scoped (matching up)
     wrapPresSrc = """
 func main() {
     i = 0
+    last = 0
     for i in range(0, 10) {
         i = 9223372036854775807
+        last = i
     }
-    print(i)
+    print(last, i)
 }
 """
     pWP = upxParseSource(wrapPresSrc, "forstep_preserve.up")
     bcWP = bcCompileProgram(pWP, "forstep_preserve.up")
     outsBcWP = List<str>()
     assertEq(bcRun(bcWP, sandboxTrusted(), outsBcWP), "")
-    assertEq(outsBcWP[0], "9223372036854775807")
+    assertEq(outsBcWP[0], "9223372036854775807 0")
     if jitIsX64Linux() {
         outsJWP = List<str>()
         rJWP = jitRunWithDeoptFallback(bcWP, sandboxTrusted(), outsJWP)
         assertEq(rJWP.err, "")
-        assertEq(outsJWP[0], "9223372036854775807")
+        assertEq(outsJWP[0], "9223372036854775807 0")
     }
 
     # 4. ARM64 ForStep encoder emits ADDS + B.VS overflow guard cleanly
@@ -884,7 +886,7 @@ func main() {
     chOps.emit(BcOp.ListSet, 8, 9, 10)
     chOps.emit(BcOp.Eq, 2, 7, 8); chOps.emit(BcOp.Ne, 2, 7, 8)
     chOps.emit(BcOp.ListGet, 11, 8, 9)
-    chOps.emit(BcOp.ListSet, 8, 9, 0)
+    chOps.emit(BcOp.ListSet, 8, 9, 6)
     chOps.emit(BcOp.ListFill, 12, 5, 0); chOps.emit(BcOp.ListFill, 13, 5, 0)
     chOps.emit(BcOp.Eq, 2, 12, 13); chOps.emit(BcOp.Ne, 2, 12, 13)
     chOps.emit(BcOp.ListSet, 13, 9, 1); chOps.emit(BcOp.ListSet, 13, 9, 6)
@@ -910,6 +912,8 @@ func main() {
     assertTrue(bcRun(chErr6, sandboxTrusted(), List<str>()).contains("E_SANDBOX_MEM"))
     chErr8 = BcChunk(); chErr8.entryFrame = 4; chErr8.emit(BcOp.LoadInt, 0, 2, 0); chErr8.emit(BcOp.ListFill, 1, 0, 0); chErr8.emit(BcOp.LoadInt, 2, 9, 0); chErr8.emit(BcOp.ListGet, 3, 1, 2); chErr8.emit(BcOp.Halt, 0, 0, 0)
     assertTrue(bcRun(chErr8, sandboxTrusted(), List<str>()).contains("E_BOUNDS"))
+    chErr9 = BcChunk(); chErr9.entryFrame = 4; chErr9.fconsts.push(1.5); chErr9.emit(BcOp.LoadInt, 0, 2, 0); chErr9.emit(BcOp.ListFill, 1, 0, 0); chErr9.emit(BcOp.LoadInt, 2, 0, 0); chErr9.emit(BcOp.LoadFloat, 3, 0, 0); chErr9.emit(BcOp.ListSet, 1, 2, 3); chErr9.emit(BcOp.Halt, 0, 0, 0)
+    assertTrue(bcRun(chErr9, sandboxTrusted(), List<str>()).contains("E_TYPE"))
 
     # 4. builtins_v05.up: crypto Bytes-first suite + OsMod full suite + deterministicRng budget
     vmV05 = v2RunAst("""
@@ -1409,18 +1413,21 @@ func main() {
     assertEq(nil.unwrapOr(7), 7)
     assertEq((42).unwrapOr(7), 42)
     assertEq((42).expect(), 42)
+    assertTrue(math.isNaN(1.5 % 0.0))
+    assertTrue(math.isInf(5.5 // 0.0))
+    f //= 0.0
+    assertTrue(math.isInf(f))
     errs = 0
     try { _ = 1 as record } catch e { errs += 1 }
-    try { _ = 1.5 % 0.0 } catch e { errs += 1 }
-    try { _ = 5.5 // 0.0 } catch e { errs += 1 }
-    try { f //= 0.0 } catch e { errs += 1 }
+    try { _ = 5 // 0 } catch e { errs += 1 }
+    try { _ = 5 % 0 } catch e { errs += 1 }
     try { _ = nil.expect() } catch e { errs += 1 }
     try { _ = nil.expect("boom") } catch e { errs += 1 }
     print(errs)
 }
 """, "ops2_cov_v2.up", sandboxTrusted())
     assertFalse(vmOps2.hasError)
-    assertEq(vmOps2.outputs[0], "6")
+    assertEq(vmOps2.outputs[0], "5")
 
     # 13. Extra cross-platform margin (~40 lines): StrSpan methods, file v0.5 ops, compress/encoding error branches
     tmpFileV2 = "/tmp/upx_v2_fops_" + str(time.nowUs())

@@ -5,7 +5,6 @@
 import time
 import SandboxPolicy from sandbox
 import BcOp, BcChunk, BcHostContext, BcExecResult, bcValStr, bcFloorDiv, bcFloatMod, bcPowI64, bcCmpFallback, bcValidateChunk, bcFailResult, bcFailAt, bcErrMem, bcErrStep, bcErrTime from bytecode
-import upxStrContains, upxStrStartsWith, upxStrEndsWith, upxStrTrim from builtins_str
 
 ## Mutable runtime state for an active Bytecode VM execution.
 class BcVmState {
@@ -294,7 +293,9 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         }
         if kb == 3 || kc == 3 {
             sb1 = bcVmValStr(st, ib)
+            if st.failed { return false }
             sb2 = bcVmValStr(st, ic)
+            if st.failed { return false }
             if !st.chargeMem(len(sb1) + len(sb2) + 16, curPc) { return false }
             regsK[ia] = 3; regsS[ia] = sb1 + sb2
             return true
@@ -385,7 +386,6 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         }
         fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
         fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
-        if fc == 0.0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
         fq = fb / fc
         if regsK[ia] == 3 { regsS[ia] = "" }
         if !isFinite(fq) || fq >= 4503599627370496.0 || fq <= -4503599627370496.0 {
@@ -413,8 +413,8 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         }
         fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
         fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
-        if fc == 0.0 { st.fail(curPc, "E_DIV_ZERO: modulo by zero"); return false }
         if regsK[ia] == 3 { regsS[ia] = "" }
+        if fc == 0.0 { regsK[ia] = 2; regsF[ia] = 0.0 / 0.0; return true }
         regsK[ia] = 2; regsF[ia] = bcFloatMod(fb, fc)
         return true
     } else if op == BcOp.Le || op == BcOp.Lt || op == BcOp.Gt || op == BcOp.Ge {
@@ -694,6 +694,11 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
         return true
     } else if op == BcOp.ToFloat {
         kb = regsK[ib]
+        if c == 1 && kb == 0 {
+            if regsK[ia] == 3 { regsS[ia] = "" }
+            regsK[ia] = 0; regsI[ia] = 0
+            return true
+        }
         regsK[ia] = 2
         if kb == 2 { regsF[ia] = regsF[ib] }
         else if kb == 1 || kb == 4 { regsF[ia] = float(regsI[ib]) }
@@ -817,8 +822,7 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
             lst = st.intLists[lid]
             if idx < 0 || idx >= len(lst) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
             if regsK[ic] == 1 || regsK[ic] == 4 { lst[idx] = regsI[ic] }
-            else if regsK[ic] == 2 { lst[idx] = bcSafeFloatToInt(regsF[ic]) }
-            else { st.fail(curPc, "E_TYPE: cannot store non-numeric value in List<int>"); return false }
+            else { st.fail(curPc, "E_TYPE: cannot store non-int value in List<int>"); return false }
             return true
         }
         if ka == 6 {
@@ -887,19 +891,21 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
                     break
                 }
             }
+        } else if op == BcOp.StrContains && regsK[ib] == 7 {
+            matched = false
         } else {
             sBase = bcValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib])
             sSub = bcValStr(regsK[ic], regsI[ic], regsF[ic], regsS[ic])
-            if op == BcOp.StrContains { matched = upxStrContains(sBase, sSub) }
-            else if op == BcOp.StrStartsWith { matched = upxStrStartsWith(sBase, sSub) }
-            else { matched = upxStrEndsWith(sBase, sSub) }
+            if op == BcOp.StrContains { matched = sBase.contains(sSub) }
+            else if op == BcOp.StrStartsWith { matched = sBase.startsWith(sSub) }
+            else { matched = sBase.endsWith(sSub) }
         }
         if regsK[ia] == 3 { regsS[ia] = "" }
         regsK[ia] = 4
         if matched { regsI[ia] = 1 } else { regsI[ia] = 0 }
         return true
     } else if op == BcOp.StrTrim {
-        trimmed = upxStrTrim(bcValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib]))
+        trimmed = bcValStr(regsK[ib], regsI[ib], regsF[ib], regsS[ib]).trim()
         if !st.chargeMem(len(trimmed) + 16, curPc) { return false }
         regsK[ia] = 3; regsS[ia] = trimmed
         return true

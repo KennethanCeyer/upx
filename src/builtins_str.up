@@ -2,20 +2,9 @@
 
 import bytes
 import math
-import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vNum, UsInterp from interp
+import strings
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vNum, usSafeFloatToInt, UsInterp from interp
 import v05PushBytes from builtins_v05
-
-## Shared string contains helper used by both Bytecode VM and Interpreter.
-func upxStrContains(s: str, sub: str) -> bool { return s.contains(sub) }
-
-## Shared string startsWith helper used by both Bytecode VM and Interpreter.
-func upxStrStartsWith(s: str, pref: str) -> bool { return s.startsWith(pref) }
-
-## Shared string endsWith helper used by both Bytecode VM and Interpreter.
-func upxStrEndsWith(s: str, suf: str) -> bool { return s.endsWith(suf) }
-
-## Shared string trim helper used by both Bytecode VM and Interpreter.
-func upxStrTrim(s: str) -> str { return s.trim() }
 
 ## Dispatches built-in methods on string values (up + JS compatible).
 func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
@@ -36,13 +25,7 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         if canon == "strip_suffix" && len(args) >= 1 { return vStr(s.stripSuffix(vm.valToStr(args[0]))) }
         if canon == "to_upper" || mname == "toUpperCase" || mname == "upper" { return vStr(s.toUpper()) }
         if canon == "to_lower" || mname == "toLowerCase" || mname == "lower" { return vStr(s.toLower()) }
-        if mname == "reverse" || mname == "rev" {
-            cs = s.chars()
-            sbR = StrBuf()
-            ri = len(cs) - 1
-            while ri >= 0 { sbR.append(cs[ri]); ri -= 1 }
-            return vStr(sbR.str())
-        }
+        if mname == "reverse" || mname == "rev" { return vStr(strings.reverse(s)) }
         if canon == "starts_with" && len(args) >= 1 { return vBool(s.startsWith(vm.valToStr(args[0]))) }
         if canon == "ends_with" && len(args) >= 1 { return vBool(s.endsWith(vm.valToStr(args[0]))) }
         if (mname == "contains" || mname == "includes") && len(args) >= 1 { return vBool(s.contains(vm.valToStr(args[0]))) }
@@ -52,29 +35,12 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
                 fromI = args[1].iv
                 if fromI < 0 { fromI = 0 }
                 if fromI > len(s) { return vInt(-1) }
-                sub = s.slice(fromI, len(s))
-                rel = sub.indexOf(needle)
-                if rel < 0 { return vInt(-1) }
-                return vInt(fromI + rel)
+                return vInt(s.indexOf(needle, fromI))
             }
             return vInt(s.indexOf(needle))
         }
         if (canon == "code_point_at" || canon == "codepoint_at") && len(args) >= 1 {
-            idx = args[0].iv
-            sn = len(s)
-            if idx < 0 || idx >= sn { return vInt(-1) }
-            b0 = s.byteAt(idx)
-            if b0 < 128 { return vInt(b0) }
-            if b0 >= 240 && idx + 3 < sn {
-                return vInt(((b0 & 7) << 18) | ((s.byteAt(idx + 1) & 63) << 12) | ((s.byteAt(idx + 2) & 63) << 6) | (s.byteAt(idx + 3) & 63))
-            }
-            if b0 >= 224 && idx + 2 < sn {
-                return vInt(((b0 & 15) << 12) | ((s.byteAt(idx + 1) & 63) << 6) | (s.byteAt(idx + 2) & 63))
-            }
-            if b0 >= 192 && idx + 1 < sn {
-                return vInt(((b0 & 31) << 6) | (s.byteAt(idx + 1) & 63))
-            }
-            return vInt(b0)
+            return vInt(s.codePointAt(args[0].iv))
         }
         if canon == "last_index_of" && len(args) >= 1 { return vInt(s.lastIndexOf(vm.valToStr(args[0]))) }
         if (mname == "replace" || canon == "replace_all") && len(args) >= 2 {
@@ -225,13 +191,7 @@ func builtinCallNumMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             }
             return vFloat(vNum(recv))
         }
-        if canon == "to_int" {
-            fvN = vNum(recv)
-            if !isFinite(fvN) { return vInt(0) }
-            if fvN >= 9223372036854775808.0 { return vInt(9223372036854775807) }
-            if fvN <= -9223372036854775808.0 { return vInt(-9223372036854775807 - 1) }
-            return vInt(int(fvN))
-        }
+        if canon == "to_int" { return vInt(usSafeFloatToInt(vNum(recv))) }
     }
     return vNil()
 }

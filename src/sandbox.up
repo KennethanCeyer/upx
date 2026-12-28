@@ -357,6 +357,7 @@ class SandboxPolicy {
 
     ## Checks whether importing a module is permitted by this policy.
     func canImport(modName: str) -> bool {
+        if modName.startsWith("std.") { modName = modName.slice(4, len(modName)) }
         if modName == "file" || modName == "fs" || modName == "node:fs" { return this.allowFs }
         if modName == "net" || modName == "http" || modName == "https" || modName == "tcp" || modName == "udp" || modName == "node:http" || modName == "node:https" {
             return this.allowNet

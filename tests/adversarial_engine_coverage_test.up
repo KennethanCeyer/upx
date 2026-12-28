@@ -142,7 +142,7 @@ func main() {
         "func main() { x = \"a\"; print(x - 2) }\n",
         "func main() { print(10 / 0) }\n",
         "func main() { print(10 % 0) }\n",
-        "func main() { print(10.0 % 0.0) }\n",
+        "func main() { print(10 // 0) }\n",
     ]
     for fi in range(len(arithErrs)) {
         pe = upxParseSource(arithErrs[fi], "arith_err_" + str(fi) + ".up")

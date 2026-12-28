@@ -9,6 +9,7 @@
 #   - jit_emit_arm64.up   : AArch64 (ARM64) instruction encoder & kernel emitter
 
 import c
+import math
 import os
 import io
 import SandboxPolicy from sandbox
@@ -238,7 +239,6 @@ class JitModule {
     mem: Ptr
     codeSize: int
     ctx: CMem
-    fscratch: CMem
     callSlot: List<int>
     lastFnName: str
     lastFnOff: int
@@ -258,7 +258,7 @@ class JitModule {
 
     func init(pol: SandboxPolicy, outputs: List<str>) {
         this.supported = false; this.closed = true; this.mem = c.null(); this.codeSize = 0
-        this.ctx = c.alloc(192); this.fscratch = c.alloc(16)
+        this.ctx = c.alloc(192)
         this.callSlot = List<int>(); this.callSlot.push(0)
         this.lastFnName = ""; this.lastFnOff = -1; this.lastFnArity = -1; this.lastFnP0 = 0; this.lastFnRet = 0
         this.host = JitHost(List<str>(), outputs); this.baseStrCount = 0; this.pol = pol; this.maxDepth = 512
@@ -273,10 +273,10 @@ class JitModule {
     }
 
     ## Bit-casts an IEEE-754 float64 to raw 64-bit integer bits.
-    func floatToBits(v: float) -> int { this.fscratch.writeF64(0, v); return int(this.fscratch.readI64(0)) }
+    func floatToBits(v: float) -> int { return math.floatToBits(v) }
 
     ## Bit-casts raw 64-bit integer bits back to an IEEE-754 float64.
-    func bitsToFloat(bits: int) -> float { this.fscratch.writeI64(0, bits); return this.fscratch.readF64(0) }
+    func bitsToFloat(bits: int) -> float { return math.bitsToFloat(bits) }
 
     ## Resolves and caches trampoline offset for a function call.
     func resolveOff(name: str, arity: int) -> int {

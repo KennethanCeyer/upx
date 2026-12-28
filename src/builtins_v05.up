@@ -29,6 +29,7 @@ import cbor
 import xlsx
 import sync
 import UsInterp, UsVal, UsObjBox, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vNum, vClone from interp
+import interpFormatWithSpec from interp_mod
 import upCanonBuiltin from type_helpers
 
 ## Constructs a sandbox-safe Ptr object referencing an arena-backed Bytes, ByteBuf, List, or null.
@@ -300,12 +301,7 @@ func v05CallBytesMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args:
             return vNil()
         }
         if !vm.chargeMemBytes(n + 32) { return vNil() }
-        out = bytes.alloc(n)
-        for i in range(n) {
-            if (i & 1023) == 0 && !vm.tickStep() { return vNil() }
-            out[i] = (b[i] ^ ob[i]) & 255
-        }
-        return v05PushBytes(vm, out)
+        return v05PushBytes(vm, b.xor(ob))
     }
     isMutB = mname == "fill" || canon == "copy_from" || canon.startsWith("write_") || canon.startsWith("set_")
     if isMutB && (recv.frozen || vm.frozenBytes.has(recv.refId)) {
@@ -820,6 +816,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             if !vm.chargeMemBytes(len(sR) * nR + 16) { return vNil() }
             return vStr(sR.repeat(nR))
         }
+        if mname == "reverse" && len(args) >= 1 { return vStr(strings.reverse(vm.valToStr(args[0]))) }
         if mname == "join" && len(args) >= 2 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
             sep = vm.valToStr(args[1])
             its = vm.lists[args[0].refId].items
@@ -1233,61 +1230,32 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             vm.objs[oid].setKey("__pat", vStr(vm.valToStr(args[0])))
             return vObjRef(oid, "Regex")
         }
+        if len(args) < 2 { return vNil() }
         try {
-            if (canon == "is_match" || mname == "match") && len(args) >= 2 { return vBool(regex.compile(vm.valToStr(args[0])).isMatch(vm.valToStr(args[1]))) }
-            if mname == "find" && len(args) >= 2 { return vStr(regex.compile(vm.valToStr(args[0])).find(vm.valToStr(args[1]))) }
+            re = regex.compile(vm.valToStr(args[0]))
+            if (canon == "is_match" || mname == "match") && len(args) >= 2 { return vBool(re.isMatch(vm.valToStr(args[1]))) }
+            if mname == "find" && len(args) >= 2 { return vStr(re.find(vm.valToStr(args[1]))) }
             if canon == "find_all" && len(args) >= 2 {
-                reA = regex.compile(vm.valToStr(args[0]))
-                txtA = vm.valToStr(args[1])
+                ms = re.findAll(vm.valToStr(args[1]))
                 lidA = vm.newList()
                 if vm.hasError { return vNil() }
-                posA = 0
-                while posA <= len(txtA) {
+                for mi in range(len(ms)) {
                     if !vm.tickStep() { return vNil() }
-                    subA = txtA.readN(posA, len(txtA) - posA).toStr()
-                    idxA = reA.findIndex(subA)
-                    if idxA < 0 { break }
-                    mA = reA.find(subA)
-                    if !vm.chargeMemBytes(len(mA) + 32) { return vNil() }
-                    vm.lists[lidA].items.push(vStr(mA))
-                    advA = len(mA)
-                    if advA <= 0 { advA = 1 }
-                    posA += idxA + advA
+                    if !vm.chargeMemBytes(len(ms[mi]) + 32) { return vNil() }
+                    vm.lists[lidA].items.push(vStr(ms[mi]))
                 }
                 return vListRef(lidA)
             }
-            if (mname == "replace" || canon == "replace_first") && len(args) >= 3 {
-                reR = regex.compile(vm.valToStr(args[0]))
-                txtR = vm.valToStr(args[1])
-                repR = vm.valToStr(args[2])
-                idxR = reR.findIndex(txtR)
-                if idxR < 0 { return vStr(txtR) }
-                mR = reR.find(txtR)
-                return vStr(txtR.slice(0, idxR) + repR + txtR.slice(idxR + len(mR), len(txtR)))
-            }
-            if canon == "replace_all" && len(args) >= 3 { return vStr(regex.compile(vm.valToStr(args[0])).replaceAll(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
+            if (mname == "replace" || canon == "replace_first") && len(args) >= 3 { return vStr(re.replaceFirst(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
+            if canon == "replace_all" && len(args) >= 3 { return vStr(re.replaceAll(vm.valToStr(args[1]), vm.valToStr(args[2]))) }
             if mname == "split" && len(args) >= 2 {
-                reS = regex.compile(vm.valToStr(args[0]))
-                txtS = vm.valToStr(args[1])
+                ps = re.split(vm.valToStr(args[1]))
                 lidS = vm.newList()
                 if vm.hasError { return vNil() }
-                posS = 0
-                while posS <= len(txtS) {
+                for pi in range(len(ps)) {
                     if !vm.tickStep() { return vNil() }
-                    subS = txtS.readN(posS, len(txtS) - posS).toStr()
-                    idxS = reS.findIndex(subS)
-                    if idxS < 0 {
-                        if !vm.chargeMemBytes(len(subS) + 32) { return vNil() }
-                        vm.lists[lidS].items.push(vStr(subS))
-                        break
-                    }
-                    segS = subS.readN(0, idxS).toStr()
-                    if !vm.chargeMemBytes(len(segS) + 32) { return vNil() }
-                    vm.lists[lidS].items.push(vStr(segS))
-                    mS = reS.find(subS)
-                    advS = len(mS)
-                    if advS <= 0 { advS = 1 }
-                    posS += idxS + advS
+                    if !vm.chargeMemBytes(len(ps[pi]) + 32) { return vNil() }
+                    vm.lists[lidS].items.push(vStr(ps[pi]))
                 }
                 return vListRef(lidS)
             }
@@ -1472,34 +1440,12 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         return vNil()
     }
     if clsName == "FmtMod" {
-        if mname == "join" && len(args) >= 2 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
-            sep = vm.valToStr(args[1])
-            its = vm.lists[args[0].refId].items
-            sb = StrBuf()
-            for i in range(len(its)) {
-                if i > 0 { sb.append(sep) }
-                sb.append(vm.valToStr(its[i]))
-            }
-            return vStr(sb.str())
+        if mname == "join" || mname == "repeat" || canon == "pad_left" || canon == "pad_right" {
+            return v05CallModMethod(vm, "StringsMod", mname, canon, args)
         }
-        if mname == "repeat" && len(args) >= 2 {
-            sR = vm.valToStr(args[0]); nR = args[1].iv
-            if nR < 0 { nR = 0 }
-            if len(sR) > 0 && (nR > 16777216 || len(sR) > 16777216 / (nR + 1)) {
-                vm.raiseError("E_SANDBOX_MEM: fmt.repeat size exceeds safety limit"); return vNil()
-            }
-            return vStr(sR.repeat(nR))
-        }
-        if canon == "pad_left" && len(args) >= 2 {
-            padS = " "
-            if len(args) >= 3 { padS = vm.valToStr(args[2]) }
-            return vStr(strings.padLeft(vm.valToStr(args[0]), args[1].iv, padS))
-        }
-        if canon == "pad_right" && len(args) >= 2 {
-            padS = " "
-            if len(args) >= 3 { padS = vm.valToStr(args[2]) }
-            return vStr(strings.padRight(vm.valToStr(args[0]), args[1].iv, padS))
-        }
+        if canon == "format_str" && len(args) >= 2 { return vStr(interpFormatWithSpec(vm, args[0], ":" + vm.valToStr(args[1]))) }
+        if canon == "format_int" && len(args) >= 3 { return vStr(interpFormatWithSpec(vm, args[0], ":" + vm.valToStr(args[2]))) }
+        if canon == "format_float" && len(args) >= 2 { return vStr(interpFormatWithSpec(vm, args[0], ":" + vm.valToStr(args[1]))) }
         return vNil()
     }
     if clsName == "SyncMod" {
@@ -1848,30 +1794,8 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 vm.raiseError(vm.policy.describeViolation("http:" + urlS))
                 return vNil()
             }
-            hdrs = Map<str, str>()
-            if len(args) >= 3 && args[2].kind == ValKind.VObj && args[2].refId >= 0 {
-                ob = vm.objs[args[2].refId]
-                for i in range(len(ob.keys)) {
-                    hk = ob.keys[i]
-                    hv = vm.valToStr(ob.vals[hk])
-                    badHdr = len(hk) == 0
-                    for hi in range(len(hk)) {
-                        hb = hk.byteAt(hi)
-                        if hb <= 32 || hb >= 127 || hb == 58 { badHdr = true; break }
-                    }
-                    if !badHdr {
-                        for hvi in range(len(hv)) {
-                            hvb = hv.byteAt(hvi)
-                            if (hvb < 32 && hvb != 9) || hvb == 127 { badHdr = true; break }
-                        }
-                    }
-                    if badHdr {
-                        vm.raiseError("E_HTTP: header contains illegal control character")
-                        return vNil()
-                    }
-                    hdrs[hk] = hv
-                }
-            }
+            hdrs = len(args) >= 3 ? v05ExtractStrMap(vm, args[2]) : Map<str, str>()
+            if vm.hasError { return vNil() }
             bodyS = ""
             tmo = 30000
             if len(args) >= 4 { bodyS = vm.valToStr(args[3]) }
@@ -2058,7 +1982,6 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
                 }
                 vm.steps += iters
             }
-            if !vm.chargeMemBytes(outLen + 32) { return vNil() }
             try { return v05PushBytes(vm, crypto.pbkdf2Sha256(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), iters, outLen)) }
             catch e { vm.raiseError("E_CRYPTO: " + str(e)); return vNil() }
         }
@@ -2168,22 +2091,12 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         if mname == "log2" && len(args) >= 1 { return vFloat(math.log2(vNum(args[0]))) }
         if mname == "log10" && len(args) >= 1 { return vFloat(math.log10(vNum(args[0]))) }
         if mname == "pi" { return vFloat(math.pi()) }
-        if mname == "tau" { return vFloat(math.pi() * 2.0) }
+        if mname == "tau" { return vFloat(math.tau()) }
         if mname == "e" { return vFloat(math.e()) }
-        if mname == "sinh" && len(args) >= 1 { xv = vNum(args[0]); return vFloat((math.exp(xv) - math.exp(-xv)) * 0.5) }
-        if mname == "cosh" && len(args) >= 1 { xv = vNum(args[0]); return vFloat((math.exp(xv) + math.exp(-xv)) * 0.5) }
-        if mname == "cbrt" && len(args) >= 1 {
-            xv = vNum(args[0])
-            if xv == 0.0 { return vFloat(0.0) }
-            if xv < 0.0 { return vFloat(-math.pow(-xv, 1.0 / 3.0)) }
-            return vFloat(math.pow(xv, 1.0 / 3.0))
-        }
-        if mname == "sign" && len(args) >= 1 {
-            xv = vNum(args[0])
-            if xv > 0.0 { return vFloat(1.0) }
-            if xv < 0.0 { return vFloat(-1.0) }
-            return vFloat(0.0)
-        }
+        if mname == "sinh" && len(args) >= 1 { return vFloat(math.sinh(vNum(args[0]))) }
+        if mname == "cosh" && len(args) >= 1 { return vFloat(math.cosh(vNum(args[0]))) }
+        if mname == "cbrt" && len(args) >= 1 { return vFloat(math.cbrt(vNum(args[0]))) }
+        if mname == "sign" && len(args) >= 1 { return vFloat(math.sign(vNum(args[0]))) }
         if mname == "round" && len(args) >= 1 { return vFloat(math.round(vNum(args[0]))) }
         if mname == "trunc" && len(args) >= 1 { return vFloat(math.trunc(vNum(args[0]))) }
         if mname == "clamp" && len(args) >= 3 { return vFloat(math.clamp(vNum(args[0]), vNum(args[1]), vNum(args[2]))) }

@@ -1,0 +1,253 @@
+# Comprehensive upx v0.2.12 spec parity tests matching up v0.5.12 across AST Interp, Bytecode VM, and JIT
+
+import file
+import os
+import time
+import UsInterp from interp
+import SandboxPolicy, sandboxTrusted, sandboxStrict from sandbox
+import upxParseSource, upxCheckProgram from upx_frontend
+import interpNormModKey from interp_mod
+import upxTcVersionsDir, upxTcVersionDir, upxTcDefaultFile, upxTcSanitizeDotenv, upxTcRenderShimScript from toolchain
+
+## Runs a trusted upx program and asserts zero errors, returning stdout lines.
+func runStd(src: str, file: str) -> List<str> {
+    vm = UsInterp(src, file, sandboxTrusted())
+    vm.runProgram()
+    assert !vm.hasError, "ERR[" + file + "]: " + vm.errMsg + " @line " + str(vm.errLine)
+    return vm.outputs
+}
+
+## Runs a trusted upx program and returns its runtime error message (empty if none).
+func runErr(src: str, file: str) -> str {
+    vm = UsInterp(src, file, sandboxTrusted())
+    vm.runProgram()
+    return vm.errMsg
+}
+
+test "v0.2.12 side method call, named args, INT64_MAX inclusive range, and out defer in side" {
+    outs = runStd("""
+class Counter {
+    base: int
+    side func gen(step: int = 1, mult: int = 2) -> int {
+        out { print("cleanup") }
+        down (this.base + step * mult)
+        down (this.base + step * mult * 2)
+        return 0
+    }
+}
+side func highRange() -> int {
+    for x in 9223372036854775806..=9223372036854775807 {
+        down x
+    }
+    return 0
+}
+func main() {
+    c = Counter(10)
+    g = side c.gen(mult = 3, step = 2)
+    print(down g)
+    print(down g)
+    _ = down g
+    h = side highRange()
+    print(down h)
+    print(down h)
+}
+""", "side_parity.up")
+    assertEq(len(outs), 5)
+    assertEq(outs[0], "16")
+    assertEq(outs[1], "22")
+    assertEq(outs[2], "cleanup")
+    assertEq(outs[3], "9223372036854775806")
+    assertEq(outs[4], "9223372036854775807")
+}
+
+test "v0.2.12 BC VM float? nil preservation, for-loop scope shadowing, listFill deopt after print, and float coercions" {
+    outs = runStd("""
+func retFlt() -> float { return 5 }
+func takeFlt(x: float) -> float { return x + 0.5 }
+func main() {
+    x: float? = nil
+    y: float? = 3
+    print(x == nil, y)
+    i = 99
+    sum = 0
+    for i in range(4) { sum += i }
+    print(i, sum)
+    print(retFlt(), takeFlt(2))
+    print("before_listfill")
+    xs = listFill(3, "ok")
+    print(len(xs), xs[0])
+}
+""", "bc_parity.up")
+    assertEq(len(outs), 5)
+    assertEq(outs[0], "true 3")
+    assertEq(outs[1], "99 6")
+    assertEq(outs[2], "5 2.5")
+    assertEq(outs[3], "before_listfill")
+    assertEq(outs[4], "3 ok")
+}
+
+test "v0.2.12 AST interp OOB List read/write traps E_BOUNDS and UpQuery distinct+skip+int64 orderby parity" {
+    errRead = runErr("""
+class Wrap { xs: List<int> }
+func main() {
+    w = Wrap([10, 20])
+    print(w.xs[5])
+}
+""", "oob_read.up")
+    assertTrue(errRead.contains("E_BOUNDS"))
+
+    errWrite = runErr("""
+class Wrap { xs: List<int> }
+func main() {
+    w = Wrap([10, 20])
+    w.xs[-1] = 99
+}
+""", "oob_write.up")
+    assertTrue(errWrite.contains("E_BOUNDS"))
+
+    outs = runStd("""
+func main() {
+    r = from x in [1, 1, 2, 3, 3, 4] skip 1 take 2 select distinct x
+    print(r[0], r[1], len(r))
+    big = [9007199254740995, 9007199254740993, 9007199254740994]
+    sr = from x in big orderby x asc select x
+    print(sr[0], sr[1], sr[2])
+}
+""", "upquery_parity.up")
+    assertEq(len(outs), 2)
+    assertEq(outs[0], "2 3 2")
+    assertEq(outs[1], "9007199254740993 9007199254740994 9007199254740995")
+}
+
+test "v0.2.12 generic class 0-arg init, generic superclass chain, field coercions, IEEE-754 float // and %, and .upx int div" {
+    outs = runStd("""
+class Box<T> {
+    v: int = 7
+    func init() { this.v = 42 }
+}
+class Child extends Box<int> {
+    extra: int = 3
+}
+class FltRec { x: float }
+func main() {
+    b = Box<int>()
+    c = Child()
+    r = FltRec(5)
+    r.x = 8
+    print(b.v, c.v, c.extra, r.x)
+    print(1.0 // 0.0, 1.0 % 0.0)
+    print(`{"한글" | reverse}`)
+}
+""", "gen_and_math.up")
+    assertEq(len(outs), 3)
+    assertEq(outs[0], "42 42 3 8")
+    assertTrue(outs[1].contains("Inf") || outs[1].contains("inf"))
+    assertEq(outs[2], "글한")
+
+    # .upx integer division matches canonical up integer division
+    outsUpx = runStd("func main() { x: int = 5 / 2; print(x) }\n", "intdiv.upx")
+    assertEq(len(outsUpx), 1)
+    assertEq(outsUpx[0], "2")
+}
+
+test "v0.2.12 no ErrType enforcement, priv module isolation, and SandboxPolicy.canImport std.* prefix" {
+    pol = sandboxStrict()
+    assertTrue(pol.canImport("std.math"))
+    assertTrue(pol.canImport("math"))
+
+    errNo = runErr("""
+func main() {
+    no DivideByZeroError, false
+}
+""", "no_err.up")
+    assertTrue(errNo.contains("DivideByZeroError"))
+
+    vmOk = UsInterp("import { pubFn } from secret_mod\nfunc main() { print(pubFn()) }\n", "mod_ok.up", sandboxTrusted())
+    vmOk.virtualModules["secret_mod"] = "priv func secret() -> int { return 99 }\nfunc pubFn() -> int { return 7 }\n"
+    vmOk.runProgram()
+    assertEq(vmOk.errMsg, "")
+    assertEq(vmOk.outputs[0], "7")
+
+    vmPriv = UsInterp("import { secret } from secret_mod\nfunc main() { print(secret()) }\n", "mod_priv.up", sandboxTrusted())
+    vmPriv.virtualModules["secret_mod"] = "priv func secret() -> int { return 99 }\nfunc pubFn() -> int { return 7 }\n"
+    vmPriv.runProgram()
+    assertTrue(vmPriv.errMsg.contains("E_PRIVATE_SYMBOL"))
+}
+
+test "v0.2.12 static typecheck rejects bool in arithmetic and ordered comparisons matching up" {
+    p1 = upxParseSource("func main() { x = true + 1; print(x) }\n", "bool_add.up")
+    d1 = upxCheckProgram(p1)
+    assertTrue(len(d1) > 0)
+
+    p2 = upxParseSource("func main() { x = true < 2; print(x) }\n", "bool_lt.up")
+    d2 = upxCheckProgram(p2)
+    assertTrue(len(d2) > 0)
+}
+
+test "v0.2.12 unified up stdlib/tc_core delegation and edge bounds coverage" {
+    # 1. Toolchain delegation wrappers (100% coverage on toolchain.up)
+    assertTrue(upxTcVersionsDir().endsWith("versions"))
+    assertTrue(upxTcVersionDir("0.2.12").endsWith("0.2.12"))
+    assertTrue(upxTcDefaultFile().endsWith("default"))
+    assertEq(upxTcSanitizeDotenv("a\nb\rc"), "abc")
+    assertTrue(upxTcRenderShimScript().contains("upx"))
+
+    # 2. Module path normalization & import error edges (interp_mod.up)
+    assertEq(interpNormModKey("../a/b/../c.up"), "../a/c.up")
+    assertEq(interpNormModKey("/a/b/../c.up"), "/a/c.up")
+    tmpRoot = "/tmp"
+    if os.platform() == "windows" && os.env("TEMP") != "" { tmpRoot = os.env("TEMP").replace("\\", "/") }
+    impDir = tmpRoot + "/upx_imp_cov_" + str(time.nowUs())
+    _ = file.mkdirAll(impDir)
+    assertTrue(runErr("import \"" + impDir + "\"\nfunc main() {}\n", "imp_dir.up").contains("E_SANDBOX"))
+    assertTrue(runErr("import \"" + impDir + "/missing_mod.up\"\nfunc main() {}\n", "imp_miss.up").contains("E_MODULE_NOT_FOUND"))
+    bigMod = impDir + "/big.up"
+    _ = file.writeAll(bigMod, "x = \"" + "a".repeat(2048) + "\"\n")
+    polSmall = sandboxTrusted()
+    polSmall.maxMemoryBytes = 1024
+    vmBig = UsInterp("import \"" + bigMod + "\"\nfunc main() {}\n", "imp_big.up", polSmall)
+    vmBig.runProgram()
+    assertTrue(vmBig.hasError && vmBig.errMsg.contains("E_SANDBOX_MEM"))
+    _ = file.removeAll(impDir)
+
+    # 3. Delegated stdlib & edge bounds (builtins_str, builtins_v05, interp_exec)
+    outs = runStd("""
+func main() {
+    assertEq("ab".byteAt(99), 0)
+    assertEq("ab".toStr(), "ab")
+    assertEq("ab".reverse(), "ba")
+    assertEq(strings.reverse("abc"), "cba")
+    assertEq(fmt.formatStr("hi", ">4"), "  hi")
+    assertEq(fmt.formatInt(15, false, "04x"), "000f")
+    assertEq(fmt.formatFloat(3.14159, ".2f"), "3.14")
+    assertTrue(Math.tau() > 6.28)
+    assertEq(Math.sinh(0.0), 0.0)
+    assertEq(Math.cosh(0.0), 1.0)
+    assertEq(Math.cbrt(8.0), 2.0)
+    assertEq(Math.sign(-5.0), -1.0)
+    assertTrue(regex.noSuch() == nil)
+    xs = [10, 20, 30]
+    xs[1.0] = 25
+    assertEq(xs[1], 25)
+    errs = 0
+    nan = 0.0 / 0.0
+    try { xs[nan] = 1 } catch e { errs += 1 }
+    try { _ = xs[nan] } catch e { errs += 1 }
+    print(errs)
+}
+""", "v0212_edges.up")
+    assertEq(outs[0], "2")
+    assertTrue(runErr("func main() { _ = \"a\".repeat(70000000) }\n", "rep_max.up").contains("E_SANDBOX_MEM"))
+    assertTrue(runErr("func main() { _ = \"a\".padLeft(70000000) }\n", "pl_max.up").contains("E_SANDBOX_MEM"))
+    assertTrue(runErr("func main() { _ = \"a\".padRight(70000000) }\n", "pr_max.up").contains("E_SANDBOX_MEM"))
+
+    # 4. String replace memory-budget caps (empty oldS and non-empty oldS)
+    polStr = sandboxStrict()
+    polStr.maxMemoryBytes = 2048
+    vmR1 = UsInterp("func main() { _ = \"abcdef\".replace(\"\", \"" + "x".repeat(500) + "\") }\n", "rep1.up", polStr)
+    vmR1.runProgram()
+    assertTrue(vmR1.hasError && vmR1.errMsg.contains("E_SANDBOX_MEM"))
+    vmR2 = UsInterp("func main() { _ = \"aaaaaa\".replace(\"a\", \"" + "x".repeat(500) + "\") }\n", "rep2.up", polStr)
+    vmR2.runProgram()
+    assertTrue(vmR2.hasError && vmR2.errMsg.contains("E_SANDBOX_MEM"))
+}

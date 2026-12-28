@@ -125,10 +125,11 @@ test "adversarial upx interp & CLI: safe div/mod-by-zero errors and directory re
     assertTrue(vm3.hasError)
     assertTrue(vm3.errMsg.contains("E_DIV_ZERO"))
 
-    vm4 = UsInterp("x = 10.5 % 0.0", "fp0.up", sandboxStrict())
+    # IEEE-754 float % 0.0 produces NaN matching canonical up
+    vm4 = UsInterp("x = 10.5 % 0.0; print(x != x)", "fp0.up", sandboxStrict())
     _ = vm4.runProgram()
-    assertTrue(vm4.hasError)
-    assertTrue(vm4.errMsg.contains("E_DIV_ZERO"))
+    assertFalse(vm4.hasError)
+    assertEq(vm4.outputs[0], "true")
 
     # CLI file reader must reject directories (avoiding Linux fopen/ftell overflow)
     td = file.tempDir()

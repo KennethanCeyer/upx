@@ -310,6 +310,9 @@ class UsSideFrame {
     iterIdx: int
     iterVals: List<UsVal>
     iterKeys: List<UsVal>
+    inclusive: bool
+    inclDone: bool
+    outNodes: List<int>
 
     func init(kind: int, nodeId: int, idx: int, envId: int) {
         this.kind = kind
@@ -321,6 +324,9 @@ class UsSideFrame {
         this.iterIdx = 0
         this.iterVals = List<UsVal>()
         this.iterKeys = List<UsVal>()
+        this.inclusive = false
+        this.inclDone = false
+        this.outNodes = List<int>()
     }
 }
 
@@ -465,6 +471,7 @@ class UsInterp {
     importStack: List<str>
     loadedModules: Map<str, bool>
     loadedModuleEnvs: Map<str, int>
+    loadedModulePrivSyms: Map<str, bool>
     profEnabled: bool
     profInterval: int
     profTotalSamples: int
@@ -539,6 +546,7 @@ class UsInterp {
         this.importStack.push(file)
         this.loadedModules = Map<str, bool>()
         this.loadedModuleEnvs = Map<str, int>()
+        this.loadedModulePrivSyms = Map<str, bool>()
         this.profEnabled = false
         this.profInterval = 16
         this.profTotalSamples = 0
@@ -1067,8 +1075,9 @@ class UsInterp {
                 this.hoistDecl(fidH, 0)
             }
         }
-        # Fast path: execute eligible `.up` programs on the native x86-64 JIT (with Bytecode VM fallback)
-        if !this.dbg.enabled && !this.disableFastPath && this.file.endsWith(".up") && this.policy.canCallBuiltin("print") {
+        # Fast path: execute eligible `.up`/`.upx` programs on the native x86-64 JIT (with Bytecode VM fallback)
+        isUpOrUpx = this.file.endsWith(".up") || this.file.endsWith(".upx")
+        if !this.dbg.enabled && !this.disableFastPath && isUpOrUpx && this.policy.canCallBuiltin("print") {
             bc = bcCompileProgram(this.p, this.file)
             if bc.ok {
                 jr = jitRun(bc, this.policy, this.outputs)
@@ -1078,7 +1087,7 @@ class UsInterp {
                 }
                 bcOuts = List<str>()
                 bcRes = bcRunResult(bc, this.policy, bcOuts)
-                if bcRes.ok || !bcRes.error.startsWith("E_DEOPT:") || len(bcOuts) > 0 {
+                if bcRes.ok || !bcRes.error.startsWith("E_DEOPT:") {
                     for oi in range(len(bcOuts)) { this.outputs.push(bcOuts[oi]) }
                     if !bcRes.ok {
                         this.curLine = bcRes.errLine
@@ -1103,8 +1112,8 @@ class UsInterp {
             }
             last = this.execStmt(sidTop, 0)
         }
-        # In isomorphic `.up` mode, automatically invoke `func main()` if defined!
-        if !this.hasError && !this.dbg.quitRequested && this.file.endsWith(".up") && this.envHas(0, "main") {
+        # In isomorphic `.up`/`.upx` mode, automatically invoke `func main()` if defined!
+        if !this.hasError && !this.dbg.quitRequested && isUpOrUpx && this.envHas(0, "main") {
             mv = this.envGet(0, "main")
             if mv.kind == ValKind.VFunc {
                 last = this.invokeFunc(mv.refId, List<UsVal>(), vNil())

@@ -2,6 +2,7 @@
 # JitHost arena/list/string C callbacks, runtime context initialization, and diagnostics.
 
 import c
+import os
 import SandboxPolicy from sandbox
 import BcOp, BcChunk, bcValStr from bytecode
 import JT_INT, JT_FLT, JT_STR, JT_BOOL, JT_LIST_I, JT_LIST_F, JT_LIST_UNK from jit_cfg
@@ -18,41 +19,18 @@ func jitSysMprotect(addr: Ptr, length: uint64, prot: int32) -> int32
 @c.extern(lib = "libc.so.6", sym = "munmap")
 func jitSysMunmap(addr: Ptr, length: uint64) -> int32
 
-## Performs sys uname and returns int32.
-@c.extern(lib = "libc.so.6", sym = "uname")
-func jitSysUname(buf: Ptr) -> int32
-
-## Performs is x64 linux and returns bool.
+## Detects whether the current host platform supports x86-64 Linux mmap JIT execution.
 func jitIsX64Linux() -> bool {
-    if !c.hasSym("libc.so.6", "mmap") || !c.hasSym("libc.so.6", "uname") {
-        return false
-    }
-    ubuf = c.alloc(512)
-    if jitSysUname(ubuf.ptr()) != 0 {
-        return false
-    }
-    # Linux struct utsname: machine[65] starts at offset 260; match "x86_64\0"
-    return ubuf.readU8(260) == 120 && ubuf.readU8(261) == 56 && ubuf.readU8(262) == 54 && ubuf.readU8(263) == 95 && ubuf.readU8(264) == 54 && ubuf.readU8(265) == 52 && ubuf.readU8(266) == 0
+    if os.platform() != "linux" { return false }
+    a = os.arch()
+    if a != "x86_64" && a != "amd64" { return false }
+    return c.hasSym("libc.so.6", "mmap")
 }
 
 ## Detects whether the current host platform is ARM64 (aarch64 / arm64).
 func jitIsArm64() -> bool {
-    if !c.hasSym("libc.so.6", "uname") {
-        return false
-    }
-    buf = c.alloc(512)
-    rc = jitSysUname(buf.ptr())
-    ok = false
-    if rc == 0 {
-        m0 = buf.readU8(260)
-        m1 = buf.readU8(261)
-        m2 = buf.readU8(262)
-        m3 = buf.readU8(263)
-        if (m0 == 97 && m1 == 97 && m2 == 114 && m3 == 99) || (m0 == 97 && m1 == 114 && m2 == 109 && m3 == 54) {
-            ok = true
-        }
-    }
-    return ok
+    a = os.arch()
+    return a == "aarch64" || a == "arm64"
 }
 
 ## Performs detect avx and returns bool.

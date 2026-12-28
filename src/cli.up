@@ -4,9 +4,10 @@
 import os
 import io
 import file
+import strings
 import time
 import process
-import Diag, diagRender, diagLineSlice, diagCaretLead, diagRepeatCh from diag
+import Diag, diagRender, diagLineSlice, diagCaretLead, diagRepeatCh, diagColorEnabled, diagAnsi, diagEditDist, diagSuggest from diag
 import upxParseSource, upxCheckProgram from upx_frontend
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import UsInterp, UsVal from interp
@@ -40,58 +41,31 @@ func upxEngineBanner() -> str {
     return "upx " + UPX_CURRENT_VERSION + " (Bytecode VM and Sandboxed Interpreter Engine)"
 }
 
-## Performs use color and returns bool.
+## Performs use color and returns bool (delegates to shared `diag.diagColorEnabled`).
 func upxUseColor(noColorFlag: bool) -> bool {
     if noColorFlag { return false }
-    if os.env("NO_COLOR") != "" { return false }
-    if os.env("TERM") == "dumb" { return false }
-    return true
+    return diagColorEnabled()
 }
 
-## Performs ansi and returns str.
+## Performs ansi and returns str (delegates to shared `diag.diagAnsi`).
 func upxAnsi(useColor: bool, code: str, text: str) -> str {
-    if !useColor { return text }
-    return "\x1b[" + code + "m" + text + "\x1b[0m"
+    return diagAnsi(code, text, useColor)
 }
 
-## Performs edit distance and returns int.
+## Performs edit distance and returns int (delegates to native `strings.levenshtein`).
 func upxEditDistance(a: str, b: str) -> int {
-    la = len(a)
-    lb = len(b)
-    if la == 0 { return lb }
-    if lb == 0 { return la }
-    prev = listFill(lb + 1, 0)
-    curr = listFill(lb + 1, 0)
-    for j in range(lb + 1) { prev[j] = j }
-    for i in range(1, la + 1) {
-        curr[0] = i
-        ba = a.byteAt(i - 1)
-        for j in range(1, lb + 1) {
-            cost = 1
-            if ba == b.byteAt(j - 1) { cost = 0 }
-            ins = curr[j - 1] + 1
-            del = prev[j] + 1
-            sub = prev[j - 1] + cost
-            best = ins
-            if del < best { best = del }
-            if sub < best { best = sub }
-            curr[j] = best
-        }
-        for j in range(lb + 1) { prev[j] = curr[j] }
-    }
-    return prev[lb]
+    return strings.levenshtein(a, b)
 }
 
-## Performs suggest closest and returns str.
+## Performs suggest closest and returns str (delegates to `strings.levenshtein`).
 func upxSuggestClosest(input: str, candidates: List<str>, maxDist: int) -> str {
     best = ""
     bestD = maxDist + 1
     for i in range(len(candidates)) {
-        cand = candidates[i]
-        d = upxEditDistance(input, cand)
+        d = strings.levenshtein(input, candidates[i])
         if d < bestD {
             bestD = d
-            best = cand
+            best = candidates[i]
         }
     }
     if bestD <= maxDist { return best }
@@ -337,7 +311,7 @@ func upxCmdRunColor(args: List<str>, globalNoColor: bool) -> int {
         upxPrintDiags(td, srcs, useColor)
         return 1
     }
-    if filePath.endsWith(".up") {
+    if filePath.endsWith(".up") || filePath.endsWith(".upx") {
         bc = bcCompileProgram(p, filePath)
         if bc.ok {
             outs = List<str>()
@@ -360,7 +334,7 @@ func upxCmdRunColor(args: List<str>, globalNoColor: bool) -> int {
                 errStack = bcRes.errStack
                 bcSteps = bcRes.stepsUsed
             }
-            if ranJit || !runErr.startsWith("E_DEOPT:") || len(outs) > 0 {
+            if ranJit || !runErr.startsWith("E_DEOPT:") {
                 for oi in range(len(outs)) {
                     print(outs[oi])
                 }

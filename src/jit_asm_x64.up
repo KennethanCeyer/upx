@@ -2,6 +2,7 @@
 # division multipliers, and direct x86-64 / SSE2 / AVX machine code encoder (JitAsm).
 
 import c
+import math
 
 # Physical x86-64 GPR indices
 const RAX = 0
@@ -129,14 +130,12 @@ class JitAsm {
     cap: int
     pos: int
     overflow: bool
-    fscratch: CMem
 
     func init(buf: Ptr, cap: int) {
         this.buf = buf
         this.cap = cap
         this.pos = 0
         this.overflow = false
-        this.fscratch = c.alloc(16)
     }
 
     ## Performs ensure on JitAsm and returns bool.
@@ -184,10 +183,7 @@ class JitAsm {
     }
 
     ## Performs float bits on JitAsm and returns int.
-    func floatBits(fv: float) -> int {
-        this.fscratch.writeF64(0, fv)
-        return int(this.fscratch.readI64(0))
-    }
+    func floatBits(fv: float) -> int { return math.floatToBits(fv) }
 
     ## Performs rex on JitAsm.
     func rex(w: int, r: int, x: int, b: int) -> nil {

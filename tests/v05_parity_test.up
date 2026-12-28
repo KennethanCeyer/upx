@@ -873,8 +873,8 @@ func main() {
     errBc = bcRun(chBc, sandboxTrusted(), bcOuts)
     assert(errBc == "" && len(bcOuts) == 1 && bcOuts[0].contains("hello1|ho|true"))
 
-    # Bytecode VM float div/mod by zero & string OOB error checks
-    for badSrc in ["func main() { x = 1.5 // 0.0; print(x) }", "func main() { x = 1.5 % 0.0; print(x) }", "func main() { s = \"hi\"; print(s[9]) }"] {
+    # Bytecode VM integer div/mod by zero & string OOB error checks (float // 0.0 and % 0.0 follow IEEE-754 Inf/NaN)
+    for badSrc in ["func main() { x = 15 // 0; print(x) }", "func main() { x = 15 % 0; print(x) }", "func main() { s = \"hi\"; print(s[9]) }"] {
         pBad = upxParseSource(badSrc, "bc_bad.up")
         cBad = bcCompileProgram(pBad, "bc_bad.up")
         if cBad.ok {
