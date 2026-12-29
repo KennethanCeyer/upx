@@ -3,7 +3,7 @@
 import bytes
 import math
 import strings
-import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vNum, usSafeFloatToInt, UsInterp from interp
+import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vStrSpanRef, vNum, usSafeFloatToInt, UsInterp from interp
 import v05PushBytes from builtins_v05
 
 ## Dispatches built-in methods on string values (up + JS compatible).
@@ -147,15 +147,15 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         if canon == "read_n" && len(args) >= 2 {
             off = args[0].iv
             cnt = args[1].iv
-            if off < 0 { off = 0 }
-            if off > len(s) { off = len(s) }
-            if cnt < 0 { cnt = 0 }
-            if cnt > len(s) - off { cnt = len(s) - off }
+            if off < 0 || cnt < 0 || off > len(s) || cnt > len(s) - off {
+                vm.raiseError("E_BOUNDS: str.readN out of bounds")
+                return vNil()
+            }
             subS = s.readN(off, cnt).toStr()
             sidSp = vm.newObj("StrSpan")
             if vm.hasError { return vNil() }
             vm.objs[sidSp].setKey("_buf", vStr(subS))
-            return vObjRef(sidSp, "StrSpan")
+            return vStrSpanRef(sidSp, len(subS) > 0)
         }
         if canon == "to_bytes" {
             return v05PushBytes(vm, bytes.fromStr(s))
@@ -171,12 +171,64 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
 func builtinCallNumMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args: List<UsVal>) -> UsVal {
     if recv.kind == ValKind.VInt || recv.kind == ValKind.VFloat {
         if recv.kind == ValKind.VInt {
-            if canon == "count_ones" { return vInt(recv.iv.countOnes()) }
-            if canon == "leading_zeros" { return vInt(recv.iv.leadingZeros()) }
-            if canon == "trailing_zeros" { return vInt(recv.iv.trailingZeros()) }
-            if canon == "rotate_left" && len(args) >= 1 { return vInt(recv.iv.rotateLeft(args[0].iv & 63)) }
-            if canon == "rotate_right" && len(args) >= 1 { return vInt(recv.iv.rotateRight(args[0].iv & 63)) }
-            if canon == "swap_bytes" { return vInt(recv.iv.swapBytes()) }
+            bw = recv.intBits
+            if bw <= 0 || bw > 64 { bw = 64 }
+            bMask = -1
+            if bw == 4 { bMask = 15 }
+            else if bw == 8 { bMask = 255 }
+            else if bw == 16 { bMask = 65535 }
+            else if bw == 32 { bMask = 4294967295 }
+            if canon == "count_ones" {
+                if bw < 64 { return vInt((recv.iv & bMask).countOnes()) }
+                return vInt(recv.iv.countOnes())
+            }
+            if canon == "leading_zeros" {
+                if bw < 64 {
+                    um = recv.iv & bMask
+                    if um == 0 { return vInt(bw) }
+                    return vInt(um.leadingZeros() - (64 - bw))
+                }
+                return vInt(recv.iv.leadingZeros())
+            }
+            if canon == "trailing_zeros" {
+                if bw < 64 {
+                    um = recv.iv & bMask
+                    if um == 0 { return vInt(bw) }
+                    return vInt(um.trailingZeros())
+                }
+                return vInt(recv.iv.trailingZeros())
+            }
+            if canon == "rotate_left" && len(args) >= 1 {
+                if bw < 64 {
+                    um = recv.iv & bMask
+                    rk = args[0].iv & (bw - 1)
+                    if rk == 0 { return vInt(um) }
+                    return vInt(((um << rk) | (um >>> (bw - rk))) & bMask)
+                }
+                return vInt(recv.iv.rotateLeft(args[0].iv & 63))
+            }
+            if canon == "rotate_right" && len(args) >= 1 {
+                if bw < 64 {
+                    um = recv.iv & bMask
+                    rk = args[0].iv & (bw - 1)
+                    if rk == 0 { return vInt(um) }
+                    return vInt(((um >>> rk) | (um << (bw - rk))) & bMask)
+                }
+                return vInt(recv.iv.rotateRight(args[0].iv & 63))
+            }
+            if canon == "swap_bytes" {
+                if bw <= 8 { return vInt(recv.iv & bMask) }
+                if bw == 16 {
+                    lo = recv.iv & 255
+                    hi = (recv.iv >>> 8) & 255
+                    return vInt((lo << 8) | hi)
+                }
+                if bw == 32 {
+                    um = recv.iv & 4294967295
+                    return vInt(um.swapBytes() >>> 32)
+                }
+                return vInt(recv.iv.swapBytes())
+            }
         }
         if canon == "to_str" || mname == "toString" { return vStr(vm.valToStr(recv)) }
         if canon == "is_nan" { return vBool(math.isNaN(vNum(recv))) }

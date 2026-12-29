@@ -249,12 +249,12 @@ func main() {
     diagsI = upxCheckProgram(pIface)
     assertTrue(len(diagsI) >= 3)
 
-    # 2. BcVM & UsInterp type-tag safety: `0.0 == "hello"` MUST be false, `nil + nil` -> E_TYPE, `-"abc"` -> E_TYPE
+    # 2. BcVM & UsInterp type-tag safety: `0.0 == "hello"` MUST be false, `true + 1`/`nil + nil`/`-"abc"` -> E_TYPE
     cmpSrc = """
 func main() {
     a = 0.0
     b = "hello"
-    print(a == b, a != b, true + 1)
+    print(a == b, a != b)
 }
 """
     pCmp = upxParseSource(cmpSrc, "bc_cmp_tag.up")
@@ -263,7 +263,12 @@ func main() {
     outsFC = List<str>()
     errFC = bcRun(bcCmp, sandboxTrusted(), outsFC)
     assertEq(errFC, "")
-    assertEq(outsFC[0], "false true 2")
+    assertEq(outsFC[0], "false true")
+
+    pBA = upxParseSource("func main() { b = true; print(b + 1) }\n", "bc_bool_add.up")
+    bcBA = bcCompileProgram(pBA, "bc_bool_add.up")
+    assertTrue(bcBA.ok)
+    assertTrue(bcRun(bcBA, sandboxTrusted(), List<str>()).contains("E_TYPE"))
 
     pAE = upxParseSource("func main() { x = nil; y = nil; print(x + y) }\n", "bc_nil_add.up")
     bcAE = bcCompileProgram(pAE, "bc_nil_add.up")
@@ -275,15 +280,20 @@ func main() {
     assertTrue(bcNE.ok)
     assertTrue(bcRun(bcNE, sandboxTrusted(), List<str>()).contains("E_TYPE"))
 
-    # 3. 3-way parity on bool bitwise operations (`true & 1 == 1`, `true << 1 == 2`, `false | 1 == 1`)
+    # 3. 3-way parity on integer bitwise operations & bool bitwise rejection in BcVM
     advCheckParity("""
 func main() {
-    a = true & 1
-    b = true << 1
-    c = false | 1
+    a = 3 & 1
+    b = 1 << 1
+    c = 0 | 1
     print(a, b, c)
 }
-""", "bool_bitwise_parity.up", "1 2 1")
+""", "int_bitwise_parity.up", "1 2 1")
+    pBBit = upxParseSource("func main() { print(true & 1) }\n", "bc_bool_bit.up")
+    bcBBit = bcCompileProgram(pBBit, "bc_bool_bit.up")
+    if bcBBit.ok {
+        assertTrue(bcRun(bcBBit, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    }
 
     # 4. JIT polymorphic int/float call sites MUST NOT silently corrupt 64-bit integer precision!
     polySrc = """
@@ -297,24 +307,25 @@ func main() {
 """
     advCheckParity(polySrc, "poly_precision.up", "true 1.5")
 
-    # 5. JIT LoadBool normalization: crafted bytecode LoadBool r0, 5 must normalize to 1 in BOTH BcVM and JIT
+    # 5. JIT LoadBool normalization: crafted bytecode LoadBool r0, 5 must normalize to true (1) in BOTH BcVM and JIT
     chBool = BcChunk()
     chBool.ok = true
     chBool.emit(BcOp.LoadBool, 0, 5, 0)
-    chBool.emit(BcOp.AddImm, 1, 0, 1)
-    chBool.emit(BcOp.Print, 1, 1, 0)
+    chBool.emit(BcOp.LoadBool, 1, 1, 0)
+    chBool.emit(BcOp.Eq, 2, 0, 1)
+    chBool.emit(BcOp.Print, 2, 1, 0)
     chBool.emit(BcOp.Halt, 0, 0, 0)
     chBool.entryPc = 0
     chBool.entryFrame = 4
     outsB = List<str>()
     assertEq(bcRun(chBool, sandboxTrusted(), outsB), "")
-    assertEq(outsB[0], "2")
+    assertEq(outsB[0], "true")
     if jitIsX64Linux() {
         outsJB = List<str>()
         rJB = jitRunDirect(chBool, sandboxTrusted(), outsJB)
         if rJB.supported {
             assertEq(rJB.err, "")
-            assertEq(outsJB[0], "2")
+            assertEq(outsJB[0], "true")
         }
     }
 

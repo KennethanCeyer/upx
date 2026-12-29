@@ -236,7 +236,7 @@ print(out.join(","), "|", out2.join(","), "|", down gm, down gm, gm.done(), "|",
     vmFor = UsInterp(forSrc, "for_side.up", sandboxStrict())
     vmFor.runProgram()
     assertFalse(vmFor.hasError)
-    assertEq(vmFor.outputs[0], "0,2,4,6 | 4,2,10,20,5,1,1,9,77,88 | 40 41 true | 0 2")
+    assertEq(vmFor.outputs[0], "0,2,4,6 | 4,2,10,20,5,1,1,9,77,88,0 | 40 41 true | 0 2")
 
     # Edge branches for lazy side: default params, helper yield, fallback non-call, step=0 error, done-after-end
     edgeSideSrc = """

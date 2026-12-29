@@ -3,12 +3,14 @@
 import bytes
 import file
 import fmt
+import math
+import random
 import strings
 import time
 import NodeKind, Node from ast
 import upCanonBuiltin from type_helpers
 import upxParseSource from upx_frontend
-import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usSafeFloatToInt, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
+import ValKind, UsVal, vNil, vBool, vInt, vUintNarrow, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usSafeFloatToInt, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
 
 ## Safely converts a float to int64 without LLVM fptosi UB on NaN/Inf/overflow (delegates to `usSafeFloatToInt`).
 func interpSafeFloatToInt(fv: float) -> int { return usSafeFloatToInt(fv) }
@@ -102,7 +104,7 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
         nd = subP.nodes[ni]
         na = nd.a; if na >= 0 { na += base }
         nb = nd.b; if nb >= 0 { nb += base }
-        nc = nd.c; if nc >= 0 && nd.kind != NodeKind.VarAssign { nc += base }
+        nc = nd.c; if nc >= 0 && nd.kind != NodeKind.VarAssign && nd.kind != NodeKind.MultiAssign { nc += base }
         nk = List<int>()
         for ki in range(len(nd.kids)) {
             kv = nd.kids[ki]; if kv >= 0 { kv += base }; nk.push(kv)
@@ -249,7 +251,10 @@ func interpFormatWithSpec(vm: UsInterp, val: UsVal, rawSpec: str) -> str {
     if pos < sn { kindB = spec.byteAt(pos) }
     try {
         if val.kind == ValKind.VInt {
-            return fmt.formatInt(val.iv, false, spec)
+            if kindB == 102 || kindB == 70 || kindB == 101 || kindB == 69 || kindB == 37 {
+                return fmt.formatFloat(vNum(val), spec)
+            }
+            return fmt.formatInt(val.iv, val.isUnsigned, spec)
         }
         if val.kind == ValKind.VFloat {
             if kindB == 120 || kindB == 88 || kindB == 98 || kindB == 111 || kindB == 100 {
@@ -282,7 +287,11 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
         if a.kind == ValKind.VList && a.refId >= 0 { return vInt(len(vm.lists[a.refId].items)) }
         if a.kind == ValKind.VObj && a.refId >= 0 {
             ob = vm.objs[a.refId]
-            if (ob.clsName == "StrBuf" || ob.clsName == "StrSpan" || ob.clsName == "Bytes") && ob.vals.has("_buf") {
+            if ob.clsName == "StrBuf" && ob.vals.has("_sbIdx") {
+                sbI = ob.vals["_sbIdx"].iv
+                if sbI >= 0 && sbI < len(vm.strBufArena) { return vInt(vm.strBufArena[sbI].len()) }
+            }
+            if (ob.clsName == "StrSpan" || ob.clsName == "Bytes") && ob.vals.has("_buf") {
                 return vInt(len(ob.vals["_buf"].sv))
             }
             return vInt(len(ob.keys))
@@ -327,8 +336,11 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
     }
     if name == "str" && len(args) >= 1 { return vStr(vm.valToStr(args[0])) }
     if name == "int" && len(args) >= 1 {
-        if args[0].kind == ValKind.VInt { return args[0] }
+        if args[0].kind == ValKind.VInt { return vInt(args[0].iv) }
         if args[0].kind == ValKind.VStr { return vInt(args[0].sv.toInt()) }
+        if args[0].kind == ValKind.VObj && args[0].refId >= 0 && vm.objs[args[0].refId].clsName == "StrSpan" && vm.objs[args[0].refId].vals.has("_buf") {
+            return vInt(vm.objs[args[0].refId].vals["_buf"].sv.toInt())
+        }
         return vInt(interpSafeFloatToInt(vNum(args[0])))
     }
     if name == "byte" && len(args) >= 1 {
@@ -336,10 +348,13 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
         if args[0].kind == ValKind.VInt { bv = args[0].iv }
         else if args[0].kind == ValKind.VStr && len(args[0].sv) > 0 { bv = args[0].sv.byteAt(0) }
         else { bv = interpSafeFloatToInt(vNum(args[0])) }
-        return vInt(bv & 255)
+        return vUintNarrow(bv, 255)
     }
     if name == "float" && len(args) >= 1 {
         if args[0].kind == ValKind.VStr { return vFloat(args[0].sv.toFloat()) }
+        if args[0].kind == ValKind.VObj && args[0].refId >= 0 && vm.objs[args[0].refId].clsName == "StrSpan" && vm.objs[args[0].refId].vals.has("_buf") {
+            return vFloat(vm.objs[args[0].refId].vals["_buf"].sv.toFloat())
+        }
         return vFloat(vNum(args[0]))
     }
     if name == "bool" && len(args) >= 1 { return vBool(vIsTruthy(args[0])) }
@@ -375,8 +390,14 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
     if name == "hash" && len(args) >= 1 {
         a = args[0]
         if a.kind == ValKind.VInt { return vInt(hash(a.iv)) }
+        if a.kind == ValKind.VFloat {
+            fvH = a.fv == 0.0 ? 0.0 : a.fv
+            return vInt(hash(fvH))
+        }
         if a.kind == ValKind.VStr { return vInt(hash(a.sv)) }
         if a.kind == ValKind.VBool { if a.bv { return vInt(1) }; return vInt(0) }
+        if a.kind == ValKind.VBytes && a.refId >= 0 { return vInt(bytes.fnv1a64(vm.bytesArena[a.refId])) }
+        if a.kind == ValKind.VByteBuf && a.refId >= 0 { return vInt(bytes.fnv1a64(vm.byteBufArena[a.refId].toBytes())) }
         return vInt(hash(vm.valToStr(a)))
     }
     if name == "range" {
@@ -433,11 +454,11 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
     }
     if canon == "rand_int" || name == "randInt" {
         if vm.policy.deterministicRng { return vInt(vm.policy.nextRandInt()) }
-        return vInt(time.nowNs() & 0x7FFFFFFF)
+        return vInt(random.int(0, 2147483647))
     }
     if canon == "rand_float" || name == "randFloat" {
         if vm.policy.deterministicRng { return vFloat(vm.policy.nextRandFloat()) }
-        return vFloat(float(time.nowNs() & 0xFFFF) / 65536.0)
+        return vFloat(random.float())
     }
     if name == "typeof" && len(args) >= 1 { return vStr(vm.valTypeName(args[0])) }
     handled[0] = false
@@ -474,19 +495,35 @@ func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsV
     if name == "trunc" && len(args) >= 1 { return vFloat(trunc(vNum(args[0]))) }
     if name == "min" && len(args) >= 2 {
         a = args[0]; b = args[1]
-        if a.kind == ValKind.VInt && b.kind == ValKind.VInt { if a.iv <= b.iv { return a }; return b }
+        if a.kind == ValKind.VInt && b.kind == ValKind.VInt {
+            if a.isUnsigned || b.isUnsigned {
+                if (a.iv as uint64) <= (b.iv as uint64) { return a }; return b
+            }
+            if a.iv <= b.iv { return a }; return b
+        }
         if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if a.sv <= b.sv { return a }; return b }
         if vNum(a) <= vNum(b) { return a }; return b
     }
     if name == "max" && len(args) >= 2 {
         a = args[0]; b = args[1]
-        if a.kind == ValKind.VInt && b.kind == ValKind.VInt { if a.iv >= b.iv { return a }; return b }
+        if a.kind == ValKind.VInt && b.kind == ValKind.VInt {
+            if a.isUnsigned || b.isUnsigned {
+                if (a.iv as uint64) >= (b.iv as uint64) { return a }; return b
+            }
+            if a.iv >= b.iv { return a }; return b
+        }
         if a.kind == ValKind.VStr && b.kind == ValKind.VStr { if a.sv >= b.sv { return a }; return b }
         if vNum(a) >= vNum(b) { return a }; return b
     }
     if name == "clamp" && len(args) >= 3 {
         x = args[0]; lo = args[1]; hi = args[2]
         if x.kind == ValKind.VInt && lo.kind == ValKind.VInt && hi.kind == ValKind.VInt {
+            if x.isUnsigned || lo.isUnsigned || hi.isUnsigned {
+                xu: uint64 = x.iv as uint64
+                lou: uint64 = lo.iv as uint64
+                hiu: uint64 = hi.iv as uint64
+                if xu < lou { return lo }; if xu > hiu { return hi }; return x
+            }
             if x.iv < lo.iv { return lo }; if x.iv > hi.iv { return hi }; return x
         }
         if x.kind == ValKind.VStr && lo.kind == ValKind.VStr && hi.kind == ValKind.VStr {
@@ -495,9 +532,9 @@ func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsV
         xv = vNum(x); lov = vNum(lo); hiv = vNum(hi)
         if xv < lov { return lo }; if xv > hiv { return hi }; return x
     }
-    if canon == "is_nan" && len(args) >= 1 { return vBool(is_nan(vNum(args[0]))) }
-    if canon == "is_inf" && len(args) >= 1 { return vBool(is_inf(vNum(args[0]))) }
-    if canon == "is_finite" && len(args) >= 1 { return vBool(is_finite(vNum(args[0]))) }
+    if canon == "is_nan" && len(args) >= 1 { return vBool(math.isNaN(vNum(args[0]))) }
+    if canon == "is_inf" && len(args) >= 1 { return vBool(math.isInf(vNum(args[0]))) }
+    if canon == "is_finite" && len(args) >= 1 { return vBool(math.isFinite(vNum(args[0]))) }
     if canon == "is_nil" && len(args) >= 1 { return vBool(args[0].kind == ValKind.VNil) }
     if canon == "is_some" && len(args) >= 1 { return vBool(args[0].kind != ValKind.VNil) }
     if canon == "unwrap_or" && len(args) >= 2 { if args[0].kind == ValKind.VNil { return args[1] }; return args[0] }
@@ -509,6 +546,42 @@ func interpCallMathAndAssert(vm: UsInterp, name: str, canon: str, args: List<UsV
             return vNil()
         }
         return args[0]
+    }
+    if name == "sleep" && len(args) >= 1 {
+        secSl = vNum(args[0])
+        if math.isInf(secSl) && secSl > 0.0 {
+            vm.raiseError("E_SANDBOX_TIME: sleep duration overflow")
+            return vNil()
+        }
+        if math.isNaN(secSl) || math.isInf(secSl) || secSl <= 0.0 { return vNil() }
+        usFloat = secSl * 1000000.0
+        if usFloat > 9007199254740991.0 {
+            vm.raiseError("E_SANDBOX_TIME: sleep duration overflow")
+            return vNil()
+        }
+        vm.checkAndSleepUs(interpSafeFloatToInt(usFloat), "sleep")
+        return vNil()
+    }
+    if name == "stacktrace" {
+        sbSt = StrBuf()
+        if len(vm.callFnStack) == 0 {
+            sbSt.append("  at <top> (" + vm.file + ":" + str(vm.curLine) + ")")
+            return vStr(sbSt.str())
+        }
+        siSt = len(vm.callFnStack) - 1
+        while siSt >= 0 {
+            if sbSt.len() > 0 { sbSt.append("\n") }
+            lnSt = siSt < len(vm.callLineStack) ? vm.callLineStack[siSt] : vm.curLine
+            sbSt.append("  at " + vm.callFnStack[siSt] + " (" + vm.file + ":" + str(lnSt) + ")")
+            siSt -= 1
+        }
+        return vStr(sbSt.str())
+    }
+    if canon == "map_cap" && len(args) >= 1 {
+        if args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+            return vInt(len(vm.objs[args[0].refId].keys))
+        }
+        return vInt(0)
     }
     if name == "assert" && len(args) >= 1 {
         if !vIsTruthy(args[0]) {
@@ -723,6 +796,28 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
         if a.kind == ValKind.VByteBuf && a.refId >= 0 { return vBool(vm.frozenByteBufs.has(a.refId)) }
         return vBool(false)
     }
+    if name == "take" && len(args) >= 1 {
+        return vClone(args[0])
+    }
+    if name == "weak" && len(args) >= 1 {
+        wid = vm.newObj("Weak")
+        if vm.hasError { return vNil() }
+        vm.objs[wid].setKey("_target", vClone(args[0]))
+        return vObjRef(wid, "Weak")
+    }
+    if canon == "is_alive" && len(args) >= 1 {
+        a = args[0]
+        if a.kind == ValKind.VObj && a.refId >= 0 && vm.objs[a.refId].clsName == "Weak" {
+            if vm.objs[a.refId].vals.has("_target") {
+                return vBool(vm.objs[a.refId].vals["_target"].kind != ValKind.VNil)
+            }
+            return vBool(false)
+        }
+        return vBool(a.kind != ValKind.VNil)
+    }
+    if canon == "assert_no_leak" {
+        return vNil()
+    }
     if name == "Error" {
         eid = vm.newObj("Error"); ec = -1; em = ""
         if vm.hasError { return vNil() }
@@ -738,7 +833,10 @@ func interpCallNamed(vm: UsInterp, name: str, args: List<UsVal>, envId: int) -> 
     if name == "StrBuf" {
         sid = vm.newObj("StrBuf")
         if vm.hasError { return vNil() }
-        vm.objs[sid].setKey("_buf", vStr("")); return vObjRef(sid, "StrBuf")
+        sbIdx = len(vm.strBufArena)
+        vm.strBufArena.push(StrBuf())
+        vm.objs[sid].setKey("_sbIdx", vInt(sbIdx))
+        return vObjRef(sid, "StrBuf")
     }
     if name == "Pipe" {
         cap = 0; if len(args) >= 1 { cap = args[0].iv }

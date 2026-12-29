@@ -1,0 +1,203 @@
+# Comprehensive upx v0.2.13 spec parity tests matching up v0.5.13 across AST Interp, Bytecode VM, and JIT
+
+import UsInterp from interp
+import sandboxStrict, sandboxTrusted from sandbox
+import upxParseSource, upxCheckProgram from upx_frontend
+
+## Runs source under strict sandbox and returns joined stdout lines.
+func runOut(src: str, fname: str) -> str {
+    vm = UsInterp(src, fname, sandboxStrict())
+    vm.runProgram()
+    assertFalse(vm.hasError)
+    return vm.outputs.join("\n")
+}
+
+## Runs source under strict sandbox and returns the expected error message.
+func runErr(src: str, fname: str) -> str {
+    vm = UsInterp(src, fname, sandboxStrict())
+    vm.runProgram()
+    assertTrue(vm.hasError)
+    return vm.errMsg
+}
+
+test "v0.2.13 JIT OptPrim float? nil preservation and BC VM list vector arithmetic parity" {
+    # 1. JIT OptPrim float? = nil must stay nil (never corrupt to 0.0)
+    srcOpt = """
+func maybeF(flag: bool) -> float? {
+    x: float? = nil
+    if flag { x = 1.5 }
+    return x
+}
+func main() {
+    a: float? = maybeF(false)
+    b: float? = maybeF(true)
+    print(a == nil, b == 1.5, a ?? 9.5, b ?? 9.5)
+}
+"""
+    assertEq(runOut(srcOpt, "opt_jit.up"), "true true 9.5 1.5")
+
+    # Also exercise BC VM & JIT directly on float? = nil
+    srcOptDirect = """
+func main() -> int {
+    x: float? = nil
+    if x == nil { return 7 }
+    return 0
+}
+print(main())
+"""
+    polVm = sandboxStrict()
+    polVm.allowJit = false
+    vmR = UsInterp(srcOptDirect, "opt_vm.up", polVm)
+    vmR.runProgram()
+    assertFalse(vmR.hasError)
+    assertEq(vmR.outputs.join(""), "7")
+
+    polJit = sandboxStrict()
+    polJit.allowJit = true
+    jitR = UsInterp(srcOptDirect, "opt_jit_direct.up", polJit)
+    jitR.runProgram()
+    assertFalse(jitR.hasError)
+    assertEq(jitR.outputs.join(""), "7")
+
+    # 2. List vector arithmetic (+, -, *, /) must deopt cleanly from BC VM to AST interpreter
+    srcVec = """
+a = [1, 2, 3]
+b = [4, 5, 6]
+c = a + b
+d = b - a
+e = a * b
+fa = [1.0, 4.0]
+fb = [2.0, 2.0]
+fd = fa / fb
+print(c.join(","), "|", d.join(","), "|", e.join(","), "|", fd.join(","))
+"""
+    assertEq(runOut(srcVec, "vec_arith.up"), "5,7,9 | 3,3,3 | 4,10,18 | 0.5,2")
+}
+
+test "v0.2.13 deep equality for StrSpan and ByteBuf, plus StrSpan.toList" {
+    src = """
+s = "hello 세계"
+sp1 = s.readN(0, 5)
+sp2 = "hello".readN(0, 5)
+sp3 = s.readN(6, len(s) - 6)
+assertTrue(sp1 == "hello")
+assertTrue("hello" == sp1)
+assertTrue(sp1 == sp2)
+assertFalse(sp1 == "world")
+assertTrue(sp3.toList() == ["세", "계"])
+
+b1 = ByteBuf()
+b1.pushU8(10)
+b1.pushU8(20)
+b2 = ByteBuf()
+b2.pushU8(10)
+b2.pushU8(20)
+b3 = ByteBuf()
+b3.pushU8(10)
+b3.pushU8(99)
+assertTrue(b1 == b2)
+assertTrue(b1 != b3)
+assertTrue([b1, b3] == [b2, b3])
+print("ok")
+"""
+    assertEq(runOut(src, "eq_span_bb.up"), "ok")
+}
+
+test "v0.2.13 for..in over Side<T> and side coroutine UTF-8, Map keys, Bytes, ByteBuf, StrSpan, nested Side" {
+    src = """
+import bytes
+
+side func genBase() -> int {
+    down 10
+    down 20
+    down 30
+}
+
+side func genRich(s: str, b: Bytes, bb: ByteBuf, m: Map<str, int>, st: Set<int>) -> str {
+    for ch in s { down ch }
+    for ch2 in s.readN(0, len(s)) { down ch2 }
+    for bv in b { down str(bv) }
+    for bbv in bb { down str(bbv) }
+    for k in m { down ("k:" + k) }
+    for sv in st { down ("s:" + str(sv)) }
+    for gv in side genBase() { down ("g:" + str(gv)) }
+}
+
+# Top-level for..in over Side<T> with index
+g0 = side genBase()
+acc = List<str>()
+for idx, v in g0 {
+    acc.push(str(idx) + "=" + str(v))
+}
+print(acc.join(","))
+
+# Rich side iterables
+raw = bytes.fromList([7, 8])
+buf = ByteBuf()
+buf.pushU8(9)
+mp = Map<str, int>()
+mp["alpha"] = 1
+st = {42}
+out = List<str>()
+for item in side genRich("가a", raw, buf, mp, st) {
+    out.push(item)
+}
+print(out.join("|"))
+"""
+    assertEq(runOut(src, "side_iter.up"), "0=10,1=20,2=30\n가|a|가|a|7|8|9|k:alpha|s:42|g:10|g:20|g:30")
+}
+
+test "v0.2.13 tuple destructuring (a, b) and const a, b, plus compress.tarPack/zipPack and globals" {
+    src = """
+import bytes
+import compress
+
+func pair() -> (int, str) { return (7, "up") }
+(a, b) = pair()
+const c1, c2 = pair()
+const (d1, d2) = pair()
+assertEq(a, 7)
+assertEq(b, "up")
+assertEq(c1, 7)
+assertEq(c2, "up")
+assertEq(d1, 7)
+assertEq(d2, "up")
+
+# compress.tarPack / zipPack roundtrip
+payload = bytes.fromStr("hello tar/zip")
+tarB = compress.tarPack(["a.txt"], [payload])
+assertEq(compress.tarList(tarB).join(","), "a.txt")
+assertEq(compress.tarExtract(tarB, "a.txt").toStr(), "hello tar/zip")
+
+zipB = compress.zipPack(["b.txt"], [payload], 6)
+assertEq(compress.zipList(zipB).join(","), "b.txt")
+assertEq(compress.zipExtract(zipB, "b.txt").toStr(), "hello tar/zip")
+
+# global sleep, stacktrace, mapCap
+sleep(0.0)
+st = stacktrace()
+assertTrue(st.contains("v0213_misc.up"))
+m = {"x": 1, "y": 2}
+assertEq(mapCap(m), 2)
+print("all-ok")
+"""
+    assertEq(runOut(src, "v0213_misc.up"), "all-ok")
+
+    # Sandbox timeout enforcement for sleep()
+    pol = sandboxStrict()
+    pol.maxTimeMs = 10
+    vmS = UsInterp("sleep(5.0)\n", "sleep_to.up", pol)
+    vmS.runProgram()
+    assertTrue(vmS.hasError)
+    assertTrue(vmS.errMsg.contains("E_SANDBOX_TIME"))
+
+    # Const destructuring mutation rejected by shared up TypeChecker
+    dConst = upxCheckProgram(upxParseSource("func p() -> (int, int) { return (1, 2) }\nconst (x, y) = p()\nx = 9\n", "const_mut.up"))
+    assertTrue(len(dConst) > 0)
+    assertEq(dConst[0].code, "E_CONST_MUT")
+
+    # Non-iterable for..in rejected by shared up TypeChecker
+    dIter = upxCheckProgram(upxParseSource("for x in 123 { print(x) }\n", "bad_iter.up"))
+    assertTrue(len(dIter) > 0)
+    assertEq(dIter[0].code, "E_TYPE_MISMATCH")
+}

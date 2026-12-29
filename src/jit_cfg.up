@@ -179,7 +179,7 @@ func jitCfgStepLoadAndArith(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, 
     }
     if op == BcOp.AddImm || op == BcOp.SubImm {
         tb = curTy[b]
-        if recordNow && (tb != JT_INT && tb != JT_BOOL) { return -1 }
+        if recordNow && tb != JT_INT { return -1 }
         jc.pcBTy[pc] = tb; jc.pcDstTy[pc] = JT_INT; curTy[a] = JT_INT
         if recordNow { jc.markRegClass(fn, b, JT_INT); jc.markRegClass(fn, a, JT_INT) }
         return 1
@@ -259,6 +259,9 @@ func jitCfgStepCmpConvList(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a
         if recordNow && ((tb == JT_BOOL && tc != JT_BOOL) || (tc == JT_BOOL && tb != JT_BOOL)) {
             return -1
         }
+        if recordNow && (tb == JT_BOOL || tc == JT_BOOL) && op != BcOp.Eq && op != BcOp.Ne {
+            return -1
+        }
         if (op == BcOp.Eq || op == BcOp.Ne) && (tb == JT_STR || tc == JT_STR) {
             if recordNow && (tb != JT_STR || tc != JT_STR) { return -1 }
             fn.isLeaf = false
@@ -273,6 +276,7 @@ func jitCfgStepCmpConvList(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, a
     if op == BcOp.ToStr || op == BcOp.ToInt || op == BcOp.ToFloat {
         tb = curTy[b]
         if recordNow && jc.isBadRead(tb) { return -1 }
+        if op == BcOp.ToFloat && c != 0 && recordNow && tb != JT_INT && tb != JT_FLT && tb != JT_BOOL && tb != JT_STR { return -1 }
         if op == BcOp.ToStr || tb == JT_STR { fn.isLeaf = false; if recordNow { jc.markFltAtCall(fn, curTy) } }
         dt = JT_STR
         if op == BcOp.ToInt { dt = JT_INT } else if op == BcOp.ToFloat { dt = JT_FLT }

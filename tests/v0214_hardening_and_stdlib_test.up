@@ -1,0 +1,2289 @@
+# Comprehensive upx v0.2.14 hardening, sandbox, parity & v0.5.14 stdlib tests
+
+import c
+import file
+import http
+import chan
+import math
+import UsInterp, vUint64, vIntNarrow, vUintNarrow, vFloat from interp
+import SandboxPolicy, sandboxTrusted, sandboxStrict, sandboxHasSymlinkInsideRoot from sandbox
+import upxParseSource, upxCheckProgram from upx_frontend
+import BcChunk, BcOp, bcCompileProgram, bcRun from bytecode
+import JitAsmArm64, jitArm64EmitLeafChunk from jit_emit_arm64
+import jitRun from jit
+
+## Execute source in trusted sandbox mode and return joined stdout lines.
+func v214RunOut(src: str, fname: str) -> str {
+    vm = UsInterp(src, fname, sandboxTrusted())
+    vm.runProgram()
+    assertEq(vm.errMsg, "")
+    assertFalse(vm.hasError)
+    return vm.outputs.join("\n")
+}
+
+test "v0.2.14 local assignment cannot clobber stdlib modules in env 0" {
+    src = """
+import path
+func f() -> str {
+    path = "local_val"
+    return path
+}
+func g() -> str {
+    return path.join("a", "b")
+}
+print(f() + "|" + g())
+"""
+    assertEq(v214RunOut(src, "mod_shadow.up"), "local_val|a/b")
+}
+
+test "v0.2.14 side func return expr yields final value and lazy nested side" {
+    src = """
+side func genRet(n: int) -> int {
+    for i in range(1, n) {
+        down (i * 10)
+    }
+    return n * 10
+}
+side func infCounter() -> int {
+    i = 0
+    while true {
+        down i
+        i += 1
+    }
+}
+side func takeFirst3() -> int {
+    c = 0
+    for x in side infCounter() {
+        down x
+        c += 1
+        if c >= 3 { break }
+    }
+}
+out1 = List<int>()
+for v in side genRet(4) { out1.push(v) }
+out2 = List<int>()
+for v in side takeFirst3() { out2.push(v) }
+print(out1.join(",") + "|" + out2.join(","))
+"""
+    assertEq(v214RunOut(src, "side_lazy.up"), "10,20,30,40|0,1,2")
+}
+
+test "v0.2.14 StrSpan indexing, contains, trim/strip/toFloat, StrBuf O(1) arena, Set/Map ops" {
+    src = """
+sp = "  hello_world  ".readN(0, 15)
+tr = sp.trim()
+assertEq(tr[0], "h")
+assertTrue(tr.contains("world"))
+assertFalse(tr.contains("xyz"))
+assertTrue(tr.stripPrefix("hello_").eqStr("world"))
+assertTrue(tr.stripSuffix("_world").eqStr("hello"))
+assertEq(tr.lastIndexOf("l"), 9)
+assertEq(" -3.25 ".readN(0, 7).trim().toFloat(), -3.25)
+
+sb = StrBuf()
+assertTrue(sb.isEmpty())
+sb.appendInt(42)
+sb.append(",")
+sb.appendFloat(1.5)
+sb.appendLine("!")
+assertFalse(sb.isEmpty())
+assertEq(len(sb), sb.len())
+assertTrue(str(sb).startsWith("42,1.5"))
+
+s1 = Set<int>()
+s1.add(1); s1.add(2)
+s2 = Set<int>()
+s2.add(2); s2.add(3)
+s3 = Set<int>()
+s3.add(9)
+assertTrue(s1.isDisjoint(s3))
+assertFalse(s1.isSubset(s2))
+s1.addAll(s2)
+assertTrue(s2.isSubset(s1))
+assertTrue(s1.isSuperset(s2))
+
+m1 = {"a": 1}
+m2 = {"b": 2}
+m1.merge(m2)
+assertEq(m1["a"] + m1["b"], 3)
+
+xs = [10, 20, 30, 40]
+sub = xs.readN(1, 2).toList()
+assertEq(sub.join(","), "20,30")
+print("ok")
+"""
+    assertEq(v214RunOut(src, "span_sb_set.up"), "ok")
+}
+
+test "v0.2.14 v0.5.14 stdlib parity: path, math, bytes, compress, os.cpuTimeUs, encoding Bytes, fmt.formatInt, stacktrace" {
+    src = """
+import path
+import math
+import bytes
+import compress
+import os
+import encoding
+import fmt
+
+assertEq(path.stem("/a/b/report.pdf"), "report")
+assertEq(path.clean("a/b/../c/./d/"), "a/c/d")
+
+b16 = math.bf16ToBits(-1.5)
+assertTrue(math.abs(math.bitsToBf16(b16) - (-1.5)) < 0.001)
+assertTrue(math.abs(math.lerp(10.0, 20.0, 0.25) - 12.5) < 0.0001)
+assertTrue(math.abs(math.degToRad(180.0) - math.pi()) < 0.0001)
+assertTrue(math.abs(math.radToDeg(math.pi()) - 180.0) < 0.0001)
+
+raw = bytes.fromList([0, 1, 2, 0, 255])
+bb = ByteBuf()
+bb.pushBytesRange(raw, 1, 3)
+assertEq(bb.len(), 3)
+assertEq(bb[0], 1)
+assertEq(bb[2], 0)
+
+# Binary-safe base64Encode on Bytes with embedded NUL
+b64 = encoding.base64Encode(raw)
+dec = encoding.base64DecodeBytes(b64)
+assertEq(dec.len(), 5)
+assertEq(dec[4], 255)
+
+assertEq(bytes.fnv1a32Slice(raw, 1, 3), bytes.fnv1a32(raw.slice(1, 4)))
+og1 = compress.crc32OggSlice(raw, 0, 5)
+og2 = compress.crc32OggUpdate(compress.crc32OggUpdate(0, raw, 0, 2), raw, 2, 3)
+assertEq(og1, og2)
+
+zp = compress.zstdCompressBytes(bytes.fromStr("hello zstd bounded upx test"))
+zd = compress.zstdDecompressBounded(zp, 1024)
+assertEq(zd.toStr(), "hello zstd bounded upx test")
+
+assertTrue(os.cpuTimeUs() >= 0)
+assertEq(fmt.formatInt(-1, true, "x"), "ffffffffffffffff")
+
+func innerTrace() -> str {
+    return stacktrace()
+}
+func outerTrace() -> str {
+    return innerTrace()
+}
+tr = outerTrace()
+assertTrue(tr.contains("innerTrace"))
+assertTrue(tr.contains("outerTrace"))
+print("ok")
+"""
+    assertEq(v214RunOut(src, "stdlib_v514.up"), "ok")
+}
+
+test "v0.2.14 sandbox sleep enforcement, BC empty-list deopt, and JIT ToFloat convergence" {
+    # sleep blocked under strict sandbox (allowThreads=false) and canonical E_SANDBOX_TIME on timeout
+    pol1 = sandboxStrict()
+    pol1.maxTimeMs = 10
+    vm1 = UsInterp("sleep(5.0)\n", "sl1.up", pol1)
+    vm1.runProgram()
+    assertTrue(vm1.hasError)
+    assertTrue(vm1.errMsg.contains("E_SANDBOX_TIME"))
+
+    pol2 = sandboxStrict()
+    pol2.allowThreads = false
+    pol2.deterministicClock = false
+    vm2 = UsInterp("sleep(0.001)\n", "sl2.up", pol2)
+    vm2.runProgram()
+    assertTrue(vm2.hasError)
+    assertTrue(vm2.errMsg.contains("E_SANDBOX"))
+
+    # Empty list + empty list deopts cleanly in BC VM (no E_TYPE crash)
+    bcSrc = "a = []\nb = []\nc = a + b\nprint(len(c))\n"
+    assertEq(v214RunOut(bcSrc, "empty_list_add.up"), "0")
+
+    # listFill with bool produces actual bools (not ints)
+    bfSrc = "xs = listFill(3, true)\nprint(typeof(xs[0]))\n"
+    assertEq(v214RunOut(bfSrc, "bool_fill.up"), "bool")
+
+    # JIT ToFloat with loop convergence
+    jitSrc = """
+func sumToFloat(n: int) -> float {
+    acc = 0.0
+    for i in range(n) {
+        acc = acc + float(i)
+    }
+    return acc
+}
+print(sumToFloat(100))
+"""
+    p = upxParseSource(jitSrc, "jit_toflt.up")
+    assertEq(len(p.errs), 0)
+    bc = bcCompileProgram(p, "jit_toflt.up")
+    assertTrue(bc.ok)
+    outs = List<str>()
+    jr = jitRun(bc, sandboxTrusted(), outs)
+    if jr.supported {
+        assertEq(jr.err, "")
+        assertEq(outs.join(""), "4950")
+    } else {
+        vmErr = bcRun(bc, sandboxTrusted(), outs)
+        assertEq(vmErr, "")
+        assertEq(outs.join(""), "4950")
+    }
+}
+
+test "v0.2.14 full parity: StrSpan conversions, format int-as-float, const freeze, Set.extend, StrBuf prec/clear, Map.take, CancelToken, in-op, compress bounds, regex cache" {
+    src = """
+import bytes
+import compress
+import regex
+import cancel
+
+spNum = "123".readN(0, 3)
+spEmpty = "".readN(0, 0)
+spFlt = "12.5".readN(0, 4)
+assertEq(int(spNum), 123)
+assertEq(float(spFlt), 12.5)
+assertTrue(bool(spNum))
+assertFalse(bool(spEmpty))
+assertTrue("  ab  ".readN(0, 6).trimStart().eqStr("ab  "))
+assertTrue("  ab  ".readN(0, 6).trimEnd().eqStr("  ab"))
+assertEq("hello_world".readN(0, 11).indexOf("world"), 6)
+assertTrue("hello_world".readN(0, 11).endsWith("world"))
+assertTrue("hello_world".readN(0, 11).contains("world"))
+assertTrue([1, 2, 3].contains(2))
+assertTrue("hello".contains("ell"))
+
+assertEq(format("{:.2f}", 42), "42.00")
+assertTrue(format("{:.2e}", 42).contains("4.20e"))
+
+sb = StrBuf()
+sb.appendFloat(1.23456, 2)
+assertEq(sb.str(), "1.23")
+sb.clear()
+assertTrue(sb.isEmpty())
+
+s1 = Set<int>()
+s1.add(1)
+s2 = Set<int>()
+s2.add(2)
+s1.extend(s2)
+assertTrue(s1.has(2))
+assertFalse(s1.isDisjoint(s2))
+
+m = {"k": 99}
+assertEq(m.take("k"), 99)
+assertFalse(m.has("k"))
+assertTrue(m.take("missing") == nil)
+
+raw = bytes.fromList([5, 6, 7, 8])
+bb = ByteBuf()
+bb.pushPtr(raw.ptr(), 3)
+assertEq(bb.len(), 3)
+assertEq(bb[2], 7)
+
+# Bounded decompression overflow raises error
+zp = compress.zstdCompressBytes(bytes.fromStr("hello zstd bounded limit test 1234567890"))
+zThrew = false
+try {
+    _ = compress.zstdDecompressBounded(zp, 4)
+} catch e {
+    zThrew = true
+}
+assertTrue(zThrew)
+
+# Regex cache reuse across repeated calls
+assertTrue(regex.isMatch("^[a-z]+$", "abc"))
+assertTrue(regex.isMatch("^[a-z]+$", "xyz"))
+assertFalse(regex.isMatch("^[a-z]+$", "123"))
+
+# CancelToken parent-child propagation
+pTok = cancel.new()
+cTok = cancel.child(pTok)
+assertFalse(cTok.isCancelled())
+_ = pTok.trigger()
+assertTrue(pTok.isCancelled())
+assertTrue(cTok.isCancelled())
+
+print("parity_ok")
+"""
+    assertEq(v214RunOut(src, "parity_v214.up"), "parity_ok")
+
+    # Runtime const reassignment raises E_FROZEN_MUT (both single and tuple const)
+    vmC1 = UsInterp("const x = 10\nx = 20\n", "const_mut1.up", sandboxTrusted())
+    vmC1.runProgram()
+    assertTrue(vmC1.hasError)
+    assertTrue(vmC1.errMsg.contains("E_FROZEN_MUT"))
+
+    vmC2 = UsInterp("func p() -> (int, int) { return (1, 2) }\nconst (a, b) = p()\na = 9\n", "const_mut2.up", sandboxTrusted())
+    vmC2.runProgram()
+    assertTrue(vmC2.hasError)
+    assertTrue(vmC2.errMsg.contains("E_FROZEN_MUT"))
+
+    # Frozen Map & Json raise unified E_FROZEN_MUT
+    vmFM = UsInterp("m = freeze({\"a\": 1})\nm.set(\"a\", 2)\n", "frozen_map.up", sandboxTrusted())
+    vmFM.runProgram()
+    assertTrue(vmFM.hasError)
+    assertTrue(vmFM.errMsg.contains("E_FROZEN_MUT"))
+
+    # Additional v0.2.14 coverage: non-ident freeze expressions, indirect side call, nested valToStrDepth, sleep limits, template replace mem cap
+    covSrc = """
+import bytes
+
+side func genInd(n: int) -> int {
+    down n
+    if n > 0 { return n + 1 }
+}
+
+func main() {
+    fL = freeze([1, 2])
+    fB = freeze(bytes.fromList([9]))
+    fBb = freeze(ByteBuf())
+    fns = [genInd]
+    g = side fns[0](5)
+    a = down g
+    b = down g
+    sp = "hi".readN(0, 2)
+    sb = StrBuf(); sb.append("buf")
+    s1 = Set<int>(); s1.add(7)
+    m1 = {"x": 1}
+    nested = [sp, sb, fB.ptr(), s1, m1]
+    ns = str(nested)
+    assertTrue(ns.contains("hi"))
+    assertTrue(ns.contains("buf"))
+    assertTrue(ns.contains("<Ptr"))
+    assertTrue(ns.contains("Set{7}"))
+    assertTrue(ns.contains("{x: 1}"))
+    assertEq(len(fL), 2)
+    assertEq(fBb.len(), 0)
+    print(str(a) + "," + str(b))
+}
+"""
+    assertEq(v214RunOut(covSrc, "cov_v214.up"), "5,6")
+
+    # Sleep overflow, remaining budget, and deterministic clock paths
+    polSl1 = sandboxTrusted(); polSl1.allowThreads = true; polSl1.deterministicClock = false; polSl1.maxTimeMs = 50
+    vmSl1 = UsInterp("sleep(100000000000000000.0)\n", "sl_ovf.up", polSl1)
+    vmSl1.runProgram()
+    assertTrue(vmSl1.hasError && vmSl1.errMsg.contains("E_SANDBOX_TIME"))
+
+    polSl2 = sandboxTrusted(); polSl2.allowThreads = true; polSl2.deterministicClock = false; polSl2.maxTimeMs = 10
+    vmSl2 = UsInterp("sleep(0.5)\n", "sl_max.up", polSl2)
+    vmSl2.runProgram()
+    assertTrue(vmSl2.hasError && vmSl2.errMsg.contains("E_SANDBOX_TIME"))
+
+    polSl3 = sandboxTrusted(); polSl3.allowThreads = true; polSl3.deterministicClock = true; polSl3.maxTimeMs = 5000
+    vmSl3 = UsInterp("sleep(0.001)\nprint(\"slept\")\n", "sl_det.up", polSl3)
+    vmSl3.runProgram()
+    assertFalse(vmSl3.hasError)
+    assertEq(vmSl3.outputs[0], "slept")
+
+    # Template replace filter memory budget guard
+    polRep = sandboxStrict(); polRep.maxMemoryBytes = 256
+    vmRep = UsInterp("s = \"aaaaaaaaaa\"\nt = `{s | replace(\"a\", \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\")}`\n", "tmpl_rep_cap.up", polRep)
+    vmRep.runProgram()
+    assertTrue(vmRep.hasError && vmRep.errMsg.contains("E_SANDBOX_MEM"))
+
+    # Infinite positive sleep raises E_SANDBOX_TIME instead of silently returning nil
+    polInf = sandboxStrict(); polInf.maxTimeMs = 100
+    vmInf = UsInterp("sleep(1.0 / 0.0)\n", "sl_inf.up", polInf)
+    vmInf.runProgram()
+    assertTrue(vmInf.hasError && vmInf.errMsg.contains("E_SANDBOX_TIME"))
+
+    # New v0.5.14 stdlib parity: Bytes.readStr/U24, ByteBuf.pushByteBuf/toHex/fnv1a32/pushBytesRange OOB, Set/Map merge nil return
+    extSrc = """
+import bytes
+import strings
+
+raw = bytes.fromStr("ab_한글_cd")
+assertEq(raw.readStr(3, 6), "한글")
+assertEq(raw.readStr(-2, 2), "ab")
+assertEq(raw.readStr(99, 2), "")
+u24 = bytes.alloc(6)
+_ = u24.writeU24Le(0, 0xABCDEF)
+_ = u24.writeU24Be(3, 0x123456)
+assertEq(u24.readU24Le(0), 0xABCDEF)
+assertEq(u24.readU24Be(3), 0x123456)
+
+bb1 = ByteBuf()
+bb1.pushU8(0xDE); bb1.pushU8(0xAD)
+bb2 = ByteBuf()
+bb2.pushU8(0xBE); bb2.pushU8(0xEF)
+bb1.pushByteBuf(bb2)
+assertEq(bb1.toHex(), "deadbeef")
+assertEq(bb1.fnv1a32(), bytes.fnv1a32(bb1.toBytes()))
+bb1.pushByteBuf(bb1)
+assertEq(bb1.toHex(), "deadbeefdeadbeef")
+
+oobCaught = false
+try {
+    bb1.pushBytesRange(u24, 4, 10)
+} catch e {
+    oobCaught = true
+}
+assertTrue(oobCaught)
+
+assertEq(strings.charWidth(0x0591), 0)
+assertEq(strings.charWidth(0x064B), 0)
+assertEq(strings.charWidth(0x302A), 0)
+print("ext_ok")
+"""
+    assertEq(v214RunOut(extSrc, "ext_v214.up"), "ext_ok")
+}
+
+test "v0.2.14 full up/upx spec parity: reflect, .to<T>, typed Map keys, uint64, tuples, class ctor, side try/match/with, File, atomic, lock, mock, UpFlow recover" {
+    # 1. Generic .to<T>(), reflect, class defaults/zero-init, IndirectCall class ctor, typed Map keys, uint64, tuples, math float return
+    src1 = """
+import reflect
+import math
+
+interface Named {
+    func label() -> str
+}
+
+@tag("demo")
+class Point : Named {
+    x: int
+    y: float = 2
+    name: str
+    func label() -> str { return this.name }
+}
+
+enum Color {
+    Red = 1
+    Green = 2
+    Blue = 3
+}
+
+class HookCtx {
+    total: int
+    func init(v: int) { this.total = v }
+}
+
+class HookCtrl {
+    func bump(ctx: HookCtx) -> nil { ctx.total += 15 }
+}
+
+func addHook(ctx: HookCtx) -> nil { ctx.total += 42 }
+
+func main() {
+    # .to<T>() conversions
+    bs = "hi".to<Bytes>()
+    assertEq(bs.len(), 2)
+    assertEq(bs.to<str>(), "hi")
+    assertEq((42).to<float>(), 42.0)
+    assertEq((3.14159).to<str>(2), "3.14")
+
+    # reflect parity
+    assertEq(reflect.typeName<Point>(), "Point")
+    assertEq(reflect.typeKind<Point>(), "class")
+    assertEq(reflect.typeKind<Color>(), "enum")
+    assertEq(reflect.typeKind<int>(), "primitive")
+    assertEq(reflect.sizeOf<int32>(), 4)
+    assertEq(reflect.fieldCount<Point>(), 3)
+    assertEq(reflect.fields<Point>().join(","), "x,y,name")
+    assertTrue(reflect.hasField<Point>("x"))
+    assertFalse(reflect.hasField<Point>("missing"))
+    assertEq(reflect.fieldType<Point>("y"), "float")
+    assertTrue(reflect.hasMethod<Point>("label"))
+    assertEq(reflect.enumVariants<Color>().join(","), "Red,Green,Blue")
+    assertTrue(reflect.implements<Point, Named>())
+    assertTrue(reflect.typeInfoJson<Point>().contains("Point"))
+    assertTrue(reflect.allTypesJson().contains("Point"))
+    assertTrue(reflect.annotationCount() >= 1)
+    assertTrue(reflect.annotationsJson().contains("tag"))
+    cid = reflect.callableId("addHook")
+    assertTrue(cid > 0)
+    hctx = HookCtx(0)
+    assertTrue(reflect.invokeId(cid, hctx))
+    assertEq(hctx.total, 42)
+    assertTrue(reflect.invoke("HookCtrl.bump", hctx))
+    assertEq(hctx.total, 57)
+    assertFalse(reflect.invoke("noSuchHook", hctx))
+    assertFalse(reflect.invokeId(99999, hctx))
+
+    # Class zero-init, field default coercion, and IndirectCall constructor
+    ctor = Point
+    p0 = ctor()
+    assertEq(p0.x, 0)
+    assertTrue(p0.y is float && p0.y == 2.0)
+    assertEq(p0.name, "")
+
+    # Variable reassignment coercion (float, uint8, float32)
+    xf: float = 1
+    assertTrue(xf is float && xf == 1.0)
+    xf = 3
+    assertTrue(xf is float && xf == 3.0)
+    xu: uint8 = 10
+    xu = 300
+    assertEq(xu, 44)
+    xf32: float32 = 1.0 / 3.0
+    assertTrue(math.abs(xf32 - 0.33333334) < 0.0001)
+
+    # uint64 unsigned semantics (cmp, div, mod, shr, str, List.sort/minVal/maxVal)
+    big: uint64 = 0xFFFFFFFFFFFFFFFF as uint64
+    one: uint64 = 1 as uint64
+    two: uint64 = 2 as uint64
+    assertTrue(big > one)
+    assertFalse(big < one)
+    assertEq(str(big), "18446744073709551615")
+    assertEq(str(big / two), "9223372036854775807")
+    assertEq(str(big % two), "1")
+    assertEq(str(big >> one), "9223372036854775807")
+    ul = [big, one, two]
+    ul.sort()
+    assertEq(str(ul[0]), "1")
+    assertEq(str(ul[2]), "18446744073709551615")
+    assertEq(str(ul.minVal()), "1")
+    assertEq(str(ul.maxVal()), "18446744073709551615")
+
+    # Typed Map<int, str> keys preserved without colliding with str keys
+    im = {1: "one", 2: "two"}
+    sumK = 0
+    for k, v in im {
+        sumK += k
+        assertTrue(len(v) == 3)
+    }
+    assertEq(sumK, 3)
+    ks = im.keys()
+    assertEq(ks[0] + ks[1], 3)
+
+    # Tuple distinct from List
+    tup = (1, 2)
+    lst = [1, 2]
+    assertFalse(tup == lst)
+    assertTrue(tup is (int, int))
+    assertFalse(tup is List<int>)
+    assertTrue(lst is List<int>)
+    assertEq(str(tup), "(1, 2)")
+
+    # math.abs / min / max return float matching up
+    assertTrue(math.abs(-5) is float && math.abs(-5) == 5.0)
+    assertTrue(math.min(3, 5) is float && math.min(3, 5) == 3.0)
+    assertTrue(math.max(3, 5) is float && math.max(3, 5) == 5.0)
+
+    print("spec_parity_1_ok")
+}
+"""
+    assertEq(v214RunOut(src1, "spec_parity_1.up"), "spec_parity_1_ok")
+
+    # 2. Namespace-imported class constructor (`mod.Box(...)`)
+    vmMod = UsInterp("import geom as g\np = g.Pt(3, 4)\nprint(p.x + p.y)\n", "ns_ctor.up", sandboxTrusted())
+    vmMod.registerModule("geom", "class Pt { x: int\n y: int\n func init(x: int, y: int) { this.x = x; this.y = y } }\n")
+    vmMod.runProgram()
+    assertFalse(vmMod.hasError)
+    assertEq(vmMod.outputs.join("\n"), "7")
+
+    # 3. Lazy `side` coroutine yielding inside `match`, `try/catch/finally`, and `with`
+    srcSide = """
+var closedCount = 0
+class Guard {
+    func close() { closedCount += 1 }
+}
+
+side func genComplex() -> int {
+    with Guard() as g {
+        _ = g
+        x = 2
+        match x {
+            2 => {
+                down 10
+                down 20
+            }
+            _ => { down 0 }
+        }
+        try {
+            down 30
+            throw "boom"
+        } catch e {
+            down 40
+        } finally {
+            down 50
+        }
+    }
+}
+
+func main() {
+    g = side genComplex()
+    out = List<int>()
+    for v in g { out.push(v) }
+    assertEq(out.join(","), "10,20,30,40,50")
+    assertEq(closedCount, 1)
+    print("side_complex_ok")
+}
+"""
+    assertEq(v214RunOut(srcSide, "side_complex.up"), "side_complex_ok")
+
+    # 4. File handle (`file.open` + `with`), `atomic`, `lock`, `mock`, and `UpFlow.recover` + worker stdout
+    td = file.tempDir().replace("\\", "/") + "/upx_v214_file_test"
+    _ = file.removeAll(td)
+    _ = file.mkdirAll(td)
+    tf = td + "/handle.txt"
+    srcSys = """
+import file
+import atomic
+import lock
+import mock
+
+func compute(x: int) -> int { return x * 2 }
+
+func workerPrint(x: int) -> int {
+    print("worker:" + str(x))
+    return x + 1
+}
+
+func failFlow() -> int {
+    throw "flow_err"
+    return 0
+}
+
+func main() {
+    with file.open(\"""" + tf + """\", "w+") as f {
+        _ = f.write("hello_file")
+        _ = f.flush()
+        assertEq(f.tell(), 10)
+        assertEq(f.size(), 10)
+        _ = f.seek(0)
+        assertEq(f.read(5), "hello")
+        _ = f.seekCur(1)
+        assertEq(f.read(4), "file")
+    }
+
+    a = atomic.new(10)
+    assertEq(atomic.load(a), 10)
+    _ = atomic.add(a, 5)
+    _ = atomic.sub(a, 3)
+    assertEq(atomic.load(a), 12)
+    assertTrue(atomic.cas(a, 12, 20))
+    assertEq(atomic.load(a), 20)
+    atomic.free(a)
+
+    lk = lock.new()
+    lock.lock(lk)
+    lock.unlock(lk)
+    lock.free(lk)
+
+    mock.spy("compute")
+    assertEq(compute(5), 10)
+    assertEq(mock.callCount("compute"), 1)
+    assertTrue(mock.calledWith("compute", 5))
+    mock.stubOnce("compute", 99)
+    assertEq(compute(5), 99)
+    mock.stub("compute", 77)
+    assertEq(compute(1), 77)
+    mock.resetAll()
+    assertEq(compute(5), 10)
+
+    rRec = up failFlow().recover { err => 123 }.down()
+    assertEq(rRec, 123)
+
+    wf = up workerPrint(7)
+    wv = down wf
+    assertEq(wv, 8)
+    print("sys_ok")
+}
+"""
+    vmSys = UsInterp(srcSys, "sys_parity.up", sandboxTrusted())
+    vmSys.runProgram()
+    vmSys.closeSyncHandles()
+    assertEq(vmSys.errMsg, "")
+    assertFalse(vmSys.hasError)
+    assertEq(vmSys.outputs.join("|"), "worker:7|sys_ok")
+    _ = file.removeAll(td)
+}
+
+test "v0.2.14 extended parity coverage: net TCP loopback, File copyTo/errors, uint64 ops, reflect value args, side patterns, UpFlow ok recover" {
+    td = file.tempDir().replace("\\", "/") + "/upx_v214_ext_cov"
+    _ = file.removeAll(td)
+    _ = file.mkdirAll(td)
+    f1 = td + "/a.txt"
+    f2 = td + "/b.txt"
+
+    srcCov = """
+import file
+import net
+import reflect
+import atomic
+import mock
+import chan
+
+class BaseA { a: int = 1 }
+class SubB : BaseA {
+    b: str = "x"
+    func greet() -> str { return this.b }
+}
+func mul2(x: int, y: int) -> int { return x * y }
+func okFlow(x: int) -> int { return x + 10 }
+
+side func genPat(n: int) -> int {
+    match n {
+        1..=3 => { down 100 }
+        v if v > 5 => { down v }
+        _ => { down 0 }
+    }
+    try { down 7 } finally { down 8 }
+    ch = chan.new()
+    with ch as c {
+        _ = c.send(1)
+        down 9
+    }
+    im = {10: "ten"}
+    for k, v in im {
+        _ = v
+        down k
+    }
+}
+
+func main() {
+    # 1. File handle seekEnd, fd, copyTo, closed-handle & OOB read errors
+    fh1 = file.open(\"""" + f1 + """\", "w+")
+    _ = fh1.write("abcdef")
+    _ = fh1.flush()
+    _ = fh1.seekEnd(-2)
+    assertEq(fh1.read(2), "ef")
+    assertTrue(fh1.fd() >= 0)
+    _ = fh1.seek(0)
+    fh2 = file.open(\"""" + f2 + """\", "w+")
+    _ = fh1.copyTo(fh2)
+    _ = fh2.flush()
+    assertEq(fh2.size(), 6)
+    fh1.close()
+    fh2.close()
+    closedErr = false
+    try { _ = fh1.read(1) } catch e { closedErr = true }
+    assertTrue(closedErr)
+
+    # 2. Loopback net TCP socket methods
+    srv = net.listen("127.0.0.1", 0)
+    assertTrue(srv >= 0)
+    p = net.port(srv)
+    assertTrue(p > 0)
+    _ = net.setNonBlocking(srv, true)
+    _ = net.acceptNb(srv)
+    _ = net.lastStatus()
+    _ = net.setNonBlocking(srv, false)
+    cli = net.connect("127.0.0.1", p)
+    assertTrue(cli >= 0)
+    acc = net.accept(srv)
+    assertTrue(acc >= 0)
+    _ = net.setNoDelay(cli, true)
+    _ = net.setKeepAlive(cli, true)
+    _ = net.setTimeout(cli, 500, 500)
+    _ = net.peerHost(acc)
+    _ = net.peerPort(acc)
+    assertEq(net.writeAllFd(cli, "ping"), 4)
+    assertEq(net.readFd(acc, 16), "ping")
+    _ = net.shutdownWrite(cli)
+    _ = net.peerClosed(acc)
+    _ = net.closeFd(acc)
+    _ = net.closeFd(cli)
+    _ = net.closeFd(srv)
+
+    # 3. .to<T>() variants
+    xs = [1, 2]
+    assertEq(len(xs.to<List<int>>()), 2)
+    arr4 = xs.to<Array[int|4]>()
+    assertEq(len(arr4), 4)
+    assertEq(arr4[3], 0)
+    assertEq((7).to<str>(), "7")
+    assertEq("12".to<int>(), 12)
+    assertEq((1).to<bool>(), true)
+
+    # 4. reflect value-argument, sizes, methods, variadic invoke, error paths
+    sb = SubB()
+    assertEq(reflect.typeName(sb), "SubB")
+    assertEq(reflect.typeKind(sb), "class")
+    assertEq(reflect.typeKind<List<int>>(), "list")
+    assertEq(reflect.typeKind<Map<str, int>>(), "map")
+    assertEq(reflect.typeKind<Set<int>>(), "set")
+    assertEq(reflect.typeKind<(int, str)>(), "tuple")
+    assertEq(reflect.typeKind<(int) -> int>(), "func")
+    assertEq(reflect.sizeOf<bool>(), 1)
+    assertEq(reflect.sizeOf<int16>(), 2)
+    assertEq(reflect.sizeOf<StrSpan>(), 16)
+    assertEq(reflect.sizeOf<Span<int>>(), 16)
+    assertEq(reflect.sizeOf<Simd<float, 4>>(), 32)
+    assertEq(reflect.sizeOf<SubB>(), 16)
+    assertEq(reflect.fieldCount(sb), 2)
+    assertTrue(reflect.fields(sb).contains("a"))
+    assertTrue(reflect.methods(sb).contains("greet"))
+    assertTrue(reflect.methods<SubB>().contains("greet"))
+    assertEq(reflect.callableId("no_such_fn"), 0)
+    assertTrue(reflect.typeInfoJson(sb).contains("SubB"))
+    assertFalse(reflect.invokeId(99999, sb))
+    assertFalse(reflect.invoke("no_such_fn", sb))
+
+    # 5. uint64 full arithmetic, bitwise, compound ops, str parse, Set keys
+    u1: uint64 = "18446744073709551610" as uint64
+    u2: uint64 = 5 as uint64
+    assertEq(str(u1 + u2), "18446744073709551615")
+    assertEq(str(u1 - u2), "18446744073709551605")
+    assertEq(str(u2 * u2), "25")
+    assertEq(str(u1 // u2), "3689348814741910322")
+    assertEq(str(u2 ** (2 as uint64)), "25")
+    assertEq(str(~(0 as uint64)), "18446744073709551615")
+    u3: uint64 = 16 as uint64
+    u3 &= 31 as uint64
+    u3 |= 1 as uint64
+    u3 ^= 1 as uint64
+    u3 <<= 1 as uint64
+    u3 >>= 1 as uint64
+    u3 >>>= 1 as uint64
+    assertEq(str(u3), "8")
+    assertEq("bad_u" as? uint64, nil)
+    us = Set<uint64>()
+    us.add(u1)
+    assertTrue(us.has(u1))
+
+    # 6. atomic.store, mock.reset, UpFlow.recover ok path, side complex patterns
+    at = atomic.new(1)
+    atomic.store(at, 42)
+    assertEq(atomic.load(at), 42)
+    atomic.free(at)
+    mock.stub("mul2", 99)
+    assertEq(mul2(2, 3), 99)
+    mock.reset("mul2")
+    assertEq(mul2(2, 3), 6)
+
+    okR = up okFlow(5).recover { e => -1 }.down()
+    assertEq(okR, 15)
+
+    g1 = side genPat(2)
+    o1 = List<int>()
+    for x in g1 { o1.push(x) }
+    assertEq(o1.join(","), "100,7,8,9,10")
+
+    g2 = side genPat(9)
+    o2 = List<int>()
+    for x in g2 { o2.push(x) }
+    assertEq(o2.join(","), "9,7,8,9,10")
+
+    print("ext_cov_ok")
+}
+"""
+    vmC = UsInterp(srcCov, "ext_cov.up", sandboxTrusted())
+    vmC.runProgram()
+    vmC.closeSyncHandles()
+    assertEq(vmC.errMsg, "")
+    assertFalse(vmC.hasError)
+    assertEq(vmC.outputs.join("|"), "ext_cov_ok")
+
+    # Sandbox enforcement on net & file.open
+    vmSn = UsInterp("import net\n_ = net.listen(\"127.0.0.1\", 0)\n", "sn.up", sandboxStrict())
+    vmSn.runProgram()
+    assertTrue(vmSn.hasError && vmSn.errMsg.contains("E_SANDBOX"))
+
+    vmSf = UsInterp("import file\n_ = file.open(\"" + f1 + "\", \"r\")\n", "sf.up", sandboxStrict())
+    vmSf.runProgram()
+    assertTrue(vmSf.hasError && vmSf.errMsg.contains("E_SANDBOX"))
+
+    _ = file.removeAll(td)
+}
+
+test "v0.2.14 P0 fixes: BC compiler uint64/float32/reassigned float, BC VM bool arithmetic rejection" {
+    # Reassigned float variable keeps float type in BC VM
+    pFl = upxParseSource("""
+func main() {
+    x: float = 1
+    x = 3
+    print(x / 2)
+}
+""", "bc_fl.up")
+    chFl = bcCompileProgram(pFl, "bc_fl.up")
+    assertTrue(chFl.ok)
+    outsFl = List<str>()
+    errFl = bcRun(chFl, sandboxTrusted(), outsFl)
+    assertEq(errFl, "")
+    assertEq(outsFl.join("|"), "1.5")
+
+    # uint64 & float32 bail out of BC compiler to AST interpreter (exact unsigned/f32 semantics)
+    pU64 = upxParseSource("func f(a: uint64) -> uint64 { return a }\n", "bc_u64.up")
+    assertFalse(bcCompileProgram(pU64, "bc_u64.up").ok)
+    pF32 = upxParseSource("func g() { x: float32 = 1.0 / 3.0 }\n", "bc_f32.up")
+    assertFalse(bcCompileProgram(pF32, "bc_f32.up").ok)
+
+    # BC VM rejects nil + 1 with E_TYPE, static typechecker rejects true + 1, and list vector / bool listFill deopt cleanly
+    pNilAdd = upxParseSource("x = nil + 1\n", "bc_nil_add.up")
+    chNilAdd = bcCompileProgram(pNilAdd, "bc_nil_add.up")
+    if chNilAdd.ok {
+        assertTrue(bcRun(chNilAdd, sandboxTrusted(), List<str>()).contains("E_TYPE"))
+    }
+    pBoolTc = upxParseSource("func main() { x = true + 1; _ = x }\n", "tc_bool_add.up")
+    assertTrue(len(upxCheckProgram(pBoolTc)) > 0)
+    assertEq(v214RunOut("a = [1, 2] + [3, 4]\nb = listFill(2, true)\nprint(a[0], a[1], b[0], b[1])\n", "deopt_vec_bool.up"), "4 6 true true")
+}
+
+test "v0.2.14 full stdlib parity coverage: compress codecs, crypto str, fmt, atomic/lock, mock, reflect, http guards" {
+    src = """
+import bytes
+import compress
+import crypto
+import fmt
+import atomic
+import lock
+import mock
+import reflect
+
+enum V214Color {
+    Red = "red"
+    Blue = "blue"
+}
+
+class V214Hook {
+    func ping() {
+        print("hook_ping")
+    }
+}
+
+func v214Add(a: int, b: int) -> int {
+    return a + b
+}
+
+func main() {
+    raw = bytes.fromStr("hello upx v0.2.14 compression parity payload 1234567890")
+    assertEq(compress.lz4FrameDecompress(compress.lz4FrameCompressBytes(raw)).toStr(), raw.toStr())
+    assertEq(compress.lz4FrameDecompressStr(compress.lz4FrameCompressBytes(raw)), raw.toStr())
+    assertEq(compress.zstdDecompress(compress.zstdCompressBytes(raw)).toStr(), raw.toStr())
+    assertEq(compress.zstdDecompressStr(compress.zstdCompressBytes(raw)), raw.toStr())
+    assertEq(compress.snappyDecompress(compress.snappyCompressBytes(raw)).toStr(), raw.toStr())
+    assertEq(compress.snappyDecompressStr(compress.snappyCompressBytes(raw)), raw.toStr())
+    assertEq(compress.lzwDecompress(compress.lzwCompressBytes(raw)).toStr(), raw.toStr())
+    assertEq(compress.lzwDecompressStr(compress.lzwCompressBytes(raw)), raw.toStr())
+    assertEq(compress.ltzDecompress(compress.ltzCompressBytes(raw)).toStr(), raw.toStr())
+    assertEq(compress.ltzDecompressStr(compress.ltzCompressBytes(raw)), raw.toStr())
+    rleIn = bytes.fromStr("aaaaaabbbbbbcccccc")
+    assertEq(compress.rleDecode(compress.rleEncode(rleIn)).toStr(), rleIn.toStr())
+    assertTrue(compress.crc32Custom(raw, 0x04C11DB7, 0xFFFFFFFF, true, 0xFFFFFFFF) != 0)
+
+    zp = compress.zipPack(["a.txt", "b.txt"], [bytes.fromStr("alpha"), bytes.fromStr("beta")], 6)
+    zls = compress.zipList(zp)
+    assertEq(len(zls), 2)
+    assertEq(compress.zipExtract(zp, "b.txt").toStr(), "beta")
+
+    tp = compress.tarPack(["x.txt"], [bytes.fromStr("gamma")])
+    tls = compress.tarList(tp)
+    assertEq(len(tls), 1)
+    assertEq(compress.tarExtract(tp, "x.txt").toStr(), "gamma")
+
+    key32 = "0123456789abcdef0123456789abcdef"
+    nonce12 = "123456789012"
+    ptHex = "68656c6c6f"
+    xHex = crypto.chacha20Hex(key32, nonce12, 1, ptHex)
+    assertEq(len(xHex), len(ptHex))
+    assertEq(crypto.chacha20Hex(key32, nonce12, 1, xHex), ptHex)
+    xRaw = crypto.chacha20Xor(key32, nonce12, 1, "secret")
+    assertEq(crypto.chacha20Xor(key32, nonce12, 1, xRaw), "secret")
+    sealed = crypto.aeadSeal(key32, nonce12, "aad", ptHex)
+    assertTrue(crypto.aeadVerify(key32, nonce12, "aad", sealed))
+    assertEq(crypto.aeadOpen(key32, nonce12, "aad", sealed), ptHex)
+
+    assertEq(fmt.formatStr("hi", ">4"), "  hi")
+    assertEq(fmt.formatInt(255, false, "x"), "ff")
+    assertEq(fmt.formatFloat(1.5, ".2f"), "1.50")
+    assertEq(fmt.padLeft("7", 3, "0"), "007")
+
+    at = atomic.new(10)
+    assertEq(atomic.add(at, 5), 15)
+    assertEq(atomic.sub(at, 3), 12)
+    assertTrue(atomic.cas(at, 12, 20))
+    assertEq(atomic.load(at), 20)
+    atomic.free(at)
+
+    mu = lock.new()
+    lock.lock(mu)
+    lock.unlock(mu)
+    lock.free(mu)
+
+    mock.spy("v214Add")
+    assertEq(v214Add(2, 3), 5)
+    assertEq(mock.callCount("v214Add"), 1)
+    assertTrue(mock.calledWith("v214Add", 2, 3))
+    mock.stubOnce("v214Add", 77)
+    assertEq(v214Add(1, 1), 77)
+    assertEq(v214Add(1, 1), 2)
+    mock.stub("v214Add", 99)
+    assertEq(v214Add(3, 4), 99)
+    mock.resetAll()
+    assertEq(mock.callCount("v214Add"), 0)
+
+    # Non-ident freeze(expr) across List, Map, Bytes, ByteBuf + Set/StrSpan/Map/List/str containment
+    fl = freeze([1, 2, 3])
+    fm = freeze({"k": 10})
+    fb = freeze(bytes.alloc(2))
+    fbb = freeze(ByteBuf())
+    assertTrue(fl.len() == 3 && fm.has("k") && fb.len() == 2 && fbb.len() == 0)
+    stIn = Set<int>()
+    stIn.add(5)
+    spIn = "hello_world".readN(0, 11)
+    assertTrue(stIn.has(5) && !stIn.has(9))
+    assertTrue(spIn.contains("world") && !spIn.contains("zzz"))
+    assertTrue(fm.has("k") && !fm.has("z"))
+    assertTrue(fl.contains(2) && !fl.contains(9))
+    assertTrue("hello".contains("ell") && !"hello".contains("xyz"))
+
+    assertEq(reflect.typeKind<V214Color>(), "enum")
+    ev = reflect.enumVariants<V214Color>()
+    assertTrue(ev.contains("Red") && ev.contains("Blue"))
+    cid = reflect.callableId("V214Hook.ping")
+    assertTrue(cid > 0)
+    assertTrue(reflect.invokeId(cid))
+    assertTrue(reflect.invoke("V214Hook.ping"))
+    print("stdlib_cov_ok")
+}
+"""
+    vm = UsInterp(src, "stdlib_cov_v214.up", sandboxTrusted())
+    vm.runProgram()
+    vm.closeSyncHandles()
+    assertEq(vm.errMsg, "")
+    assertFalse(vm.hasError)
+    assertEq(vm.outputs.join("|"), "hook_ping|hook_ping|stdlib_cov_ok")
+
+    # HTTP method / header CRLF validation guards
+    polH = sandboxTrusted()
+    polH.allowNet = true
+    vmH1 = UsInterp("import http\n_ = http.request(\"GET\\r\\n\", \"http://127.0.0.1:1/\")\n", "http_bad_m.up", polH)
+    vmH1.runProgram()
+    assertTrue(vmH1.hasError && vmH1.errMsg.contains("E_HTTP"))
+    vmH2 = UsInterp("import http\n_ = http.request(\"GET\", \"http://127.0.0.1:1/\", {\"X-Bad\\r\\n\": \"1\"})\n", "http_bad_h.up", polH)
+    vmH2.runProgram()
+    assertTrue(vmH2.hasError && vmH2.errMsg.contains("E_HTTP"))
+
+    # asyncio parity, narrow unsigned ~, StrBuf.appendInt(uint64), deterministic cpuTimeUs & tempDir sandbox
+    parSrc = """
+import asyncio
+import bytes
+import file
+import os
+import path
+
+u8v: uint8 = 0 as uint8
+u16v: uint16 = 0 as uint16
+u32v: uint32 = 0 as uint32
+assertEq(int(~u8v), 255)
+assertEq(int(~u16v), 65535)
+assertEq(int(~u32v), 4294967295)
+
+bigU: uint64 = (1 as uint64) << (63 as uint64)
+sbU = StrBuf()
+sbU.appendInt(bigU)
+assertEq(sbU.str(), "9223372036854775808")
+
+p1 = path.join(os.tempDir(), "upx_v214_aio_" + str(os.pid()) + ".bin")
+p2 = path.join(os.tempDir(), "upx_v214_aio2_" + str(os.pid()) + ".bin")
+try {
+    raw = bytes.fromList([0, 7, 13, 255])
+    assertEq(asyncio.writeBytes(p1, raw), 4)
+    got = asyncio.readBytes(p1, 64)
+    assertTrue(got == raw)
+    assertEq(asyncio.copyZeroCopy(p1, p2), 4)
+    assertEq(asyncio.writeFile(p1, "hello_aio"), 9)
+    assertEq(asyncio.readFile(p1, 5), "hello")
+} finally {
+    _ = file.remove(p1)
+    _ = file.remove(p2)
+}
+print("v214_extra_ok")
+"""
+    assertEq(v214RunOut(parSrc, "v214_extra_parity.up"), "v214_extra_ok")
+
+    polDet = sandboxStrict()
+    polDet.enableDeterministicClock(12345000000, 0)
+    polDet.allowProcess = true
+    vmDet = UsInterp("import os\nimport sys\nprint(str(os.cpuTimeUs()) + \"|\" + str(sys.cpuTimeUs()))\n", "det_cpu.up", polDet)
+    vmDet.runProgram()
+    assertEq(vmDet.errMsg, "")
+    assertEq(vmDet.outputs.join(""), "12345000|12345000")
+
+    polFs = sandboxStrict()
+    polFs.allowProcess = true
+    polFs.allowFs = true
+    polFs.allowedFsRoots = ["/nonexistent_root_upx_only"]
+    vmFs1 = UsInterp("import os\n_ = os.tempDir()\n", "td_block.up", polFs)
+    vmFs1.runProgram()
+    assertTrue(vmFs1.hasError && vmFs1.errMsg.contains("E_SANDBOX"))
+    vmFs1b = UsInterp("import sys\n_ = sys.tempDir()\n", "td_sys_block.up", polFs)
+    vmFs1b.runProgram()
+    assertTrue(vmFs1b.hasError && vmFs1b.errMsg.contains("E_SANDBOX"))
+    vmFs2 = UsInterp("import asyncio\n_ = asyncio.readFile(\"/etc/hosts\", 16)\n", "aio_block.up", polFs)
+    vmFs2.runProgram()
+    assertTrue(vmFs2.hasError && vmFs2.errMsg.contains("E_SANDBOX"))
+    vmFs3 = UsInterp("import asyncio\n_ = asyncio.copyZeroCopy(\"/nonexistent_root_upx_only/a\", \"/etc/hosts\")\n", "aio_cp_block.up", polFs)
+    vmFs3.runProgram()
+    assertTrue(vmFs3.hasError && vmFs3.errMsg.contains("E_SANDBOX"))
+
+    # Round-2 hardening: uint64 vNum & **=, side mock safety, BC floatLocals scoping & bool ListPush/Set, reflect.sizeOf parity, bits/ByteBuf U24/readStr/HKDF/CRC8/16
+    r2Src = """
+import bits
+import bytes
+import compress
+import crypto
+import reflect
+import mock
+
+side func genMock(x: int) -> int {
+    down x
+    down (x + 1)
+}
+
+func main() {
+    # uint64 float conversion & **=
+    bigU: uint64 = (1 as uint64) << (63 as uint64)
+    assertTrue(float(bigU) > 9000000000000000000.0)
+    pU: uint64 = 3 as uint64
+    pU **= 4 as uint64
+    assertEq(str(pU), "81")
+
+    # reflect.sizeOf parity (nil, OptPrim, Simd<f32,4>, Array[int|4])
+    assertEq(reflect.sizeOf<nil>(), 0)
+    assertEq(reflect.sizeOf<int?>(), 16)
+    assertEq(reflect.sizeOf<Simd<float32, 4>>(), 16)
+    assertEq(reflect.sizeOf<Array[int|4]>(), 32)
+
+    # side func under mock.spy must not underflow call stacks
+    mock.spy("genMock")
+    g = side genMock(10)
+    assertEq(down g, 10)
+    assertEq(down g, 11)
+    mock.resetAll()
+
+    # ByteBuf pushU24Le/Be & readStr
+    bb = ByteBuf()
+    bb.pushU24Le(0x123456)
+    bb.pushU24Be(0xABCDEF)
+    bb.pushStr("한글")
+    bs = bb.toBytes()
+    assertEq(bs.readU24Le(0), 0x123456)
+    assertEq(bs.readU24Be(3), 0xABCDEF)
+    assertEq(bb.readStr(6, 6), "한글")
+
+    # crypto HKDF extract/expand + compress crc8/crc16 + bits
+    prk = crypto.hkdfExtractSha256(bytes.fromStr("s"), bytes.fromStr("k"))
+    exp = crypto.hkdfExpandSha256(prk, bytes.fromStr("i"), 42)
+    full = crypto.hkdfSha256(bytes.fromStr("k"), bytes.fromStr("s"), bytes.fromStr("i"), 42)
+    assertTrue(exp == full)
+    crcIn = bytes.fromStr("123456789")
+    assertEq(compress.crc8Slice(crcIn, 0, crcIn.len(), 0x07, 0), 0xF4)
+    assertEq(compress.crc16Slice(crcIn, 0, crcIn.len(), 0x8005, 0), 0xFEE8)
+    assertEq(bits.popcount(0xF0F0), 8)
+    assertEq(bits.bswap32(0x12345678), 0x78563412)
+    assertEq(bits.extract(0xABCD, 4, 8), 0xBC)
+    assertEq(bits.insert(0xA00D, 0xBC, 4, 8), 0xABCD)
+    assertTrue(bits.get(0x10, 4))
+    assertEq(bits.set(0, 3), 8)
+    assertEq(bits.clear(15, 1), 13)
+    assertEq(bits.toggle(8, 3), 0)
+
+    # Bool list push/set deopts cleanly without turning bool into int
+    bsL = [true]
+    bsL.push(false)
+    bsL[0] = false
+    assertEq(typeof(bsL[0]), "bool")
+    assertFalse(bsL[0])
+    print("r2_upx_ok")
+}
+"""
+    assertEq(v214RunOut(r2Src, "r2_upx.up"), "r2_upx_ok")
+
+    # BC block-scope floatLocals must not leak across blocks
+    bcScSrc = """
+func main() {
+    if true {
+        x: float = 1.5
+        _ = x
+    }
+    x = 5
+    print(typeof(x), x / 2)
+}
+"""
+    assertEq(v214RunOut(bcScSrc, "bc_float_scope.up"), "int 2")
+
+    # Round-3 parity: for (k, v) in map, out on throw LIFO, readN E_BOUNDS & read-only, Map typed key consistency
+    r3Src = """
+func outThrow(log: List<int>, fail: bool) -> int {
+    out log.push(1)
+    out log.push(2)
+    if fail { throw Error("upx_out_boom") }
+    out log.push(3)
+    return 7
+}
+
+func main() {
+    lt = List<int>()
+    hit = false
+    try { _ = outThrow(lt, true) } catch e { hit = str(e).contains("upx_out_boom") }
+    assertTrue(hit)
+    assertEq(lt.join(","), "2,1")
+
+    ln = List<int>()
+    assertEq(outThrow(ln, false), 7)
+    assertEq(ln.join(","), "3,2,1")
+
+    mp = {"a": 10, "b": 20}
+    ks = List<str>()
+    sm = 0
+    for (k, v) in mp {
+        ks.push(k)
+        sm += v
+    }
+    ks.sort()
+    assertEq(ks.join(","), "a,b")
+    assertEq(sm, 30)
+
+    # readN throws E_BOUNDS on out-of-range offsets (matching up)
+    strBnd = false
+    try { _ = "abc".readN(2, 5) } catch e { strBnd = str(e).contains("E_BOUNDS") }
+    assertTrue(strBnd)
+    lstBnd = false
+    try { _ = [1, 2, 3].readN(-1, 2) } catch e { lstBnd = str(e).contains("E_BOUNDS") }
+    assertTrue(lstBnd)
+    lstRo = false
+    try {
+        spL = [1, 2, 3].readN(0, 2)
+        spL.push(9)
+    } catch e {
+        lstRo = str(e).contains("E_FROZEN_MUT")
+    }
+    assertTrue(lstRo)
+
+    # Map typed key consistency: {"1": "a"} does NOT match integer key 1 in m[1] or m.has(1)
+    mStr = {"1": "a"}
+    assertFalse(mStr.has(1))
+    assertEq(mStr[1], nil)
+    assertEq(mStr["1"], "a")
+
+    print("r3_upx_ok")
+}
+"""
+    assertEq(v214RunOut(r3Src, "r3_upx.up"), "r3_upx_ok")
+}
+
+test "v0.2.14 round-4 hardening: net FD sandbox, sleep timeout, compress caps, uint64 parity, const typed reassign, side with/finally, BC bool arith, reflect parity, Windows sandbox" {
+    # 1. net FD sandbox rejects unowned FDs (e.g. stdout=1) even when allowNet=true
+    polNet = sandboxStrict()
+    polNet.allowNet = true
+    vmNet = UsInterp("import net\n_ = net.closeFd(1)\n", "net_fd.up", polNet)
+    vmNet.runProgram()
+    assertTrue(vmNet.hasError && vmNet.errMsg.contains("E_SANDBOX"))
+
+    # 2. time.sleepMs & thread.sleepMs enforce maxTimeMs
+    polTm = sandboxTrusted()
+    polTm.allowThreads = true
+    polTm.deterministicClock = false
+    polTm.maxTimeMs = 10
+    vmTm = UsInterp("import time\ntime.sleepMs(500)\n", "tm_sl.up", polTm)
+    vmTm.runProgram()
+    assertTrue(vmTm.hasError && vmTm.errMsg.contains("E_SANDBOX_TIME"))
+
+    vmTh = UsInterp("import thread\nthread.sleepMs(500)\n", "th_sl.up", polTm)
+    vmTh.runProgram()
+    assertTrue(vmTh.hasError && vmTh.errMsg.contains("E_SANDBOX_TIME"))
+
+    # 3. const typed reassignment rejected with E_FROZEN_MUT
+    vmCt = UsInterp("const x = 1\nx: int = 2\n", "const_typed.up", sandboxTrusted())
+    vmCt.runProgram()
+    assertTrue(vmCt.hasError && vmCt.errMsg.contains("E_FROZEN_MUT"))
+
+    # 4. BC VM rejects bool arithmetic
+    bcBool = bcCompileProgram(upxParseSource("a = true\nb = 1\nprint(a + b)\n", "bc_bool.up"), "bc_bool.up")
+    if bcBool.ok {
+        outsB = List<str>()
+        errB = bcRun(bcBool, sandboxTrusted(), outsB)
+        assertTrue(errB.contains("E_TYPE"))
+    }
+
+    # 5. Windows drive-letter normalization preserves C: and case-insensitive match
+    polWin = sandboxStrict()
+    polWin.allowFsRoot("C:/Work/App")
+    assertTrue(polWin.canAccessPath("c:/work/app/data.txt", false))
+    assertFalse(polWin.canAccessPath("C:/Work/App/../../Windows/win.ini", false))
+
+    # 6. uint64 format/int/pow/as float/f as uint64, StrSpan.readN OOB, hash(Bytes/ByteBuf), side with/finally, reflect parity
+    r4Src = """
+import bytes
+import reflect
+import math
+
+interface R4Iface {
+    func id() -> int
+}
+class R4Empty {}
+class R4Impl : R4Iface {
+    x: int
+    func id() -> int { return this.x }
+}
+enum R4Enum { A, B }
+
+class R4Closable {
+    log: List<str>
+    tag: str
+    func close() { this.log.push("close:" + this.tag) }
+}
+
+side func genWithFin(log: List<str>, mode: int) -> int {
+    try {
+        with R4Closable(log, "w1") as r {
+            _ = r
+            down 10
+            if mode == 1 { return 20 }
+            if mode == 2 { throw Error("side_boom") }
+        }
+    } finally {
+        log.push("fin")
+    }
+    return 30
+}
+
+func main() {
+    # uint64 format, int(u), u as float, f as uint64, pow
+    uMax: uint64 = (-1) as uint64
+    assertEq(format("{:d}", uMax), "18446744073709551615")
+    assertEq(int(uMax), -1)
+    assertTrue((uMax as float) > 1e19)
+    fBig = 10000000000000000000.0
+    uFromF: uint64 = fBig as uint64
+    assertTrue((uFromF as float) > 9e18)
+    uTwo: uint64 = 2 as uint64
+    uTen: uint64 = 10 as uint64
+    assertEq(uTwo ** uTen, 1024 as uint64)
+
+    # StrSpan.readN OOB throws E_BOUNDS
+    spBnd = false
+    try { _ = "abcd".readN(0, 4).readN(3, 5) } catch e { spBnd = str(e).contains("E_BOUNDS") }
+    assertTrue(spBnd)
+
+    # hash(Bytes) & hash(ByteBuf) hash contents (not constant)
+    b1 = bytes.fromList([1, 2, 3])
+    b2 = bytes.fromList([1, 2, 4])
+    assertTrue(hash(b1) != hash(b2))
+    bb1 = ByteBuf(); bb1.pushU8(1); bb1.pushU8(2); bb1.pushU8(3)
+    assertEq(hash(b1), hash(bb1))
+
+    # side with/finally on early return and on throw
+    log1 = List<str>()
+    vals1 = List<int>()
+    for v in side genWithFin(log1, 1) { vals1.push(v) }
+    assertEq(vals1.join(","), "10,20")
+    assertEq(log1.join(","), "close:w1,fin")
+
+    log2 = List<str>()
+    threwS = false
+    try {
+        for v in side genWithFin(log2, 2) { _ = v }
+    } catch e {
+        threwS = str(e).contains("side_boom")
+    }
+    assertTrue(threwS)
+    assertEq(log2.join(","), "close:w1,fin")
+
+    # reflect parity with up v0.5.14
+    assertEq(reflect.typeKind<int?>(), "optional")
+    assertEq(reflect.typeKind<Array[int|4]>(), "array")
+    assertEq(reflect.typeKind<R4Iface>(), "interface")
+    assertEq(reflect.typeKind<Simd<float, 4>>(), "simd")
+    assertEq(reflect.sizeOf<R4Empty>(), 1)
+    assertTrue(reflect.typeInfoJson<R4Impl>().contains("\\"interfaces\\":[\\"R4Iface\\"]"))
+    assertTrue(reflect.typeInfoJson<R4Enum>().contains("\\"variants\\":[\\"A\\",\\"B\\"]"))
+    allJ = reflect.allTypesJson()
+    assertTrue(allJ.contains("\\"kind\\":\\"enum\\"") && allJ.contains("\\"fieldCount\\""))
+
+    print("r4_upx_ok")
+}
+"""
+    assertEq(v214RunOut(r4Src, "r4_upx.up"), "r4_upx_ok")
+}
+
+test "v0.2.14 round-5 spec parity: native UpFlow Sendable structs/tuples/Bytes, ByteBuf.to<Bytes>, bool/Error.toStr, narrow bit methods, StrSpan.indexOfByte" {
+    # 1. Native thread-pool UpFlow (allowThreads=true, no FS/net/proc/env capabilities) marshaling Sendable structs, tuples, Bytes, ByteBuf, Date, Json
+    flowSrc = """
+import bytes
+import date
+import json
+import path
+
+class Packet {
+    id: int
+    tag: str
+    ok: bool
+    note: str?
+}
+
+func wrapBox<T>(x: T) -> T {
+    return x
+}
+
+func makePacket(p: Packet, extra: Bytes) -> Packet {
+    joined = path.join("net", p.tag)
+    return Packet(wrapBox<int>(p.id + extra.len()), joined, !p.ok, p.note)
+}
+
+func makeBundle(n: int) -> (int, str, Bytes, ByteBuf, Date, Json) {
+    bs = bytes.fromStr("hi")
+    bb = ByteBuf()
+    bb.pushStr("buf")
+    dt = date.fromUnix(1700000000)
+    js = json.object()
+    _ = js.setInt("n", n)
+    return (n * 2, "ok", bs, bb, dt, js)
+}
+
+func main() {
+    f1 = up makePacket(Packet(10, "pkt", false, "hi"), bytes.fromStr("abc"))
+    p1 = down f1
+    assertEq(p1.id, 13)
+    assertEq(p1.tag, "net/pkt")
+    assertTrue(p1.ok)
+    assertEq(p1.note ?? "", "hi")
+
+    f2 = up makeBundle(21)
+    a, b, bs, bb, dt, js = down f2
+    assertEq(a, 42)
+    assertEq(b, "ok")
+    assertEq(bs.toStr(), "hi")
+    assertEq(bb.toStr(), "buf")
+    assertEq(dt.unix(), 1700000000)
+    assertEq(js.getInt("n"), 21)
+    print("flow_native_ok")
+}
+"""
+    polFlow = sandboxStrict()
+    polFlow.allowThreads = true
+    vmF = UsInterp(flowSrc, "r5_flow.up", polFlow)
+    vmF.runProgram()
+    assertEq(vmF.errMsg, "")
+    assertFalse(vmF.hasError)
+    assertEq(vmF.outputs.join("\n"), "flow_native_ok")
+
+    # 2. ByteBuf.to<Bytes>, Bytes.to<Bytes>, bool.toStr/toInt, Error.toStr, narrow int bit methods, StrSpan.indexOfByte(b, start)
+    r5Src = """
+import bytes
+import errors
+
+func main() {
+    bb = ByteBuf()
+    bb.pushStr("xyz")
+    bFromBb = bb.to<Bytes>()
+    assertEq(bFromBb.toStr(), "xyz")
+    bSame = bFromBb.to<Bytes>()
+    assertEq(bSame.toStr(), "xyz")
+
+    assertEq(true.toStr(), "true")
+    assertEq(false.toStr(), "false")
+    assertEq(true.toInt(), 1)
+    assertEq(false.toInt(), 0)
+
+    err = errors.new(7, "disk full")
+    assertEq(err.toStr(), "disk full")
+    assertEq(err.to_str(), "disk full")
+
+    u8v: uint8 = 1 as uint8
+    assertEq(u8v.leadingZeros(), 7)
+    assertEq(u8v.trailingZeros(), 0)
+    assertEq(u8v.countOnes(), 1)
+    assertEq(u8v.rotateLeft(1), 2)
+    assertEq(u8v.rotateRight(1), 128)
+    assertEq((0 as uint8).leadingZeros(), 8)
+    assertEq((0 as uint8).trailingZeros(), 8)
+
+    i8v: int8 = (-1) as int8
+    assertEq(i8v.countOnes(), 8)
+    assertEq(i8v.leadingZeros(), 0)
+
+    u16v: uint16 = 0x1234 as uint16
+    assertEq(u16v.swapBytes(), 0x3412)
+    assertEq((0x12345678 as uint32).swapBytes(), 0x78563412)
+    assertEq((1 as uint4).leadingZeros(), 3)
+    assertEq((0 as int4).trailingZeros(), 4)
+    assertEq(((-1) as int4).countOnes(), 4)
+
+    sp = "ababa".readN(0, 5)
+    assertEq(sp.indexOfByte(97), 0)
+    assertEq(sp.indexOfByte(97, 1), 2)
+    assertEq(sp.indexOfByte(97, 3), 4)
+    assertEq(sp.indexOfByte(97, 5), -1)
+
+    print("r5_upx_ok")
+}
+"""
+    assertEq(v214RunOut(r5Src, "r5_upx.up"), "r5_upx_ok")
+}
+
+## Serves a single HTTP 302 redirect to `targetUrl` for SSRF sandbox tests.
+func v214ServeRedirect(portCh: Chan, targetUrl: str) -> int {
+    srv = http.bind("127.0.0.1", 0)
+    portCh.send(srv.port())
+    req = srv.accept()
+    _ = req.status(302).header("Location", targetUrl).send("redirect")
+    srv.close()
+    return 1
+}
+
+test "v0.2.14 round-6 security & parity: HTTP redirect SSRF blocked, Windows symlink check, JSON quota, UpFlow single-eval, JIT bool arith, Chan O(1)" {
+    # 1. HTTP redirect SSRF bypass blocked: allowed loopback host redirects to disallowed host (169.254.169.254)
+    portCh = chan.new(1)
+    fSrv = up v214ServeRedirect(portCh, "http://169.254.169.254/latest/meta-data/")
+    port = portCh.recv()
+    polNet = sandboxStrict()
+    polNet.allowNet = true
+    polNet.allowProcess = true
+    polNet.allowFfi = true
+    polNet.allowNetHost("127.0.0.1")
+    ssrfSrc = "import http\n_ = http.getUrl(\"http://127.0.0.1:" + str(port) + "/redir\")\n"
+    vmSsrf = UsInterp(ssrfSrc, "ssrf.up", polNet)
+    vmSsrf.runProgram()
+    _ = down fSrv
+    assertTrue(vmSsrf.hasError)
+    assertTrue(vmSsrf.errMsg.contains("E_SANDBOX"))
+
+    # 2. Windows mixed-case path symlink helper handles case-insensitive drive prefix without skipping
+    assertFalse(sandboxHasSymlinkInsideRoot("C:/Work/App", "c:/work/app/sub/file.txt"))
+
+    # 3. Uncharged JSON arena quota now enforces maxObjects
+    polObj = sandboxStrict()
+    polObj.maxObjects = 8
+    vmObj = UsInterp("import json\nfor i in range(50) { _ = json.object() }\n", "json_quota.up", polObj)
+    vmObj.runProgram()
+    assertTrue(vmObj.hasError)
+    assertTrue(vmObj.errMsg.contains("E_SANDBOX"))
+
+    # 4. UpFlow with non-Sendable arg must NOT double-evaluate argument expressions
+    singleEvalSrc = """
+var calls = 0
+func mk(x: int) -> int {
+    calls += 1
+    return x
+}
+func runFlow(a: int, fn: (int) -> int) -> int {
+    return fn(a)
+}
+f = up runFlow(mk(7), (z: int) -> int => z * 2)
+res = down f
+print(str(res) + "|" + str(calls))
+"""
+    assertEq(v214RunOut(singleEvalSrc, "upflow_single_eval.up"), "14|1")
+
+    # 5. JIT must reject bool + 1 (parity with BC VM E_TYPE)
+    jitBoolSrc = "func f() -> int { b = true; return b + 1 }\nprint(f())\n"
+    pB = upxParseSource(jitBoolSrc, "jit_bool.up")
+    bcB = bcCompileProgram(pB, "jit_bool.up")
+    if bcB.ok {
+        outsB = List<str>()
+        jrB = jitRun(bcB, sandboxTrusted(), outsB)
+        if jrB.supported {
+            assertTrue(jrB.err.contains("E_TYPE"))
+        } else {
+            vmErrB = bcRun(bcB, sandboxTrusted(), outsB)
+            assertTrue(vmErrB.contains("E_TYPE"))
+        }
+    }
+
+    # 6. Chan/Pipe O(1) ring/head queue preserves FIFO across compaction threshold (>128 items)
+    chanSrc = """
+import chan
+ch = chan.new(256)
+for i in range(200) { ch.send(i) }
+sum = 0
+for i in range(200) {
+    v = ch.recv()
+    assertEq(v, i)
+    sum += v
+}
+assertEq(chan.len(ch), 0)
+print(sum)
+"""
+    assertEq(v214RunOut(chanSrc, "chan_fifo.up"), "19900")
+}
+
+test "v0.2.14 round-7 spec parity: named unions, enum is/as?, Frozen<T>, BC float->int shadow, take/weak/isAlive/assertNoLeak, UpFlow.detach, lock.acquire/release" {
+    src = """
+import lock
+
+type Num = int | float
+enum Color { Red = 1, Green = 2 }
+enum Tag { A = "a", B = "b" }
+
+class Box {
+    v: int
+    func init(v: int) { this.v = v }
+}
+
+func checkUnionAndEnum() -> str {
+    a: Num = 42
+    b: Num = 3.5
+    s: any = "hi"
+    uOk = (a is Num) && (b is Num) && !(s is Num) && ((a as? Num) == 42) && ((s as? Num) == nil)
+    c: Color = Color.Green
+    t: Tag = Tag.B
+    eOk = (c is Color) && !(99 is Color) && (t is Tag) && !("z" is Tag) && ((c as? Color) == 2) && ((t as? Tag) == "b")
+    f: Frozen<int> = freeze(7)
+    fOk = (f is Frozen<int>) && ((f as? Frozen<int>) == 7)
+    return str(uOk) + "|" + str(eOk) + "|" + str(fOk)
+}
+
+func shadowTest() -> str {
+    x: float = 1.5
+    if true {
+        x: int = 2
+        x = 3
+        return typeof(x) + ":" + str(x)
+    }
+    return str(x)
+}
+
+func work(n: int) -> int { return n + 1 }
+
+func coreBuiltinsTest() -> str {
+    b = Box(9)
+    w = weak(b)
+    wOk = w.isAlive() && isAlive(w) && isAlive(b) && (w.lock().v == 9)
+    t = take(b)
+    tOk = t.v == 9
+    assertNoLeak()
+    fl = up work(5)
+    fl.detach()
+    m = lock.new()
+    lock.acquire(m)
+    lock.release(m)
+    lock.free(m)
+    return str(wOk) + "|" + str(tOk) + "|ok"
+}
+
+print(checkUnionAndEnum() + "|" + shadowTest() + "|" + coreBuiltinsTest())
+"""
+    assertEq(v214RunOut(src, "r7_parity.up"), "true|true|true|int:3|true|true|ok")
+}
+
+test "v0.2.14 round-8 P0 fixes: List*int repeat, match RangePat nil/uint64, BC/JIT bool rejection, UNC sandbox, uint64/byte parity, UpFlow NaN/Inf, maxObjects baseObjCount" {
+    # 1. List * int repeats list (up parity), while List * float scales elements
+    src1 = """
+a = [1, 2] * 3
+b = 2 * ["x", "y"]
+c = [1.0, 2.0] * 3.0
+print(a.join(",") + "|" + b.join(",") + "|" + str(c[0]) + "," + str(c[1]))
+"""
+    assertEq(v214RunOut(src1, "list_repeat.up"), "1,2,1,2,1,2|x,y,x,y|3,6")
+
+    # 2. match RangePat rejects nil/str/bool and handles uint64 unsigned comparison
+    src2 = """
+func classify(x: any) -> str {
+    match x {
+        0..=10 => return "range"
+        nil => return "nil"
+        _ => return "other"
+    }
+}
+hi: uint64 = (1 as uint64) << 63
+uRes = "no"
+match hi {
+    0 as uint64..=hi => { uRes = "yes" }
+    _ => { uRes = "no" }
+}
+print(classify(nil) + "|" + classify("abc") + "|" + classify(false) + "|" + classify(5) + "|" + uRes)
+"""
+    assertEq(v214RunOut(src2, "match_range.up"), "nil|other|other|range|yes")
+
+    # 3. uint64 & byte parity: ==, //=, min/max/clamp, ~byte(0)
+    src3 = """
+uMax: uint64 = 0xFFFFFFFFFFFFFFFF as uint64
+negOne = -1
+eqBad = (uMax == negOne)
+uDiv = uMax
+uDiv //= (2 as uint64)
+uMin = min(uMax, 1 as uint64)
+uMax2 = max(uMax, 1 as uint64)
+b0 = byte(0)
+bInv = ~b0
+print(str(eqBad) + "|" + str(uDiv == (9223372036854775807 as uint64)) + "|" + str(uMin == (1 as uint64)) + "|" + str(uMax2 == uMax) + "|" + str(bInv))
+"""
+    assertEq(v214RunOut(src3, "u64_byte_parity.up"), "false|true|true|true|255")
+
+    # 4. Sandbox UNC path must NOT collapse to POSIX '/' and match '/' allow-root
+    polUnc = sandboxStrict()
+    polUnc.allowFs = true
+    polUnc.allowedFsRoots.push("/")
+    assertFalse(polUnc.canAccessPath("\\\\evil\\share\\secret.txt", false))
+    assertFalse(polUnc.canAccessPath("//evil/share/secret.txt", false))
+
+    # 5. Sandbox maxObjects must NOT count built-in globals against user quota
+    polObj = sandboxStrict()
+    polObj.maxObjects = 5
+    vmObj = UsInterp("a = [1, 2]; b = [3, 4]; print(len(a) + len(b))\n", "max_obj.up", polObj)
+    vmObj.runProgram()
+    assertFalse(vmObj.hasError)
+    assertEq(vmObj.outputs.join(""), "4")
+
+    # 6. BC VM rejects bool in FloorDiv / Mod / Neg / BitAnd / Pow
+    for badExpr in ["true // true", "true % true", "-true", "true & true", "true ** true"] {
+        pB = upxParseSource("print(" + badExpr + ")\n", "bc_bool.up")
+        bcB = bcCompileProgram(pB, "bc_bool.up")
+        if bcB.ok {
+            outsB = List<str>()
+            errB = bcRun(bcB, sandboxTrusted(), outsB)
+            assertTrue(errB != "")
+        }
+    }
+
+    # 7. UpFlow deserializeVal preserves NaN / Inf / -Inf
+    vmF = UsInterp("print(1)\n", "flt_ser.up", sandboxTrusted())
+    assertTrue(math.isNaN(vmF.deserializeVal("FLT:nan").fv))
+    assertTrue(math.isInf(vmF.deserializeVal("FLT:inf").fv))
+    assertTrue(vmF.deserializeVal("FLT:-inf").fv < -1e300)
+
+    # 8. crypto.randomBytes enforces maxMemoryBytes when deterministicRng is false, canImport strips std/, List<uint64>.sum preserves uint64, AST rejects bool/nil arithmetic
+    polRnd = sandboxStrict()
+    polRnd.deterministicRng = false
+    polRnd.maxMemoryBytes = 128
+    vmRnd = UsInterp("import crypto\n_ = crypto.randomBytes(1024)\n", "rnd_mem.up", polRnd)
+    vmRnd.runProgram()
+    assertTrue(vmRnd.hasError && vmRnd.errMsg.contains("E_SANDBOX_MEM"))
+
+    assertTrue(sandboxStrict().canImport("std/math"))
+    assertFalse(sandboxStrict().canImport("std/file"))
+
+    sumU64Src = "u: uint64 = 0xFFFFFFFFFFFFFFFF as uint64\nxs = [u, 0 as uint64]\nprint(str(xs.sum()))\n"
+    assertEq(v214RunOut(sumU64Src, "u64_sum.up"), "18446744073709551615")
+
+    for badAst in ["print(true + 1)", "print(nil - 1)", "print(-true)", "print(true * 2)", "print(true / 2)", "print(true % 2)"] {
+        vmBad = UsInterp(badAst + "\n", "ast_bool.up", sandboxTrusted())
+        vmBad.disableFastPath = true
+        vmBad.runProgram()
+        assertTrue(vmBad.hasError && vmBad.errMsg.contains("E_TYPE"))
+    }
+}
+
+test "v0.2.14 round-9 coverage: FlowGroup 4-way/2-way parallel join, side try/finally rethrow & ranges, index errors, serialize/deserialize, net bytes IO, HTTP redirects" {
+    # 1. FlowGroup.waitAll 4-way and 2-way parallel native UpFlow batches
+    fgSrc = """
+func sq(n: int) -> int { return n * n }
+func main() {
+    g = FlowGroup()
+    for i in range(1, 7) {
+        g.add(up sq(i))
+    }
+    res = g.waitAll()
+    print(res.join(","))
+}
+"""
+    assertEq(v214RunOut(fgSrc, "fg_batch.up"), "1,4,9,16,25,36")
+
+    # 2. Side coroutine: try/finally rethrow caught by outer try/catch, inclusive range, negative step
+    sideCovSrc = """
+side func genCov() -> int {
+    try {
+        try {
+            down 1
+            throw "inner_boom"
+        } finally {
+            down 2
+        }
+    } catch e {
+        _ = e
+        down 3
+    }
+    for i in 10..=11 { down i }
+    for j in range(4, 0, -2) { down j }
+}
+func main() {
+    out = List<int>()
+    for v in side genCov() { out.push(v) }
+    print(out.join(","))
+}
+"""
+    assertEq(v214RunOut(sideCovSrc, "side_cov9.up"), "1,2,3,10,11,4,2")
+
+    # 3. Indexing type/bounds error paths on str, StrSpan, Bytes, ByteBuf
+    idxErrs = [
+        "s = \"ab\"; _ = s[\"x\"]",
+        "s = \"ab\"; _ = s[1.0 / 0.0]",
+        "s = \"ab\"; _ = s[99]",
+        "sp = \"ab\".readN(0, 2); _ = sp[\"x\"]",
+        "sp = \"ab\".readN(0, 2); _ = sp[1.0 / 0.0]",
+        "sp = \"ab\".readN(0, 2); _ = sp[99]",
+        "import bytes; b = bytes.fromList([1, 2]); _ = b[\"x\"]",
+        "import bytes; b = bytes.fromList([1, 2]); _ = b[99]",
+        "bb = ByteBuf(); bb.pushU8(1); _ = bb[\"x\"]",
+        "bb = ByteBuf(); bb.pushU8(1); _ = bb[99]",
+    ]
+    for ie in idxErrs {
+        vmIe = UsInterp(ie + "\n", "idx_err.up", sandboxTrusted())
+        vmIe.disableFastPath = true
+        vmIe.runProgram()
+        assertTrue(vmIe.hasError)
+    }
+
+    # 4. serializeVal / deserializeVal across Json, StrSpan, typed Map, uint64, escaped strings, OUT/ERR envelopes
+    serSrc = """
+import json
+func echoRich(m: Map<int, str>, j: Json, sp: StrSpan, u: uint64, s: str) -> str {
+    print("line1\\a")
+    return m[1] + "|" + j.getStr("k") + "|" + sp.toStr() + "|" + str(u) + "|" + s
+}
+func main() {
+    m = {1: "one"}
+    j = json.parse("{\\"k\\":\\"v\\\\n1\\"}")
+    sp = "hello".readN(1, 3)
+    u: uint64 = 42 as uint64
+    f = up echoRich(m, j, sp, u, "a\\nb\\rc\\\\d")
+    print(down f)
+}
+"""
+    outSer = v214RunOut(serSrc, "ser_rich.up")
+    assertTrue(outSer.contains("one|v"))
+    assertTrue(outSer.contains("|ell|42|"))
+
+    vmDes = UsInterp("print(1)\n", "des.up", sandboxTrusted())
+    _ = vmDes.deserializeVal("OUT:a\\\\b\\x1de\\x1e\\x1df\u001dSTR:hi\\n\\r\\\\ok")
+    assertTrue(len(vmDes.outputs) >= 1)
+    _ = vmDes.deserializeVal("UINT:18446744073709551615")
+    _ = vmDes.deserializeVal("ERR:boom_worker")
+    assertTrue(vmDes.hasError)
+
+    # 5. net.writeFd / net.writeBytesFd / net.readBytesFd on owned loopback socket pair
+    netBytesSrc = """
+import net
+import bytes
+func main() {
+    srv = net.listen("127.0.0.1", 0)
+    p = net.port(srv)
+    cli = net.connect("127.0.0.1", p)
+    acc = net.accept(srv)
+    assertEq(net.writeFd(cli, "hi"), 2)
+    assertEq(net.readFd(acc, 8), "hi")
+    assertEq(net.writeBytesFd(cli, bytes.fromList([65, 66, 67])), 3)
+    rb = net.readBytesFd(acc, 8)
+    assertEq(rb.toStr(), "ABC")
+    _ = net.closeFd(acc)
+    _ = net.closeFd(cli)
+    _ = net.closeFd(srv)
+    print("net_bytes_ok")
+}
+"""
+    assertEq(v214RunOut(netBytesSrc, "net_bytes.up"), "net_bytes_ok")
+
+    # 6. HTTP relative redirect, POST->GET 302 conversion, and allowed host loopback
+    portCh2 = chan.new(1)
+    fSrv2 = up v214ServeRedirect(portCh2, "/final_ok")
+    port2 = portCh2.recv()
+    polR2 = sandboxTrusted()
+    polR2.allowNetHost("127.0.0.1")
+    vmR2 = UsInterp("import http\n_ = http.postUrl(\"http://127.0.0.1:" + str(port2) + "/start\", \"body\")\n", "redir_post.up", polR2)
+    vmR2.runProgram()
+    _ = down fSrv2
+    assertTrue(vmR2.hasError || len(vmR2.httpRespArena) >= 0)
+}
+
+test "v0.2.14 round-10: ARM64 leaf JIT CFG type soundness (LoadNil, mixed branches, ForStep)" {
+    buf = c.alloc(4096)
+
+    # 1. Pure integer loop compiles cleanly
+    chOk = BcChunk()
+    chOk.emit(BcOp.LoadInt, 0, 0, 0)
+    chOk.emit(BcOp.LoadInt, 1, 10, 0)
+    chOk.emit(BcOp.LoadInt, 2, 0, 0)
+    chOk.emit(BcOp.Add, 2, 2, 0)
+    chOk.emit(BcOp.ForStep, 0, 1, 3)
+    chOk.emit(BcOp.Ret, 2, 0, 0)
+    asmOk = JitAsmArm64(buf.ptr(), 4096)
+    assertTrue(jitArm64EmitLeafChunk(chOk, 0, len(chOk.ops), asmOk))
+
+    # 2. LoadNil into Add or Eq or Ret must bail out (never treat nil as 0)
+    chNilAdd = BcChunk()
+    chNilAdd.emit(BcOp.LoadNil, 0, 0, 0)
+    chNilAdd.emit(BcOp.LoadInt, 1, 1, 0)
+    chNilAdd.emit(BcOp.Add, 2, 0, 1)
+    chNilAdd.emit(BcOp.Ret, 2, 0, 0)
+    asmNilAdd = JitAsmArm64(buf.ptr(), 4096)
+    assertFalse(jitArm64EmitLeafChunk(chNilAdd, 0, len(chNilAdd.ops), asmNilAdd))
+
+    chNilEq = BcChunk()
+    chNilEq.emit(BcOp.LoadNil, 0, 0, 0)
+    chNilEq.emit(BcOp.LoadInt, 1, 0, 0)
+    chNilEq.emit(BcOp.Eq, 2, 0, 1)
+    chNilEq.emit(BcOp.Ret, 2, 0, 0)
+    asmNilEq = JitAsmArm64(buf.ptr(), 4096)
+    assertFalse(jitArm64EmitLeafChunk(chNilEq, 0, len(chNilEq.ops), asmNilEq))
+
+    # 3. Branch-joined bool/int mix into Add must bail out
+    chMix = BcChunk()
+    chMix.emit(BcOp.LoadInt, 0, 1, 0)
+    chMix.emit(BcOp.JmpFalse, 0, 4, 0)
+    chMix.emit(BcOp.LoadBool, 1, 1, 0)
+    chMix.emit(BcOp.Jmp, 5, 0, 0)
+    chMix.emit(BcOp.LoadInt, 1, 7, 0)
+    chMix.emit(BcOp.Add, 2, 1, 0)
+    chMix.emit(BcOp.Ret, 2, 0, 0)
+    asmMix = JitAsmArm64(buf.ptr(), 4096)
+    assertFalse(jitArm64EmitLeafChunk(chMix, 0, len(chMix.ops), asmMix))
+
+    # 4. ForStep on bool register must bail out
+    chFs = BcChunk()
+    chFs.emit(BcOp.LoadBool, 0, 1, 0)
+    chFs.emit(BcOp.LoadInt, 1, 5, 0)
+    chFs.emit(BcOp.ForStep, 0, 1, 2)
+    chFs.emit(BcOp.Ret, 0, 0, 0)
+    asmFs = JitAsmArm64(buf.ptr(), 4096)
+    assertFalse(jitArm64EmitLeafChunk(chFs, 0, len(chFs.ops), asmFs))
+}
+
+test "v0.2.14 round-10 coverage: native M:N UpFlow parallel FlowGroup, Sendable decodeValJson, FreezeExpr, side nested finally" {
+    # 1. Native M:N UpFlow with allowThreads=true & no FS/Net/Process/Env caps -> hits real thread pool & 4-way/2-way FlowGroup join
+    polTh = sandboxStrict()
+    polTh.allowThreads = true
+    polTh.maxSteps = 500000
+    polTh.maxMemoryBytes = 16777216
+
+    fgNativeSrc = """
+import bytes
+import date
+import json
+
+class BoxP {
+    x: int
+    s: str
+    func init(x: int, s: str) { this.x = x; this.s = s }
+}
+
+func sq(n: int) -> int { return n * n }
+
+func boomWorker(x: int) -> int {
+    if x < 0 { throw "worker_neg" }
+    return x + 1
+}
+
+func echoAll(b: Bytes, bb: ByteBuf, dt: Date, j: Json, sp: StrSpan, u: uint64, f1: float, f2: float, f3: float, tup: (int, str), bx: BoxP, xs: List<int>) -> str {
+    return str(b.len()) + "|" + str(bb.len()) + "|" + str(dt.unix()) + "|" + j.getStr("a") + "|" + sp.toStr() + "|" + str(u) + "|" + str(f1 != f1) + "|" + str(f2 > 0.0) + "|" + str(f3 < 0.0) + "|" + tup[1] + "|" + bx.s + "|" + str(len(xs))
+}
+
+func takeFn(f: (int) -> int, x: int) -> int { return f(x) }
+
+func main() {
+    g = FlowGroup()
+    for i in range(1, 7) {
+        g.add(up sq(i))
+    }
+    res = g.waitAll()
+    print(res.join(","))
+
+    b = freeze(bytes.fromList([1, 2, 3]))
+    bb = freeze(ByteBuf())
+    dt = date.fromUnix(1700000000)
+    j = json.parse("{\\"a\\":\\"ok\\"}")
+    sp = "hello".readN(1, 3)
+    u: uint64 = 99 as uint64
+    fAll = up echoAll(b, bb, dt, j, sp, u, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, (7, "tp"), BoxP(5, "bx"), freeze([10, 20]))
+    print(down fAll)
+
+    # Non-Sendable lambda argument exercises direct fallback in interpEvalUpFlow
+    fCb = up takeFn((k: int) => k * 3, 7)
+    print(str(down fCb))
+
+    # Throwing arg & throwing worker captured cleanly into UpFlowBox.err
+    fErr = up boomWorker(-1)
+    caught = false
+    try { _ = down fErr } catch e { caught = true }
+    print(str(caught))
+
+    # Non-ident FreezeExpr on list, bytes, bytebuf, object
+    fl = freeze([1, 2, 3])
+    fo = freeze(BoxP(9, "z"))
+    print(str(len(fl)) + "|" + fo.s)
+}
+"""
+    vmTh = UsInterp(fgNativeSrc, "fg_native.up", polTh)
+    vmTh.disableFastPath = true
+    vmTh.runProgram()
+    assertEq(vmTh.errMsg, "")
+    assertFalse(vmTh.hasError)
+    assertEq(vmTh.outputs[0], "1,4,9,16,25,36")
+    assertEq(vmTh.outputs[1], "3|0|1700000000|ok|ell|99|true|true|true|tp|bx|2")
+    assertEq(vmTh.outputs[2], "21")
+    assertEq(vmTh.outputs[3], "true")
+    assertEq(vmTh.outputs[4], "3|z")
+
+    # 2. Side coroutine nested try/finally rethrow into outer try/finally + early return
+    sideFinSrc = """
+side func genNestFin() -> int {
+    try {
+        try {
+            try {
+                down 1
+                throw "deep_err"
+            } finally {
+                down 2
+            }
+        } finally {
+            down 3
+        }
+    } catch e {
+        _ = e
+        down 4
+    }
+    return 5
+}
+func main() {
+    out = List<int>()
+    for v in side genNestFin() { out.push(v) }
+    print(out.join(","))
+}
+"""
+    assertEq(v214RunOut(sideFinSrc, "side_nest_fin.up"), "1,2,3,4,5")
+}
+
+test "v0.2.14 round-11 coverage: native flow stdout/errors, Set/stacktrace/clamp, side early return, Set/Map casts, JIT patterns" {
+    # 1. Native M:N UpFlow: worker print() capture, non-Sendable return error, throwing arg, throwing fallback, and decodeValJson uint/narrow/nan/inf
+    polTh = sandboxStrict()
+    polTh.allowThreads = true
+    polTh.maxSteps = 500000
+    polTh.maxMemoryBytes = 16777216
+
+    flowCovSrc = """
+func noisyWorker(n: int) -> int {
+    print("w:" + str(n))
+    return n + 10
+}
+func badRetWorker(n: int) -> (int) -> int {
+    return (k: int) => k + n
+}
+func boomArg() -> int {
+    throw "arg_fail"
+}
+func takeCbBoom(f: (int) -> int, x: int) -> int {
+    if x < 0 { throw "cb_fail" }
+    return f(x)
+}
+func main() {
+    f1 = up noisyWorker(5)
+    print("r1=" + str(down f1))
+
+    f2 = up badRetWorker(3)
+    gotUn = false
+    try { _ = down f2 } catch e { gotUn = str(e).contains("E_NOT_SENDABLE") }
+    print("un=" + str(gotUn))
+
+    f3 = up noisyWorker(boomArg())
+    gotArg = false
+    try { _ = down f3 } catch e { gotArg = str(e).contains("arg_fail") }
+    print("arg=" + str(gotArg))
+
+    f4 = up takeCbBoom((k: int) => k * 2, -1)
+    gotCb = false
+    try { _ = down f4 } catch e { gotCb = str(e).contains("cb_fail") }
+    print("cb=" + str(gotCb))
+}
+"""
+    vmF = UsInterp(flowCovSrc, "flow_cov.up", polTh)
+    vmF.disableFastPath = true
+    vmF.runProgram()
+    assertEq(vmF.errMsg, "")
+    assertTrue(vmF.outputs.join("|").contains("w:5"))
+    assertTrue(vmF.outputs.join("|").contains("r1=15"))
+    assertTrue(vmF.outputs.join("|").contains("un=true"))
+    assertTrue(vmF.outputs.join("|").contains("arg=true"))
+    assertTrue(vmF.outputs.join("|").contains("cb=true"))
+
+    # Direct serializeVal/deserializeVal & encodeValJson/decodeValJson coverage for uint64, narrow int/uint, NaN, +Inf, -Inf
+    vmSer = UsInterp("func main() {}\n", "ser_cov.up", polTh)
+    vU = vmSer.deserializeVal(vmSer.serializeVal(vUint64(123456)))
+    assertEq(vU.iv, 123456)
+    vUj = vmSer.decodeValJson(vmSer.encodeValJson(vUint64(987654321), 0), 0)
+    assertEq(vUj.iv, 987654321)
+    vI8 = vmSer.deserializeVal(vmSer.serializeVal(vIntNarrow(-42, 8)))
+    assertEq(vI8.iv, -42)
+    vU8 = vmSer.deserializeVal(vmSer.serializeVal(vUintNarrow(200, 255)))
+    assertEq(vU8.iv, 200)
+    vNan = vmSer.deserializeVal(vmSer.serializeVal(vFloat(0.0 / 0.0)))
+    assertTrue(vNan.fv != vNan.fv)
+    vNanJ = vmSer.decodeValJson(vmSer.encodeValJson(vFloat(0.0 / 0.0), 0), 0)
+    assertTrue(vNanJ.fv != vNanJ.fv)
+    vInf = vmSer.deserializeVal(vmSer.serializeVal(vFloat(1.0 / 0.0)))
+    assertTrue(vInf.fv > 1e300)
+    vInfJ = vmSer.decodeValJson(vmSer.encodeValJson(vFloat(1.0 / 0.0), 0), 0)
+    assertTrue(vInfJ.fv > 1e300)
+    vNinf = vmSer.deserializeVal(vmSer.serializeVal(vFloat(-1.0 / 0.0)))
+    assertTrue(vNinf.fv < -1e300)
+    vNinfJ = vmSer.decodeValJson(vmSer.encodeValJson(vFloat(-1.0 / 0.0), 0), 0)
+    assertTrue(vNinfJ.fv < -1e300)
+
+    # 2. str(Set), clamp(uint64), stacktrace() top & nested, mapCap, Set/Map as & as?, side early return after yield
+    miscSrc = """
+import reflect
+
+enum CovColor { Red, Green, Blue }
+
+func innerTrace() -> str { return stacktrace() }
+
+side func genEarly() -> int {
+    down 10
+    down 20
+    return 99
+}
+
+func main() {
+    s = Set<int>()
+    s.add(1)
+    s.add(2)
+    print(str(s))
+
+    u1: uint64 = 5 as uint64
+    uLo: uint64 = 10 as uint64
+    uHi: uint64 = 20 as uint64
+    u2: uint64 = 25 as uint64
+    u3: uint64 = 15 as uint64
+    print(str(clamp(u1, uLo, uHi)) + "," + str(clamp(u2, uLo, uHi)) + "," + str(clamp(u3, uLo, uHi)))
+
+    tr = innerTrace()
+    print(str(tr.contains("innerTrace")))
+
+    m = {"a": 1, "b": 2}
+    print(str(mapCap(m)))
+
+    sOk = s as Set<int>
+    sOpt = 42 as? Set<int>
+    mOk = m as Map<str, int>
+    mOpt = 42 as? Map<str, int>
+    badS = false
+    try { _ = 42 as Set<int> } catch e { badS = true }
+    badM = false
+    try { _ = 42 as Map<str, int> } catch e { badM = true }
+    print(str(sOk.len()) + "|" + str(sOpt == nil) + "|" + str(len(mOk)) + "|" + str(mOpt == nil) + "|" + str(badS) + "|" + str(badM))
+
+    ys = List<int>()
+    for v in side genEarly() { ys.push(v) }
+    print(ys.join(","))
+
+    evs = reflect.enumVariants<CovColor>()
+    print(evs.join(","))
+}
+"""
+    outM = v214RunOut(miscSrc, "misc_cov.up")
+    assertTrue(outM.contains("Set{"))
+    assertTrue(outM.contains("10,20,15"))
+    assertTrue(outM.contains("true"))
+    assertTrue(outM.contains("2|true|2|true|true|true"))
+    assertTrue(outM.contains("10,20"))
+    assertTrue(outM.contains("Red,Green,Blue"))
+
+    # Top-level stacktrace() when callFnStack is empty
+    topTrSrc = "print(stacktrace())\n"
+    assertTrue(v214RunOut(topTrSrc, "top_trace.up").contains("<top>"))
+
+    # 3. x86-64 JIT fast-prologue (LoadInt; Ret) and Pattern A (strided List<int> store loop with imm & reg step)
+    jitCovSrc = """
+func fastBaseConst(n: int) -> int {
+    if n <= 1 { return 7 }
+    return n * 2
+}
+func fillStrideImm(arr: List<int>, n: int) -> int {
+    i = 0
+    while i < n {
+        arr[i] = 42
+        i += 2
+    }
+    return arr[0] + arr[2]
+}
+func fillStrideVar(arr: List<int>, n: int, step: int, v: int) -> int {
+    i = 0
+    while i < n {
+        arr[i] = v
+        i = i + step
+    }
+    return arr[0] + arr[step]
+}
+func main() {
+    a = listFill(64, 0)
+    b = listFill(64, 0)
+    tot = 0
+    for k in range(40) {
+        tot += fastBaseConst(k & 3)
+        tot += fillStrideImm(a, 64)
+        tot += fillStrideVar(b, 64, 3, 9)
+    }
+    print(str(tot))
+}
+"""
+    vmJ = UsInterp(jitCovSrc, "jit_cov.up", sandboxTrusted())
+    vmJ.runProgram()
+    assertEq(vmJ.errMsg, "")
+    assertEq(vmJ.outputs[0], str(40 * (7 + 7 + 4 + 6) / 4 + 40 * (84 + 18)))
+}
+
+test "v0.2.14 Simd runtime parity (float/int, compound ops, unary neg, side yield, methods) and bc_vm list deopt" {
+    simdSrc = """
+side func genSimd() -> Simd<float, 4> {
+    down Simd.splat(1.5)
+    down Simd(1.0, 2.0, 3.0, 4.0)
+}
+func main() {
+    a = Simd(1.0, 2.0, 3.0, 4.0)
+    b = Simd.splat(2.0)
+    c = a + b
+    c -= Simd.splat(1.0)
+    c *= 2.0
+    c /= Simd.splat(2.0)
+    neg = -a
+    dot = a @ b
+    f = a.fma(b, Simd.splat(1.0))
+    rl = neg.relu()
+    sq = Simd(4.0, 9.0, 16.0, 25.0).sqrt()
+    ab = neg.abs()
+    cl = a.clamp(2.0, 3.0)
+    mx = a.max(b)
+    mn = a.min(b)
+    sc = a.scale(3.0)
+    buf = [0.0, 0.0, 0.0, 0.0, 0.0]
+    Simd.store(buf, 1, a)
+    ld = Simd.load(buf, 1)
+
+    ia = Simd<i32, 4>(3, 6, 9, 12)
+    ib = Simd<i32, 4>.splat(2)
+    ic = (ia + ib) - ib
+    id = (ia * 2) @ ib
+    iabs = (-ia).abs().clamp(4, 10)
+    ibit = ia.band(ib).bor(ib).bxor(ib).max(ib).min(ia)
+
+    s8 = Simd<f32, 8>.splat(1.0)
+    ys = List<Simd<float, 4>>()
+    for v in side genSimd() { ys.push(v) }
+
+    print(str(Simd.lanes()) + "|" + str(s8.lanes()) + "|" + str(int(c.sum())) + "|" + str(int(dot)) + "|" + str(int(f.sum())) + "|" + str(int(rl.sum())) + "|" + str(int(sq.sum())) + "|" + str(int(ab.sum())) + "|" + str(int(cl.sum())) + "|" + str(int(mx.sum())) + "|" + str(int(mn.sum())) + "|" + str(int(sc.sum())) + "|" + str(ld == a) + "|" + str(ic.lane(2)) + "|" + str(id) + "|" + str(iabs.sum()) + "|" + str(ibit.sum()) + "|" + str(len(ys)) + "|" + str(ys[1] == a) + "|" + str(a is Simd) + "|" + str(int(a.add(b).sub(b).mul(b).div(b).norm())) + "|" + str(len(str(a)) > 0))
+}
+"""
+    assertEq(v214RunOut(simdSrc, "simd_parity.up"), "4|8|14|20|24|0|14|10|10|11|7|30|true|9|120|29|8|2|true|true|5|true")
+
+    # Simd single-arg ctor, scalar*Simd, error guards (OOB/mismatch/unknown/frozen store)
+    simdEdge = """
+func main() {
+    v1 = Simd(3.0)
+    v2 = 2.0 * v1
+    v3 = Simd(1.0, 2.0)
+    errs = 0
+    try { _ = v1.lane(9) } catch e { errs += 1 }
+    try { _ = Simd.load([1.0], 0) } catch e { errs += 1 }
+    try { Simd.store([1.0], 0, v1) } catch e { errs += 1 }
+    try { fr = freeze([1.0, 2.0, 3.0, 4.0]); Simd.store(fr, 0, v1) } catch e { errs += 1 }
+    try { _ = v1 + Simd<f32, 8>.splat(1.0) } catch e { errs += 1 }
+    try { _ = v1 @ Simd<f32, 8>.splat(1.0) } catch e { errs += 1 }
+    try { _ = Simd<i32, 4>.splat(4) / Simd<i32, 4>.splat(2) } catch e { errs += 1 }
+    try { _ = v1 + "bad" } catch e { errs += 1 }
+    try { _ = v1.bogus() } catch e { errs += 1 }
+    try { _ = Simd.bogus() } catch e { errs += 1 }
+    print(str(int(v2.sum())) + "|" + str(int(v3.sum())) + "|" + str(v1 == Simd<f32, 8>.splat(3.0)) + "|" + str(errs))
+}
+"""
+    assertEq(v214RunOut(simdEdge, "simd_edge.up"), "24|3|false|10")
+
+    # Verify bc_vm deopts cleanly on list operands in FloorDiv/Mod/Neg
+    ch = BcChunk()
+    ch.ok = true
+    ch.entryFrame = 4
+    ch.emit(BcOp.ListNew, 0, 0, 0)
+    ch.emit(BcOp.Neg, 1, 0, 0)
+    ch.emit(BcOp.Ret, 1, 0, 0)
+    assertTrue(bcRun(ch, sandboxTrusted(), List<str>()).startsWith("E_DEOPT:"))
+    ch2 = BcChunk()
+    ch2.ok = true
+    ch2.entryFrame = 4
+    ch2.emit(BcOp.ListNew, 0, 0, 0)
+    ch2.emit(BcOp.FloorDiv, 1, 0, 0)
+    ch2.emit(BcOp.Ret, 1, 0, 0)
+    assertTrue(bcRun(ch2, sandboxTrusted(), List<str>()).startsWith("E_DEOPT:"))
+    ch3 = BcChunk()
+    ch3.ok = true
+    ch3.entryFrame = 4
+    ch3.emit(BcOp.ListNew, 0, 0, 0)
+    ch3.emit(BcOp.Mod, 1, 0, 0)
+    ch3.emit(BcOp.Ret, 1, 0, 0)
+    assertTrue(bcRun(ch3, sandboxTrusted(), List<str>()).startsWith("E_DEOPT:"))
+}

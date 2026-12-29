@@ -287,7 +287,7 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
     ic = fp + c
     if op == BcOp.Add {
         kb = regsK[ib]; kc = regsK[ic]
-        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+        if kb == 1 && kc == 1 {
             if regsK[ia] == 3 { regsS[ia] = "" }
             regsK[ia] = 1; regsI[ia] = regsI[ib] + regsI[ic]; return true
         }
@@ -300,18 +300,22 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             regsK[ia] = 3; regsS[ia] = sb1 + sb2
             return true
         }
-        if (kb != 1 && kb != 2 && kb != 4) || (kc != 1 && kc != 2 && kc != 4) {
+        if kb == 5 || kb == 6 || kb == 7 || kc == 5 || kc == 6 || kc == 7 {
+            st.fail(curPc, "E_DEOPT: list vector arithmetic")
+            return false
+        }
+        if (kb != 1 && kb != 2) || (kc != 1 && kc != 2) {
             st.fail(curPc, "E_TYPE: invalid operand for addition")
             return false
         }
-        fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-        fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+        fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
         if regsK[ia] == 3 { regsS[ia] = "" }
         regsK[ia] = 2; regsF[ia] = fb + fc
         return true
     } else if op == BcOp.Sub || op == BcOp.Mul {
         kb = regsK[ib]; kc = regsK[ic]
-        if op == BcOp.Mul && ((kb == 3 && (kc == 1 || kc == 4)) || ((kb == 1 || kb == 4) && kc == 3)) {
+        if op == BcOp.Mul && ((kb == 3 && kc == 1) || (kb == 1 && kc == 3)) {
             repStr = regsS[ib]
             repCnt = regsI[ic]
             if kb != 3 {
@@ -327,26 +331,30 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             regsK[ia] = 3; regsS[ia] = repStr.repeat(repCnt)
             return true
         }
-        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+        if kb == 1 && kc == 1 {
             if regsK[ia] == 3 { regsS[ia] = "" }
             regsK[ia] = 1
             if op == BcOp.Sub { regsI[ia] = regsI[ib] - regsI[ic] }
             else { regsI[ia] = regsI[ib] * regsI[ic] }
             return true
         }
-        if (kb != 1 && kb != 2 && kb != 4) || (kc != 1 && kc != 2 && kc != 4) {
+        if kb == 5 || kb == 6 || kb == 7 || kc == 5 || kc == 6 || kc == 7 {
+            st.fail(curPc, "E_DEOPT: list vector arithmetic")
+            return false
+        }
+        if (kb != 1 && kb != 2) || (kc != 1 && kc != 2) {
             st.fail(curPc, "E_TYPE: numeric operands required")
             return false
         }
-        fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-        fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+        fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
         if regsK[ia] == 3 { regsS[ia] = "" }
         regsK[ia] = 2
         if op == BcOp.Sub { regsF[ia] = fb - fc } else { regsF[ia] = fb * fc }
         return true
     } else if op == BcOp.Div {
         kb = regsK[ib]; kc = regsK[ic]
-        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+        if kb == 1 && kc == 1 {
             dv = regsI[ic]
             if dv == 0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
             lv = regsI[ib]
@@ -361,17 +369,21 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             }
             return true
         }
-        if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+        if kb == 5 || kb == 6 || kb == 7 || kc == 5 || kc == 6 || kc == 7 {
+            st.fail(curPc, "E_DEOPT: list vector arithmetic")
+            return false
+        }
+        if !((kb == 1 || kb == 2) && (kc == 1 || kc == 2)) {
             st.fail(curPc, "E_TYPE: non-numeric operand in division"); return false
         }
-        fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-        fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+        fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
         if regsK[ia] == 3 { regsS[ia] = "" }
         regsK[ia] = 2; regsF[ia] = fb / fc
         return true
     } else if op == BcOp.FloorDiv {
         kb = regsK[ib]; kc = regsK[ic]
-        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+        if kb == 1 && kc == 1 {
             dv = regsI[ic]
             if dv == 0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
             lv = regsI[ib]
@@ -381,11 +393,15 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             else { regsI[ia] = bcFloorDiv(lv, dv) }
             return true
         }
-        if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+        if kb == 5 || kb == 6 || kb == 7 || kc == 5 || kc == 6 || kc == 7 {
+            st.fail(curPc, "E_DEOPT: list floor division")
+            return false
+        }
+        if !((kb == 1 || kb == 2) && (kc == 1 || kc == 2)) {
             st.fail(curPc, "E_TYPE: non-numeric operand in floor division"); return false
         }
-        fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-        fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+        fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
         fq = fb / fc
         if regsK[ia] == 3 { regsS[ia] = "" }
         if !isFinite(fq) || fq >= 4503599627370496.0 || fq <= -4503599627370496.0 {
@@ -398,7 +414,7 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         return true
     } else if op == BcOp.Mod {
         kb = regsK[ib]; kc = regsK[ic]
-        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+        if kb == 1 && kc == 1 {
             dv = regsI[ic]
             if dv == 0 { st.fail(curPc, "E_DIV_ZERO: modulo by zero"); return false }
             lv = regsI[ib]
@@ -408,11 +424,15 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             else { regsI[ia] = lv % dv }
             return true
         }
-        if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+        if kb == 5 || kb == 6 || kb == 7 || kc == 5 || kc == 6 || kc == 7 {
+            st.fail(curPc, "E_DEOPT: list modulo")
+            return false
+        }
+        if !((kb == 1 || kb == 2) && (kc == 1 || kc == 2)) {
             st.fail(curPc, "E_TYPE: non-numeric operand in modulo"); return false
         }
-        fb = regsF[ib]; if kb == 1 || kb == 4 { fb = float(regsI[ib]) }
-        fc = regsF[ic]; if kc == 1 || kc == 4 { fc = float(regsI[ic]) }
+        fb = regsF[ib]; if kb == 1 { fb = float(regsI[ib]) }
+        fc = regsF[ic]; if kc == 1 { fc = float(regsI[ic]) }
         if regsK[ia] == 3 { regsS[ia] = "" }
         if fc == 0.0 { regsK[ia] = 2; regsF[ia] = 0.0 / 0.0; return true }
         regsK[ia] = 2; regsF[ia] = bcFloatMod(fb, fc)
@@ -497,8 +517,9 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         if eq { regsI[ia] = 1 } else { regsI[ia] = 0 }
         return true
     } else if op == BcOp.Neg {
-        if regsK[ib] == 1 || regsK[ib] == 4 { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
+        if regsK[ib] == 1 { regsK[ia] = 1; regsI[ia] = -regsI[ib] }
         else if regsK[ib] == 2 { regsK[ia] = 2; regsF[ia] = -regsF[ib] }
+        else if regsK[ib] == 5 || regsK[ib] == 6 || regsK[ib] == 7 { st.fail(curPc, "E_DEOPT: list negation"); return false }
         else { st.fail(curPc, "E_TYPE: non-numeric operand in negation"); return false }
         return true
     } else if op == BcOp.Not {
@@ -507,7 +528,7 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         if tr { regsI[ia] = 0 } else { regsI[ia] = 1 }
         return true
     } else if op == BcOp.BitAnd || op == BcOp.BitOr || op == BcOp.BitXor || op == BcOp.Shl || op == BcOp.Shr || op == BcOp.Ushr {
-        if (regsK[ib] != 1 && regsK[ib] != 4) || (regsK[ic] != 1 && regsK[ic] != 4) {
+        if regsK[ib] != 1 || regsK[ic] != 1 {
             st.fail(curPc, "E_TYPE: integer operand required for bitwise operator")
             return false
         }
@@ -526,11 +547,11 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
         return true
     } else if op == BcOp.Pow {
         kb = regsK[ib]; kc = regsK[ic]
-        if !((kb == 1 || kb == 2 || kb == 4) && (kc == 1 || kc == 2 || kc == 4)) {
+        if !((kb == 1 || kb == 2) && (kc == 1 || kc == 2)) {
             st.fail(curPc, "E_TYPE: numeric operands required for exponentiation")
             return false
         }
-        if (kb == 1 || kb == 4) && (kc == 1 || kc == 4) {
+        if kb == 1 && kc == 1 {
             if regsK[ia] == 3 { regsS[ia] = "" }
             regsK[ia] = 1
             if regsI[ic] < 0 { regsI[ia] = 0 }
@@ -752,7 +773,7 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
             if kb == 2 {
                 lid = len(st.fltLists); nl = List<float>(); nl.push(regsF[ib]); st.fltLists.push(nl)
                 regsK[ia] = 6; regsI[ia] = lid
-            } else if kb == 1 || kb == 4 {
+            } else if kb == 1 {
                 lid = len(st.intLists); nl = List<int>(); nl.push(regsI[ib]); st.intLists.push(nl)
                 regsK[ia] = 5; regsI[ia] = lid
             } else {
@@ -762,13 +783,13 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
         } else if ka == 5 {
             lid = regsI[ia]
             if lid < 0 || lid >= len(st.intLists) { st.fail(curPc, "E_BOUNDS: invalid list handle"); return false }
-            if kb != 1 && kb != 4 { st.fail(curPc, "E_TYPE: cannot push non-int to List<int>"); return false }
+            if kb != 1 { st.fail(curPc, "E_TYPE: cannot push non-int to List<int>"); return false }
             st.intLists[lid].push(regsI[ib])
         } else if ka == 6 {
             lid = regsI[ia]
             if lid < 0 || lid >= len(st.fltLists) { st.fail(curPc, "E_BOUNDS: invalid list handle"); return false }
             if kb == 2 { st.fltLists[lid].push(regsF[ib]) }
-            else if kb == 1 || kb == 4 { st.fltLists[lid].push(float(regsI[ib])) }
+            else if kb == 1 { st.fltLists[lid].push(float(regsI[ib])) }
             else { st.fail(curPc, "E_TYPE: cannot push non-numeric to List<float>"); return false }
         } else {
             st.fail(curPc, "E_TYPE: push target is not a list")
@@ -821,7 +842,7 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
             if lid < 0 || lid >= len(st.intLists) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
             lst = st.intLists[lid]
             if idx < 0 || idx >= len(lst) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
-            if regsK[ic] == 1 || regsK[ic] == 4 { lst[idx] = regsI[ic] }
+            if regsK[ic] == 1 { lst[idx] = regsI[ic] }
             else { st.fail(curPc, "E_TYPE: cannot store non-int value in List<int>"); return false }
             return true
         }
@@ -831,7 +852,7 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
             lst = st.fltLists[lid]
             if idx < 0 || idx >= len(lst) { st.fail(curPc, "E_BOUNDS: list index out of bounds"); return false }
             if regsK[ic] == 2 { lst[idx] = regsF[ic] }
-            else if regsK[ic] == 1 || regsK[ic] == 4 { lst[idx] = float(regsI[ic]) }
+            else if regsK[ic] == 1 { lst[idx] = float(regsI[ic]) }
             else { st.fail(curPc, "E_TYPE: cannot store non-numeric value in List<float>"); return false }
             return true
         }
@@ -864,7 +885,7 @@ func bcVmExecCollectionAndStr(st: BcVmState, pol: SandboxPolicy, op: int, a: int
         if regsK[ia] == 3 { regsS[ia] = "" }
         if regsK[ic] == 2 {
             lid = len(st.fltLists); st.fltLists.push(listFill(cnt, regsF[ic])); regsK[ia] = 6; regsI[ia] = lid
-        } else if regsK[ic] == 1 || regsK[ic] == 4 {
+        } else if regsK[ic] == 1 {
             lid = len(st.intLists); st.intLists.push(listFill(cnt, regsI[ic])); regsK[ia] = 5; regsI[ia] = lid
         } else {
             st.fail(curPc, "E_DEOPT: listFill with non-numeric fill value requires interpreter")
@@ -965,12 +986,15 @@ func bcVmExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int
         if op == BcOp.LoadInt { ia = st.fp + a; if st.regsK[ia] == 3 { st.regsS[ia] = "" }; st.regsK[ia] = 1; st.regsI[ia] = b; continue }
         if op == BcOp.AddImm {
             ia = st.fp + a; ib = st.fp + b; kb = st.regsK[ib]
-            if kb == 1 || kb == 4 { if st.regsK[ia] == 3 { st.regsS[ia] = "" }; st.regsK[ia] = 1; st.regsI[ia] = st.regsI[ib] + c }
+            if kb == 1 { if st.regsK[ia] == 3 { st.regsS[ia] = "" }; st.regsK[ia] = 1; st.regsI[ia] = st.regsI[ib] + c }
             else if kb == 2 { if st.regsK[ia] == 3 { st.regsS[ia] = "" }; st.regsK[ia] = 2; st.regsF[ia] = st.regsF[ib] + float(c) }
             else if kb == 3 {
                 resS = st.regsS[ib] + str(c)
                 if !st.chargeMem(len(resS) + 16, curPc) { break }
                 st.regsK[ia] = 3; st.regsS[ia] = resS
+            } else if kb == 5 || kb == 6 || kb == 7 {
+                st.fail(curPc, "E_DEOPT: list vector arithmetic")
+                break
             } else {
                 st.fail(curPc, "E_TYPE: invalid operand for AddImm")
                 break
@@ -979,9 +1003,12 @@ func bcVmExecCore(ch: BcChunk, pol: SandboxPolicy, startPc: int, startFrame: int
         }
         if op == BcOp.SubImm {
             ia = st.fp + a; ib = st.fp + b; kb = st.regsK[ib]
-            if kb == 1 || kb == 4 { if st.regsK[ia] == 3 { st.regsS[ia] = "" }; st.regsK[ia] = 1; st.regsI[ia] = st.regsI[ib] - c }
+            if kb == 1 { if st.regsK[ia] == 3 { st.regsS[ia] = "" }; st.regsK[ia] = 1; st.regsI[ia] = st.regsI[ib] - c }
             else if kb == 2 { if st.regsK[ia] == 3 { st.regsS[ia] = "" }; st.regsK[ia] = 2; st.regsF[ia] = st.regsF[ib] - float(c) }
-            else {
+            else if kb == 5 || kb == 6 || kb == 7 {
+                st.fail(curPc, "E_DEOPT: list vector arithmetic")
+                break
+            } else {
                 st.fail(curPc, "E_TYPE: numeric operand required for SubImm")
                 break
             }

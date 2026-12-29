@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,9 +12,9 @@ const MAX_STEPS = 200000;
 const DEFAULT_STEPS = 50000;
 const EXEC_TIMEOUT_MS = 2500;
 const EXEC_MAX_BUFFER = 64 * 1024;
-const TMP_VM_BIN = "/tmp/upx-vm-0.1.0";
+const TMP_VM_BIN = "/tmp/upx-0.2.14";
 const VM_RELEASE_URL =
-  "https://github.com/KennethanCeyer/upx/releases/download/vm-v0.1.0/upx-vm-linux-x86_64";
+  "https://github.com/KennethanCeyer/upx/releases/download/v0.2.14/upx-v0.2.14-linux-x86_64.tar.gz";
 
 let downloadInFlight = null;
 
@@ -55,26 +55,32 @@ async function resolveUpxVmBinary() {
 
   if (!downloadInFlight) {
     downloadInFlight = (async () => {
-      const tmpDownload = `${TMP_VM_BIN}.${process.pid}`;
+      const tmpArchive = `${TMP_VM_BIN}.${process.pid}.tar.gz`;
+      const tmpDir = `${TMP_VM_BIN}.${process.pid}.dir`;
       try {
         const resp = await fetch(VM_RELEASE_URL, { redirect: "follow" });
         if (!resp.ok) {
           throw new Error(
-            `Failed to download upx VM binary (${resp.status} ${resp.statusText})`
+            `Failed to download upx VM archive (${resp.status} ${resp.statusText})`
           );
         }
         const buf = Buffer.from(await resp.arrayBuffer());
-        fs.writeFileSync(tmpDownload, buf, { mode: 0o755 });
-        fs.chmodSync(tmpDownload, 0o755);
-        fs.renameSync(tmpDownload, TMP_VM_BIN);
-        fs.chmodSync(TMP_VM_BIN, 0o755);
+        fs.writeFileSync(tmpArchive, buf);
+        fs.mkdirSync(tmpDir, { recursive: true });
+        execFileSync("tar", ["-xzf", tmpArchive, "-C", tmpDir]);
+        const extracted = path.join(tmpDir, "upx-v0.2.14-linux-x86_64", "bin", "upx");
+        const directBin = path.join(tmpDir, "bin", "upx");
+        const srcBin = fs.existsSync(extracted) ? extracted : directBin;
+        fs.chmodSync(srcBin, 0o755);
+        fs.renameSync(srcBin, TMP_VM_BIN);
         return TMP_VM_BIN;
       } catch (err) {
-        try {
-          fs.unlinkSync(tmpDownload);
-        } catch {}
         throw err;
       } finally {
+        try {
+          fs.rmSync(tmpArchive, { force: true });
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {}
         downloadInFlight = null;
       }
     })();

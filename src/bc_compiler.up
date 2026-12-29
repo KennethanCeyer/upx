@@ -10,6 +10,8 @@ class BcCompiler {
     p: Parser
     chunk: BcChunk
     locals: Map<str, int>
+    constLocals: Map<str, bool>
+    floatLocals: Map<str, int>
     nextReg: int
     maxReg: int
     failed: bool
@@ -25,6 +27,8 @@ class BcCompiler {
         this.chunk = BcChunk()
         this.chunk.isUpFile = true
         this.locals = Map<str, int>()
+        this.constLocals = Map<str, bool>()
+        this.floatLocals = Map<str, int>()
         this.nextReg = 0
         this.maxReg = 0
         this.failed = false
@@ -411,19 +415,34 @@ class BcCompiler {
             if annBase.startsWith("Frozen<") && annBase.endsWith(">") { annBase = annBase.readN(7, len(annBase) - 8).toStr().trim() }
             isOptAnn = annBase.endsWith("?")
             if isOptAnn { annBase = annBase.readN(0, len(annBase) - 1).toStr().trim() }
-            if annBase == "byte" || annBase == "uint8" || annBase == "int8" || annBase == "int16" || annBase == "uint16" || annBase == "int32" || annBase == "uint32" {
+            if annBase == "byte" || annBase == "uint8" || annBase == "int8" || annBase == "int16" || annBase == "uint16" || annBase == "int32" || annBase == "uint32" || annBase == "uint64" || annBase == "uint" || annBase == "float32" || annBase == "f32" {
                 this.failed = true
                 return false
             }
             if this.inFunc && this.topVars.has(n.s1) && !this.locals.has(n.s1) { this.failed = true; return false }
+            if n.c == -2 || n.c == 1 {
+                this.constLocals[n.s1] = true
+            } else if this.constLocals.has(n.s1) {
+                this.failed = true
+                return false
+            }
+            if annBase == "float" || annBase == "float64" || annBase == "f64" {
+                this.floatLocals[n.s1] = isOptAnn ? 2 : 1
+            } else if n.s2 != "" && this.floatLocals.has(n.s1) {
+                this.floatLocals.delete(n.s1)
+            }
             if n.i1 != TokKind.Assign && !this.locals.has(n.s1) { this.failed = true; return false }
             r = this.ensureLocal(n.s1)
             if n.i1 == TokKind.Assign {
                 if !this.compileExpr(n.a, r) { return false }
-                if annBase == "float" || annBase == "float32" || annBase == "float64" || annBase == "f32" || annBase == "f64" {
+                if annBase == "float" || annBase == "float64" || annBase == "f64" {
                     optFlag = 0
                     if isOptAnn { optFlag = 1 }
                     this.chunk.emit(BcOp.ToFloat, r, r, optFlag)
+                } else if n.s2 == "" && this.floatLocals.has(n.s1) {
+                    optFlag2 = 0
+                    if this.floatLocals[n.s1] == 2 { optFlag2 = 1 }
+                    this.chunk.emit(BcOp.ToFloat, r, r, optFlag2)
                 }
                 return true
             }
@@ -542,13 +561,23 @@ class BcCompiler {
             savedLocs = Map<str, int>()
             bKeys = this.locals.keys()
             for bi in range(len(bKeys)) { savedLocs[bKeys[bi]] = this.locals[bKeys[bi]] }
+            savedConsts = Map<str, bool>()
+            cKeys = this.constLocals.keys()
+            for ci in range(len(cKeys)) { savedConsts[cKeys[ci]] = this.constLocals[cKeys[ci]] }
+            savedFloats = Map<str, int>()
+            fKeys = this.floatLocals.keys()
+            for fi in range(len(fKeys)) { savedFloats[fKeys[fi]] = this.floatLocals[fKeys[fi]] }
             for i in range(len(n.kids)) {
                 if !this.compileStmt(n.kids[i]) {
                     this.locals = savedLocs
+                    this.constLocals = savedConsts
+                    this.floatLocals = savedFloats
                     return false
                 }
             }
             this.locals = savedLocs
+            this.constLocals = savedConsts
+            this.floatLocals = savedFloats
             return true
         }
         if k == NodeKind.VarAssign || k == NodeKind.IndexAssign { return this.compileAssignStmt(n) }
@@ -710,14 +739,34 @@ class BcCompiler {
             fn = this.p.nodes[fnNodes[fi]]
             this.chunk.fnEntry[fi] = len(this.chunk.ops)
             this.locals = Map<str, int>()
+            this.constLocals = Map<str, bool>()
+            this.floatLocals = Map<str, int>()
             this.nextReg = 0
             this.maxReg = 0
+            retBaseFn = fn.s2.trim()
+            if retBaseFn.startsWith("Frozen<") && retBaseFn.endsWith(">") { retBaseFn = retBaseFn.readN(7, len(retBaseFn) - 8).toStr().trim() }
+            if retBaseFn.endsWith("?") { retBaseFn = retBaseFn.readN(0, len(retBaseFn) - 1).toStr().trim() }
+            if retBaseFn == "byte" || retBaseFn == "uint8" || retBaseFn == "int8" || retBaseFn == "int16" || retBaseFn == "uint16" || retBaseFn == "int32" || retBaseFn == "uint32" || retBaseFn == "uint64" || retBaseFn == "uint" || retBaseFn == "float32" || retBaseFn == "f32" {
+                return this.chunk
+            }
             this.curFnRetHint = this.chunk.fnRetHint[fi]
             this.curFnRetOpt = fn.s2.trim().endsWith("?")
             for pi in range(len(fn.slist)) {
                 if pi < len(fn.kids) && fn.kids[pi] >= 0 { return this.chunk }
                 pname = fn.slist[pi]
                 if this.locals.has(pname) { return this.chunk }
+                if pi < len(fn.tlist) {
+                    ptB = fn.tlist[pi].trim()
+                    if ptB.startsWith("Frozen<") && ptB.endsWith(">") { ptB = ptB.readN(7, len(ptB) - 8).toStr().trim() }
+                    ptOpt = ptB.endsWith("?")
+                    if ptOpt { ptB = ptB.readN(0, len(ptB) - 1).toStr().trim() }
+                    if ptB == "byte" || ptB == "uint8" || ptB == "int8" || ptB == "int16" || ptB == "uint16" || ptB == "int32" || ptB == "uint32" || ptB == "uint64" || ptB == "uint" || ptB == "float32" || ptB == "f32" {
+                        return this.chunk
+                    }
+                    if ptB == "float" || ptB == "float64" || ptB == "f64" {
+                        this.floatLocals[pname] = ptOpt ? 2 : 1
+                    }
+                }
                 this.ensureLocal(pname)
             }
             if fn.a >= 0 {
@@ -745,6 +794,8 @@ class BcCompiler {
         this.chunk.entryPc = len(this.chunk.ops)
         this.chunk.ra[jEntry] = this.chunk.entryPc
         this.locals = Map<str, int>()
+        this.constLocals = Map<str, bool>()
+        this.floatLocals = Map<str, int>()
         this.nextReg = 0
         this.maxReg = 0
         for ti in range(len(topStmts)) {

@@ -9,11 +9,14 @@ import os
 import time
 import json
 import crypto
+import encoding
 import bytes
 import date
 import process
 import http
+import net
 import sync
+import regex
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
@@ -25,7 +28,7 @@ import JitModule, jitRun, jitCompileModule from jit
 import JT_INT, JT_FLT, JT_BOOL, JT_NIL from jit_cfg
 import UpxDbgState, UpxBreakSpec, upxDbgParseBreak, upxDbgFileMatch, upxDbgBaseName, upxDbgSliceTrim, upxDbgDelta, upxDbgPadLeft, upxDbgFormatSource, upxDbgHelpLines, upxDbgIsDigits from debugger
 import interpDbgValType, interpDbgFmtVal, interpDbgEvalInEnv, interpDbgEvalCond, interpDbgShowMem, interpDbgShowScopes, interpDbgShowLeaks, interpDbgOnStmt, interpProfRecordSample, interpProfReport from interp_dbg
-import interpCallByName, interpEvalExternalExpr, interpHoistDecl, interpExecStmt, interpEvalMatch, interpEvalExpr, interpEvalArithOp, interpEvalCmpOp, interpEvalBinary, interpApplyCompoundOp, interpEvalArgs, interpEvalUpFlow, interpJoinFlow, interpJoinFlowsParallel, interpEvalSideCall, interpNextSide, interpSideDone, interpEvalUpQuery, interpInstantiateClass, interpInitClassHierarchy, interpIsSubclassRuntime, interpEvalIs, interpEvalCast, interpFindClassMethod, interpInvokeFunc, interpGetField from interp_exec
+import interpCallByName, interpEvalExternalExpr, interpHoistDecl, interpExecStmt, interpEvalMatch, interpEvalExpr, interpEvalArithOp, interpEvalCmpOp, interpEvalBinary, interpApplyCompoundOp, interpEvalArgs, interpEvalUpFlow, interpJoinFlow, interpJoinFlowsParallel, interpEvalSideCall, interpNextSide, interpSideDone, interpEvalUpQuery, interpInstantiateClass, interpInitClassHierarchy, interpIsSubclassRuntime, interpEvalIs, interpEvalCast, interpFindClassMethod, interpInvokeFunc, interpGetField, interpCoerceAnnotated from interp_exec
 import interpCallNamed from interp_mod
 import builtinCallMethod from builtins_map
 
@@ -60,6 +63,7 @@ enum ValKind {
     VHttpResp
     VChan
     VCancelTok
+    VFile
 }
 
 ## Represents us val state and operations.
@@ -71,6 +75,9 @@ class UsVal {
     bv: bool
     refId: int      # index into lists / objs / funcs / flows / sides / pipes / groups
     frozen: bool
+    isUnsigned: bool
+    uMask: int
+    intBits: int
 
     func init(k: int, iv: int, fv: float, sv: str, bv: bool, refId: int) {
         this.kind = k
@@ -80,6 +87,9 @@ class UsVal {
         this.bv = bv
         this.refId = refId
         this.frozen = false
+        this.isUnsigned = false
+        this.uMask = 0
+        this.intBits = 64
     }
 }
 
@@ -94,6 +104,34 @@ func vBool(b: bool) -> UsVal {
 }
 ## Performs int and returns UsVal.
 func vInt(n: int) -> UsVal { return UsVal(ValKind.VInt, n, float(n), "", n != 0, -1) }
+## Creates an unsigned 64-bit integer UsVal preserving unsigned comparison/division/formatting semantics.
+func vUint64(n: int) -> UsVal {
+    u = UsVal(ValKind.VInt, n, float(n as uint64), "", n != 0, -1)
+    u.isUnsigned = true
+    return u
+}
+## Creates a narrow unsigned integer UsVal (`uint4`/`uint8`/`uint16`/`uint32`) preserving bit-width mask for unary `~` and bit methods.
+func vUintNarrow(n: int, mask: int) -> UsVal {
+    mv = n & mask
+    u = UsVal(ValKind.VInt, mv, float(mv), "", mv != 0, -1)
+    u.uMask = mask
+    if mask == 15 { u.intBits = 4 }
+    else if mask == 255 { u.intBits = 8 }
+    else if mask == 65535 { u.intBits = 16 }
+    else if mask == 4294967295 { u.intBits = 32 }
+    return u
+}
+## Creates a narrow signed integer UsVal (`int4`/`int8`/`int16`/`int32`) preserving sign-extended value and bit width for bit methods.
+func vIntNarrow(n: int, bits: int) -> UsVal {
+    iv = n
+    if bits == 4 { iv = ((n & 15) ^ 8) - 8 }
+    else if bits == 8 { iv = ((n & 255) ^ 128) - 128 }
+    else if bits == 16 { iv = ((n & 65535) ^ 32768) - 32768 }
+    else if bits == 32 { iv = ((n & 4294967295) ^ 2147483648) - 2147483648 }
+    v = UsVal(ValKind.VInt, iv, float(iv), "", iv != 0, -1)
+    v.intBits = bits
+    return v
+}
 ## Performs float and returns UsVal (safe against NaN/Inf/out-of-range fptosi UB).
 func vFloat(f: float) -> UsVal {
     iv = 0
@@ -137,13 +175,20 @@ func vChildProcRef(id: int) -> UsVal { return UsVal(ValKind.VChildProc, 0, 0.0, 
 func vHttpRespRef(id: int) -> UsVal { return UsVal(ValKind.VHttpResp, 0, 0.0, "HttpResponse", true, id) }
 ## Creates a Chan reference UsVal.
 func vChanRef(id: int) -> UsVal { return UsVal(ValKind.VChan, 0, 0.0, "Chan", true, id) }
+## Creates a StrSpan reference UsVal preserving truthiness in bv.
+func vStrSpanRef(id: int, nonEmpty: bool) -> UsVal { return UsVal(ValKind.VObj, 0, 0.0, "StrSpan", nonEmpty, id) }
 ## Creates a CancelToken reference UsVal.
 func vCancelTokRef(id: int) -> UsVal { return UsVal(ValKind.VCancelTok, 0, 0.0, "CancelToken", true, id) }
+## Creates a File handle reference UsVal.
+func vFileRef(id: int) -> UsVal { return UsVal(ValKind.VFile, 0, 0.0, "File", true, id) }
 
 ## Performs clone and returns UsVal.
 func vClone(v: UsVal) -> UsVal {
     c = UsVal(v.kind, v.iv, v.fv, v.sv, v.bv, v.refId)
     c.frozen = v.frozen
+    c.isUnsigned = v.isUnsigned
+    c.uMask = v.uMask
+    c.intBits = v.intBits
     return c
 }
 
@@ -154,6 +199,7 @@ func vIsTruthy(v: UsVal) -> bool {
     if v.kind == ValKind.VInt { return v.iv != 0 }
     if v.kind == ValKind.VFloat { return v.fv != 0.0 }
     if v.kind == ValKind.VStr { return len(v.sv) > 0 }
+    if v.kind == ValKind.VObj && v.sv == "StrSpan" { return v.bv }
     return true
 }
 
@@ -204,7 +250,10 @@ func usCeilInt(x: float) -> int {
 
 ## Performs num and returns float.
 func vNum(v: UsVal) -> float {
-    if v.kind == ValKind.VInt { return float(v.iv) }
+    if v.kind == ValKind.VInt {
+        if v.isUnsigned { return float(v.iv as uint64) }
+        return float(v.iv)
+    }
     if v.kind == ValKind.VFloat { return v.fv }
     if v.kind == ValKind.VBool { if v.bv { return 1.0 }; return 0.0 }
     return 0.0
@@ -214,10 +263,12 @@ func vNum(v: UsVal) -> float {
 class UsListBox {
     items: List<UsVal>
     frozen: bool
+    isTuple: bool
 
     func init() {
         this.items = List<UsVal>()
         this.frozen = false
+        this.isTuple = false
     }
 }
 
@@ -226,18 +277,27 @@ class UsObjBox {
     clsName: str
     keys: List<str>
     vals: Map<str, UsVal>
+    keyVals: Map<str, UsVal>
     frozen: bool
 
     func init(clsName: str) {
         this.clsName = clsName
         this.keys = List<str>()
         this.vals = Map<str, UsVal>()
+        this.keyVals = Map<str, UsVal>()
         this.frozen = false
     }
 
     ## Updates state to set key.
     func setKey(k: str, v: UsVal) -> nil {
         if !this.vals.has(k) { this.keys.push(k) }
+        this.vals[k] = vClone(v)
+    }
+
+    ## Updates state to set a typed Map key preserving its exact UsVal representation.
+    func setTypedKey(k: str, kv: UsVal, v: UsVal) -> nil {
+        if !this.vals.has(k) { this.keys.push(k) }
+        this.keyVals[k] = vClone(kv)
         this.vals[k] = vClone(v)
     }
 }
@@ -266,12 +326,14 @@ class UsEnv {
     parent: int
     keys: List<str>
     vars: Map<str, UsVal>
+    varTypes: Map<str, str>
     frozen: Map<str, int>
 
     func init(parent: int) {
         this.parent = parent
         this.keys = List<str>()
         this.vars = Map<str, UsVal>()
+        this.varTypes = Map<str, str>()
         this.frozen = Map<str, int>()
     }
 }
@@ -301,7 +363,7 @@ class UsFlowBox {
 
 ## Represents a single suspended control-flow frame inside a lazy `side` coroutine.
 class UsSideFrame {
-    kind: int        # 0=Block, 1=While, 2=ForRange, 3=ForIter
+    kind: int        # 0=Block, 1=While, 2=ForRange, 3=ForIter, 4=TryCatch, 5=With
     nodeId: int
     idx: int
     envId: int
@@ -312,7 +374,14 @@ class UsSideFrame {
     iterKeys: List<UsVal>
     inclusive: bool
     inclDone: bool
+    singleIsKey: bool
+    iterSideId: int
     outNodes: List<int>
+    withRes: UsVal
+    tryPhase: int
+    pendingErr: bool
+    pendingErrMsg: str
+    pendingSigVal: UsVal
 
     func init(kind: int, nodeId: int, idx: int, envId: int) {
         this.kind = kind
@@ -326,7 +395,14 @@ class UsSideFrame {
         this.iterKeys = List<UsVal>()
         this.inclusive = false
         this.inclDone = false
+        this.singleIsKey = false
+        this.iterSideId = -1
         this.outNodes = List<int>()
+        this.withRes = vNil()
+        this.tryPhase = 0
+        this.pendingErr = false
+        this.pendingErrMsg = ""
+        this.pendingSigVal = vNil()
     }
 }
 
@@ -355,12 +431,37 @@ class UsSideBox {
 class UsPipeBox {
     cap: int
     buf: List<UsVal>
+    head: int
     closed: bool
 
     func init(cap: int) {
         this.cap = cap
         this.buf = List<UsVal>()
+        this.head = 0
         this.closed = false
+    }
+
+    ## Returns the number of queued elements in the pipe/channel buffer.
+    func queuedLen() -> int {
+        return len(this.buf) - this.head
+    }
+
+    ## Pops the front element in amortized O(1) time.
+    func popFront(emptyVal: UsVal) -> UsVal {
+        if this.head >= len(this.buf) { return emptyVal }
+        first = vClone(this.buf[this.head])
+        this.buf[this.head] = vNil()
+        this.head += 1
+        if this.head >= len(this.buf) {
+            this.buf.clear()
+            this.head = 0
+        } else if this.head >= 64 && this.head * 2 >= len(this.buf) {
+            rest = List<UsVal>()
+            for i in range(this.head, len(this.buf)) { rest.push(this.buf[i]) }
+            this.buf = rest
+            this.head = 0
+        }
+        return first
     }
 }
 
@@ -382,24 +483,84 @@ class UsGroupBox {
 # borrow checker verifies zero data races and 0-byte leaks across native threads.
 ## Performs native flow worker and returns str.
 func usNativeFlowWorker(src: str, fnName: str, encodedArgs: str) -> str {
-    vm = UsInterp(src, "<flow>", sandboxStrict())
-    vm.policy.allowThreads = false
-    if len(vm.p.errs) > 0 { return "ERR:" + vm.p.errs[0] }
-    for i in range(len(vm.p.stmts)) {
-        vm.hoistDecl(vm.p.stmts[i], 0)
-    }
-    args = List<UsVal>()
+    pol = sandboxStrict()
+    pol.allowThreads = false
+    argLines = List<str>()
     if encodedArgs != "" {
-        parts = encodedArgs.split("\n")
-        for i in range(len(parts)) {
-            if parts[i] != "" {
-                args.push(vm.deserializeVal(parts[i]))
+        rawLines = encodedArgs.split("\n")
+        startLi = 0
+        if len(rawLines) > 0 && rawLines[0].startsWith("POL:") {
+            pParts = rawLines[0].slice(4, len(rawLines[0])).split("|")
+            if len(pParts) >= 5 {
+                pol.maxSteps = pParts[0].toInt()
+                pol.maxTimeMs = pParts[1].toInt()
+                pol.maxMemoryBytes = pParts[2].toInt()
+                pol.maxObjects = pParts[3].toInt()
+                pol.deterministicClock = pParts[4] == "1"
             }
+            startLi = 1
+        }
+        for li in range(startLi, len(rawLines)) {
+            if rawLines[li] != "" { argLines.push(rawLines[li]) }
         }
     }
-    res = vm.callByName(fnName, args)
-    if vm.hasError { return "ERR:" + vm.errMsg }
-    return vm.serializeVal(res)
+    vm = UsInterp(src, "<flow>", pol)
+    try {
+        if len(vm.p.errs) > 0 { return "ERR:" + vm.p.errs[0] }
+        hoistedW = Map<int, bool>()
+        for i in range(len(vm.p.stmts)) {
+            sidW = vm.p.stmts[i]
+            hoistedW[sidW] = true
+            vm.hoistDecl(sidW, 0)
+        }
+        for i in range(len(vm.p.classes)) {
+            cidW = vm.p.classes[i]
+            if !hoistedW.has(cidW) {
+                hoistedW[cidW] = true
+                vm.hoistDecl(cidW, 0)
+            }
+        }
+        for i in range(len(vm.p.funcs)) {
+            fidW = vm.p.funcs[i]
+            if !hoistedW.has(fidW) {
+                hoistedW[fidW] = true
+                vm.hoistDecl(fidW, 0)
+            }
+        }
+        for i in range(len(vm.p.stmts)) {
+            stId = vm.p.stmts[i]
+            snW = vm.p.nodes[stId]
+            if snW.kind == NodeKind.ImportDecl || snW.kind == NodeKind.VarAssign || snW.kind == NodeKind.MultiAssign {
+                vm.execStmt(stId, 0)
+                if vm.hasError { break }
+            }
+        }
+        if vm.hasError { return "ERR:" + vm.errMsg }
+        args = List<UsVal>()
+        for i in range(len(argLines)) {
+            args.push(vm.deserializeVal(argLines[i]))
+        }
+        res = vm.callByName(fnName, args)
+        outPrefix = ""
+        if len(vm.outputs) > 0 {
+            osb = StrBuf()
+            osb.append("OUT:")
+            for oi in range(len(vm.outputs)) {
+                if oi > 0 { osb.append("\u001e") }
+                osb.append(vm.outputs[oi].replace("\\", "\\\\").replace("\u001e", "\\x1e").replace("\u001d", "\\x1d"))
+            }
+            osb.append("\u001d")
+            outPrefix = osb.str()
+        }
+        if vm.hasError { return outPrefix + "ERR:" + vm.errMsg }
+        serRes = vm.serializeVal(res)
+        if serRes == "__UNSERIALIZABLE__" {
+            return outPrefix + "ERR:E_NOT_SENDABLE: non-Sendable return value from native UpFlow worker"
+        }
+        return outPrefix + serRes
+    } finally {
+        vm.closeSyncHandles()
+    }
 }
 
 ## Represents us interp state and operations.
@@ -427,12 +588,19 @@ class UsInterp {
     cancelDeadlines: List<int>
     cancelReasons: List<str>
     cancelParents: List<int>
+    fileArena: List<File>
+    fileClosed: List<bool>
+    ownedNetFds: Set<int>
     logLevel: int
     frozenBytes: Map<int, bool>
     frozenByteBufs: Map<int, bool>
     syncMutexes: Map<int, int>
     syncAtomics: Map<int, int>
     nextSyncHandle: int
+    mockStubs: Map<str, UsVal>
+    mockOnceStubs: Map<str, List<UsVal>>
+    mockCounts: Map<str, int>
+    mockCalls: Map<str, List<str>>
     # Receiver methods: "TypeName.methodName" -> funcId
     recvFuncs: Map<str, int>
     # Class declarations: clsName -> nodeId
@@ -461,10 +629,12 @@ class UsInterp {
     # Active `side` coroutine yield collector (-1 if not inside side func)
     activeSideId: int
     callArgNames: List<str>
+    callTypeArgs: str
     dbg: UpxDbgState
     disableFastPath: bool
     # Memory / wall-clock tracking, module loader & sampling CPU profiler
     memBytesUsed: int
+    baseObjCount: int
     startUs: int
     deadlineUs: int
     virtualModules: Map<str, str>
@@ -472,6 +642,10 @@ class UsInterp {
     loadedModules: Map<str, bool>
     loadedModuleEnvs: Map<str, int>
     loadedModulePrivSyms: Map<str, bool>
+    builtinMods: Set<str>
+    strBufArena: List<StrBuf>
+    regexCacheIdx: Map<str, int>
+    regexCacheVals: List<Regex>
     profEnabled: bool
     profInterval: int
     profTotalSamples: int
@@ -507,12 +681,19 @@ class UsInterp {
         this.cancelDeadlines = List<int>()
         this.cancelReasons = List<str>()
         this.cancelParents = List<int>()
+        this.fileArena = List<File>()
+        this.fileClosed = List<bool>()
+        this.ownedNetFds = Set<int>()
         this.logLevel = 0
         this.frozenBytes = Map<int, bool>()
         this.frozenByteBufs = Map<int, bool>()
         this.syncMutexes = Map<int, int>()
         this.syncAtomics = Map<int, int>()
         this.nextSyncHandle = 1
+        this.mockStubs = Map<str, UsVal>()
+        this.mockOnceStubs = Map<str, List<UsVal>>()
+        this.mockCounts = Map<str, int>()
+        this.mockCalls = Map<str, List<str>>()
         this.recvFuncs = Map<str, int>()
         this.clsDecls = Map<str, int>()
         this.staticObjs = Map<str, int>()
@@ -535,9 +716,11 @@ class UsInterp {
         this.errStack = List<str>()
         this.activeSideId = -1
         this.callArgNames = List<str>()
+        this.callTypeArgs = ""
         this.dbg = UpxDbgState()
         this.disableFastPath = false
         this.memBytesUsed = 0
+        this.baseObjCount = 2
         this.startUs = time.nowUs()
         this.deadlineUs = 0
         if policy.maxTimeMs > 0 { this.deadlineUs = this.startUs + policy.maxTimeMs * 1000 }
@@ -547,6 +730,10 @@ class UsInterp {
         this.loadedModules = Map<str, bool>()
         this.loadedModuleEnvs = Map<str, int>()
         this.loadedModulePrivSyms = Map<str, bool>()
+        this.builtinMods = Set<str>()
+        this.strBufArena = List<StrBuf>()
+        this.regexCacheIdx = Map<str, int>()
+        this.regexCacheVals = List<Regex>()
         this.profEnabled = false
         this.profInterval = 16
         this.profTotalSamples = 0
@@ -559,8 +746,67 @@ class UsInterp {
         this.initGlobals()
     }
 
-    ## Releases all remaining sandboxed sync mutex and atomic handles owned by this interpreter.
+    ## Replaces the parser with an already type-checked/monomorphized Parser instance.
+    func useCheckedParser(checkedP: Parser) -> nil {
+        this.p = checkedP
+    }
+
+    ## Enforces maxObjects quota for OS resource and arena object allocations (JSON, files, sockets, child processes).
+    func chargeObject() -> bool {
+        if this.policy.maxObjects > 0 && (len(this.lists) + len(this.objs) + len(this.jsons) + len(this.bytesArena) + len(this.byteBufArena) + len(this.fileArena) + len(this.ownedNetFds) + len(this.childProcArena) - this.baseObjCount) >= this.policy.maxObjects {
+            this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
+            return false
+        }
+        return true
+    }
+
+    ## Enforces sandbox thread/wall-clock limits for sleep calls and performs the sleep when allowed.
+    func checkAndSleepUs(reqUs: int, caller: str) -> nil {
+        if reqUs <= 0 { return }
+        if !this.policy.allowThreads && !this.policy.deterministicClock {
+            if this.policy.maxTimeMs > 0 && reqUs > this.policy.maxTimeMs * 1000 {
+                this.raiseError("E_SANDBOX_TIME: " + caller + " exceeds maxTimeMs (" + str(this.policy.maxTimeMs) + "ms)")
+                return
+            }
+            this.raiseError(this.policy.describeViolation(caller))
+            return
+        }
+        if this.policy.maxTimeMs > 0 && reqUs > this.policy.maxTimeMs * 1000 {
+            this.raiseError("E_SANDBOX_TIME: " + caller + " exceeds maxTimeMs (" + str(this.policy.maxTimeMs) + "ms)")
+            return
+        }
+        if this.deadlineUs > 0 {
+            remUs = this.deadlineUs - time.nowUs()
+            if remUs <= 0 || reqUs > remUs {
+                this.raiseError("E_SANDBOX_TIME: " + caller + " exceeds remaining maxTimeMs budget")
+                return
+            }
+        }
+        if this.policy.deterministicClock {
+            _ = this.policy.nextClockNs()
+            return
+        }
+        if reqUs >= 1000 { time.sleepMs(reqUs / 1000) }
+        else { time.sleepUs(reqUs) }
+    }
+
+    ## Releases all remaining sandboxed sync mutex, atomic, socket FD, child process, and open file handles owned by this interpreter.
     func closeSyncHandles() -> nil {
+        for fi in range(len(this.fileArena)) {
+            if fi < len(this.fileClosed) && !this.fileClosed[fi] {
+                this.fileClosed[fi] = true
+                this.fileArena[fi].close()
+            }
+        }
+        for ci in range(len(this.childProcArena)) {
+            this.childProcArena[ci].close()
+        }
+        this.childProcArena.clear()
+        netFdList = this.ownedNetFds.toList()
+        for ni in range(len(netFdList)) {
+            _ = net.closeFd(netFdList[ni])
+        }
+        this.ownedNetFds.clear()
         mKeys = this.syncMutexes.keys()
         for mi in range(len(mKeys)) {
             sync.mutexFree(this.syncMutexes[mKeys[mi]])
@@ -576,7 +822,9 @@ class UsInterp {
     ## Performs init globals on UsInterp.
     func initGlobals() -> nil {
         savedMaxMem = this.policy.maxMemoryBytes
+        savedMaxObj = this.policy.maxObjects
         this.policy.maxMemoryBytes = 0
+        this.policy.maxObjects = 0
         # Register built-in module objects (`Math`, `JSON`, `console`, `file`, `net`, `os`, `time`, `crypto`)
         mathId = this.newObj("Math")
         this.objs[mathId].setKey("PI", vFloat(3.141592653589793))
@@ -603,6 +851,7 @@ class UsInterp {
         this.envDefine(0, "chan", vObjRef(this.newObj("ChanMod"), "ChanMod"))
         this.envDefine(0, "encoding", vObjRef(this.newObj("EncodingMod"), "EncodingMod"))
         this.envDefine(0, "compress", vObjRef(this.newObj("CompressMod"), "CompressMod"))
+        this.envDefine(0, "bits", vObjRef(this.newObj("BitsMod"), "BitsMod"))
         this.envDefine(0, "toml", vObjRef(this.newObj("TomlMod"), "TomlMod"))
         this.envDefine(0, "yaml", vObjRef(this.newObj("YamlMod"), "YamlMod"))
         this.envDefine(0, "csv", vObjRef(this.newObj("CsvMod"), "CsvMod"))
@@ -623,9 +872,19 @@ class UsInterp {
         this.envDefine(0, "fmt", vObjRef(this.newObj("FmtMod"), "FmtMod"))
         this.envDefine(0, "sync", vObjRef(this.newObj("SyncMod"), "SyncMod"))
         this.envDefine(0, "thread", vObjRef(this.newObj("ThreadMod"), "ThreadMod"))
+        this.envDefine(0, "reflect", vObjRef(this.newObj("ReflectMod"), "ReflectMod"))
+        this.envDefine(0, "atomic", vObjRef(this.newObj("AtomicMod"), "AtomicMod"))
+        this.envDefine(0, "lock", vObjRef(this.newObj("LockMod"), "LockMod"))
+        this.envDefine(0, "mock", vObjRef(this.newObj("MockMod"), "MockMod"))
+        this.envDefine(0, "asyncio", vObjRef(this.newObj("AsyncIoMod"), "AsyncIoMod"))
         this.envDefine(0, "Ptr", vObjRef(this.newObj("PtrMod"), "PtrMod"))
-        # Built-in stdlib namespace registration should not consume user script sandbox memory budget
+        this.envDefine(0, "Simd", vObjRef(this.newObj("SimdMod"), "SimdMod"))
+        modNames = ["Math", "math", "bits", "console", "JSON", "json", "Object", "Array", "file", "net", "os", "time", "crypto", "bytes", "date", "random", "strings", "path", "process", "http", "chan", "encoding", "compress", "toml", "yaml", "csv", "io", "regex", "jsonl", "ini", "log", "cancel", "pipe", "errors", "xml", "msgpack", "cbor", "xlsx", "env", "sys", "fmt", "sync", "thread", "reflect", "atomic", "lock", "mock", "asyncio", "Ptr", "Simd"]
+        for mi in range(len(modNames)) { this.builtinMods.add(modNames[mi]) }
+        # Built-in stdlib namespace registration should not consume user script sandbox memory/object budget
         this.policy.maxMemoryBytes = savedMaxMem
+        this.policy.maxObjects = savedMaxObj
+        this.baseObjCount = len(this.lists) + len(this.objs)
         this.memBytesUsed = 0
         this.hasError = false
         this.errMsg = ""
@@ -634,12 +893,22 @@ class UsInterp {
 
     ## Returns a type-tagged key string for Set elements so `1` and `"1"` never collide.
     func setKeyForVal(v: UsVal) -> str {
-        if v.kind == ValKind.VInt { return "i:" + str(v.iv) }
+        if v.kind == ValKind.VInt {
+            if v.isUnsigned { return "u:" + str(v.iv as uint64) }
+            return "i:" + str(v.iv)
+        }
         if v.kind == ValKind.VFloat { return "f:" + str(v.fv) }
         if v.kind == ValKind.VStr { return "s:" + v.sv }
         if v.kind == ValKind.VBool { if v.bv { return "b:1" }; return "b:0" }
         if v.kind == ValKind.VNil { return "n:nil" }
         return "o:" + this.valToStr(v)
+    }
+
+    ## Returns a collision-free Map key string preserving raw string keys for JS/object field access
+    ## while type-tagging non-string keys (int/bool/float/etc.) so `1` and `"1"` never collide.
+    func mapKeyForVal(v: UsVal) -> str {
+        if v.kind == ValKind.VStr { return v.sv }
+        return "\u0001" + this.setKeyForVal(v)
     }
 
     ## Allocates a new Pipe/Chan box and returns its arena id.
@@ -704,7 +973,7 @@ class UsInterp {
 
     ## Performs new list on UsInterp and returns int.
     func newList() -> int {
-        if this.policy.maxObjects > 0 && (len(this.lists) + len(this.objs) - 2) >= this.policy.maxObjects {
+        if this.policy.maxObjects > 0 && (len(this.lists) + len(this.objs) - this.baseObjCount) >= this.policy.maxObjects {
             this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
             return 0
         }
@@ -716,7 +985,7 @@ class UsInterp {
 
     ## Performs new obj on UsInterp and returns int.
     func newObj(clsName: str) -> int {
-        if this.policy.maxObjects > 0 && (len(this.lists) + len(this.objs) - 2) >= this.policy.maxObjects {
+        if this.policy.maxObjects > 0 && (len(this.lists) + len(this.objs) - this.baseObjCount) >= this.policy.maxObjects {
             this.raiseError("E_SANDBOX_MEM: object allocation limit exceeded (" + str(this.policy.maxObjects) + ")")
             return 0
         }
@@ -760,12 +1029,19 @@ class UsInterp {
     func envSet(envId: int, name: str, val: UsVal) -> nil {
         cur = envId
         while cur >= 0 {
+            if cur == 0 && envId > 0 && this.builtinMods.has(name) {
+                break
+            }
             if this.envs[cur].vars.has(name) {
                 if this.envs[cur].frozen.has(name) {
                     this.raiseError("E_FROZEN_MUT: cannot reassign frozen variable '" + name + "'")
                     return
                 }
-                this.envs[cur].vars[name] = vClone(val)
+                vSet = val
+                if this.envs[cur].varTypes.has(name) {
+                    vSet = interpCoerceAnnotated(this.envs[cur].varTypes[name], vSet)
+                }
+                this.envs[cur].vars[name] = vClone(vSet)
                 return
             }
             cur = this.envs[cur].parent
@@ -841,28 +1117,59 @@ class UsInterp {
     func valToStr(v: UsVal) -> str {
         if v.kind == ValKind.VNil { return "nil" }
         if v.kind == ValKind.VBool { if v.bv { return "true" }; return "false" }
-        if v.kind == ValKind.VInt { return str(v.iv) }
+        if v.kind == ValKind.VInt {
+            if v.isUnsigned { return str(v.iv as uint64) }
+            return str(v.iv)
+        }
         if v.kind == ValKind.VFloat { return str(v.fv) }
         if v.kind == ValKind.VStr { return v.sv }
         if v.kind == ValKind.VList && v.refId >= 0 {
             box = this.lists[v.refId]
             sb = StrBuf()
-            sb.append("[")
+            sb.append(box.isTuple ? "(" : "[")
             for i in range(len(box.items)) {
                 if i > 0 { sb.append(", ") }
                 sb.append(this.valToStrDepth(box.items[i], 1))
             }
-            sb.append("]")
+            sb.append(box.isTuple ? ")" : "]")
             return sb.str()
         }
         if v.kind == ValKind.VObj && v.refId >= 0 {
             obj = this.objs[v.refId]
+            if obj.clsName == "StrSpan" && obj.vals.has("_buf") {
+                return obj.vals["_buf"].sv
+            }
+            if obj.clsName == "Error" && obj.vals.has("message") {
+                return obj.vals["message"].sv
+            }
+            if obj.clsName == "StrBuf" && obj.vals.has("_sbIdx") {
+                sbI = obj.vals["_sbIdx"].iv
+                if sbI >= 0 && sbI < len(this.strBufArena) { return this.strBufArena[sbI].str() }
+            }
+            if obj.clsName == "Ptr" {
+                offP = obj.vals.has("_off") ? obj.vals["_off"].iv : 0
+                return "<Ptr @" + str(offP) + ">"
+            }
+            if obj.clsName == "Simd" && obj.vals.has("_vals") {
+                return "Simd" + this.valToStrDepth(obj.vals["_vals"], 1)
+            }
+            if obj.clsName == "Set" {
+                sbS = StrBuf()
+                sbS.append("Set{")
+                for i in range(len(obj.keys)) {
+                    if i > 0 { sbS.append(", ") }
+                    sbS.append(this.valToStrDepth(obj.vals[obj.keys[i]], 1))
+                }
+                sbS.append("}")
+                return sbS.str()
+            }
             sb = StrBuf()
             sb.append("{")
             for i in range(len(obj.keys)) {
                 if i > 0 { sb.append(", ") }
                 k = obj.keys[i]
-                sb.append(k + ": " + this.valToStrDepth(obj.vals[k], 1))
+                kDisp = obj.keyVals.has(k) ? this.valToStrDepth(obj.keyVals[k], 1) : k
+                sb.append(kDisp + ": " + this.valToStrDepth(obj.vals[k], 1))
             }
             sb.append("}")
             return sb.str()
@@ -881,6 +1188,7 @@ class UsInterp {
         if v.kind == ValKind.VHttpResp { return "<HttpResponse>" }
         if v.kind == ValKind.VChan { return "<Chan>" }
         if v.kind == ValKind.VCancelTok { return "<CancelToken>" }
+        if v.kind == ValKind.VFile { return "<File>" }
         return "nil"
     }
 
@@ -888,10 +1196,16 @@ class UsInterp {
     func valTypeName(v: UsVal) -> str {
         if v.kind == ValKind.VNil { return "nil" }
         if v.kind == ValKind.VBool { return "bool" }
-        if v.kind == ValKind.VInt { return "int" }
+        if v.kind == ValKind.VInt {
+            if v.isUnsigned { return "uint64" }
+            return "int"
+        }
         if v.kind == ValKind.VFloat { return "float" }
         if v.kind == ValKind.VStr { return "str" }
-        if v.kind == ValKind.VList { return "List" }
+        if v.kind == ValKind.VList {
+            if v.refId >= 0 && this.lists[v.refId].isTuple { return "Tuple" }
+            return "List"
+        }
         if v.kind == ValKind.VObj {
             if v.sv != "" { return v.sv }
             return "object"
@@ -910,28 +1224,281 @@ class UsInterp {
         if v.kind == ValKind.VHttpResp { return "HttpResponse" }
         if v.kind == ValKind.VChan { return "Chan" }
         if v.kind == ValKind.VCancelTok { return "CancelToken" }
+        if v.kind == ValKind.VFile { return "File" }
         return "unknown"
+    }
+
+    ## Encodes any Sendable UsVal to a Json envelope for cross-thread marshaling, or empty Json on non-Sendable/cycle.
+    func encodeValJson(v: UsVal, depth: int) -> Json {
+        if depth > 32 { return json.object() }
+        o = json.object()
+        if v.kind == ValKind.VNil { _ = o.setStr("k", "nil"); return o }
+        if v.kind == ValKind.VBool { _ = o.setStr("k", "bool").setBool("b", v.bv); return o }
+        if v.kind == ValKind.VInt {
+            if v.isUnsigned {
+                _ = o.setStr("k", "uint").setStr("s", str(v.iv as uint64))
+            } else {
+                _ = o.setStr("k", "int").setInt("i", v.iv).setInt("m", v.uMask).setInt("w", v.intBits)
+            }
+            return o
+        }
+        if v.kind == ValKind.VFloat {
+            _ = o.setStr("k", "flt").setStr("s", str(v.fv))
+            return o
+        }
+        if v.kind == ValKind.VStr {
+            _ = o.setStr("k", "str").setStr("s", v.sv)
+            return o
+        }
+        if v.kind == ValKind.VList && v.refId >= 0 && v.refId < len(this.lists) {
+            lb = this.lists[v.refId]
+            arr = json.array()
+            for i in range(len(lb.items)) {
+                ej = this.encodeValJson(lb.items[i], depth + 1)
+                if !ej.has("k") { return json.object() }
+                _ = arr.push(ej)
+            }
+            _ = o.setStr("k", "list").setBool("t", lb.isTuple).setBool("f", lb.frozen || v.frozen).set("xs", arr)
+            return o
+        }
+        if v.kind == ValKind.VBytes && v.refId >= 0 && v.refId < len(this.bytesArena) {
+            _ = o.setStr("k", "bytes").setBool("f", v.frozen).setStr("h", encoding.hexEncodeBytes(this.bytesArena[v.refId]))
+            return o
+        }
+        if v.kind == ValKind.VByteBuf && v.refId >= 0 && v.refId < len(this.byteBufArena) {
+            _ = o.setStr("k", "bytebuf").setBool("f", v.frozen).setStr("h", encoding.hexEncodeBytes(this.byteBufArena[v.refId].toBytes()))
+            return o
+        }
+        if v.kind == ValKind.VDate && v.refId >= 0 && v.refId < len(this.dateArena) {
+            _ = o.setStr("k", "date").setInt("i", this.dateArena[v.refId].unix())
+            return o
+        }
+        if v.kind == ValKind.VJson && v.refId >= 0 && v.refId < len(this.jsons) {
+            _ = o.setStr("k", "json").setBool("f", v.frozen).setStr("s", this.jsons[v.refId].stringify())
+            return o
+        }
+        if v.kind == ValKind.VObj && v.refId >= 0 && v.refId < len(this.objs) {
+            ob = this.objs[v.refId]
+            if ob.clsName == "StrBuf" || ob.clsName == "Ptr" || ob.clsName == "Regex" || ob.clsName == "Mutex" || ob.clsName == "RwLock" || ob.clsName == "WaitGroup" || ob.clsName == "Once" || ob.clsName == "Atomic" || ob.clsName == "Mock" {
+                return json.object()
+            }
+            if ob.clsName == "StrSpan" {
+                spVal = ob.vals.has("_buf") ? ob.vals["_buf"].sv : ""
+                _ = o.setStr("k", "span").setStr("s", spVal)
+                return o
+            }
+            entries = json.array()
+            for ki in range(len(ob.keys)) {
+                kn = ob.keys[ki]
+                if !ob.vals.has(kn) { continue }
+                vj = this.encodeValJson(ob.vals[kn], depth + 1)
+                if !vj.has("k") { return json.object() }
+                ent = json.object()
+                _ = ent.setStr("n", kn).set("v", vj)
+                if ob.keyVals.has(kn) {
+                    kj = this.encodeValJson(ob.keyVals[kn], depth + 1)
+                    if !kj.has("k") { return json.object() }
+                    _ = ent.set("kv", kj)
+                }
+                _ = entries.push(ent)
+            }
+            _ = o.setStr("k", "obj").setStr("c", ob.clsName).setBool("f", ob.frozen || v.frozen).set("e", entries)
+            return o
+        }
+        return json.object()
+    }
+
+    ## Allocates a Json handle in the VM arena while enforcing sandbox object and memory quotas.
+    func pushJson(jv: Json, approxBytes: int) -> UsVal {
+        if !this.chargeObject() { return vNil() }
+        sz = approxBytes > 64 ? approxBytes : 64
+        if !this.chargeMemBytes(sz) { return vNil() }
+        jid = len(this.jsons)
+        this.jsons.push(jv)
+        return vJsonRef(jid)
+    }
+
+    ## Reconstructs a Sendable UsVal from a Json envelope produced by encodeValJson.
+    func decodeValJson(o: Json, depth: int) -> UsVal {
+        if depth > 32 || !o.has("k") { return vNil() }
+        k = o.getStr("k")
+        if k == "nil" { return vNil() }
+        if k == "bool" { return vBool(o.getBool("b")) }
+        if k == "uint" {
+            uStr = o.getStr("s")
+            uAcc: uint64 = 0 as uint64
+            for ui in range(len(uStr)) {
+                ub = uStr.byteAt(ui)
+                if ub >= 48 && ub <= 57 { uAcc = uAcc * (10 as uint64) + ((ub - 48) as uint64) }
+            }
+            return vUint64(int(uAcc))
+        }
+        if k == "int" {
+            iv = o.getInt("i")
+            um = o.getInt("m")
+            bw = o.getInt("w")
+            if um > 0 { return vUintNarrow(iv, um) }
+            if bw > 0 && bw < 64 { return vIntNarrow(iv, bw) }
+            return vInt(iv)
+        }
+        if k == "flt" {
+            fs = o.getStr("s")
+            if fs == "nan" || fs == "NaN" { return vFloat(0.0 / 0.0) }
+            if fs == "inf" || fs == "Inf" || fs == "Infinity" { return vFloat(1.0 / 0.0) }
+            if fs == "-inf" || fs == "-Inf" || fs == "-Infinity" { return vFloat(-1.0 / 0.0) }
+            return vFloat(fs.toFloat())
+        }
+        if k == "str" { return vStr(o.getStr("s")) }
+        if k == "list" {
+            lid = this.newList()
+            if this.hasError { return vNil() }
+            xs = o.get("xs")
+            for i in range(xs.len()) {
+                this.lists[lid].items.push(this.decodeValJson(xs.at(i), depth + 1))
+            }
+            this.lists[lid].isTuple = o.getBool("t")
+            frz = o.getBool("f")
+            this.lists[lid].frozen = frz
+            lv = vListRef(lid)
+            lv.frozen = frz
+            return lv
+        }
+        if k == "bytes" {
+            bs = encoding.hexDecodeBytes(o.getStr("h"))
+            if !this.chargeObject() || !this.chargeMemBytes(bs.len() + 32) { return vNil() }
+            idB = len(this.bytesArena)
+            this.bytesArena.push(bs)
+            bv = vBytesRef(idB)
+            bv.frozen = o.getBool("f")
+            return bv
+        }
+        if k == "bytebuf" {
+            bs = encoding.hexDecodeBytes(o.getStr("h"))
+            if !this.chargeObject() || !this.chargeMemBytes(bs.len() + 32) { return vNil() }
+            bb = bytes.bufWithCap(bs.len() + 8)
+            _ = bb.pushBytes(bs)
+            idBb = len(this.byteBufArena)
+            this.byteBufArena.push(bb)
+            bbv = vByteBufRef(idBb)
+            bbv.frozen = o.getBool("f")
+            return bbv
+        }
+        if k == "date" {
+            if !this.chargeObject() || !this.chargeMemBytes(32) { return vNil() }
+            idD = len(this.dateArena)
+            this.dateArena.push(date.fromUnix(o.getInt("i")))
+            return vDateRef(idD)
+        }
+        if k == "json" {
+            jsRaw = o.getStr("s")
+            jv = this.pushJson(json.parse(jsRaw), len(jsRaw) + 64)
+            if this.hasError { return vNil() }
+            jv.frozen = o.getBool("f")
+            return jv
+        }
+        if k == "span" {
+            spS = o.getStr("s")
+            oidS = this.newObj("StrSpan")
+            if this.hasError { return vNil() }
+            this.objs[oidS].setKey("_buf", vStr(spS))
+            return vStrSpanRef(oidS, len(spS) > 0)
+        }
+        if k == "obj" {
+            cn = o.getStr("c")
+            oid = this.newObj(cn)
+            if this.hasError { return vNil() }
+            ents = o.get("e")
+            for ei in range(ents.len()) {
+                ent = ents.at(ei)
+                kn = ent.getStr("n")
+                dv = this.decodeValJson(ent.get("v"), depth + 1)
+                if ent.has("kv") {
+                    dkv = this.decodeValJson(ent.get("kv"), depth + 1)
+                    this.objs[oid].setTypedKey(kn, dkv, dv)
+                } else {
+                    this.objs[oid].setKey(kn, dv)
+                }
+            }
+            frzO = o.getBool("f")
+            this.objs[oid].frozen = frzO
+            ov = vObjRef(oid, cn)
+            ov.frozen = frzO
+            return ov
+        }
+        return vNil()
     }
 
     ## Performs serialize val on UsInterp and returns str.
     func serializeVal(v: UsVal) -> str {
-        if v.kind == ValKind.VInt { return "INT:" + str(v.iv) }
+        if v.kind == ValKind.VNil { return "NIL:" }
+        if v.kind == ValKind.VInt {
+            if v.isUnsigned { return "UINT:" + str(v.iv as uint64) }
+            if v.uMask == 0 && v.intBits == 64 { return "INT:" + str(v.iv) }
+        }
         if v.kind == ValKind.VFloat { return "FLT:" + str(v.fv) }
         if v.kind == ValKind.VBool { if v.bv { return "BOOL:1" }; return "BOOL:0" }
         if v.kind == ValKind.VStr {
             esc = v.sv.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
             return "STR:" + esc
         }
-        return "NIL:"
+        jv = this.encodeValJson(v, 0)
+        if !jv.has("k") { return "__UNSERIALIZABLE__" }
+        escJ = jv.stringify().replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+        return "JVAL:" + escJ
     }
 
     ## Performs deserialize val on UsInterp and returns UsVal.
     func deserializeVal(s: str) -> UsVal {
-        if s.startsWith("INT:") { return vInt(s.readN(4, len(s) - 4).toStr().toInt()) }
-        if s.startsWith("FLT:") { return vFloat(s.readN(4, len(s) - 4).toStr().toFloat()) }
-        if s.startsWith("BOOL:") { return vBool(s.readN(5, len(s) - 5).toStr() == "1") }
-        if s.startsWith("STR:") {
-            raw = s.readN(4, len(s) - 4).toStr()
+        rest = s
+        if rest.startsWith("OUT:") {
+            sep = rest.indexOf("\u001d")
+            if sep >= 4 {
+                outBody = rest.slice(4, sep)
+                partsO = outBody.split("\u001e")
+                for oi in range(len(partsO)) {
+                    po = partsO[oi]
+                    sbO = StrBuf()
+                    piO = 0
+                    pnO = len(po)
+                    while piO < pnO {
+                        cbO = po.byteAt(piO)
+                        if cbO == 92 && piO + 1 < pnO {
+                            nxO = po.byteAt(piO + 1)
+                            if nxO == 92 { sbO.append("\\"); piO += 2; continue }
+                            if nxO == 120 && piO + 3 < pnO && po.byteAt(piO + 2) == 49 {
+                                hxO = po.byteAt(piO + 3)
+                                if hxO == 100 { sbO.append("\u001d"); piO += 4; continue }
+                                if hxO == 101 { sbO.append("\u001e"); piO += 4; continue }
+                            }
+                        }
+                        sbO.appendByte(byte(cbO))
+                        piO += 1
+                    }
+                    this.outputs.push(sbO.str())
+                }
+                rest = rest.slice(sep + 1, len(rest))
+            }
+        }
+        if rest.startsWith("UINT:") {
+            uStr = rest.slice(5, len(rest))
+            uAcc: uint64 = 0 as uint64
+            for ui in range(len(uStr)) {
+                ub = uStr.byteAt(ui)
+                if ub >= 48 && ub <= 57 { uAcc = uAcc * (10 as uint64) + ((ub - 48) as uint64) }
+            }
+            return vUint64(int(uAcc))
+        }
+        if rest.startsWith("INT:") { return vInt(rest.slice(4, len(rest)).toInt()) }
+        if rest.startsWith("FLT:") {
+            fsD = rest.slice(4, len(rest)).trim().toLower()
+            if fsD == "nan" || fsD == "-nan" { return vFloat(0.0 / 0.0) }
+            if fsD == "inf" || fsD == "+inf" || fsD == "infinity" { return vFloat(1.0 / 0.0) }
+            if fsD == "-inf" || fsD == "-infinity" { return vFloat(-1.0 / 0.0) }
+            return vFloat(fsD.toFloat())
+        }
+        if rest.startsWith("BOOL:") { return vBool(rest.slice(5, len(rest)) == "1") }
+        if rest.startsWith("STR:") {
+            raw = rest.slice(4, len(rest))
             sb = StrBuf()
             i = 0; rn = len(raw)
             while i < rn {
@@ -947,8 +1514,26 @@ class UsInterp {
             }
             return vStr(sb.str())
         }
-        if s.startsWith("ERR:") {
-            this.raiseError(s.readN(4, len(s) - 4).toStr())
+        if rest.startsWith("JVAL:") {
+            rawJ = rest.slice(5, len(rest))
+            sbJ = StrBuf()
+            ij = 0; rnj = len(rawJ)
+            while ij < rnj {
+                bj = rawJ.byteAt(ij)
+                if bj == 92 && ij + 1 < rnj {
+                    nxj = rawJ.byteAt(ij + 1)
+                    if nxj == 110 { sbJ.append("\n"); ij += 2; continue }
+                    if nxj == 114 { sbJ.append("\r"); ij += 2; continue }
+                    if nxj == 92 { sbJ.append("\\"); ij += 2; continue }
+                }
+                sbJ.appendByte(byte(bj))
+                ij += 1
+            }
+            parsedJ = json.parse(sbJ.str())
+            return this.decodeValJson(parsedJ, 0)
+        }
+        if rest.startsWith("ERR:") {
+            this.raiseError(rest.slice(4, len(rest)))
             return vNil()
         }
         return vNil()
@@ -962,24 +1547,49 @@ class UsInterp {
         if v.kind == ValKind.VList && v.refId >= 0 {
             box = this.lists[v.refId]
             sb = StrBuf()
-            sb.append("[")
+            sb.append(box.isTuple ? "(" : "[")
             for i in range(len(box.items)) {
                 if this.hasError || sb.len() > 65536 { sb.append(", ..."); break }
                 if i > 0 { sb.append(", ") }
                 sb.append(this.valToStrDepth(box.items[i], depth + 1))
             }
-            sb.append("]")
+            sb.append(box.isTuple ? ")" : "]")
             return sb.str()
         }
         if v.kind == ValKind.VObj && v.refId >= 0 {
             obj = this.objs[v.refId]
+            if obj.clsName == "StrSpan" && obj.vals.has("_buf") { return obj.vals["_buf"].sv }
+            if obj.clsName == "Error" && obj.vals.has("message") { return obj.vals["message"].sv }
+            if obj.clsName == "StrBuf" && obj.vals.has("_sbIdx") {
+                sbI = obj.vals["_sbIdx"].iv
+                if sbI >= 0 && sbI < len(this.strBufArena) { return this.strBufArena[sbI].str() }
+            }
+            if obj.clsName == "Ptr" {
+                offP = obj.vals.has("_off") ? obj.vals["_off"].iv : 0
+                return "<Ptr @" + str(offP) + ">"
+            }
+            if obj.clsName == "Simd" && obj.vals.has("_vals") {
+                return "Simd" + this.valToStrDepth(obj.vals["_vals"], depth + 1)
+            }
+            if obj.clsName == "Set" {
+                sbS = StrBuf()
+                sbS.append("Set{")
+                for i in range(len(obj.keys)) {
+                    if this.hasError || sbS.len() > 65536 { sbS.append(", ..."); break }
+                    if i > 0 { sbS.append(", ") }
+                    sbS.append(this.valToStrDepth(obj.vals[obj.keys[i]], depth + 1))
+                }
+                sbS.append("}")
+                return sbS.str()
+            }
             sb = StrBuf()
             sb.append("{")
             for i in range(len(obj.keys)) {
                 if this.hasError || sb.len() > 65536 { sb.append(", ..."); break }
                 if i > 0 { sb.append(", ") }
                 k = obj.keys[i]
-                sb.append(k + ": " + this.valToStrDepth(obj.vals[k], depth + 1))
+                kDispD = obj.keyVals.has(k) ? this.valToStrDepth(obj.keyVals[k], depth + 1) : k
+                sb.append(kDispD + ": " + this.valToStrDepth(obj.vals[k], depth + 1))
             }
             sb.append("}")
             return sb.str()
@@ -991,15 +1601,29 @@ class UsInterp {
     func valEqDepth(a: UsVal, b: UsVal, depth: int) -> bool {
         if depth > 32 { return a.refId == b.refId }
         if this.hasError || !this.tickStep() { return false }
-        if a.kind == ValKind.VInt && b.kind == ValKind.VInt { return a.iv == b.iv }
+        if a.kind == ValKind.VInt && b.kind == ValKind.VInt {
+            if a.isUnsigned != b.isUnsigned {
+                if (a.isUnsigned && b.iv < 0) || (b.isUnsigned && a.iv < 0) { return false }
+            }
+            return a.iv == b.iv
+        }
         if (a.kind == ValKind.VInt || a.kind == ValKind.VFloat) && (b.kind == ValKind.VInt || b.kind == ValKind.VFloat) {
             return vNum(a) == vNum(b)
+        }
+        if a.kind == ValKind.VStr && b.kind == ValKind.VObj && b.refId >= 0 && this.objs[b.refId].clsName == "StrSpan" {
+            obSp = this.objs[b.refId]
+            return a.sv == (obSp.vals.has("_buf") ? obSp.vals["_buf"].sv : "")
+        }
+        if b.kind == ValKind.VStr && a.kind == ValKind.VObj && a.refId >= 0 && this.objs[a.refId].clsName == "StrSpan" {
+            oaSp = this.objs[a.refId]
+            return (oaSp.vals.has("_buf") ? oaSp.vals["_buf"].sv : "") == b.sv
         }
         if a.kind != b.kind { return false }
         if a.kind == ValKind.VNil { return true }
         if a.kind == ValKind.VBool { return a.bv == b.bv }
         if a.kind == ValKind.VStr { return a.sv == b.sv }
         if a.kind == ValKind.VList && a.refId >= 0 && b.refId >= 0 {
+            if this.lists[a.refId].isTuple != this.lists[b.refId].isTuple { return false }
             if a.refId == b.refId { return true }
             la = this.lists[a.refId].items
             lb = this.lists[b.refId].items
@@ -1012,6 +1636,9 @@ class UsInterp {
         if a.kind == ValKind.VBytes && a.refId >= 0 && b.refId >= 0 {
             return this.bytesArena[a.refId].equals(this.bytesArena[b.refId])
         }
+        if a.kind == ValKind.VByteBuf && a.refId >= 0 && b.refId >= 0 {
+            return this.byteBufArena[a.refId] == this.byteBufArena[b.refId]
+        }
         if a.kind == ValKind.VDate && a.refId >= 0 && b.refId >= 0 {
             return this.dateArena[a.refId].unix() == this.dateArena[b.refId].unix()
         }
@@ -1019,10 +1646,19 @@ class UsInterp {
             if a.refId == b.refId { return true }
             oa = this.objs[a.refId]
             ob = this.objs[b.refId]
+            if oa.clsName == "StrSpan" && ob.clsName == "StrSpan" {
+                saSp = oa.vals.has("_buf") ? oa.vals["_buf"].sv : ""
+                sbSp = ob.vals.has("_buf") ? ob.vals["_buf"].sv : ""
+                return saSp == sbSp
+            }
             if oa.clsName == "Ptr" && ob.clsName == "Ptr" {
                 addrA = oa.vals.has("_addr") ? oa.vals["_addr"].iv : 0
                 addrB = ob.vals.has("_addr") ? ob.vals["_addr"].iv : 0
                 return addrA == addrB
+            }
+            if oa.clsName == "Simd" && ob.clsName == "Simd" {
+                if oa.vals["_lanes"].iv != ob.vals["_lanes"].iv || oa.vals["_isInt"].bv != ob.vals["_isInt"].bv { return false }
+                return this.valEqDepth(oa.vals["_vals"], ob.vals["_vals"], depth + 1)
             }
             aIsMap = oa.clsName == "Map" || oa.clsName == "" || oa.clsName == "Object"
             bIsMap = ob.clsName == "Map" || ob.clsName == "" || ob.clsName == "Object"
@@ -1076,8 +1712,7 @@ class UsInterp {
             }
         }
         # Fast path: execute eligible `.up`/`.upx` programs on the native x86-64 JIT (with Bytecode VM fallback)
-        isUpOrUpx = this.file.endsWith(".up") || this.file.endsWith(".upx")
-        if !this.dbg.enabled && !this.disableFastPath && isUpOrUpx && this.policy.canCallBuiltin("print") {
+        if !this.dbg.enabled && !this.disableFastPath && (this.file.endsWith(".up") || this.file.endsWith(".upx")) && this.policy.canCallBuiltin("print") {
             bc = bcCompileProgram(this.p, this.file)
             if bc.ok {
                 jr = jitRun(bc, this.policy, this.outputs)
@@ -1113,7 +1748,7 @@ class UsInterp {
             last = this.execStmt(sidTop, 0)
         }
         # In isomorphic `.up`/`.upx` mode, automatically invoke `func main()` if defined!
-        if !this.hasError && !this.dbg.quitRequested && isUpOrUpx && this.envHas(0, "main") {
+        if !this.hasError && !this.dbg.quitRequested && this.envHas(0, "main") {
             mv = this.envGet(0, "main")
             if mv.kind == ValKind.VFunc {
                 last = this.invokeFunc(mv.refId, List<UsVal>(), vNil())

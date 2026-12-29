@@ -9,7 +9,7 @@ func UpxBrandSvg() {
 
 export func Header({ route, navigate, theme, toggleTheme, onOpenSearch }) {
     return <SiteHeader
-        brand={{ name: "upx", badge: "v0.1", href: "/", ariaLabel: "upx home", logoNode: <UpxBrandSvg /> }}
+        brand={{ name: "upx", badge: "v0.2", href: "/", ariaLabel: "upx home", logoNode: <UpxBrandSvg /> }}
         navItems={[
             { label: "Install", href: "/install" },
             { label: "Docs", href: "/docs/quick-start", isDocs: true },

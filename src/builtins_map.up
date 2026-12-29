@@ -8,40 +8,76 @@ import json
 import crypto
 import net
 import math
+import random
+import strings
 import NodeKind from ast
-import upCanonBuiltin from type_helpers
-import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vFlowRef, vJsonRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usPow, usFloorInt, usCeilInt, UsObjBox, UsFuncBox, UsFlowBox, UsInterp from interp
+import upCanonBuiltin, thStripOpt, upIsIntType, upIsFloatType from type_helpers
+import ValKind, UsVal, vNil, vBool, vInt, vUint64, vFloat, vStr, vListRef, vObjRef, vStrSpanRef, vFlowRef, vJsonRef, vChanRef, vCancelTokRef, vFileRef, vClone, vIsTruthy, vNum, usPow, usFloorInt, usCeilInt, UsObjBox, UsFuncBox, UsFlowBox, UsInterp from interp
 import builtinCallStrMethod, builtinCallNumMethod from builtins_str
 import builtinCallListMethod from builtins_list
 import interpFindClassMethodOwner from interp_exec
-import v05CallBytesMethod, v05CallByteBufMethod, v05CallDateMethod, v05CallHandleMethod, v05CallModMethod, v05CallExtendedMod, v05CallPtrMethod, v05PushBytes, v05AsBytes from builtins_v05
+import v05CallBytesMethod, v05CallByteBufMethod, v05CallDateMethod, v05CallHandleMethod, v05CallModMethod, v05CallExtendedMod, v05CallPtrMethod, v05CallSimdModMethod, v05CallSimdMethod, v05PushBytes, v05AsBytes from builtins_v05
 
 ## Dispatches methods on StrBuf, Error, StrSpan, Bytes, and CryptoMod objects.
 func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, canon: str, args: List<UsVal>) -> UsVal {
     if ob.clsName == "StrBuf" {
-        curS = ""
-        if ob.vals.has("_buf") { curS = ob.vals["_buf"].sv }
+        sbIdx = -1
+        if ob.vals.has("_sbIdx") { sbIdx = ob.vals["_sbIdx"].iv }
+        if sbIdx < 0 || sbIdx >= len(vm.strBufArena) {
+            sbIdx = len(vm.strBufArena)
+            nsb = StrBuf()
+            if ob.vals.has("_buf") { nsb.append(ob.vals["_buf"].sv) }
+            vm.strBufArena.push(nsb)
+            ob.setKey("_sbIdx", vInt(sbIdx))
+        }
+        sbRef = vm.strBufArena[sbIdx]
         if mname == "append" && len(args) >= 1 {
             if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
             addS = vm.valToStr(args[0])
-            if !vm.chargeMemBytes(len(addS) + 16) { return vNil() }
-            ob.setKey("_buf", vStr(curS + addS))
+            if !vm.chargeMemBytes(len(addS) + 4) { return vNil() }
+            sbRef.append(addS)
             return recv
         }
         if canon == "append_byte" && len(args) >= 1 {
             if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
             if !vm.chargeMemBytes(4) { return vNil() }
-            tmpSb = StrBuf()
-            tmpSb.append(curS)
-            tmpSb.appendByte(byte(args[0].iv & 255))
-            ob.setKey("_buf", vStr(tmpSb.str()))
+            sbRef.appendByte(byte(args[0].iv & 255))
             return recv
         }
-        if mname == "str" || canon == "to_str" { return vStr(curS) }
-        if mname == "len" { return vInt(len(curS)) }
+        if canon == "append_int" && len(args) >= 1 {
+            if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
+            if !vm.chargeMemBytes(24) { return vNil() }
+            if args[0].isUnsigned { sbRef.append(str(args[0].iv as uint64)) } else { sbRef.append(str(args[0].iv)) }
+            return recv
+        }
+        if canon == "append_float" && len(args) >= 1 {
+            if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
+            if !vm.chargeMemBytes(32) { return vNil() }
+            if len(args) >= 2 {
+                precF = args[1].iv
+                if precF < 0 { precF = 0 }
+                if precF > 20 { precF = 20 }
+                sbRef.appendFloat(vNum(args[0]), precF)
+            } else {
+                sbRef.appendFloat(vNum(args[0]))
+            }
+            return recv
+        }
+        if canon == "append_line" && len(args) >= 1 {
+            if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen StrBuf"); return vNil() }
+            addL = vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(addL) + 8) { return vNil() }
+            sbRef.append(addL)
+            sbRef.appendByte(byte(10))
+            return recv
+        }
+        if mname == "str" || canon == "to_str" { return vStr(sbRef.str()) }
+        if mname == "len" { return vInt(sbRef.len()) }
+        if canon == "is_empty" { return vBool(sbRef.len() == 0) }
         if mname == "clear" {
             if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen StrBuf"); return vNil() }
-            ob.setKey("_buf", vStr("")); return recv
+            vm.strBufArena[sbIdx] = StrBuf()
+            return recv
         }
     }
     if ob.clsName == "Error" {
@@ -50,6 +86,7 @@ func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str
         if ob.vals.has("message") { em = ob.vals["message"].sv }
         if mname == "code" { return vInt(ec) }
         if mname == "message" { return vStr(em) }
+        if canon == "to_str" || mname == "toString" { return vStr(em) }
         if canon == "is_ok" { return vBool(ec == 0 && em == "") }
         if canon == "is_err" { return vBool(!(ec == 0 && em == "")) }
         if mname == "wrap" && len(args) >= 1 {
@@ -72,19 +109,54 @@ func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str
         }
         if canon == "index_of_byte" && len(args) >= 1 {
             targetB = args[0].iv
-            for bi in range(len(sp)) { if sp.byteAt(bi) == targetB { return vInt(bi) } }
+            startB = 0
+            if len(args) >= 2 && args[1].iv > 0 { startB = args[1].iv }
+            for bi in range(startB, len(sp)) { if sp.byteAt(bi) == targetB { return vInt(bi) } }
             return vInt(-1)
         }
         if canon == "starts_with" && len(args) >= 1 { return vBool(sp.startsWith(vm.valToStr(args[0]))) }
         if canon == "ends_with" && len(args) >= 1 { return vBool(sp.endsWith(vm.valToStr(args[0]))) }
         if (mname == "contains" || mname == "includes") && len(args) >= 1 { return vBool(sp.contains(vm.valToStr(args[0]))) }
         if canon == "index_of" && len(args) >= 1 { return vInt(sp.indexOf(vm.valToStr(args[0]))) }
+        if canon == "last_index_of" && len(args) >= 1 { return vInt(sp.lastIndexOf(vm.valToStr(args[0]))) }
         if mname == "trim" {
             sidTr = vm.newObj("StrSpan")
             if vm.hasError { return vNil() }
-            vm.objs[sidTr].setKey("_buf", vStr(sp.trim()))
-            return vObjRef(sidTr, "StrSpan")
+            trVal = sp.trim()
+            vm.objs[sidTr].setKey("_buf", vStr(trVal))
+            return vStrSpanRef(sidTr, len(trVal) > 0)
         }
+        if canon == "trim_start" {
+            sidTs = vm.newObj("StrSpan")
+            if vm.hasError { return vNil() }
+            tsVal = sp.trimStart()
+            vm.objs[sidTs].setKey("_buf", vStr(tsVal))
+            return vStrSpanRef(sidTs, len(tsVal) > 0)
+        }
+        if canon == "trim_end" {
+            sidTe = vm.newObj("StrSpan")
+            if vm.hasError { return vNil() }
+            teVal = sp.trimEnd()
+            vm.objs[sidTe].setKey("_buf", vStr(teVal))
+            return vStrSpanRef(sidTe, len(teVal) > 0)
+        }
+        if canon == "strip_prefix" && len(args) >= 1 {
+            pfx = vm.valToStr(args[0])
+            resP = sp.startsWith(pfx) ? sp.readN(len(pfx), len(sp) - len(pfx)).toStr() : sp
+            sidSpf = vm.newObj("StrSpan")
+            if vm.hasError { return vNil() }
+            vm.objs[sidSpf].setKey("_buf", vStr(resP))
+            return vStrSpanRef(sidSpf, len(resP) > 0)
+        }
+        if canon == "strip_suffix" && len(args) >= 1 {
+            sfx = vm.valToStr(args[0])
+            resS = sp.endsWith(sfx) ? sp.readN(0, len(sp) - len(sfx)).toStr() : sp
+            sidSsf = vm.newObj("StrSpan")
+            if vm.hasError { return vNil() }
+            vm.objs[sidSsf].setKey("_buf", vStr(resS))
+            return vStrSpanRef(sidSsf, len(resS) > 0)
+        }
+        if canon == "to_float" { return vFloat(sp.toFloat()) }
         if mname == "slice" && len(args) >= 1 {
             s0 = args[0].iv
             s1 = len(sp)
@@ -94,23 +166,37 @@ func builtinCallCoreObjTypes(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str
             if s1 < s0 { s1 = s0 }
             sidSl = vm.newObj("StrSpan")
             if vm.hasError { return vNil() }
-            vm.objs[sidSl].setKey("_buf", vStr(sp.slice(s0, s1)))
-            return vObjRef(sidSl, "StrSpan")
+            slVal = sp.slice(s0, s1)
+            vm.objs[sidSl].setKey("_buf", vStr(slVal))
+            return vStrSpanRef(sidSl, len(slVal) > 0)
         }
         if canon == "eq_str" && len(args) >= 1 { return vBool(sp == vm.valToStr(args[0])) }
         if canon == "to_int" { return vInt(sp.toInt()) }
         if canon == "to_str" { return vStr(sp) }
         if canon == "read_n" && len(args) >= 2 {
             off = args[0].iv; cnt = args[1].iv
-            if off < 0 { off = 0 }
-            if off > len(sp) { off = len(sp) }
-            if cnt < 0 { cnt = 0 }
-            if off + cnt > len(sp) { cnt = len(sp) - off }
+            if off < 0 || cnt < 0 || off > len(sp) || cnt > len(sp) - off {
+                vm.raiseError("E_BOUNDS: StrSpan.readN(" + str(off) + ", " + str(cnt) + ") out of bounds for length " + str(len(sp)))
+                return vNil()
+            }
             subS = sp.readN(off, cnt).toStr()
             sidSp = vm.newObj("StrSpan")
             if vm.hasError { return vNil() }
             vm.objs[sidSp].setKey("_buf", vStr(subS))
-            return vObjRef(sidSp, "StrSpan")
+            return vStrSpanRef(sidSp, len(subS) > 0)
+        }
+        if canon == "to_list" {
+            lidSp = vm.newList()
+            if vm.hasError { return vNil() }
+            spN = len(sp)
+            biSp = 0
+            while biSp < spN {
+                clSp = strings.utf8ByteLen(sp.byteAt(biSp))
+                if clSp < 1 || biSp + clSp > spN { clSp = 1 }
+                vm.lists[lidSp].items.push(vStr(sp.readN(biSp, clSp).toStr()))
+                biSp += clSp
+            }
+            return vListRef(lidSp)
         }
     }
     if ob.clsName == "CryptoMod" {
@@ -190,6 +276,32 @@ func builtinCallSetMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, c
         }
         return vObjRef(nidS, "Set")
     }
+    if (canon == "add_all" || mname == "merge" || mname == "extend") && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Set"); return vNil() }
+        otherA = vm.objs[args[0].refId]
+        if otherA.clsName != "Set" { vm.raiseError("E_TYPE: Set.addAll expects a Set"); return vNil() }
+        if !vm.chargeMemBytes(len(otherA.keys) * 32) { return vNil() }
+        for ki in range(len(otherA.keys)) { kk = otherA.keys[ki]; ob.setKey(kk, otherA.vals[kk]) }
+        return vNil()
+    }
+    if canon == "is_subset" && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        otherSub = vm.objs[args[0].refId]
+        if otherSub.clsName != "Set" { vm.raiseError("E_TYPE: Set.isSubset expects a Set"); return vBool(false) }
+        for ki in range(len(ob.keys)) { if !otherSub.vals.has(ob.keys[ki]) { return vBool(false) } }
+        return vBool(true)
+    }
+    if canon == "is_superset" && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        otherSup = vm.objs[args[0].refId]
+        if otherSup.clsName != "Set" { vm.raiseError("E_TYPE: Set.isSuperset expects a Set"); return vBool(false) }
+        for ki in range(len(otherSup.keys)) { if !ob.vals.has(otherSup.keys[ki]) { return vBool(false) } }
+        return vBool(true)
+    }
+    if canon == "is_disjoint" && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        otherDis = vm.objs[args[0].refId]
+        if otherDis.clsName != "Set" { vm.raiseError("E_TYPE: Set.isDisjoint expects a Set"); return vBool(false) }
+        for ki in range(len(ob.keys)) { if otherDis.vals.has(ob.keys[ki]) { return vBool(false) } }
+        return vBool(true)
+    }
     if mname == "clone" {
         nidS = vm.newObj("Set")
         if vm.hasError { return vNil() }
@@ -216,11 +328,6 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         if mname == "floor" && len(args) >= 1 { return vFloat(math.floor(vNum(args[0]))) }
         if mname == "ceil" && len(args) >= 1 { return vFloat(math.ceil(vNum(args[0]))) }
         if mname == "abs" && len(args) >= 1 {
-            if args[0].kind == ValKind.VInt {
-                if args[0].iv == -9223372036854775807 - 1 { return args[0] }
-                if args[0].iv < 0 { return vInt(0 - args[0].iv) }
-                return args[0]
-            }
             xv = vNum(args[0])
             if xv <= 0.0 {
                 if xv == 0.0 { return vFloat(0.0) }
@@ -231,14 +338,16 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         if mname == "sqrt" && len(args) >= 1 { return vFloat(sqrt(vNum(args[0]))) }
         if mname == "pow" && len(args) >= 2 { return vFloat(usPow(vNum(args[0]), vNum(args[1]))) }
         if mname == "min" && len(args) >= 2 {
-            if vNum(args[0]) <= vNum(args[1]) { return args[0] }; return args[1]
+            aM = vNum(args[0]); bM = vNum(args[1])
+            if aM <= bM { return vFloat(aM) }; return vFloat(bM)
         }
         if mname == "max" && len(args) >= 2 {
-            if vNum(args[0]) >= vNum(args[1]) { return args[0] }; return args[1]
+            aM = vNum(args[0]); bM = vNum(args[1])
+            if aM >= bM { return vFloat(aM) }; return vFloat(bM)
         }
         if mname == "random" {
             if vm.policy.deterministicRng { return vFloat(vm.policy.nextRandFloat()) }
-            return vFloat(float(time.nowNs() & 0xFFFF) / 65536.0)
+            return vFloat(random.float())
         }
         return v05CallExtendedMod(vm, ob.clsName, mname, canon, args)
     }
@@ -285,23 +394,132 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         }
         if canon == "close_fd" && len(args) >= 1 {
             if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:closeFd")); return vNil() }
-            return vInt(net.closeFd(args[0].iv))
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.closeFd on unowned fd " + str(fdN)); return vNil() }
+            _ = vm.ownedNetFds.delete(fdN)
+            return vInt(net.closeFd(fdN))
         }
         if canon == "read_fd" && len(args) >= 2 {
             if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:readFd")); return vNil() }
-            return vStr(net.readFd(args[0].iv, args[1].iv))
+            fdN = args[0].iv; reqN = args[1].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.readFd on unowned fd " + str(fdN)); return vNil() }
+            if reqN < 0 { reqN = 0 }
+            if reqN > 67108864 || (vm.policy.maxMemoryBytes > 0 && reqN > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: net.readFd size exceeds memory limit")
+                return vNil()
+            }
+            sRd = net.readFd(fdN, reqN)
+            if !vm.chargeMemBytes(len(sRd) + 16) { return vNil() }
+            return vStr(sRd)
         }
         if canon == "write_fd" && len(args) >= 2 {
             if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:writeFd")); return vNil() }
-            return vInt(net.writeFd(args[0].iv, vm.valToStr(args[1])))
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.writeFd on unowned fd " + str(fdN)); return vNil() }
+            return vInt(net.writeFd(fdN, vm.valToStr(args[1])))
         }
         if canon == "read_bytes_fd" && len(args) >= 2 {
             if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:readBytesFd")); return vNil() }
-            return v05PushBytes(vm, net.readBytesFd(args[0].iv, args[1].iv))
+            fdN = args[0].iv; reqN = args[1].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.readBytesFd on unowned fd " + str(fdN)); return vNil() }
+            if reqN < 0 { reqN = 0 }
+            if reqN > 67108864 || (vm.policy.maxMemoryBytes > 0 && reqN > vm.policy.maxMemoryBytes) {
+                vm.raiseError("E_SANDBOX_MEM: net.readBytesFd size exceeds memory limit")
+                return vNil()
+            }
+            bRd = net.readBytesFd(fdN, reqN)
+            if !vm.chargeMemBytes(bRd.len() + 32) { return vNil() }
+            return v05PushBytes(vm, bRd)
         }
         if canon == "write_bytes_fd" && len(args) >= 2 {
             if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:writeBytesFd")); return vNil() }
-            return vInt(net.writeBytesFd(args[0].iv, v05AsBytes(vm, args[1])))
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.writeBytesFd on unowned fd " + str(fdN)); return vNil() }
+            return vInt(net.writeBytesFd(fdN, v05AsBytes(vm, args[1])))
+        }
+        if canon == "last_status" {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:lastStatus")); return vNil() }
+            return vInt(net.lastStatus())
+        }
+        if canon == "accept" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:accept")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.accept on unowned fd " + str(fdN)); return vNil() }
+            if !vm.chargeObject() { return vNil() }
+            cfd = net.accept(fdN)
+            if cfd >= 0 { vm.ownedNetFds.add(cfd) }
+            return vInt(cfd)
+        }
+        if canon == "accept_nb" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:acceptNb")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.acceptNb on unowned fd " + str(fdN)); return vNil() }
+            cfd = net.acceptNb(fdN)
+            if cfd >= 0 {
+                if !vm.chargeObject() { _ = net.closeFd(cfd); return vNil() }
+                vm.ownedNetFds.add(cfd)
+            }
+            return vInt(cfd)
+        }
+        if mname == "port" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:port")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.port on unowned fd " + str(fdN)); return vNil() }
+            return vInt(net.port(fdN))
+        }
+        if canon == "set_nonblocking" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:setNonBlocking")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.setNonBlocking on unowned fd " + str(fdN)); return vNil() }
+            return vBool(net.setNonBlocking(fdN, vIsTruthy(args[1])))
+        }
+        if canon == "set_nodelay" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:setNoDelay")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.setNoDelay on unowned fd " + str(fdN)); return vNil() }
+            return vBool(net.setNoDelay(fdN, vIsTruthy(args[1])))
+        }
+        if canon == "set_keepalive" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:setKeepAlive")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.setKeepAlive on unowned fd " + str(fdN)); return vNil() }
+            return vBool(net.setKeepAlive(fdN, vIsTruthy(args[1])))
+        }
+        if canon == "set_timeout" && len(args) >= 3 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:setTimeout")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.setTimeout on unowned fd " + str(fdN)); return vNil() }
+            return vBool(net.setTimeout(fdN, args[1].iv, args[2].iv))
+        }
+        if canon == "write_all_fd" && len(args) >= 2 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:writeAllFd")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.writeAllFd on unowned fd " + str(fdN)); return vNil() }
+            return vInt(net.writeAllFd(fdN, vm.valToStr(args[1])))
+        }
+        if canon == "peer_host" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:peerHost")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.peerHost on unowned fd " + str(fdN)); return vNil() }
+            return vStr(net.peerHost(fdN))
+        }
+        if canon == "peer_port" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:peerPort")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.peerPort on unowned fd " + str(fdN)); return vNil() }
+            return vInt(net.peerPort(fdN))
+        }
+        if canon == "shutdown_write" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:shutdownWrite")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.shutdownWrite on unowned fd " + str(fdN)); return vNil() }
+            return vInt(net.shutdownWrite(fdN))
+        }
+        if canon == "peer_closed" && len(args) >= 1 {
+            if !vm.policy.allowNet { vm.raiseError(vm.policy.describeViolation("net:peerClosed")); return vNil() }
+            fdN = args[0].iv
+            if !vm.ownedNetFds.has(fdN) { vm.raiseError("E_SANDBOX: net.peerClosed on unowned fd " + str(fdN)); return vNil() }
+            return vBool(net.peerClosed(fdN))
         }
         if len(args) >= 1 {
             target = vm.valToStr(args[0])
@@ -310,17 +528,33 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
                 return vNil()
             }
             if mname == "canConnect" || canon == "can_connect" { return vBool(true) }
+            if mname == "listen" && len(args) >= 2 {
+                if !vm.chargeObject() { return vNil() }
+                try {
+                    lfd = net.listen(target, args[1].iv)
+                    if lfd >= 0 { vm.ownedNetFds.add(lfd) }
+                    return vInt(lfd)
+                } catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
+            }
             if mname == "resolve" {
                 try { return vStr(net.resolve(target)) }
                 catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
             }
             if mname == "connect" && len(args) >= 2 {
-                try { return vInt(net.connect(target, args[1].iv)) }
-                catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
+                if !vm.chargeObject() { return vNil() }
+                try {
+                    cfd = net.connect(target, args[1].iv)
+                    if cfd >= 0 { vm.ownedNetFds.add(cfd) }
+                    return vInt(cfd)
+                } catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
             }
             if canon == "connect_timeout" && len(args) >= 3 {
-                try { return vInt(net.connectTimeout(target, args[1].iv, args[2].iv)) }
-                catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
+                if !vm.chargeObject() { return vNil() }
+                try {
+                    cfd = net.connectTimeout(target, args[1].iv, args[2].iv)
+                    if cfd >= 0 { vm.ownedNetFds.add(cfd) }
+                    return vInt(cfd)
+                } catch e { vm.raiseError("E_NET: " + str(e)); return vNil() }
             }
             vm.raiseError("E_UNSUPPORTED: net." + mname + " is not supported in upx")
             return vNil()
@@ -362,37 +596,30 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
             return vInt(time.sinceMs(args[0].iv))
         }
         if canon == "sleep_ms" && len(args) >= 1 {
-            if !vm.policy.deterministicClock {
-                if !vm.policy.allowThreads {
-                    vm.raiseError("E_SANDBOX: time.sleepMs is disallowed in sandboxed mode")
-                    return vNil()
-                }
-                if args[0].iv > 0 { time.sleepMs(args[0].iv) }
+            msR = args[0].iv
+            if msR > 0 {
+                if msR > 9223372036854775 { vm.raiseError("E_SANDBOX_TIME: time.sleepMs duration overflow"); return vNil() }
+                vm.checkAndSleepUs(msR * 1000, "time.sleepMs")
             }
             return vNil()
         }
         if canon == "sleep_us" && len(args) >= 1 {
-            if !vm.policy.deterministicClock {
-                if !vm.policy.allowThreads {
-                    vm.raiseError("E_SANDBOX: time.sleepUs is disallowed in sandboxed mode")
-                    return vNil()
-                }
-                if args[0].iv > 0 { time.sleepUs(args[0].iv) }
-            }
+            if args[0].iv > 0 { vm.checkAndSleepUs(args[0].iv, "time.sleepUs") }
             return vNil()
         }
         if canon == "sleep_sec" && len(args) >= 1 {
-            if !vm.policy.deterministicClock {
-                if !vm.policy.allowThreads {
-                    vm.raiseError("E_SANDBOX: time.sleepSec is disallowed in sandboxed mode")
+            secF = vNum(args[0])
+            if math.isInf(secF) && secF > 0.0 {
+                vm.raiseError("E_SANDBOX_TIME: time.sleepSec duration overflow")
+                return vNil()
+            }
+            if !math.isNaN(secF) && math.isFinite(secF) && secF > 0.0 {
+                usF = secF * 1000000.0
+                if usF > 9007199254740991.0 {
+                    vm.raiseError("E_SANDBOX_TIME: time.sleepSec duration overflow")
                     return vNil()
                 }
-                secF = vNum(args[0])
-                if secF == secF && secF > 0.0 {
-                    if secF > 86400.0 { secF = 86400.0 }
-                    msS = int(secF * 1000.0)
-                    if msS > 0 { time.sleepMs(msS) }
-                }
+                vm.checkAndSleepUs(int(usF), "time.sleepSec")
             }
             return vNil()
         }
@@ -400,14 +627,15 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
     if ob.clsName == "JSON" {
         if mname == "parse" && len(args) >= 1 {
             try {
-                jid = len(vm.jsons); vm.jsons.push(json.parse(vm.valToStr(args[0]))); return vJsonRef(jid)
+                jsS = vm.valToStr(args[0])
+                return vm.pushJson(json.parse(jsS), len(jsS) + 64)
             } catch e {
                 vm.raiseError("E_JSON: " + str(e))
                 return vNil()
             }
         }
-        if mname == "object" { jid = len(vm.jsons); vm.jsons.push(json.object()); return vJsonRef(jid) }
-        if mname == "array" { jid = len(vm.jsons); vm.jsons.push(json.array()); return vJsonRef(jid) }
+        if mname == "object" { return vm.pushJson(json.object(), 64) }
+        if mname == "array" { return vm.pushJson(json.array(), 64) }
         if mname == "stringify" && len(args) >= 1 {
             if args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(vm.jsons[args[0].refId].stringify()) }
             return vStr(vm.valToStr(args[0]))
@@ -420,10 +648,20 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         for ri in range(len(args)) { rargs.push(args[ri]) }
         return v05CallModMethod(vm, "Regex", mname, canon, rargs)
     }
-    if ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" || ob.clsName == "EnvMod" || ob.clsName == "SysMod" || ob.clsName == "FmtMod" || ob.clsName == "SyncMod" || ob.clsName == "ThreadMod" {
+    if upxIsV05StdMod(ob.clsName) {
         return v05CallModMethod(vm, ob.clsName, mname, canon, args)
     }
     return vNil()
+}
+
+## Returns true if clsName is a v0.5+ extended stdlib module class.
+func upxIsV05StdMod(clsName: str) -> bool {
+    return clsName == "BitsMod" || clsName == "BytesMod" || clsName == "PtrMod" || clsName == "DateMod" || clsName == "RandomMod" || clsName == "StringsMod" || clsName == "PathMod" || clsName == "ProcessMod" || clsName == "HttpMod" || clsName == "ChanMod" || clsName == "EncodingMod" || clsName == "CompressMod" || clsName == "TomlMod" || clsName == "YamlMod" || clsName == "CsvMod" || clsName == "IoMod" || clsName == "RegexMod" || clsName == "JsonlMod" || clsName == "IniMod" || clsName == "LogMod" || clsName == "CancelMod" || clsName == "PipeMod" || clsName == "ErrorsMod" || clsName == "XmlMod" || clsName == "MsgpackMod" || clsName == "CborMod" || clsName == "XlsxMod" || clsName == "EnvMod" || clsName == "SysMod" || clsName == "FmtMod" || clsName == "SyncMod" || clsName == "ThreadMod" || clsName == "ReflectMod" || clsName == "AtomicMod" || clsName == "LockMod" || clsName == "MockMod" || clsName == "AsyncIoMod"
+}
+
+## Returns true if clsName is any built-in stdlib module class.
+func upxIsAnyStdMod(clsName: str) -> bool {
+    return clsName == "Console" || clsName == "Math" || clsName == "FileMod" || clsName == "NetMod" || clsName == "OsMod" || clsName == "TimeMod" || clsName == "JSON" || clsName == "Regex" || upxIsV05StdMod(clsName)
 }
 
 ## Dispatches Map and plain-object key/value operations.
@@ -431,51 +669,57 @@ func builtinCallMapMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, c
     if mname == "len" || mname == "cap" { return vInt(len(ob.keys)) }
     if canon == "is_empty" { return vBool(len(ob.keys) == 0) }
     if mname == "set" && len(args) >= 2 {
-        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN: cannot mutate frozen Map"); return vNil() }
-        if !vm.chargeMemBytes(len(vm.valToStr(args[0])) + 32) { return vNil() }
-        ob.setKey(vm.valToStr(args[0]), args[1])
+        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Map"); return vNil() }
+        kS = vm.mapKeyForVal(args[0])
+        if !vm.chargeMemBytes(len(kS) + 32) { return vNil() }
+        ob.setTypedKey(kS, args[0], args[1])
         return recv
     }
     if mname == "get" && len(args) >= 1 {
-        k = vm.valToStr(args[0])
+        k = vm.mapKeyForVal(args[0])
         if ob.vals.has(k) { return vClone(ob.vals[k]) }
         return vNil()
     }
     if canon == "get_or" && len(args) >= 2 {
-        k = vm.valToStr(args[0])
+        k = vm.mapKeyForVal(args[0])
         if ob.vals.has(k) { return vClone(ob.vals[k]) }
         return args[1]
     }
-    if mname == "has" && len(args) >= 1 { return vBool(ob.vals.has(vm.valToStr(args[0]))) }
+    if mname == "has" && len(args) >= 1 { return vBool(ob.vals.has(vm.mapKeyForVal(args[0]))) }
     if mname == "take" && len(args) >= 1 {
-        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN: cannot mutate frozen Map"); return vNil() }
-        tk = vm.valToStr(args[0])
+        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Map"); return vNil() }
+        tk = vm.mapKeyForVal(args[0])
         if !ob.vals.has(tk) { return vNil() }
         tv = vClone(ob.vals[tk])
         ob.vals.delete(tk)
+        if ob.keyVals.has(tk) { ob.keyVals.delete(tk) }
         nksT = List<str>()
         for ki in range(len(ob.keys)) { if ob.keys[ki] != tk { nksT.push(ob.keys[ki]) } }
         ob.keys = nksT
         return tv
     }
     if mname == "delete" && len(args) >= 1 {
-        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN: cannot mutate frozen Map"); return vNil() }
-        dk = vm.valToStr(args[0])
+        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Map"); return vNil() }
+        dk = vm.mapKeyForVal(args[0])
         if !ob.vals.has(dk) { return vBool(false) }
         ob.vals.delete(dk)
+        if ob.keyVals.has(dk) { ob.keyVals.delete(dk) }
         nks = List<str>()
         for ki in range(len(ob.keys)) { if ob.keys[ki] != dk { nks.push(ob.keys[ki]) } }
         ob.keys = nks
         return vBool(true)
     }
     if mname == "clear" {
-        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN: cannot mutate frozen Map"); return vNil() }
-        ob.keys = List<str>(); ob.vals = Map<str, UsVal>(); return vNil()
+        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Map"); return vNil() }
+        ob.keys = List<str>(); ob.vals = Map<str, UsVal>(); ob.keyVals = Map<str, UsVal>(); return vNil()
     }
     if mname == "keys" {
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for ki in range(len(ob.keys)) { vm.lists[lid].items.push(vStr(ob.keys[ki])) }
+        for ki in range(len(ob.keys)) {
+            kk = ob.keys[ki]
+            vm.lists[lid].items.push(ob.keyVals.has(kk) ? vClone(ob.keyVals[kk]) : vStr(kk))
+        }
         return vListRef(lid)
     }
     if mname == "values" {
@@ -484,10 +728,26 @@ func builtinCallMapMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, c
         for ki in range(len(ob.keys)) { vm.lists[lid].items.push(vClone(ob.vals[ob.keys[ki]])) }
         return vListRef(lid)
     }
+    if (mname == "merge" || mname == "extend") && len(args) >= 1 && args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+        if ob.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Map"); return vNil() }
+        otherM = vm.objs[args[0].refId]
+        if !vm.chargeMemBytes(len(otherM.keys) * 32) { return vNil() }
+        if recv.refId == args[0].refId { return vNil() }
+        for ki in range(len(otherM.keys)) {
+            kk = otherM.keys[ki]
+            if otherM.keyVals.has(kk) { ob.setTypedKey(kk, otherM.keyVals[kk], otherM.vals[kk]) }
+            else { ob.setKey(kk, otherM.vals[kk]) }
+        }
+        return vNil()
+    }
     if mname == "clone" {
         nidM = vm.newObj(ob.clsName)
         if vm.hasError { return vNil() }
-        for ki in range(len(ob.keys)) { kk = ob.keys[ki]; vm.objs[nidM].setKey(kk, ob.vals[kk]) }
+        for ki in range(len(ob.keys)) {
+            kk = ob.keys[ki]
+            if ob.keyVals.has(kk) { vm.objs[nidM].setTypedKey(kk, ob.keyVals[kk], ob.vals[kk]) }
+            else { vm.objs[nidM].setKey(kk, ob.vals[kk]) }
+        }
         return vObjRef(nidM, ob.clsName)
     }
     return vNil()
@@ -499,6 +759,19 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
     ob = vm.objs[recv.refId]
     if ob.clsName != "" {
         if ob.clsName == "Ptr" { return v05CallPtrMethod(vm, recv, ob, mname, canon, args) }
+        if ob.clsName == "SimdMod" { return v05CallSimdModMethod(vm, mname, canon, vm.callTypeArgs, args) }
+        if ob.clsName == "Simd" { return v05CallSimdMethod(vm, recv, ob, mname, canon, args) }
+        if ob.clsName == "Weak" {
+            if mname == "lock" {
+                if ob.vals.has("_target") { return vClone(ob.vals["_target"]) }
+                return vNil()
+            }
+            if canon == "is_alive" {
+                if ob.vals.has("_target") { return vBool(ob.vals["_target"].kind != ValKind.VNil) }
+                return vBool(false)
+            }
+            return vNil()
+        }
         if ob.clsName == "StrBuf" || ob.clsName == "Error" || ob.clsName == "StrSpan" || ob.clsName == "Bytes" || ob.clsName == "CryptoMod" {
             return builtinCallCoreObjTypes(vm, recv, ob, mname, canon, args)
         }
@@ -553,7 +826,7 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             }
             return vNil()
         }
-        if ob.clsName == "Console" || ob.clsName == "Math" || ob.clsName == "FileMod" || ob.clsName == "NetMod" || ob.clsName == "OsMod" || ob.clsName == "TimeMod" || ob.clsName == "JSON" || ob.clsName == "BytesMod" || ob.clsName == "PtrMod" || ob.clsName == "DateMod" || ob.clsName == "RandomMod" || ob.clsName == "StringsMod" || ob.clsName == "PathMod" || ob.clsName == "ProcessMod" || ob.clsName == "HttpMod" || ob.clsName == "ChanMod" || ob.clsName == "EncodingMod" || ob.clsName == "CompressMod" || ob.clsName == "TomlMod" || ob.clsName == "YamlMod" || ob.clsName == "CsvMod" || ob.clsName == "IoMod" || ob.clsName == "RegexMod" || ob.clsName == "Regex" || ob.clsName == "JsonlMod" || ob.clsName == "IniMod" || ob.clsName == "LogMod" || ob.clsName == "CancelMod" || ob.clsName == "PipeMod" || ob.clsName == "ErrorsMod" || ob.clsName == "XmlMod" || ob.clsName == "MsgpackMod" || ob.clsName == "CborMod" || ob.clsName == "XlsxMod" || ob.clsName == "EnvMod" || ob.clsName == "SysMod" || ob.clsName == "FmtMod" || ob.clsName == "SyncMod" || ob.clsName == "ThreadMod" {
+        if upxIsAnyStdMod(ob.clsName) {
             return builtinCallStdMod(vm, ob, mname, canon, args)
         }
         mid = vm.findClassMethod(ob.clsName, mname)
@@ -593,12 +866,12 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
         if canon == "as_bool" { return vBool(jv.asBool()) }
         if canon == "stringify" { return vStr(jv.stringify()) }
         if canon == "has" && len(args) >= 1 { return vBool(jv.has(vm.valToStr(args[0]))) }
-        if canon == "get" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(jv.get(vm.valToStr(args[0]))); return vJsonRef(jid) }
+        if canon == "get" && len(args) >= 1 { return vm.pushJson(jv.get(vm.valToStr(args[0])), 64) }
         if canon == "get_str" && len(args) >= 1 { return vStr(jv.getStr(vm.valToStr(args[0]))) }
         if canon == "get_int" && len(args) >= 1 { return vInt(jv.getInt(vm.valToStr(args[0]))) }
         if canon == "get_float" && len(args) >= 1 { return vFloat(jv.getFloat(vm.valToStr(args[0]))) }
         if canon == "get_bool" && len(args) >= 1 { return vBool(jv.getBool(vm.valToStr(args[0]))) }
-        if canon == "at" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(jv.at(args[0].iv)); return vJsonRef(jid) }
+        if canon == "at" && len(args) >= 1 { return vm.pushJson(jv.at(args[0].iv), 64) }
         if canon == "keys" {
             ks = jv.keys(); lid = vm.newList()
             if vm.hasError { return vNil() }
@@ -607,27 +880,64 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
         }
         isMutJson = canon == "set_str" || canon == "set_int" || canon == "set_float" || canon == "set_bool" || canon == "set" || canon == "push_str" || canon == "push_int" || canon == "push_float" || canon == "push_bool" || canon == "push"
         if isMutJson && recv.frozen {
-            vm.raiseError("E_FROZEN: cannot mutate frozen Json")
+            vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Json")
             return vNil()
         }
-        if canon == "set_str" && len(args) >= 2 { jv.setStr(vm.valToStr(args[0]), vm.valToStr(args[1])); return recv }
-        if canon == "set_int" && len(args) >= 2 { jv.setInt(vm.valToStr(args[0]), args[1].iv); return recv }
-        if canon == "set_float" && len(args) >= 2 { jv.setFloat(vm.valToStr(args[0]), vNum(args[1])); return recv }
-        if canon == "set_bool" && len(args) >= 2 { jv.setBool(vm.valToStr(args[0]), vIsTruthy(args[1])); return recv }
+        if canon == "set_str" && len(args) >= 2 {
+            ks = vm.valToStr(args[0]); vs = vm.valToStr(args[1])
+            if !vm.chargeMemBytes(len(ks) + len(vs) + 32) { return vNil() }
+            jv.setStr(ks, vs); return recv
+        }
+        if canon == "set_int" && len(args) >= 2 {
+            ks = vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(ks) + 32) { return vNil() }
+            jv.setInt(ks, args[1].iv); return recv
+        }
+        if canon == "set_float" && len(args) >= 2 {
+            ks = vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(ks) + 32) { return vNil() }
+            jv.setFloat(ks, vNum(args[1])); return recv
+        }
+        if canon == "set_bool" && len(args) >= 2 {
+            ks = vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(ks) + 32) { return vNil() }
+            jv.setBool(ks, vIsTruthy(args[1])); return recv
+        }
         if canon == "set" && len(args) >= 2 {
             k = vm.valToStr(args[0]); v = args[1]
-            if v.kind == ValKind.VStr { jv.setStr(k, v.sv) }
+            if !vm.chargeMemBytes(len(k) + 32) { return vNil() }
+            if v.kind == ValKind.VStr {
+                if !vm.chargeMemBytes(len(v.sv)) { return vNil() }
+                jv.setStr(k, v.sv)
+            }
             else if v.kind == ValKind.VInt { jv.setInt(k, v.iv) }
             else if v.kind == ValKind.VFloat { jv.setFloat(k, v.fv) }
             else if v.kind == ValKind.VBool { jv.setBool(k, v.bv) }
+            else if v.kind == ValKind.VNil { jv.set(k, json.parse("null")) }
             else if v.kind == ValKind.VJson && v.refId >= 0 { jv.set(k, vm.jsons[v.refId]) }
             return recv
         }
-        if canon == "push_str" && len(args) >= 1 { jv.pushStr(vm.valToStr(args[0])); return recv }
-        if canon == "push_int" && len(args) >= 1 { jv.pushInt(args[0].iv); return recv }
-        if canon == "push_float" && len(args) >= 1 { jv.pushFloat(vNum(args[0])); return recv }
-        if canon == "push_bool" && len(args) >= 1 { jv.pushBool(vIsTruthy(args[0])); return recv }
+        if canon == "push_str" && len(args) >= 1 {
+            vs = vm.valToStr(args[0])
+            if !vm.chargeMemBytes(len(vs) + 24) { return vNil() }
+            jv.pushStr(vs); return recv
+        }
+        if canon == "push_int" && len(args) >= 1 {
+            if !vm.chargeMemBytes(24) { return vNil() }
+            jv.pushInt(args[0].iv); return recv
+        }
+        if canon == "push_float" && len(args) >= 1 {
+            if !vm.chargeMemBytes(24) { return vNil() }
+            jv.pushFloat(vNum(args[0])); return recv
+        }
+        if canon == "push_bool" && len(args) >= 1 {
+            if !vm.chargeMemBytes(24) { return vNil() }
+            jv.pushBool(vIsTruthy(args[0])); return recv
+        }
         if canon == "push" && len(args) >= 1 {
+            vP = args[0]
+            if !vm.chargeMemBytes(24) { return vNil() }
+            if vP.kind == ValKind.VNil { jv.push(json.parse("null")); return recv }
             v = args[0]
             if v.kind == ValKind.VStr { jv.pushStr(v.sv) }
             else if v.kind == ValKind.VInt { jv.pushInt(v.iv) }
@@ -639,15 +949,37 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
     }
     if recv.kind == ValKind.VFlow && recv.refId >= 0 {
         if mname == "down" || mname == "wait" { return vm.joinFlow(recv.refId) }
+        if mname == "detach" { return vNil() }
         if canon == "is_done" { return vBool(vm.flows[recv.refId].done) }
         if mname == "then" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
             cur = vm.joinFlow(recv.refId)
+            if vm.hasError { return vNil() }
             ca = List<UsVal>(); ca.push(cur)
             nv = vm.invokeFunc(args[0].refId, ca, vNil())
             nf = len(vm.flows)
             fb = UsFlowBox(); fb.done = true; fb.val = nv
             vm.flows.push(fb)
             return vFlowRef(nf)
+        }
+        if mname == "recover" && len(args) >= 1 && args[0].kind == ValKind.VFunc {
+            curR = vm.joinFlow(recv.refId)
+            errR = vm.flows[recv.refId].err
+            if vm.hasError && !vm.errMsg.startsWith("E_SANDBOX") {
+                if errR == "" { errR = vm.errMsg }
+                vm.sigKind = 0; vm.hasError = false; vm.errMsg = ""
+            }
+            if errR != "" {
+                ra = List<UsVal>(); ra.push(vStr(errR))
+                nvR = vm.invokeFunc(args[0].refId, ra, vNil())
+                nfR = len(vm.flows)
+                fbR = UsFlowBox(); fbR.done = true; fbR.val = nvR
+                vm.flows.push(fbR)
+                return vFlowRef(nfR)
+            }
+            nfOk = len(vm.flows)
+            fbOk = UsFlowBox(); fbOk.done = true; fbOk.val = curR
+            vm.flows.push(fbOk)
+            return vFlowRef(nfOk)
         }
     }
     if recv.kind == ValKind.VSide && recv.refId >= 0 {
@@ -661,18 +993,14 @@ func builtinCallJsonAndConc(vm: UsInterp, recv: UsVal, mname: str, canon: str, a
                 vm.raiseError("E_PIPE_CLOSED: cannot send on closed pipe")
                 return vBool(false)
             }
-            if len(pb.buf) >= 100000 || !vm.chargeMemBytes(32) {
+            if pb.queuedLen() >= 100000 || !vm.chargeMemBytes(32) {
                 if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: pipe buffer exceeds safety limit") }
                 return vBool(false)
             }
             pb.buf.push(vClone(args[0])); return vBool(true)
         }
         if mname == "recv" {
-            if len(pb.buf) == 0 { return vNil() }
-            first = vClone(pb.buf[0]); rest = List<UsVal>()
-            for i in range(1, len(pb.buf)) { rest.push(pb.buf[i]) }
-            pb.buf = rest
-            return first
+            return pb.popFront(vNil())
         }
         if mname == "close" { pb.closed = true; return vNil() }
         if canon == "is_closed" { return vBool(pb.closed) }
@@ -757,6 +1085,99 @@ func builtinCallMethod(vm: UsInterp, recv: UsVal, mname: str, args: List<UsVal>)
         }
         return recv
     }
+    if mname == "to" && vm.callTypeArgs != "" {
+        tgt = thStripOpt(vm.callTypeArgs.trim())
+        if tgt == "Bytes" && (recv.kind == ValKind.VStr || recv.kind == ValKind.VBytes || recv.kind == ValKind.VByteBuf || (recv.kind == ValKind.VObj && recv.sv == "StrSpan")) {
+            if recv.kind == ValKind.VBytes { return recv }
+            if recv.kind == ValKind.VByteBuf && recv.refId >= 0 {
+                return v05PushBytes(vm, vm.byteBufArena[recv.refId].toBytes())
+            }
+            return v05PushBytes(vm, v05AsBytes(vm, recv))
+        }
+        if tgt == "str" {
+            if recv.kind == ValKind.VBytes && recv.refId >= 0 { return vStr(vm.bytesArena[recv.refId].toStr()) }
+            if len(args) >= 1 {
+                precT = args[0].iv
+                if precT < 0 { precT = 0 }
+                if precT > 20 { precT = 20 }
+                return vStr(formatFloat(vNum(recv), precT))
+            }
+            return vStr(vm.valToStr(recv))
+        }
+        if tgt.startsWith("List<") && recv.kind == ValKind.VList && recv.refId >= 0 {
+            outIdT = vm.newList()
+            if vm.hasError { return vNil() }
+            srcT = vm.lists[recv.refId].items
+            for ti in range(len(srcT)) { vm.lists[outIdT].items.push(vClone(srcT[ti])) }
+            return vListRef(outIdT)
+        }
+        if tgt.startsWith("Array[") && tgt.endsWith("]") && recv.kind == ValKind.VList && recv.refId >= 0 {
+            pIdxT = tgt.indexOf("|")
+            if pIdxT > 6 {
+                wantNT = tgt.slice(pIdxT + 1, len(tgt) - 1).trim().toInt()
+                if wantNT > 0 && wantNT <= 16777216 {
+                    if !vm.chargeMemBytes(wantNT * 24 + 64) { return vNil() }
+                    outIdA = vm.newList()
+                    if vm.hasError { return vNil() }
+                    srcA = vm.lists[recv.refId].items
+                    for aiT in range(wantNT) {
+                        if (aiT & 255) == 0 && !vm.tickStep() { return vNil() }
+                        if aiT < len(srcA) { vm.lists[outIdA].items.push(vClone(srcA[aiT])) }
+                        else { vm.lists[outIdA].items.push(vInt(0)) }
+                    }
+                    return vListRef(outIdA)
+                }
+            }
+        }
+        return vm.evalCast(recv, tgt, false)
+    }
+    if recv.kind == ValKind.VFile && recv.refId >= 0 {
+        if recv.refId >= len(vm.fileArena) { return vNil() }
+        if canon == "close" {
+            if !vm.fileClosed[recv.refId] {
+                vm.fileClosed[recv.refId] = true
+                vm.fileArena[recv.refId].close()
+            }
+            return vNil()
+        }
+        if vm.fileClosed[recv.refId] {
+            vm.raiseError("E_FILE: operation on closed File handle")
+            return vNil()
+        }
+        fh = vm.fileArena[recv.refId]
+        try {
+            if mname == "read" && len(args) >= 1 {
+                mxR = args[0].iv
+                if mxR < 0 || mxR > 67108864 {
+                    vm.raiseError("E_SANDBOX_MEM: file.read size out of bounds")
+                    return vNil()
+                }
+                if vm.policy.maxMemoryBytes > 0 && mxR > vm.policy.maxMemoryBytes - vm.memBytesUsed {
+                    vm.raiseError("E_SANDBOX_MEM: file.read exceeds remaining memory budget")
+                    return vNil()
+                }
+                sR = fh.read(mxR)
+                if !vm.chargeMemBytes(len(sR) + 16) { return vNil() }
+                return vStr(sR)
+            }
+            if mname == "write" && len(args) >= 1 { _ = fh.write(vm.valToStr(args[0])); return recv }
+            if mname == "seek" && len(args) >= 1 { _ = fh.seek(args[0].iv); return recv }
+            if canon == "seek_cur" && len(args) >= 1 { _ = fh.seekCur(args[0].iv); return recv }
+            if canon == "seek_end" && len(args) >= 1 { _ = fh.seekEnd(args[0].iv); return recv }
+            if mname == "tell" { return vInt(fh.tell()) }
+            if mname == "flush" { _ = fh.flush(); return recv }
+            if mname == "size" { return vInt(fh.size()) }
+            if mname == "fd" { return vInt(fh.fd()) }
+            if canon == "copy_to" && len(args) >= 1 && args[0].kind == ValKind.VFile && args[0].refId >= 0 {
+                if vm.fileClosed[args[0].refId] { vm.raiseError("E_FILE: destination File handle is closed"); return vNil() }
+                return vInt(fh.copyTo(vm.fileArena[args[0].refId]))
+            }
+        } catch e {
+            vm.raiseError("E_FILE: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
     if recv.kind == ValKind.VBytes && recv.refId >= 0 { return v05CallBytesMethod(vm, recv, mname, canon, args) }
     if recv.kind == ValKind.VByteBuf && recv.refId >= 0 { return v05CallByteBufMethod(vm, recv, mname, canon, args) }
     if recv.kind == ValKind.VDate && recv.refId >= 0 { return v05CallDateMethod(vm, recv, mname, canon, args) }
@@ -766,6 +1187,11 @@ func builtinCallMethod(vm: UsInterp, recv: UsVal, mname: str, args: List<UsVal>)
     if recv.kind == ValKind.VObj && recv.refId >= 0 { return builtinCallObjMethod(vm, recv, mname, canon, args) }
     if (recv.kind == ValKind.VJson || recv.kind == ValKind.VFlow || recv.kind == ValKind.VSide || recv.kind == ValKind.VPipe || recv.kind == ValKind.VFlowGroup) && recv.refId >= 0 {
         return builtinCallJsonAndConc(vm, recv, mname, canon, args)
+    }
+    if recv.kind == ValKind.VBool {
+        if canon == "to_str" || mname == "toString" { return vStr(recv.bv ? "true" : "false") }
+        if canon == "to_int" { return vInt(recv.bv ? 1 : 0) }
+        return vNil()
     }
     if recv.kind == ValKind.VStr { return builtinCallStrMethod(vm, recv, mname, canon, args) }
     if recv.kind == ValKind.VInt || recv.kind == ValKind.VFloat { return builtinCallNumMethod(vm, recv, mname, canon, args) }

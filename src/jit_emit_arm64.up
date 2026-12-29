@@ -224,42 +224,123 @@ class JitAsmArm64 {
     }
 }
 
+## Joins two ARM64 leaf register value-kind tags (-1=uninit, 0=int, 1=bool, 2=nil, 3=mixed).
+func jitArm64JoinKind(a: int, b: int) -> int {
+    if a == -1 { return b }
+    if b == -1 { return a }
+    if a == b { return a }
+    return 3
+}
+
 ## Emits an AAPCS64 integer kernel from a pure-integer leaf BcChunk slice into JitAsmArm64.
 func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm64) -> bool {
     nOps = len(ch.ops)
     if len(ch.ra) != nOps || len(ch.rb) != nOps || len(ch.rc) != nOps { return false }
     if startPc < 0 || endPc > nOps || startPc >= endPc { return false }
+    fLen = endPc - startPc
+    # Sound fixed-point CFG type inference across branches/loops: -1=uninit, 0=int, 1=bool, 2=nil, 3=mixed
+    # Incoming parameter registers are integers (pure-integer leaf ABI).
+    inKind = listFill(fLen * 16, -1)
+    reachable = listFill(fLen, 0)
+    reachable[0] = 1
+    for rInit in range(16) { inKind[rInit] = 0 }
+    # Pre-validate register bounds & branch targets before fixed-point propagation
+    for pcV in range(startPc, endPc) {
+        opV = ch.ops[pcV]; aV = ch.ra[pcV]; bV = ch.rb[pcV]; cV = ch.rc[pcV]
+        if opV == BcOp.LoadInt || opV == BcOp.LoadNil || opV == BcOp.LoadBool || opV == BcOp.JmpFalse || opV == BcOp.Ret {
+            if aV < 0 || aV > 15 { return false }
+        } else if opV == BcOp.Mov || opV == BcOp.AddImm || opV == BcOp.SubImm || opV == BcOp.ForStep {
+            if aV < 0 || aV > 15 || bV < 0 || bV > 15 { return false }
+        } else if opV != BcOp.Jmp && opV != BcOp.Halt {
+            if aV < 0 || aV > 15 || bV < 0 || bV > 15 || cV < 0 || cV > 15 { return false }
+        }
+        if opV == BcOp.Jmp {
+            if aV < startPc || aV > endPc { return false }
+        } else if opV == BcOp.JmpFalse {
+            if bV < startPc || bV > endPc { return false }
+        } else if opV == BcOp.ForStep {
+            if cV < startPc || cV > endPc { return false }
+        }
+    }
+    changed = true
+    iters = 0
+    outTmp = listFill(16, -1)
+    while changed && iters < 64 {
+        changed = false
+        iters += 1
+        for relP in range(fLen) {
+            if reachable[relP] == 0 { continue }
+            baseP = relP * 16
+            opP = ch.ops[startPc + relP]
+            aP = ch.ra[startPc + relP]
+            bP = ch.rb[startPc + relP]
+            cP = ch.rc[startPc + relP]
+            for rC in range(16) { outTmp[rC] = inKind[baseP + rC] }
+            if opP == BcOp.LoadInt { outTmp[aP] = 0 }
+            else if opP == BcOp.LoadNil { outTmp[aP] = 2 }
+            else if opP == BcOp.LoadBool { outTmp[aP] = 1 }
+            else if opP == BcOp.Mov { outTmp[aP] = outTmp[bP] }
+            else if opP == BcOp.Add || opP == BcOp.Sub || opP == BcOp.Mul || opP == BcOp.BitAnd || opP == BcOp.BitOr || opP == BcOp.BitXor || opP == BcOp.AddImm || opP == BcOp.SubImm {
+                outTmp[aP] = 0
+            } else if opP == BcOp.Lt || opP == BcOp.Le || opP == BcOp.Gt || opP == BcOp.Ge || opP == BcOp.Eq || opP == BcOp.Ne {
+                outTmp[aP] = 1
+            } else if opP == BcOp.ForStep {
+                outTmp[aP] = 0
+            }
+            # Propagate to fallthrough (relP + 1) unless unconditional Jmp / Ret / Halt
+            if opP != BcOp.Jmp && opP != BcOp.Ret && opP != BcOp.Halt && relP + 1 < fLen {
+                if reachable[relP + 1] == 0 { reachable[relP + 1] = 1; changed = true }
+                nxtBase = (relP + 1) * 16
+                for rM in range(16) {
+                    jn = jitArm64JoinKind(inKind[nxtBase + rM], outTmp[rM])
+                    if jn != inKind[nxtBase + rM] { inKind[nxtBase + rM] = jn; changed = true }
+                }
+            }
+            # Propagate to branch target
+            tgtRel = -1
+            if opP == BcOp.Jmp { tgtRel = aP - startPc }
+            else if opP == BcOp.JmpFalse { tgtRel = bP - startPc }
+            else if opP == BcOp.ForStep { tgtRel = cP - startPc }
+            if tgtRel >= 0 && tgtRel < fLen {
+                if reachable[tgtRel] == 0 { reachable[tgtRel] = 1; changed = true }
+                tgtBase = tgtRel * 16
+                for rM2 in range(16) {
+                    jn2 = jitArm64JoinKind(inKind[tgtBase + rM2], outTmp[rM2])
+                    if jn2 != inKind[tgtBase + rM2] { inKind[tgtBase + rM2] = jn2; changed = true }
+                }
+            }
+        }
+    }
+    if changed { return false }
+
     asm.stpPre(A64_FP, A64_LR)
     # MOV X29, SP must use ADD X29, SP, #0 (ORR X29, XZR, X31 encodes XZR = 0!)
     asm.addRI(A64_FP, A64_SP, 0)
-    fLen = endPc - startPc
     pcOff = listFill(fLen + 1, 0)
     brOffs = List<int>()
     brTgts = List<int>()
     for pc in range(startPc, endPc) {
-        pcOff[pc - startPc] = asm.pos
+        relIdx = pc - startPc
+        baseK = relIdx * 16
+        pcOff[relIdx] = asm.pos
+        if reachable[relIdx] == 0 { continue }
         op = ch.ops[pc]; a = ch.ra[pc]; b = ch.rb[pc]; cOp = ch.rc[pc]
-        # Strictly validate every register operand against [0, 15] so FP(X29)/LR(X30)/SP(X31) can never be clobbered
-        if op == BcOp.LoadInt || op == BcOp.LoadNil || op == BcOp.LoadBool || op == BcOp.JmpFalse || op == BcOp.Ret {
-            if a < 0 || a > 15 { return false }
-        } else if op == BcOp.Mov || op == BcOp.AddImm || op == BcOp.SubImm || op == BcOp.ForStep {
-            if a < 0 || a > 15 || b < 0 || b > 15 { return false }
-        } else if op != BcOp.Jmp && op != BcOp.Halt {
-            if a < 0 || a > 15 || b < 0 || b > 15 || cOp < 0 || cOp > 15 { return false }
-        }
         if op == BcOp.LoadInt { asm.movImm64(a, b) }
         else if op == BcOp.LoadNil { asm.movImm64(a, 0) }
         else if op == BcOp.LoadBool { bv64 = 0; if b != 0 { bv64 = 1 }; asm.movImm64(a, bv64) }
         else if op == BcOp.Mov { asm.movRR(a, b) }
-        else if op == BcOp.Add { asm.addRR(a, b, cOp) }
-        else if op == BcOp.Sub { asm.subRR(a, b, cOp) }
-        else if op == BcOp.Mul { asm.mulRR(a, b, cOp) }
-        else if op == BcOp.AddImm && cOp >= 0 && cOp <= 4095 { asm.addRI(a, b, cOp) }
-        else if op == BcOp.SubImm && cOp >= 0 && cOp <= 4095 { asm.subRI(a, b, cOp) }
-        else if op == BcOp.BitAnd { asm.bitRR(0x8A000000, a, b, cOp) }
-        else if op == BcOp.BitOr { asm.bitRR(0xAA000000, a, b, cOp) }
-        else if op == BcOp.BitXor { asm.bitRR(0xCA000000, a, b, cOp) }
+        else if op == BcOp.Add { if inKind[baseK + b] != 0 || inKind[baseK + cOp] != 0 { return false }; asm.addRR(a, b, cOp) }
+        else if op == BcOp.Sub { if inKind[baseK + b] != 0 || inKind[baseK + cOp] != 0 { return false }; asm.subRR(a, b, cOp) }
+        else if op == BcOp.Mul { if inKind[baseK + b] != 0 || inKind[baseK + cOp] != 0 { return false }; asm.mulRR(a, b, cOp) }
+        else if op == BcOp.AddImm && cOp >= 0 && cOp <= 4095 { if inKind[baseK + b] != 0 { return false }; asm.addRI(a, b, cOp) }
+        else if op == BcOp.SubImm && cOp >= 0 && cOp <= 4095 { if inKind[baseK + b] != 0 { return false }; asm.subRI(a, b, cOp) }
+        else if op == BcOp.BitAnd { if inKind[baseK + b] != 0 || inKind[baseK + cOp] != 0 { return false }; asm.bitRR(0x8A000000, a, b, cOp) }
+        else if op == BcOp.BitOr { if inKind[baseK + b] != 0 || inKind[baseK + cOp] != 0 { return false }; asm.bitRR(0xAA000000, a, b, cOp) }
+        else if op == BcOp.BitXor { if inKind[baseK + b] != 0 || inKind[baseK + cOp] != 0 { return false }; asm.bitRR(0xCA000000, a, b, cOp) }
         else if op == BcOp.Lt || op == BcOp.Le || op == BcOp.Gt || op == BcOp.Ge || op == BcOp.Eq || op == BcOp.Ne {
+            kb = inKind[baseK + b]; kc = inKind[baseK + cOp]
+            if (op != BcOp.Eq && op != BcOp.Ne) && (kb != 0 || kc != 0) { return false }
+            if (op == BcOp.Eq || op == BcOp.Ne) && (kb != kc || (kb != 0 && kb != 1)) { return false }
             asm.cmpRR(b, cOp)
             cc = A64_EQ
             if op == BcOp.Lt { cc = A64_LT }
@@ -271,8 +352,10 @@ func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm
         } else if op == BcOp.Jmp {
             brOffs.push(asm.bRel(0)); brTgts.push(a)
         } else if op == BcOp.JmpFalse {
+            if inKind[baseK + a] == 3 { return false }
             brOffs.push(asm.cbz(a, 0)); brTgts.push(b)
         } else if op == BcOp.ForStep {
+            if inKind[baseK + a] != 0 || inKind[baseK + b] != 0 { return false }
             asm.addsRI(16, a, 1)
             ovBr = asm.bCond(A64_VS, 0)
             asm.movRR(a, 16)
@@ -280,6 +363,7 @@ func jitArm64EmitLeafChunk(ch: BcChunk, startPc: int, endPc: int, asm: JitAsmArm
             brOffs.push(asm.bCond(A64_LT, 0)); brTgts.push(cOp)
             asm.patchBranch(ovBr, asm.pos)
         } else if op == BcOp.Ret {
+            if inKind[baseK + a] == 3 { return false }
             if a != A64_X0 { asm.movRR(A64_X0, a) }
             asm.ldpPost(A64_FP, A64_LR)
             asm.ret()

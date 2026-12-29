@@ -57,8 +57,10 @@ func upxEditDistance(a: str, b: str) -> int {
     return strings.levenshtein(a, b)
 }
 
-## Performs suggest closest and returns str (delegates to `strings.levenshtein`).
+## Performs suggest closest and returns str (delegates to `diag.diagSuggest` / `strings.levenshtein`).
 func upxSuggestClosest(input: str, candidates: List<str>, maxDist: int) -> str {
+    cand = diagSuggest(input, candidates)
+    if cand != "" && strings.levenshtein(input, cand) <= maxDist { return cand }
     best = ""
     bestD = maxDist + 1
     for i in range(len(candidates)) {
@@ -90,13 +92,13 @@ func upxFormatStats(engine: str, elapsedNs: int, rssBytes: int, steps: int, useC
     if ms < 0.0 { ms = 0.0 }
     memStr = ""
     if rssBytes >= 1048576 {
-        memStr = format_float(float(rssBytes) / 1048576.0, 2) + "MB"
+        memStr = formatFloat(float(rssBytes) / 1048576.0, 2) + "MB"
     } else if rssBytes > 0 {
-        memStr = format_float(float(rssBytes) / 1024.0, 1) + "KB"
+        memStr = formatFloat(float(rssBytes) / 1024.0, 1) + "KB"
     } else {
         memStr = "n/a"
     }
-    msg = "[upx stats] engine=" + engine + " time=" + format_float(ms, 2) + "ms rss=" + memStr
+    msg = "[upx stats] engine=" + engine + " time=" + formatFloat(ms, 2) + "ms rss=" + memStr
     if steps > 0 { msg = msg + " steps=" + str(steps) }
     return upxAnsi(useColor, "2;36", msg)
 }
@@ -198,8 +200,10 @@ func upxReportFastError(errMsg: str, filePath: str, src: str, pol: SandboxPolicy
             }
         }
         vm = UsInterp(src, filePath, pol)
+        vm.disableFastPath = true
         vm.policy.allowJit = false
         vm.runProgram()
+        vm.closeSyncHandles()
         if vm.hasError && (vm.errLine > 0 || len(vm.errStack) > 0) {
             io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, vm.errLine, vm.errCol, vm.errStack, useColor))
             return
@@ -357,7 +361,10 @@ func upxCmdRunColor(args: List<str>, globalNoColor: bool) -> int {
     }
 
     vm = UsInterp(src, filePath, pol)
+    vm.useCheckedParser(p)
+    vm.disableFastPath = true
     vm.runProgram()
+    vm.closeSyncHandles()
     for oi in range(len(vm.outputs)) {
         print(vm.outputs[oi])
     }
@@ -411,8 +418,29 @@ func upxCmdEval(args: List<str>, globalNoColor: bool) -> int {
     if maxMem > 0 { pol.maxMemoryBytes = maxMem; pol.allowJit = false }
     if maxTime > 0 { pol.maxTimeMs = maxTime; pol.allowJit = false }
     if noJit { pol.allowJit = false }
+    pEval = upxParseSource(code, "<eval>")
+    if len(pEval.errs) > 0 {
+        srcsE = Map<str, str>(); srcsE["<eval>"] = code
+        upxPrintDiags(pEval.diags, srcsE, useColor)
+        return 1
+    }
+    tdEval = upxCheckProgram(pEval)
+    if len(tdEval) > 0 {
+        # Allow bare stdlib module access (e.g. `file.readAll(...)`) in `upx eval` one-liners so sandbox checks still execute
+        onlyUndefMod = true
+        for ti in range(len(tdEval)) {
+            if tdEval[ti].code != "E_UNDEFINED_NAME" && tdEval[ti].code != "E_UNIMPORTED_MODULE" { onlyUndefMod = false; break }
+        }
+        if !onlyUndefMod {
+            srcsE = Map<str, str>(); srcsE["<eval>"] = code
+            upxPrintDiags(tdEval, srcsE, useColor)
+            return 1
+        }
+    }
     vm = UsInterp(code, "<eval>", pol)
+    vm.useCheckedParser(pEval)
     res = vm.runProgram()
+    vm.closeSyncHandles()
     for oi in range(len(vm.outputs)) {
         print(vm.outputs[oi])
     }

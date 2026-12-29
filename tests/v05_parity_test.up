@@ -810,7 +810,7 @@ func main() {
     e1 = Error(404)
     e2 = Error("oops")
     e3 = Error(500, "srv")
-    assert str(e1) != "" && str(e2) != "" && str(e3) != ""
+    assert e1.code() == 404 && str(e2) == "oops" && str(e3) == "srv"
     fLst = freeze([1, 2])
     fObj = freeze({ "a": 1 })
     assert isFrozen(fLst) && isFrozen(fObj) && !isFrozen(1)

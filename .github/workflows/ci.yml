@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_TOOLCHAIN_VERSION: "0.5.12"
+  UP_TOOLCHAIN_VERSION: "0.5.14"
 
 jobs:
   build-and-test:
@@ -45,7 +45,7 @@ jobs:
         with:
           path: up/upx
 
-      - name: Install standalone up v0.5.12 (Unix)
+      - name: Install standalone up v0.5.14 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -55,7 +55,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Install standalone up v0.5.12 (Windows)
+      - name: Install standalone up v0.5.14 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -124,7 +124,9 @@ jobs:
               tests/interp_test.up \
               tests/jit_test.up \
               tests/sandbox_security_test.up \
-              tests/fuzz_parser_vm_test.up
+              tests/fuzz_parser_vm_test.up \
+              tests/v0213_spec_parity_test.up \
+              tests/v0214_hardening_and_stdlib_test.up
 
       - name: Run full upx test suite (macOS)
         if: runner.os == 'macOS'
@@ -293,7 +295,7 @@ jobs:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
 
-      - name: Install standalone up v0.5.12, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.5.14, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail
@@ -327,7 +329,11 @@ jobs:
             tests/differential_3way_test.up \
             tests/sandbox_security_test.up \
             tests/fuzz_parser_vm_test.up \
-            tests/v05_parity_test.up
+            tests/v05_parity_test.up \
+            tests/v0211_spec_unification_test.up \
+            tests/v0212_spec_parity_test.up \
+            tests/v0213_spec_parity_test.up \
+            tests/v0214_hardening_and_stdlib_test.up
 
           out_up=$(up run benchmarks/data_pipeline/main.up)
           out_upx=$(upx run benchmarks/data_pipeline/main.up)

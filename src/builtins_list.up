@@ -1,7 +1,7 @@
 # upx builtins submodule: List and Array methods (mutators + functional chains).
 
 import math
-import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vClone, vIsTruthy, vNum, usStrCmp, UsListBox, UsInterp from interp
+import ValKind, UsVal, vNil, vBool, vInt, vUint64, vFloat, vStr, vListRef, vClone, vIsTruthy, vNum, usStrCmp, UsListBox, UsInterp from interp
 import v05MakePtr from builtins_v05
 
 ## Dispatches functional/query methods on List values (map, filter, reduce, forEach, any, all, includes, slice, join).
@@ -275,7 +275,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
                     } else if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr {
                         greater = usStrCmp(curV.sv, keyV.sv) > 0
                     } else if curV.kind == ValKind.VInt && keyV.kind == ValKind.VInt {
-                        greater = curV.iv > keyV.iv
+                        greater = (curV.isUnsigned || keyV.isUnsigned) ? ((curV.iv as uint64) > (keyV.iv as uint64)) : (curV.iv > keyV.iv)
                     } else {
                         greater = vNum(curV) > vNum(keyV)
                     }
@@ -309,7 +309,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
                         } else if lv.kind == ValKind.VStr && rv.kind == ValKind.VStr {
                             takeRight = usStrCmp(lv.sv, rv.sv) > 0
                         } else if lv.kind == ValKind.VInt && rv.kind == ValKind.VInt {
-                            takeRight = lv.iv > rv.iv
+                            takeRight = (lv.isUnsigned || rv.isUnsigned) ? ((lv.iv as uint64) > (rv.iv as uint64)) : (lv.iv > rv.iv)
                         } else {
                             takeRight = vNum(lv) > vNum(rv)
                         }
@@ -346,7 +346,9 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
                 curV = lb.items[sj]
                 greater = false
                 if curV.kind == ValKind.VStr && keyV.kind == ValKind.VStr { greater = usStrCmp(curV.sv, keyV.sv) > 0 }
-                else if curV.kind == ValKind.VInt && keyV.kind == ValKind.VInt { greater = curV.iv > keyV.iv }
+                else if curV.kind == ValKind.VInt && keyV.kind == ValKind.VInt {
+                    greater = (curV.isUnsigned || keyV.isUnsigned) ? ((curV.iv as uint64) > (keyV.iv as uint64)) : (curV.iv > keyV.iv)
+                }
                 else { greater = vNum(curV) > vNum(keyV) }
                 if !greater { break }
                 lb.items[sj + 1] = curV
@@ -395,22 +397,35 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         return vNil()
     }
     if mname == "sum" {
-        hasFlt = false; accF = 0.0; accI = 0
+        hasFlt = false; hasU64 = false; accF = 0.0; accI = 0
         for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
             if lb.items[i].kind == ValKind.VFloat { hasFlt = true }
+            if lb.items[i].kind == ValKind.VInt && lb.items[i].isUnsigned { hasU64 = true }
             accF += vNum(lb.items[i]); accI += lb.items[i].iv
         }
         if hasFlt { return vFloat(accF) }
+        if hasU64 { return vUint64(accI) }
         return vInt(accI)
     }
     if canon == "min_val" && len(lb.items) > 0 {
         best = lb.items[0]
-        for i in range(1, len(lb.items)) { if vNum(lb.items[i]) < vNum(best) { best = lb.items[i] } }
+        for i in range(1, len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            cand = lb.items[i]
+            isLess = (cand.kind == ValKind.VInt && best.kind == ValKind.VInt && (cand.isUnsigned || best.isUnsigned)) ? ((cand.iv as uint64) < (best.iv as uint64)) : (vNum(cand) < vNum(best))
+            if isLess { best = cand }
+        }
         return vClone(best)
     }
     if canon == "max_val" && len(lb.items) > 0 {
         best = lb.items[0]
-        for i in range(1, len(lb.items)) { if vNum(lb.items[i]) > vNum(best) { best = lb.items[i] } }
+        for i in range(1, len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            cand = lb.items[i]
+            isMore = (cand.kind == ValKind.VInt && best.kind == ValKind.VInt && (cand.isUnsigned || best.isUnsigned)) ? ((cand.iv as uint64) > (best.iv as uint64)) : (vNum(cand) > vNum(best))
+            if isMore { best = cand }
+        }
         return vClone(best)
     }
     if mname == "dot" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
@@ -418,19 +433,29 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         n = len(lb.items)
         if len(ob) < n { n = len(ob) }
         acc = 0.0
-        for i in range(n) { acc += vNum(lb.items[i]) * vNum(ob[i]) }
+        for i in range(n) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            acc += vNum(lb.items[i]) * vNum(ob[i])
+        }
         return vFloat(acc)
     }
     if mname == "norm" {
         acc = 0.0
-        for i in range(len(lb.items)) { x = vNum(lb.items[i]); acc += x * x }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            x = vNum(lb.items[i]); acc += x * x
+        }
         return vFloat(math.sqrt(acc))
     }
     if mname == "scale" && len(args) >= 1 {
         s = vNum(args[0])
+        if !vm.chargeMemBytes(len(lb.items) * 24 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(len(lb.items)) { vm.lists[lid].items.push(vFloat(vNum(lb.items[i]) * s)) }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            vm.lists[lid].items.push(vFloat(vNum(lb.items[i]) * s))
+        }
         return vListRef(lid)
     }
     if mname == "fma" && len(args) >= 2 && args[1].kind == ValKind.VList && args[1].refId >= 0 {
@@ -438,54 +463,83 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         ob = vm.lists[args[1].refId].items
         n = len(lb.items)
         if len(ob) < n { n = len(ob) }
+        if !vm.chargeMemBytes(n * 24 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(n) { vm.lists[lid].items.push(vFloat(vNum(lb.items[i]) * aF + vNum(ob[i]))) }
+        for i in range(n) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            vm.lists[lid].items.push(vFloat(vNum(lb.items[i]) * aF + vNum(ob[i])))
+        }
         return vListRef(lid)
     }
     if mname == "relu" {
+        if !vm.chargeMemBytes(len(lb.items) * 24 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(len(lb.items)) { x = vNum(lb.items[i]); if x < 0.0 { x = 0.0 }; vm.lists[lid].items.push(vFloat(x)) }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            x = vNum(lb.items[i]); if x < 0.0 { x = 0.0 }; vm.lists[lid].items.push(vFloat(x))
+        }
         return vListRef(lid)
     }
     if mname == "sigmoid" {
+        if !vm.chargeMemBytes(len(lb.items) * 24 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(len(lb.items)) { x = vNum(lb.items[i]); vm.lists[lid].items.push(vFloat(1.0 / (1.0 + math.exp(-x)))) }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            x = vNum(lb.items[i]); vm.lists[lid].items.push(vFloat(1.0 / (1.0 + math.exp(-x))))
+        }
         return vListRef(lid)
     }
     if mname == "softmax" {
+        n = len(lb.items)
+        if !vm.chargeMemBytes(n * 32 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        n = len(lb.items)
         if n == 0 { return vListRef(lid) }
         mx = vNum(lb.items[0])
-        for i in range(1, n) { v = vNum(lb.items[i]); if v > mx { mx = v } }
+        for i in range(1, n) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            v = vNum(lb.items[i]); if v > mx { mx = v }
+        }
         exps = List<float>()
         tot = 0.0
-        for i in range(n) { e = math.exp(vNum(lb.items[i]) - mx); exps.push(e); tot += e }
+        for i in range(n) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            e = math.exp(vNum(lb.items[i]) - mx); exps.push(e); tot += e
+        }
         if tot == 0.0 { tot = 1.0 }
         for i in range(n) { vm.lists[lid].items.push(vFloat(exps[i] / tot)) }
         return vListRef(lid)
     }
     if mname == "abs" {
+        if !vm.chargeMemBytes(len(lb.items) * 24 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(len(lb.items)) { x = vNum(lb.items[i]); if x < 0.0 { x = -x }; vm.lists[lid].items.push(vFloat(x)) }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            x = vNum(lb.items[i]); if x < 0.0 { x = -x }; vm.lists[lid].items.push(vFloat(x))
+        }
         return vListRef(lid)
     }
     if mname == "sqrt" {
+        if !vm.chargeMemBytes(len(lb.items) * 24 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
-        for i in range(len(lb.items)) { vm.lists[lid].items.push(vFloat(math.sqrt(vNum(lb.items[i])))) }
+        for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
+            vm.lists[lid].items.push(vFloat(math.sqrt(vNum(lb.items[i]))))
+        }
         return vListRef(lid)
     }
     if mname == "clamp" && len(args) >= 2 {
         lo = vNum(args[0]); hi = vNum(args[1])
+        if !vm.chargeMemBytes(len(lb.items) * 24 + 32) { return vNil() }
         lid = vm.newList()
         if vm.hasError { return vNil() }
         for i in range(len(lb.items)) {
+            if (i & 255) == 0 && !vm.tickStep() { return vNil() }
             x = vNum(lb.items[i])
             if x < lo { x = lo }
             if x > hi { x = hi }
@@ -529,16 +583,24 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         off = len(args) >= 1 ? args[0].iv : 0
         cnt = len(args) >= 2 ? args[1].iv : 0
         nL = len(lb.items)
-        if off < 0 { off = 0 }
-        if off > nL { off = nL }
-        if cnt < 0 { cnt = 0 }
+        if off < 0 || cnt < 0 || off > nL || cnt > nL - off {
+            vm.raiseError("E_BOUNDS: List.readN out of bounds")
+            return vNil()
+        }
         endI = off + cnt
-        if endI > nL { endI = nL }
         lidR = vm.newList()
         if vm.hasError { return vNil() }
         if !vm.chargeMemBytes((endI - off) * 16 + 32) { return vNil() }
         for ri in range(off, endI) { vm.lists[lidR].items.push(vClone(lb.items[ri])) }
+        vm.lists[lidR].frozen = true
         return vListRef(lidR)
+    }
+    if canon == "to_list" {
+        lidC = vm.newList()
+        if vm.hasError { return vNil() }
+        if !vm.chargeMemBytes(len(lb.items) * 16 + 32) { return vNil() }
+        for ci in range(len(lb.items)) { vm.lists[lidC].items.push(vClone(lb.items[ci])) }
+        return vListRef(lidC)
     }
     if mname == "cPtr" || mname == "c_ptr" {
         return v05MakePtr(vm, "list", recv.refId, 0)

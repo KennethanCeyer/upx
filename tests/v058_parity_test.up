@@ -249,11 +249,6 @@ func main() {
     assert fmt.padLeft("7", 3) == "  7"
     assert fmt.padRight("7", 3) == "7  "
     assert net.canConnect("example.com")
-    _ = net.closeFd(-1)
-    _ = net.readFd(-1, 4)
-    _ = net.writeFd(-1, "x")
-    _ = net.readBytesFd(-1, 4)
-    _ = net.writeBytesFd(-1, bytes.alloc(0))
     _ = env.unknownOp()
     _ = sys.unknownOp()
     _ = fmt.unknownOp()
@@ -266,6 +261,21 @@ func main() {
     vmExt.runProgram()
     assertFalse(vmExt.hasError)
     assertEq(vmExt.outputs[0], "ext_ok")
+
+    # Unowned FDs (-1) must be rejected with E_SANDBOX_NET even in trusted mode
+    unownedFdCases = [
+        "import net\nfunc main() { _ = net.closeFd(-1) }\n",
+        "import net\nfunc main() { _ = net.readFd(-1, 4) }\n",
+        "import net\nfunc main() { _ = net.writeFd(-1, \"x\") }\n",
+        "import net\nfunc main() { _ = net.readBytesFd(-1, 4) }\n",
+        "import net\nimport bytes\nfunc main() { _ = net.writeBytesFd(-1, bytes.alloc(0)) }\n",
+    ]
+    for ufi in range(len(unownedFdCases)) {
+        vuf = UsInterp(unownedFdCases[ufi], "unowned_fd.up", sandboxTrusted())
+        vuf.runProgram()
+        assertTrue(vuf.hasError)
+        assertTrue(vuf.errMsg.contains("E_SANDBOX"))
+    }
 
     vmFmtOom = UsInterp("import fmt\nfunc main() { _ = fmt.repeat(\"a\", 99999999) }\n", "fmt_oom.up", sandboxStrict())
     vmFmtOom.runProgram()

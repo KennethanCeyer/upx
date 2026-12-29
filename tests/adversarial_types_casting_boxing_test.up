@@ -82,7 +82,7 @@ print(!"", !"abc", !z, !nz, !1.5, !nan, !inf)
 """
     upxAssert3Way(notFltSrc, "true false true true false false false")
 
-    # 4. bool + int AddImm parity (`true + 1 == 2`, `false + 5 == 5`)
+    # 4. bool + int AddImm parity: strictly rejected with E_TYPE in BOTH BcVM and JIT (matching up spec)
     boolAddSrc = """b = true
 c = false
 print(b + 1, c + 5)
@@ -91,13 +91,12 @@ print(b + 1, c + 5)
     bcBa = bcCompileProgram(pBa, "bool_add.up")
     assertTrue(bcBa.ok)
     outB = List<str>()
-    assertTrue(bcRunResult(bcBa, sandboxTrusted(), outB).ok)
-    assertEq(outB[0], "2 5")
+    resBa = bcRunResult(bcBa, sandboxTrusted(), outB)
+    assertFalse(resBa.ok)
+    assertTrue(resBa.error.contains("E_TYPE"))
     outJ = List<str>()
     resJ = jitRunWithDeoptFallback(bcBa, sandboxTrusted(), outJ)
-    assertTrue(resJ.supported)
-    assertEq(resJ.err, "")
-    assertEq(outJ[0], "2 5")
+    assertTrue(resJ.err.contains("E_TYPE"))
 }
 
 test "adversarial upx inheritance, boxing/unboxing, frozen immutability, and strict static rejection" {
@@ -214,7 +213,7 @@ print(testStrFlt("ok"))
 """
     upxAssert3Way(strFltSrc, "15.5")
 
-    # 4. Bool SubImm/Add/Neg, List printing, and `for i in range(0, i)` 3-way parity
+    # 4. Bool SubImm/Add/Neg strictly rejected with E_TYPE in BOTH BcVM and JIT (matching up spec)
     boolSubSrc = """b = true
 c = false
 print(b - 1, c - 1, b + 1, -b)
@@ -223,13 +222,12 @@ print(b - 1, c - 1, b + 1, -b)
     bcBs = bcCompileProgram(pBs, "bool_sub.up")
     assertTrue(bcBs.ok)
     outBsB = List<str>()
-    assertTrue(bcRunResult(bcBs, sandboxTrusted(), outBsB).ok)
-    assertEq(outBsB[0], "0 -1 2 -1")
+    resBsB = bcRunResult(bcBs, sandboxTrusted(), outBsB)
+    assertFalse(resBsB.ok)
+    assertTrue(resBsB.error.contains("E_TYPE"))
     outBsJ = List<str>()
     resBsJ = jitRunWithDeoptFallback(bcBs, sandboxTrusted(), outBsJ)
-    assertTrue(resBsJ.supported)
-    assertEq(resBsJ.err, "")
-    assertEq(outBsJ[0], "0 -1 2 -1")
+    assertTrue(resBsJ.err.contains("E_TYPE"))
 
     forShadowSrc = """i = 5
 s = 0

@@ -57,7 +57,7 @@ func upxCheckProgramWithHosts(p: Parser, hostNames: List<str>, hostParamTypes: L
     return diagDedup(diags)
 }
 
-## Strips optional (`?`), `Frozen<...>`, and whitespace wrappers from a canonical `up` type string.
+## Strips optional (`?`) and whitespace wrappers from a canonical `up` type string.
 func upxStripOpt(t: str) -> str {
     return thStripOpt(t.trim())
 }

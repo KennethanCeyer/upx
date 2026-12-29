@@ -2,6 +2,7 @@
 # strings, path, file, os, process, http, encoding, compress, toml, yaml, csv, chan, CancelToken.
 
 import bytes
+import bits
 import crypto
 import date
 import random
@@ -28,9 +29,12 @@ import msgpack
 import cbor
 import xlsx
 import sync
-import UsInterp, UsVal, UsObjBox, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vNum, vClone from interp
+import fmt
+import TokKind from token
+import NodeKind from ast
+import UsInterp, UsVal, UsObjBox, UsFuncBox, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vFileRef, vNum, vClone from interp
 import interpFormatWithSpec from interp_mod
-import upCanonBuiltin from type_helpers
+import upCanonBuiltin, thStripOpt, thSplitTopLevel, upIsIntType, upIsFloatType, upCanonSimdType, upIsSimdType, upSimdIsInt, upSimdLanes from type_helpers
 
 ## Constructs a sandbox-safe Ptr object referencing an arena-backed Bytes, ByteBuf, List, or null.
 func v05MakePtr(vm: UsInterp, kind: str, refId: int, off: int) -> UsVal {
@@ -325,6 +329,14 @@ func v05CallBytesMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args:
     if canon == "index_of" && len(args) >= 1 {
         return vInt(b.indexOf(v05AsBytes(vm, args[0])))
     }
+    if canon == "read_str" && len(args) >= 2 {
+        offS = args[0].iv; lenS = args[1].iv
+        if offS < 0 { offS = 0 }
+        if offS >= bLen || lenS <= 0 { return vStr("") }
+        if offS + lenS > bLen { lenS = bLen - offS }
+        if !vm.chargeMemBytes(lenS + 16) { return vNil() }
+        return vStr(b.readStr(offS, lenS))
+    }
     if canon == "read_i24_le" && len(args) >= 1 {
         if !v05CheckBytesRange(vm, bLen, args[0].iv, 3, "Bytes.readI24Le") { return vNil() }
         return vInt(b.readI24Le(args[0].iv))
@@ -332,6 +344,24 @@ func v05CallBytesMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args:
     if canon == "write_i24_le" && len(args) >= 2 {
         if !v05CheckBytesRange(vm, bLen, args[0].iv, 3, "Bytes.writeI24Le") { return vNil() }
         _ = b.writeI24Le(args[0].iv, args[1].iv)
+        return recv
+    }
+    if canon == "read_u24_le" && len(args) >= 1 {
+        if !v05CheckBytesRange(vm, bLen, args[0].iv, 3, "Bytes.readU24Le") { return vNil() }
+        return vInt(b.readU24Le(args[0].iv))
+    }
+    if canon == "write_u24_le" && len(args) >= 2 {
+        if !v05CheckBytesRange(vm, bLen, args[0].iv, 3, "Bytes.writeU24Le") { return vNil() }
+        _ = b.writeU24Le(args[0].iv, args[1].iv)
+        return recv
+    }
+    if canon == "read_u24_be" && len(args) >= 1 {
+        if !v05CheckBytesRange(vm, bLen, args[0].iv, 3, "Bytes.readU24Be") { return vNil() }
+        return vInt(b.readU24Be(args[0].iv))
+    }
+    if canon == "write_u24_be" && len(args) >= 2 {
+        if !v05CheckBytesRange(vm, bLen, args[0].iv, 3, "Bytes.writeU24Be") { return vNil() }
+        _ = b.writeU24Be(args[0].iv, args[1].iv)
         return recv
     }
     if canon == "copy_from" && len(args) >= 4 {
@@ -432,6 +462,33 @@ func v05CallByteBufMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         if !vm.chargeMemBytes(pb.len()) { return vNil() }
         _ = bb.pushBytes(pb); return recv
     }
+    if canon == "push_bytes_range" && len(args) >= 3 {
+        pb = v05AsBytes(vm, args[0])
+        offR = args[1].iv; lenR = args[2].iv
+        if lenR <= 0 { return recv }
+        if !v05CheckBytesRange(vm, pb.len(), offR, lenR, "ByteBuf.pushBytesRange") { return vNil() }
+        if lenR > 67108864 - bbLen { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }
+        if !vm.chargeMemBytes(lenR) { return vNil() }
+        _ = bb.pushBytesRange(pb, offR, lenR); return recv
+    }
+    if (canon == "push_byte_buf" || canon == "push_buf") && len(args) >= 1 {
+        if args[0].kind == ValKind.VByteBuf && args[0].refId >= 0 && args[0].refId < len(vm.byteBufArena) {
+            othBb = vm.byteBufArena[args[0].refId]
+            oLen = othBb.len()
+            if oLen > 67108864 - bbLen { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }
+            if oLen > 0 && !vm.chargeMemBytes(oLen) { return vNil() }
+            _ = bb.pushByteBuf(othBb)
+            return recv
+        }
+        return recv
+    }
+    if canon == "push_ptr" && len(args) >= 2 {
+        bsP = v05ReadPtrBytes(vm, args[0], args[1].iv, "ByteBuf.pushPtr")
+        if vm.hasError { return vNil() }
+        if bsP.len() > 67108864 - bbLen { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }
+        if !vm.chargeMemBytes(bsP.len()) { return vNil() }
+        _ = bb.pushBytes(bsP); return recv
+    }
     if canon == "push_str" && len(args) >= 1 {
         ps = vm.valToStr(args[0])
         if len(ps) > 67108864 - bbLen { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }
@@ -440,6 +497,8 @@ func v05CallByteBufMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
     }
     if (canon == "push_u16_le" || canon == "push_i16_le") && len(args) >= 1 { if bbLen + 2 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(2) { return vNil() }; _ = bb.pushU16Le(args[0].iv); return recv }
     if (canon == "push_u16_be" || canon == "push_i16_be") && len(args) >= 1 { if bbLen + 2 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(2) { return vNil() }; _ = bb.pushU16Be(args[0].iv); return recv }
+    if canon == "push_u24_le" && len(args) >= 1 { if bbLen + 3 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(3) { return vNil() }; _ = bb.pushU24Le(args[0].iv); return recv }
+    if canon == "push_u24_be" && len(args) >= 1 { if bbLen + 3 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(3) { return vNil() }; _ = bb.pushU24Be(args[0].iv); return recv }
     if (canon == "push_u32_le" || canon == "push_i32_le") && len(args) >= 1 { if bbLen + 4 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(4) { return vNil() }; _ = bb.pushU32Le(args[0].iv); return recv }
     if (canon == "push_u32_be" || canon == "push_i32_be") && len(args) >= 1 { if bbLen + 4 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(4) { return vNil() }; _ = bb.pushU32Be(args[0].iv); return recv }
     if (canon == "push_i64_le" || canon == "push_u64_le") && len(args) >= 1 { if bbLen + 8 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(8) { return vNil() }; _ = bb.pushI64Le(args[0].iv); return recv }
@@ -450,6 +509,8 @@ func v05CallByteBufMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
     if canon == "push_f64_be" && len(args) >= 1 { if bbLen + 8 > 67108864 { vm.raiseError("E_SANDBOX_MEM: ByteBuf exceeds 64 MiB safety cap"); return vNil() }; if !vm.chargeMemBytes(8) { return vNil() }; _ = bb.pushF64Be(vNum(args[0])); return recv }
     if canon == "to_bytes" { return v05PushBytes(vm, bb.toBytes()) }
     if canon == "to_str" { return vStr(bb.toStr()) }
+    if canon == "to_hex" { return vStr(bb.toHex()) }
+    if canon == "fnv1a32" { return vInt(bb.fnv1a32()) }
     if canon == "is_empty" { return vBool(bb.isEmpty()) }
     if mname == "slice" && len(args) >= 2 {
         s0 = args[0].iv; s1 = args[1].iv
@@ -458,6 +519,14 @@ func v05CallByteBufMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         if s1 < s0 { s1 = s0 }
         if !vm.chargeMemBytes((s1 - s0) + 32) { return vNil() }
         return v05PushBytes(vm, bb.slice(s0, s1))
+    }
+    if canon == "read_str" && len(args) >= 2 {
+        offR = args[0].iv; lnR = args[1].iv
+        if offR < 0 { offR = 0 }
+        if offR >= bbLen || lnR <= 0 { return vStr("") }
+        if lnR > bbLen - offR { lnR = bbLen - offR }
+        if !vm.chargeMemBytes(lnR + 16) { return vNil() }
+        return vStr(bb.readStr(offR, lnR))
     }
     if canon == "read_u16_le" && len(args) >= 1 { if !v05CheckBytesRange(vm, bbLen, args[0].iv, 2, "ByteBuf.readU16Le") { return vNil() }; return vInt(bb.readU16Le(args[0].iv)) }
     if canon == "read_u16_be" && len(args) >= 1 { if !v05CheckBytesRange(vm, bbLen, args[0].iv, 2, "ByteBuf.readU16Be") { return vNil() }; return vInt(bb.readU16Be(args[0].iv)) }
@@ -564,18 +633,14 @@ func v05CallHandleMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args
                 vm.raiseError("E_CHAN_CLOSED: cannot send on closed channel")
                 return vNil()
             }
-            if len(cb.buf) >= 100000 || !vm.chargeMemBytes(32) {
+            if cb.queuedLen() >= 100000 || !vm.chargeMemBytes(32) {
                 if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: channel buffer exceeds safety limit") }
                 return vNil()
             }
             cb.buf.push(vClone(args[0])); return recv
         }
         if mname == "recv" {
-            if len(cb.buf) == 0 { return vInt(0) }
-            first = vClone(cb.buf[0]); rest = List<UsVal>()
-            for i in range(1, len(cb.buf)) { rest.push(cb.buf[i]) }
-            cb.buf = rest
-            return first
+            return cb.popFront(vInt(0))
         }
         if mname == "close" { cb.closed = true; return recv }
         if canon == "is_closed" { return vBool(cb.closed) }
@@ -594,10 +659,22 @@ func v05CallHandleMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, args
         if canon == "is_cancelled" {
             nowMs = time.nowMs()
             if vm.policy.deterministicClock { nowMs = vm.policy.nextClockNs() / 1000000 }
-            if !vm.cancelArena[recv.refId] && vm.cancelDeadlines[recv.refId] > 0 && nowMs >= vm.cancelDeadlines[recv.refId] {
-                vm.cancelArena[recv.refId] = true
+            curT = recv.refId
+            hops = 0
+            maxHops = len(vm.cancelArena) + 1
+            while curT >= 0 && curT < len(vm.cancelArena) && hops < maxHops {
+                if !vm.cancelArena[curT] && vm.cancelDeadlines[curT] > 0 && nowMs >= vm.cancelDeadlines[curT] {
+                    vm.cancelArena[curT] = true
+                }
+                if vm.cancelArena[curT] {
+                    vm.cancelArena[recv.refId] = true
+                    return vBool(true)
+                }
+                if curT >= len(vm.cancelParents) { break }
+                curT = vm.cancelParents[curT]
+                hops += 1
             }
-            return vBool(vm.cancelArena[recv.refId])
+            return vBool(false)
         }
     }
     return vNil()
@@ -608,6 +685,22 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     if clsName == "PtrMod" {
         if mname == "null" { return v05MakePtr(vm, "null", -1, 0) }
         if canon == "from_addr" && len(args) >= 1 { return v05PtrFromAddr(vm, args[0].iv) }
+        return vNil()
+    }
+    if clsName == "BitsMod" {
+        if mname == "popcount" && len(args) >= 1 { return vInt(bits.popcount(args[0].iv)) }
+        if mname == "clz" && len(args) >= 1 { return vInt(bits.clz(args[0].iv)) }
+        if mname == "ctz" && len(args) >= 1 { return vInt(bits.ctz(args[0].iv)) }
+        if mname == "rotl" && len(args) >= 2 { return vInt(bits.rotl(args[0].iv, args[1].iv)) }
+        if mname == "rotr" && len(args) >= 2 { return vInt(bits.rotr(args[0].iv, args[1].iv)) }
+        if mname == "bswap32" && len(args) >= 1 { return vInt(bits.bswap32(args[0].iv)) }
+        if mname == "bswap64" && len(args) >= 1 { return vInt(bits.bswap64(args[0].iv)) }
+        if mname == "get" && len(args) >= 2 { return vBool(bits.get(args[0].iv, args[1].iv)) }
+        if mname == "set" && len(args) >= 2 { return vInt(bits.set(args[0].iv, args[1].iv)) }
+        if mname == "clear" && len(args) >= 2 { return vInt(bits.clear(args[0].iv, args[1].iv)) }
+        if mname == "toggle" && len(args) >= 2 { return vInt(bits.toggle(args[0].iv, args[1].iv)) }
+        if mname == "extract" && len(args) >= 3 { return vInt(bits.extract(args[0].iv, args[1].iv, args[2].iv)) }
+        if mname == "insert" && len(args) >= 4 { return vInt(bits.insert(args[0].iv, args[1].iv, args[2].iv, args[3].iv)) }
         return vNil()
     }
     if clsName == "BytesMod" {
@@ -643,6 +736,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             return v05PushBytes(vm, bytes.fromList(rawInts))
         }
         if mname == "fnv1a32" && len(args) >= 1 { return vInt(bytes.fnv1a32(v05AsBytes(vm, args[0]))) }
+        if canon == "fnv1a32_slice" && len(args) >= 3 { return vInt(bytes.fnv1a32Slice(v05AsBytes(vm, args[0]), args[1].iv, args[2].iv)) }
         if canon == "fnv1a32_update" && len(args) >= 2 { return vInt(bytes.fnv1a32Update(args[0].iv, args[1].iv)) }
         if canon == "to_str" && len(args) >= 1 { return vStr(bytes.toStr(v05AsBytes(vm, args[0]))) }
         if canon == "to_hex" && len(args) >= 1 { return vStr(bytes.toHex(v05AsBytes(vm, args[0]))) }
@@ -900,6 +994,8 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         if mname == "base" && len(args) >= 1 { return vStr(path.base(vm.valToStr(args[0]))) }
         if mname == "dir" && len(args) >= 1 { return vStr(path.dir(vm.valToStr(args[0]))) }
         if mname == "ext" && len(args) >= 1 { return vStr(path.ext(vm.valToStr(args[0]))) }
+        if mname == "stem" && len(args) >= 1 { return vStr(path.stem(vm.valToStr(args[0]))) }
+        if mname == "clean" && len(args) >= 1 { return vStr(path.clean(vm.valToStr(args[0]))) }
         if canon == "is_abs" && len(args) >= 1 { return vBool(path.isAbs(vm.valToStr(args[0]))) }
         return vNil()
     }
@@ -917,6 +1013,9 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         if mname == "close" && len(args) >= 1 && args[0].kind == ValKind.VChan {
             return v05CallHandleMethod(vm, args[0], "close", "close", List<UsVal>())
         }
+        if mname == "len" && len(args) >= 1 && args[0].kind == ValKind.VChan {
+            return vInt(vm.pipes[args[0].refId].queuedLen())
+        }
         if canon == "is_closed" && len(args) >= 1 && args[0].kind == ValKind.VChan {
             return v05CallHandleMethod(vm, args[0], "isClosed", "is_closed", List<UsVal>())
         }
@@ -926,11 +1025,17 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         try {
             if canon == "base64_encode_bytes" && len(args) >= 1 { return vStr(encoding.base64EncodeBytes(v05AsBytes(vm, args[0]))) }
             if canon == "base64_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base64DecodeBytes(vm.valToStr(args[0]))) }
-            if (canon == "b64_enc" || canon == "base64_encode") && len(args) >= 1 { return vStr(encoding.base64Encode(vm.valToStr(args[0]))) }
+            if (canon == "b64_enc" || canon == "base64_encode") && len(args) >= 1 {
+                if args[0].kind == ValKind.VBytes || args[0].kind == ValKind.VByteBuf { return vStr(encoding.base64EncodeBytes(v05AsBytes(vm, args[0]))) }
+                return vStr(encoding.base64Encode(vm.valToStr(args[0])))
+            }
             if (canon == "b64_dec" || canon == "base64_decode") && len(args) >= 1 { return vStr(encoding.base64Decode(vm.valToStr(args[0]))) }
             if canon == "base64_url_encode_bytes" && len(args) >= 1 { return vStr(encoding.base64UrlEncodeBytes(v05AsBytes(vm, args[0]))) }
             if canon == "base64_url_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.base64UrlDecodeBytes(vm.valToStr(args[0]))) }
-            if canon == "base64_url_encode" && len(args) >= 1 { return vStr(encoding.base64UrlEncode(vm.valToStr(args[0]))) }
+            if canon == "base64_url_encode" && len(args) >= 1 {
+                if args[0].kind == ValKind.VBytes || args[0].kind == ValKind.VByteBuf { return vStr(encoding.base64UrlEncodeBytes(v05AsBytes(vm, args[0]))) }
+                return vStr(encoding.base64UrlEncode(vm.valToStr(args[0])))
+            }
             if canon == "base64_url_decode" && len(args) >= 1 { return vStr(encoding.base64UrlDecode(vm.valToStr(args[0]))) }
             if canon == "base32_encode" && len(args) >= 1 { return vStr(encoding.base32Encode(vm.valToStr(args[0]))) }
             if canon == "base32_decode" && len(args) >= 1 { return vStr(encoding.base32Decode(vm.valToStr(args[0]))) }
@@ -947,7 +1052,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             if canon == "utf8_len" && len(args) >= 1 { return vInt(encoding.utf8Len(vm.valToStr(args[0]))) }
             if canon == "utf8_valid" && len(args) >= 1 { return vBool(encoding.utf8Valid(vm.valToStr(args[0]))) }
             if canon == "utf8_sanitize" && len(args) >= 1 { return vStr(encoding.utf8Sanitize(vm.valToStr(args[0]))) }
-            if canon == "query_parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(encoding.queryParse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if canon == "query_parse" && len(args) >= 1 {
+                qs = vm.valToStr(args[0])
+                return vm.pushJson(encoding.queryParse(qs), len(qs) + 64)
+            }
             if canon == "query_stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(encoding.queryStringify(vm.jsons[args[0].refId])) }
             if canon == "utf16_le_encode" && len(args) >= 1 { return v05PushBytes(vm, encoding.utf16LeEncode(vm.valToStr(args[0]))) }
             if canon == "utf16_le_decode" && len(args) >= 1 { return vStr(encoding.utf16LeDecode(v05AsBytes(vm, args[0]))) }
@@ -955,7 +1063,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             if canon == "latin1_decode" && len(args) >= 1 { return vStr(encoding.latin1Decode(v05AsBytes(vm, args[0]))) }
             if canon == "hex_encode_bytes" && len(args) >= 1 { return vStr(encoding.hexEncodeBytes(v05AsBytes(vm, args[0]))) }
             if canon == "hex_decode_bytes" && len(args) >= 1 { return v05PushBytes(vm, encoding.hexDecodeBytes(vm.valToStr(args[0]))) }
-            if (canon == "hex_enc" || canon == "hex_encode") && len(args) >= 1 { return vStr(encoding.hexEncode(vm.valToStr(args[0]))) }
+            if (canon == "hex_enc" || canon == "hex_encode") && len(args) >= 1 {
+                if args[0].kind == ValKind.VBytes || args[0].kind == ValKind.VByteBuf { return vStr(encoding.hexEncodeBytes(v05AsBytes(vm, args[0]))) }
+                return vStr(encoding.hexEncode(vm.valToStr(args[0])))
+            }
             if (canon == "hex_dec" || canon == "hex_decode") && len(args) >= 1 { return vStr(encoding.hexDecode(vm.valToStr(args[0]))) }
             if canon == "varint_encode" && len(args) >= 1 { return v05PushBytes(vm, encoding.varintEncode(args[0].iv)) }
             if canon == "varint_decode" && len(args) >= 1 { return vInt(encoding.varintDecode(v05AsBytes(vm, args[0]))) }
@@ -986,8 +1097,13 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "inflate_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.inflate(inB).toStr()) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.inflateBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return vStr(outB.toStr())
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if mname == "inflate" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -995,18 +1111,25 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 vm.raiseError("E_SANDBOX_MEM: inflate input exceeds memory limit")
                 return vNil()
             }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
             try {
-                outB = compress.inflate(inB)
-                if outB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: inflate output exceeds 64 MiB safety cap"); return vNil() }
+                outB = compress.inflateBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
                 return v05PushBytes(vm, outB)
             } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "inflate_bounded" && len(args) >= 2 {
             inB = v05AsBytes(vm, args[0])
             capB = args[1].iv
+            if capB < 0 { capB = 0 }
             if capB > 67108864 { capB = 67108864 }
-            try { return v05PushBytes(vm, compress.inflateBounded(inB, capB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < capB { capB = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.inflateBounded(inB, capB)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "gzip_compress_bytes" || canon == "gzip_compress") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1016,8 +1139,13 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "gzip_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.gzipDecompress(inB).toStr()) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.gzipDecompressBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return vStr(outB.toStr())
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "gzip_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1025,18 +1153,25 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 vm.raiseError("E_SANDBOX_MEM: gzipDecompress input exceeds memory limit")
                 return vNil()
             }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
             try {
-                outB = compress.gzipDecompress(inB)
-                if outB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: gzipDecompress output exceeds 64 MiB safety cap"); return vNil() }
+                outB = compress.gzipDecompressBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
                 return v05PushBytes(vm, outB)
             } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "gzip_decompress_bounded" && len(args) >= 2 {
             inB = v05AsBytes(vm, args[0])
             capB = args[1].iv
+            if capB < 0 { capB = 0 }
             if capB > 67108864 { capB = 67108864 }
-            try { return v05PushBytes(vm, compress.gzipDecompressBounded(inB, capB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < capB { capB = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.gzipDecompressBounded(inB, capB)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "zlib_compress_bytes" || canon == "zlib_compress") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1064,18 +1199,25 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 vm.raiseError("E_SANDBOX_MEM: zlibDecompress input exceeds memory limit")
                 return vNil()
             }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
             try {
-                outB = compress.zlibDecompress(inB)
-                if outB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: zlibDecompress output exceeds 64 MiB safety cap"); return vNil() }
+                outB = compress.zlibDecompressBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
                 return v05PushBytes(vm, outB)
             } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "zlib_decompress_bounded" && len(args) >= 2 {
             inB = v05AsBytes(vm, args[0])
             capB = args[1].iv
+            if capB < 0 { capB = 0 }
             if capB > 67108864 { capB = 67108864 }
-            try { return v05PushBytes(vm, compress.zlibDecompressBounded(inB, capB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < capB { capB = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.zlibDecompressBounded(inB, capB)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "lz4_compress_bytes" || canon == "lz4_compress") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1085,18 +1227,46 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "lz4_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
-            try { return v05PushBytes(vm, compress.lz4Decompress(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.lz4Decompress(inB)
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "lz4_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
-            try { return vStr(compress.lz4DecompressStr(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outS = compress.lz4DecompressStr(inB)
+                if len(outS) > maxOut || !vm.chargeMemBytes(len(outS) + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return vStr(outS)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "crc8_slice" && len(args) >= 5 {
+            return vInt(compress.crc8Slice(v05AsBytes(vm, args[0]), args[1].iv, args[2].iv, args[3].iv, args[4].iv))
+        }
+        if canon == "crc16_slice" && len(args) >= 5 {
+            return vInt(compress.crc16Slice(v05AsBytes(vm, args[0]), args[1].iv, args[2].iv, args[3].iv, args[4].iv))
         }
         if canon == "crc32_ogg" && len(args) >= 1 {
             return vInt(compress.crc32Ogg(v05AsBytes(vm, args[0])))
+        }
+        if canon == "crc32_ogg_slice" && len(args) >= 3 {
+            return vInt(compress.crc32OggSlice(v05AsBytes(vm, args[0]), args[1].iv, args[2].iv))
+        }
+        if canon == "crc32_ogg_update" && len(args) >= 4 {
+            return vInt(compress.crc32OggUpdate(args[0].iv, v05AsBytes(vm, args[1]), args[2].iv, args[3].iv))
         }
         if canon == "crc32_custom" && len(args) >= 5 {
             refl = args[3].bv
@@ -1111,13 +1281,31 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "lz4_frame_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.lz4FrameDecompress(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.lz4FrameDecompress(inB)
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "lz4_frame_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.lz4FrameDecompressStr(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outS = compress.lz4FrameDecompressStr(inB)
+                if len(outS) > maxOut || !vm.chargeMemBytes(len(outS) + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return vStr(outS)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "zstd_compress_bytes" || canon == "zstd_compress") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1127,13 +1315,35 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "zstd_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.zstdDecompress(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.zstdDecompressBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "zstd_decompress_bounded" && len(args) >= 2 {
+            inB = v05AsBytes(vm, args[0])
+            capB = args[1].iv
+            if capB < 0 { capB = 0 }
+            if capB > 67108864 { capB = 67108864 }
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < capB { capB = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.zstdDecompressBounded(inB, capB)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "zstd_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.zstdDecompressStr(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            try {
+                outB = compress.zstdDecompressBounded(inB, maxOut)
+                if !vm.chargeMemBytes(outB.len() + 32) { return vNil() }
+                return vStr(outB.toStr())
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "snappy_compress_bytes" || canon == "snappy_compress") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1143,53 +1353,119 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "snappy_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.snappyDecompress(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.snappyDecompress(inB)
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "snappy_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.snappyDecompressStr(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outS = compress.snappyDecompressStr(inB)
+                if len(outS) > maxOut || !vm.chargeMemBytes(len(outS) + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return vStr(outS)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "lzw_compress_bytes" || canon == "lzw_compress") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
             try { return v05PushBytes(vm, compress.lzwCompressBytes(inB)) }
             catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "lzw_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.lzwDecompress(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.lzwDecompress(inB)
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "lzw_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.lzwDecompressStr(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outS = compress.lzwDecompressStr(inB)
+                if len(outS) > maxOut || !vm.chargeMemBytes(len(outS) + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return vStr(outS)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "ltz_compress_bytes" || canon == "ltz_compress") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
             try { return v05PushBytes(vm, compress.ltzCompressBytes(inB)) }
             catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "ltz_decompress" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.ltzDecompress(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.ltzDecompress(inB)
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "ltz_decompress_str" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return vStr(compress.ltzDecompressStr(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outS = compress.ltzDecompressStr(inB)
+                if len(outS) > maxOut || !vm.chargeMemBytes(len(outS) + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return vStr(outS)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if (canon == "rle_encode_bytes" || canon == "rle_encode") && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
+            if inB.len() > 67108864 { vm.raiseError("E_SANDBOX_MEM: compress input exceeds 64 MiB safety cap"); return vNil() }
             try { return v05PushBytes(vm, compress.rleEncode(inB)) }
             catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "rle_decode" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.rleDecode(inB)) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: compress input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.rleDecode(inB)
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: decompressed output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "zip_list" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1203,8 +1479,17 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "zip_extract" && len(args) >= 2 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.zipExtract(inB, vm.valToStr(args[1]))) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: archive input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.zipExtract(inB, vm.valToStr(args[1]))
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: extracted output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
         }
         if canon == "tar_list" && len(args) >= 1 {
             inB = v05AsBytes(vm, args[0])
@@ -1218,8 +1503,67 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if canon == "tar_extract" && len(args) >= 2 {
             inB = v05AsBytes(vm, args[0])
-            try { return v05PushBytes(vm, compress.tarExtract(inB, vm.valToStr(args[1]))) }
-            catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            maxOut = 67108864
+            if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxOut { maxOut = vm.policy.maxMemoryBytes }
+            if inB.len() > maxOut { vm.raiseError("E_SANDBOX_MEM: archive input exceeds memory limit"); return vNil() }
+            try {
+                outB = compress.tarExtract(inB, vm.valToStr(args[1]))
+                if outB.len() > maxOut || !vm.chargeMemBytes(outB.len() + 32) {
+                    if !vm.hasError { vm.raiseError("E_SANDBOX_MEM: extracted output exceeds memory limit") }
+                    return vNil()
+                }
+                return v05PushBytes(vm, outB)
+            } catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+        }
+        if canon == "tar_pack" && len(args) >= 2 {
+            if args[0].kind == ValKind.VList && args[0].refId >= 0 && args[1].kind == ValKind.VList && args[1].refId >= 0 {
+                nIts = vm.lists[args[0].refId].items
+                pIts = vm.lists[args[1].refId].items
+                namesT = List<str>()
+                paysT = List<Bytes>()
+                cntT = len(nIts)
+                if len(pIts) < cntT { cntT = len(pIts) }
+                maxPack = 67108864
+                if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxPack { maxPack = vm.policy.maxMemoryBytes }
+                totPack = 0
+                for ti in range(cntT) {
+                    nmT = vm.valToStr(nIts[ti])
+                    pyT = v05AsBytes(vm, pIts[ti])
+                    totPack += len(nmT) + pyT.len() + 512
+                    if totPack > maxPack { vm.raiseError("E_SANDBOX_MEM: archive pack size exceeds memory limit"); return vNil() }
+                    namesT.push(nmT)
+                    paysT.push(pyT)
+                }
+                try { return v05PushBytes(vm, compress.tarPack(namesT, paysT)) }
+                catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            }
+            return vNil()
+        }
+        if canon == "zip_pack" && len(args) >= 2 {
+            if args[0].kind == ValKind.VList && args[0].refId >= 0 && args[1].kind == ValKind.VList && args[1].refId >= 0 {
+                nItsZ = vm.lists[args[0].refId].items
+                pItsZ = vm.lists[args[1].refId].items
+                namesZ = List<str>()
+                paysZ = List<Bytes>()
+                cntZ = len(nItsZ)
+                if len(pItsZ) < cntZ { cntZ = len(pItsZ) }
+                maxPackZ = 67108864
+                if vm.policy.maxMemoryBytes > 0 && vm.policy.maxMemoryBytes < maxPackZ { maxPackZ = vm.policy.maxMemoryBytes }
+                totPackZ = 0
+                for zi in range(cntZ) {
+                    nmZ = vm.valToStr(nItsZ[zi])
+                    pyZ = v05AsBytes(vm, pItsZ[zi])
+                    totPackZ += len(nmZ) + pyZ.len() + 128
+                    if totPackZ > maxPackZ { vm.raiseError("E_SANDBOX_MEM: archive pack size exceeds memory limit"); return vNil() }
+                    namesZ.push(nmZ)
+                    paysZ.push(pyZ)
+                }
+                lvlZ = 6
+                if len(args) >= 3 { lvlZ = args[2].iv }
+                try { return v05PushBytes(vm, compress.zipPack(namesZ, paysZ, lvlZ)) }
+                catch e { vm.raiseError("E_COMPRESS: " + str(e)); return vNil() }
+            }
+            return vNil()
         }
         return vNil()
     }
@@ -1232,7 +1576,12 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         if len(args) < 2 { return vNil() }
         try {
-            re = regex.compile(vm.valToStr(args[0]))
+            rpat = vm.valToStr(args[0])
+            re = vm.regexCacheIdx.has(rpat) ? vm.regexCacheVals[vm.regexCacheIdx[rpat]] : regex.compile(rpat)
+            if !vm.regexCacheIdx.has(rpat) && len(vm.regexCacheVals) < 128 {
+                vm.regexCacheIdx[rpat] = len(vm.regexCacheVals)
+                vm.regexCacheVals.push(re)
+            }
             if (canon == "is_match" || mname == "match") && len(args) >= 2 { return vBool(re.isMatch(vm.valToStr(args[1]))) }
             if mname == "find" && len(args) >= 2 { return vStr(re.find(vm.valToStr(args[1]))) }
             if canon == "find_all" && len(args) >= 2 {
@@ -1267,7 +1616,12 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     }
     if clsName == "Regex" && len(args) >= 1 {
         try {
-            re = regex.compile(vm.valToStr(args[0]))
+            rpat2 = vm.valToStr(args[0])
+            re = vm.regexCacheIdx.has(rpat2) ? vm.regexCacheVals[vm.regexCacheIdx[rpat2]] : regex.compile(rpat2)
+            if !vm.regexCacheIdx.has(rpat2) && len(vm.regexCacheVals) < 128 {
+                vm.regexCacheIdx[rpat2] = len(vm.regexCacheVals)
+                vm.regexCacheVals.push(re)
+            }
             if canon == "is_valid" { return vBool(re.isValid()) }
             if canon == "is_match" && len(args) >= 2 { return vBool(re.isMatch(vm.valToStr(args[1]))) }
             if mname == "find" && len(args) >= 2 { return vStr(re.find(vm.valToStr(args[1]))) }
@@ -1303,7 +1657,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     }
     if clsName == "TomlMod" {
         try {
-            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(toml.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "parse" && len(args) >= 1 {
+                ts = vm.valToStr(args[0])
+                return vm.pushJson(toml.parse(ts), len(ts) + 64)
+            }
             if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(toml.stringify(vm.jsons[args[0].refId])) }
         } catch e {
             vm.raiseError("E_TOML: " + str(e))
@@ -1313,7 +1670,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     }
     if clsName == "YamlMod" {
         try {
-            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(yaml.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "parse" && len(args) >= 1 {
+                ys = vm.valToStr(args[0])
+                return vm.pushJson(yaml.parse(ys), len(ys) + 64)
+            }
             if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(yaml.stringify(vm.jsons[args[0].refId])) }
         } catch e {
             vm.raiseError("E_YAML: " + str(e))
@@ -1324,24 +1684,24 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     if clsName == "CsvMod" {
         try {
             if mname == "parse" && len(args) >= 1 {
-                jid = len(vm.jsons)
-                if len(args) >= 2 { vm.jsons.push(csv.parse(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
-                else { vm.jsons.push(csv.parse(vm.valToStr(args[0]))) }
-                return vJsonRef(jid)
+                cs = vm.valToStr(args[0])
+                jv = len(args) >= 2 ? csv.parse(cs, vm.valToStr(args[1])) : csv.parse(cs)
+                return vm.pushJson(jv, len(cs) + 64)
             }
             if canon == "parse_records" && len(args) >= 1 {
-                jid = len(vm.jsons)
-                if len(args) >= 2 { vm.jsons.push(csv.parseRecords(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
-                else { vm.jsons.push(csv.parseRecords(vm.valToStr(args[0]))) }
-                return vJsonRef(jid)
+                cs = vm.valToStr(args[0])
+                jv = len(args) >= 2 ? csv.parseRecords(cs, vm.valToStr(args[1])) : csv.parseRecords(cs)
+                return vm.pushJson(jv, len(cs) + 64)
             }
             if canon == "parse_typed" && len(args) >= 1 {
-                jid = len(vm.jsons)
-                if len(args) >= 2 { vm.jsons.push(csv.parseTyped(vm.valToStr(args[0]), vm.valToStr(args[1]))) }
-                else { vm.jsons.push(csv.parseTyped(vm.valToStr(args[0]))) }
-                return vJsonRef(jid)
+                cs = vm.valToStr(args[0])
+                jv = len(args) >= 2 ? csv.parseTyped(cs, vm.valToStr(args[1])) : csv.parseTyped(cs)
+                return vm.pushJson(jv, len(cs) + 64)
             }
-            if canon == "parse_tsv" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(csv.parseTsv(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if canon == "parse_tsv" && len(args) >= 1 {
+                cs = vm.valToStr(args[0])
+                return vm.pushJson(csv.parseTsv(cs), len(cs) + 64)
+            }
             if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 {
                 if len(args) >= 2 { return vStr(csv.stringify(vm.jsons[args[0].refId], vm.valToStr(args[1]))) }
                 return vStr(csv.stringify(vm.jsons[args[0].refId]))
@@ -1355,7 +1715,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     }
     if clsName == "XmlMod" {
         try {
-            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(xml.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "parse" && len(args) >= 1 {
+                xs = vm.valToStr(args[0])
+                return vm.pushJson(xml.parse(xs), len(xs) + 64)
+            }
             if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(xml.stringify(vm.jsons[args[0].refId])) }
         } catch e {
             vm.raiseError("E_XML: " + str(e))
@@ -1366,7 +1729,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     if clsName == "MsgpackMod" {
         try {
             if mname == "encode" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return v05PushBytes(vm, msgpack.encode(vm.jsons[args[0].refId])) }
-            if mname == "decode" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(msgpack.decode(v05AsBytes(vm, args[0]))); return vJsonRef(jid) }
+            if mname == "decode" && len(args) >= 1 {
+                mb = v05AsBytes(vm, args[0])
+                return vm.pushJson(msgpack.decode(mb), mb.len() + 64)
+            }
         } catch e {
             vm.raiseError("E_MSGPACK: " + str(e))
             return vNil()
@@ -1376,7 +1742,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     if clsName == "CborMod" {
         try {
             if mname == "encode" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return v05PushBytes(vm, cbor.encode(vm.jsons[args[0].refId])) }
-            if mname == "decode" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(cbor.decode(v05AsBytes(vm, args[0]))); return vJsonRef(jid) }
+            if mname == "decode" && len(args) >= 1 {
+                cb = v05AsBytes(vm, args[0])
+                return vm.pushJson(cbor.decode(cb), cb.len() + 64)
+            }
         } catch e {
             vm.raiseError("E_CBOR: " + str(e))
             return vNil()
@@ -1386,10 +1755,12 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     if clsName == "XlsxMod" {
         try {
             if mname == "read" && len(args) >= 1 {
-                jid = len(vm.jsons); vm.jsons.push(xlsx.read(v05AsBytes(vm, args[0]))); return vJsonRef(jid)
+                xb = v05AsBytes(vm, args[0])
+                return vm.pushJson(xlsx.read(xb), xb.len() + 64)
             }
             if canon == "read_sheet" && len(args) >= 2 {
-                jid = len(vm.jsons); vm.jsons.push(xlsx.readSheet(v05AsBytes(vm, args[0]), vm.valToStr(args[1]))); return vJsonRef(jid)
+                xb = v05AsBytes(vm, args[0])
+                return vm.pushJson(xlsx.readSheet(xb, vm.valToStr(args[1])), xb.len() + 64)
             }
             if canon == "sheet_names" && len(args) >= 1 {
                 nsX = xlsx.sheetNames(v05AsBytes(vm, args[0]))
@@ -1425,6 +1796,18 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         if mname == "cwd" { return vStr(os.cwd()) }
         if mname == "pid" { return vInt(os.pid()) }
         if canon == "cpu_count" { return vInt(os.cpuCount()) }
+        if canon == "cpu_time_us" {
+            if vm.policy.deterministicClock { return vInt(vm.policy.nextClockNs() / 1000) }
+            return vInt(os.cpuTimeUs())
+        }
+        if canon == "temp_dir" {
+            tdV = os.tempDir()
+            if len(vm.policy.allowedFsRoots) > 0 && !vm.policy.canAccessPath(tdV, false) {
+                vm.raiseError(vm.policy.describePathViolation(tdV, false))
+                return vNil()
+            }
+            return vStr(tdV)
+        }
         if canon == "rss_bytes" { return vInt(os.rssBytes()) }
         if mname == "args" {
             asL = os.args()
@@ -1439,12 +1822,65 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         }
         return vNil()
     }
+    if clsName == "AsyncIoMod" {
+        if len(args) < 2 { return vNil() }
+        p0 = vm.valToStr(args[0])
+        isWrA = canon == "write_file" || canon == "write_bytes"
+        if !vm.policy.canAccessPath(p0, isWrA) {
+            vm.raiseError(vm.policy.describePathViolation(p0, isWrA))
+            return vNil()
+        }
+        if canon == "copy_zero_copy" {
+            p1 = vm.valToStr(args[1])
+            if !vm.policy.canAccessPath(p1, true) {
+                vm.raiseError(vm.policy.describePathViolation(p1, true))
+                return vNil()
+            }
+            try {
+                if !file.copy(p0, p1) { vm.raiseError("E_FILE: copy failed"); return vNil() }
+                return vInt(file.size(p1))
+            } catch e { vm.raiseError("E_FILE: " + str(e)); return vNil() }
+        }
+        try {
+            if canon == "write_file" {
+                sW = vm.valToStr(args[1])
+                return vInt(file.writeAll(p0, sW))
+            }
+            if canon == "write_bytes" {
+                bW = v05AsBytes(vm, args[1])
+                return vInt(file.writeBytes(p0, bW))
+            }
+            maxB = args[1].iv
+            if maxB < 0 { maxB = 0 }
+            if maxB > 67108864 || (vm.policy.maxMemoryBytes > 0 && maxB > vm.policy.maxMemoryBytes) {
+                if vm.policy.maxMemoryBytes > 0 && maxB > vm.policy.maxMemoryBytes { maxB = vm.policy.maxMemoryBytes }
+                if maxB > 67108864 { maxB = 67108864 }
+            }
+            if canon == "read_bytes" {
+                bR = file.readBytesRange(p0, 0, maxB)
+                if !vm.chargeMemBytes(bR.len() + 32) { return vNil() }
+                return v05PushBytes(vm, bR)
+            }
+            if canon == "read_file" {
+                sR = file.readBytesRange(p0, 0, maxB).toStr()
+                if !vm.chargeMemBytes(len(sR) + 16) { return vNil() }
+                return vStr(sR)
+            }
+        } catch e {
+            vm.raiseError("E_FILE: " + str(e))
+            return vNil()
+        }
+        return vNil()
+    }
     if clsName == "FmtMod" {
         if mname == "join" || mname == "repeat" || canon == "pad_left" || canon == "pad_right" {
             return v05CallModMethod(vm, "StringsMod", mname, canon, args)
         }
         if canon == "format_str" && len(args) >= 2 { return vStr(interpFormatWithSpec(vm, args[0], ":" + vm.valToStr(args[1]))) }
-        if canon == "format_int" && len(args) >= 3 { return vStr(interpFormatWithSpec(vm, args[0], ":" + vm.valToStr(args[2]))) }
+        if canon == "format_int" && len(args) >= 3 {
+            isU = (args[1].kind == ValKind.VBool && args[1].bv) || (args[1].kind == ValKind.VInt && args[1].iv != 0)
+            return vStr(fmt.formatInt(args[0].iv, isU, vm.valToStr(args[2])))
+        }
         if canon == "format_float" && len(args) >= 2 { return vStr(interpFormatWithSpec(vm, args[0], ":" + vm.valToStr(args[1]))) }
         return vNil()
     }
@@ -1534,14 +1970,21 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     if clsName == "ThreadMod" {
         if !vm.policy.allowThreads { vm.raiseError(vm.policy.describeViolation("thread:" + mname)); return vNil() }
         if canon == "sleep_ms" && len(args) >= 1 {
-            if !vm.policy.deterministicClock && args[0].iv > 0 { time.sleepMs(args[0].iv) }
+            msTh = args[0].iv
+            if msTh > 0 {
+                if msTh > 9223372036854775 { vm.raiseError("E_SANDBOX_TIME: thread.sleepMs duration overflow"); return vNil() }
+                vm.checkAndSleepUs(msTh * 1000, "thread.sleepMs")
+            }
             return vNil()
         }
         return vNil()
     }
     if clsName == "JsonlMod" {
         try {
-            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(jsonl.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "parse" && len(args) >= 1 {
+                jls = vm.valToStr(args[0])
+                return vm.pushJson(jsonl.parse(jls), len(jls) + 64)
+            }
             if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(jsonl.stringify(vm.jsons[args[0].refId])) }
             if mname == "count" && len(args) >= 1 { return vInt(jsonl.count(vm.valToStr(args[0]))) }
         } catch e {
@@ -1552,7 +1995,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
     }
     if clsName == "IniMod" {
         try {
-            if mname == "parse" && len(args) >= 1 { jid = len(vm.jsons); vm.jsons.push(ini.parse(vm.valToStr(args[0]))); return vJsonRef(jid) }
+            if mname == "parse" && len(args) >= 1 {
+                ins = vm.valToStr(args[0])
+                return vm.pushJson(ini.parse(ins), len(ins) + 64)
+            }
             if mname == "stringify" && len(args) >= 1 && args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(ini.stringify(vm.jsons[args[0].refId])) }
         } catch e {
             vm.raiseError("E_INI: " + str(e))
@@ -1659,10 +2105,10 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
         if mname == "recv" && len(args) >= 1 && args[0].kind == ValKind.VChan { return v05CallHandleMethod(vm, args[0], "recv", "recv", List<UsVal>()) }
         if canon == "try_recv" && len(args) >= 1 && args[0].kind == ValKind.VChan {
             pb = vm.pipes[args[0].refId]
-            if len(pb.buf) == 0 { return vInt(0) }
+            if pb.queuedLen() == 0 { return vInt(0) }
             return v05CallHandleMethod(vm, args[0], "recv", "recv", List<UsVal>())
         }
-        if mname == "len" && len(args) >= 1 && args[0].kind == ValKind.VChan { return vInt(len(vm.pipes[args[0].refId].buf)) }
+        if mname == "len" && len(args) >= 1 && args[0].kind == ValKind.VChan { return vInt(vm.pipes[args[0].refId].queuedLen()) }
         if mname == "close" && len(args) >= 1 && args[0].kind == ValKind.VChan { return v05CallHandleMethod(vm, args[0], "close", "close", List<UsVal>()) }
         if canon == "is_closed" && len(args) >= 1 && args[0].kind == ValKind.VChan { return v05CallHandleMethod(vm, args[0], "isClosed", "is_closed", List<UsVal>()) }
         if mname == "free" { return vNil() }
@@ -1709,6 +2155,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 return vProcResRef(rid)
             }
             if mname == "spawn" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+                if !vm.chargeObject() { return vNil() }
                 argv = List<str>()
                 its = vm.lists[args[0].refId].items
                 for i in range(len(its)) { argv.push(vm.valToStr(its[i])) }
@@ -1719,6 +2166,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 return vChildProcRef(cid)
             }
             if canon == "spawn_env" && len(args) >= 1 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+                if !vm.chargeObject() { return vNil() }
                 argv = List<str>()
                 its = vm.lists[args[0].refId].items
                 for i in range(len(its)) { argv.push(vm.valToStr(its[i])) }
@@ -1778,7 +2226,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             vm.raiseError(vm.policy.describeViolation("http:" + mname))
             return vNil()
         }
-        if (mname == "request" || canon == "request_tls") && len(args) >= 2 {
+        if (mname == "request" || canon == "request_tls" || canon == "request_once_tls") && len(args) >= 2 {
             meth = vm.valToStr(args[0])
             badMeth = len(meth) == 0
             for mi in range(len(meth)) {
@@ -1790,10 +2238,6 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 return vNil()
             }
             urlS = vm.valToStr(args[1])
-            if !vm.policy.canAccessNet(urlS) {
-                vm.raiseError(vm.policy.describeViolation("http:" + urlS))
-                return vNil()
-            }
             hdrs = len(args) >= 3 ? v05ExtractStrMap(vm, args[2]) : Map<str, str>()
             if vm.hasError { return vNil() }
             bodyS = ""
@@ -1806,7 +2250,7 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             caP = ""
             certP = ""
             keyP = ""
-            if canon == "request_tls" {
+            if canon == "request_tls" || canon == "request_once_tls" {
                 if len(args) >= 6 { caP = vm.valToStr(args[5]) }
                 if len(args) >= 7 { certP = vm.valToStr(args[6]) }
                 if len(args) >= 8 { keyP = vm.valToStr(args[7]) }
@@ -1814,19 +2258,14 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
                 if certP != "" && !vm.policy.canAccessPath(certP, false) { vm.raiseError(vm.policy.describePathViolation(certP, false)); return vNil() }
                 if keyP != "" && !vm.policy.canAccessPath(keyP, false) { vm.raiseError(vm.policy.describePathViolation(keyP, false)); return vNil() }
             }
-            try {
-                respH = http.requestTls(meth, urlS, hdrs, bodyS, tmo, caP, certP, keyP)
-                if !vm.chargeMemBytes(respH.bodyBytes().len() + 64) { return vNil() }
-                hid = len(vm.httpRespArena)
-                vm.httpRespArena.push(respH)
-                return vHttpRespRef(hid)
-            } catch e {
-                vm.raiseError("E_HTTP: " + str(e))
-                return vNil()
-            }
+            return v05HttpPerformSandboxed(vm, meth, urlS, hdrs, bodyS, tmo, caP, certP, keyP, canon != "request_once_tls")
         }
         return v05CallHttpMod(vm, canon, args)
     }
+    if clsName == "ReflectMod" { return v05CallReflectMod(vm, mname, canon, args) }
+    if clsName == "AtomicMod" { return v05CallAtomicMod(vm, mname, canon, args) }
+    if clsName == "LockMod" { return v05CallLockMod(vm, mname, canon, args) }
+    if clsName == "MockMod" { return v05CallMockMod(vm, mname, canon, args) }
     return vNil()
 }
 
@@ -1859,72 +2298,176 @@ func v05ExtractStrMap(vm: UsInterp, v: UsVal) -> Map<str, str> {
     return out
 }
 
+## Extracts scheme+authority origin (lowercased) for cross-origin redirect header stripping.
+func v05HttpUrlOrigin(u: str) -> str {
+    schEnd = u.indexOf("://")
+    if schEnd < 0 { return "" }
+    after = u.readN(schEnd + 3, len(u) - (schEnd + 3)).toStr()
+    sl = after.indexOf("/")
+    qm = after.indexOf("?")
+    hs = after.indexOf("#")
+    cut = sl
+    if qm >= 0 && (cut < 0 || qm < cut) { cut = qm }
+    if hs >= 0 && (cut < 0 || hs < cut) { cut = hs }
+    if cut >= 0 { return u.readN(0, schEnd + 3 + cut).toStr().toLower() }
+    return u.toLower()
+}
+
+## Resolves an HTTP Location redirect target relative to `curUrl`.
+func v05HttpResolveRedirect(curUrl: str, loc: str) -> str {
+    locLow = loc.toLower()
+    if locLow.startsWith("http://") || locLow.startsWith("https://") { return loc }
+    schEnd = curUrl.indexOf("://")
+    if schEnd < 0 { return "" }
+    if loc.startsWith("//") {
+        return curUrl.readN(0, schEnd + 1).toStr() + loc
+    }
+    if loc.startsWith("/") {
+        after = curUrl.readN(schEnd + 3, len(curUrl) - (schEnd + 3)).toStr()
+        sl = after.indexOf("/")
+        qm = after.indexOf("?")
+        hs = after.indexOf("#")
+        cut = sl
+        if qm >= 0 && (cut < 0 || qm < cut) { cut = qm }
+        if hs >= 0 && (cut < 0 || hs < cut) { cut = hs }
+        origin = cut >= 0 ? curUrl.readN(0, schEnd + 3 + cut).toStr() : curUrl
+        return origin + loc
+    }
+    baseNoQ = curUrl
+    qPos = baseNoQ.indexOf("?")
+    if qPos >= 0 { baseNoQ = baseNoQ.readN(0, qPos).toStr() }
+    hPos = baseNoQ.indexOf("#")
+    if hPos >= 0 { baseNoQ = baseNoQ.readN(0, hPos).toStr() }
+    lastSl = baseNoQ.lastIndexOf("/")
+    if lastSl >= schEnd + 3 { return baseNoQ.readN(0, lastSl + 1).toStr() + loc }
+    return baseNoQ + "/" + loc
+}
+
+## Executes an HTTP/HTTPS request with per-hop SandboxPolicy.canAccessNet redirect validation.
+func v05HttpPerformSandboxed(vm: UsInterp, method: str, url: str, headers: Map<str, str>, body: str, timeoutMs: int, caP: str, certP: str, keyP: str, followRedirects: bool) -> UsVal {
+    curUrl = url
+    curMethod = method
+    curBody = body
+    curHeaders = headers
+    curCert = certP
+    curKey = keyP
+    maxHops = followRedirects ? 6 : 1
+    try {
+        for hop in range(maxHops) {
+            if !vm.policy.canAccessNet(curUrl) {
+                vm.raiseError(vm.policy.describeViolation("http:" + curUrl))
+                return vNil()
+            }
+            res = http.requestOnceTls(curMethod, curUrl, curHeaders, curBody, timeoutMs, caP, curCert, curKey)
+            st = res.status()
+            if followRedirects && (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) && hop + 1 < maxHops {
+                loc = res.header("location")
+                if loc == "" {
+                    if !vm.chargeMemBytes(res.bodyBytes().len() + 64) { return vNil() }
+                    hid0 = len(vm.httpRespArena); vm.httpRespArena.push(res); return vHttpRespRef(hid0)
+                }
+                nextUrl = v05HttpResolveRedirect(curUrl, loc)
+                if nextUrl == "" {
+                    if !vm.chargeMemBytes(res.bodyBytes().len() + 64) { return vNil() }
+                    hid1 = len(vm.httpRespArena); vm.httpRespArena.push(res); return vHttpRespRef(hid1)
+                }
+                if curUrl.toLower().startsWith("https://") && nextUrl.toLower().startsWith("http://") {
+                    if !vm.chargeMemBytes(res.bodyBytes().len() + 64) { return vNil() }
+                    hid2 = len(vm.httpRespArena); vm.httpRespArena.push(res); return vHttpRespRef(hid2)
+                }
+                if v05HttpUrlOrigin(nextUrl) != v05HttpUrlOrigin(curUrl) {
+                    curCert = ""
+                    curKey = ""
+                    safeH = Map<str, str>()
+                    hks = curHeaders.keys()
+                    for hi in range(len(hks)) {
+                        hk = hks[hi]
+                        hkl = hk.toLower()
+                        if hkl != "authorization" && hkl != "proxy-authorization" && hkl != "cookie" {
+                            safeH[hk] = curHeaders[hk]
+                        }
+                    }
+                    curHeaders = safeH
+                }
+                if st == 303 || ((st == 301 || st == 302) && curMethod == "POST") {
+                    curMethod = "GET"
+                    curBody = ""
+                    cleanH = Map<str, str>()
+                    chks = curHeaders.keys()
+                    for chi in range(len(chks)) {
+                        chk = chks[chi]
+                        chkl = chk.toLower()
+                        if chkl != "content-length" && chkl != "transfer-encoding" {
+                            cleanH[chk] = curHeaders[chk]
+                        }
+                    }
+                    curHeaders = cleanH
+                }
+                curUrl = nextUrl
+                continue
+            }
+            if !vm.chargeMemBytes(res.bodyBytes().len() + 64) { return vNil() }
+            hid = len(vm.httpRespArena)
+            vm.httpRespArena.push(res)
+            return vHttpRespRef(hid)
+        }
+        return vNil()
+    } catch e {
+        vm.raiseError("E_HTTP: " + str(e))
+        return vNil()
+    }
+}
+
 ## Dispatches HTTP module calls in upx.
 func v05CallHttpMod(vm: UsInterp, canon: str, args: List<UsVal>) -> UsVal {
     if (canon == "get_url" || canon == "delete_url") && len(args) >= 1 {
         u1 = vm.valToStr(args[0])
-        if !vm.policy.canAccessNet(u1) {
-            vm.raiseError(vm.policy.describeViolation("http:" + u1))
-            return vNil()
-        }
-        try {
-            hdrs1 = len(args) >= 2 ? v05ExtractStrMap(vm, args[1]) : Map<str, str>()
-            if vm.hasError { return vNil() }
-            tmo1 = (len(args) >= 3 && args[2].iv > 0) ? args[2].iv : 30000
-            if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmo1 { tmo1 = vm.policy.maxTimeMs }
-            resp1 = canon == "delete_url" ? http.deleteUrl(u1, hdrs1, tmo1) : http.getUrl(u1, hdrs1, tmo1)
-            if !vm.chargeMemBytes(resp1.bodyBytes().len() + 64) { return vNil() }
-            hid = len(vm.httpRespArena)
-            vm.httpRespArena.push(resp1)
-            return vHttpRespRef(hid)
-        } catch e {
-            vm.raiseError("E_HTTP: " + str(e))
-            return vNil()
-        }
+        hdrs1 = len(args) >= 2 ? v05ExtractStrMap(vm, args[1]) : Map<str, str>()
+        if vm.hasError { return vNil() }
+        tmo1 = (len(args) >= 3 && args[2].iv > 0) ? args[2].iv : 30000
+        if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmo1 { tmo1 = vm.policy.maxTimeMs }
+        meth1 = canon == "delete_url" ? "DELETE" : "GET"
+        return v05HttpPerformSandboxed(vm, meth1, u1, hdrs1, "", tmo1, "", "", "", true)
     }
     if (canon == "post_url" || canon == "put_url" || canon == "patch_url") && len(args) >= 1 {
         u2 = vm.valToStr(args[0])
-        if !vm.policy.canAccessNet(u2) {
-            vm.raiseError(vm.policy.describeViolation("http:" + u2))
-            return vNil()
-        }
-        try {
-            body2 = len(args) >= 2 ? vm.valToStr(args[1]) : ""
-            hdrs2 = len(args) >= 3 ? v05ExtractStrMap(vm, args[2]) : Map<str, str>()
-            if vm.hasError { return vNil() }
-            tmo2 = (len(args) >= 4 && args[3].iv > 0) ? args[3].iv : 30000
-            if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmo2 { tmo2 = vm.policy.maxTimeMs }
-            resp2 = canon == "put_url" ? http.putUrl(u2, body2, hdrs2, tmo2) : (canon == "patch_url" ? http.patchUrl(u2, body2, hdrs2, tmo2) : http.postUrl(u2, body2, hdrs2, tmo2))
-            if !vm.chargeMemBytes(resp2.bodyBytes().len() + 64) { return vNil() }
-            hid = len(vm.httpRespArena)
-            vm.httpRespArena.push(resp2)
-            return vHttpRespRef(hid)
-        } catch e {
-            vm.raiseError("E_HTTP: " + str(e))
-            return vNil()
-        }
+        body2 = len(args) >= 2 ? vm.valToStr(args[1]) : ""
+        hdrs2 = len(args) >= 3 ? v05ExtractStrMap(vm, args[2]) : Map<str, str>()
+        if vm.hasError { return vNil() }
+        tmo2 = (len(args) >= 4 && args[3].iv > 0) ? args[3].iv : 30000
+        if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmo2 { tmo2 = vm.policy.maxTimeMs }
+        meth2 = canon == "put_url" ? "PUT" : (canon == "patch_url" ? "PATCH" : "POST")
+        return v05HttpPerformSandboxed(vm, meth2, u2, hdrs2, body2, tmo2, "", "", "", true)
     }
     if canon == "download_file" && len(args) >= 2 {
         uD = vm.valToStr(args[0])
         dstD = vm.valToStr(args[1])
-        if !vm.policy.canAccessNet(uD) {
-            vm.raiseError(vm.policy.describeViolation("http:" + uD))
-            return vNil()
-        }
         if !vm.policy.canAccessPath(dstD, true) {
             vm.raiseError(vm.policy.describePathViolation(dstD, true))
             return vNil()
         }
-        try {
-            hdrsD = len(args) >= 3 ? v05ExtractStrMap(vm, args[2]) : Map<str, str>()
-            if vm.hasError { return vNil() }
-            tmoD = (len(args) >= 4 && args[3].iv > 0) ? args[3].iv : 60000
-            if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmoD { tmoD = vm.policy.maxTimeMs }
-            return vInt(http.downloadFile(uD, dstD, hdrsD, tmoD))
-        } catch e {
-            vm.raiseError("E_HTTP: " + str(e))
-            return vNil()
+        hdrsD = len(args) >= 3 ? v05ExtractStrMap(vm, args[2]) : Map<str, str>()
+        if vm.hasError { return vNil() }
+        tmoD = (len(args) >= 4 && args[3].iv > 0) ? args[3].iv : 60000
+        if vm.policy.maxTimeMs > 0 && vm.policy.maxTimeMs < tmoD { tmoD = vm.policy.maxTimeMs }
+        rvD = v05HttpPerformSandboxed(vm, "GET", uD, hdrsD, "", tmoD, "", "", "", true)
+        if vm.hasError || rvD.kind != ValKind.VHttpResp || rvD.refId < 0 { return vNil() }
+        respD = vm.httpRespArena[rvD.refId]
+        stD = respD.status()
+        if stD >= 200 && stD < 300 {
+            bbD = respD.bodyBytes()
+            if vm.policy.maxMemoryBytes > 0 && bbD.len() > vm.policy.maxMemoryBytes {
+                vm.raiseError("E_SANDBOX_MEM: download exceeds memory limit")
+                return vNil()
+            }
+            try {
+                if file.writeBytes(dstD, bbD) < 0 { return vInt(-1) }
+            } catch e {
+                vm.raiseError("E_HTTP: " + str(e))
+                return vNil()
+            }
         }
+        return vInt(stD)
     }
     return vNil()
 }
@@ -1956,6 +2499,16 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         if canon == "hmac_sha256_hex_bytes" && len(args) >= 2 { return vStr(crypto.hmacSha256HexBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]))) }
         if canon == "hmac_sha1_bytes" && len(args) >= 2 { return v05PushBytes(vm, crypto.hmacSha1Bytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]))) }
         if canon == "hmac_sha1_hex_bytes" && len(args) >= 2 { return vStr(crypto.hmacSha1HexBytes(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]))) }
+        if canon == "hkdf_extract_sha256" && len(args) >= 2 {
+            if !vm.chargeMemBytes(64) { return vNil() }
+            return v05PushBytes(vm, crypto.hkdfExtractSha256(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1])))
+        }
+        if canon == "hkdf_expand_sha256" && len(args) >= 3 {
+            outLenE = args[2].iv
+            if outLenE > 8160 { return v05PushBytes(vm, bytes.alloc(0)) }
+            if outLenE > 0 && !vm.chargeMemBytes(outLenE + 32) { return vNil() }
+            return v05PushBytes(vm, crypto.hkdfExpandSha256(v05AsBytes(vm, args[0]), v05AsBytes(vm, args[1]), outLenE))
+        }
         if canon == "hkdf_sha256" && len(args) >= 4 {
             outLen = args[3].iv
             if outLen > 8160 { return v05PushBytes(vm, bytes.alloc(0)) }
@@ -2043,6 +2596,7 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
                 vm.steps += nbC
                 return v05PushBytes(vm, bbC)
             }
+            if !vm.chargeMemBytes(nbC + 32) { return vNil() }
             return v05PushBytes(vm, crypto.randomBytes(nbC))
         }
         if canon == "random_hex" && len(args) >= 1 {
@@ -2105,6 +2659,11 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         if canon == "is_finite" && len(args) >= 1 { return vBool(math.isFinite(vNum(args[0]))) }
         if canon == "bits_to_f16" && len(args) >= 1 { return vFloat(math.bitsToF16(args[0].iv)) }
         if canon == "f16_to_bits" && len(args) >= 1 { return vInt(math.f16ToBits(vNum(args[0]))) }
+        if canon == "bf16_to_bits" && len(args) >= 1 { return vInt(math.bf16ToBits(vNum(args[0]))) }
+        if canon == "bits_to_bf16" && len(args) >= 1 { return vFloat(math.bitsToBf16(args[0].iv)) }
+        if mname == "lerp" && len(args) >= 3 { return vFloat(math.lerp(vNum(args[0]), vNum(args[1]), vNum(args[2]))) }
+        if canon == "deg_to_rad" && len(args) >= 1 { return vFloat(math.degToRad(vNum(args[0]))) }
+        if canon == "rad_to_deg" && len(args) >= 1 { return vFloat(math.radToDeg(vNum(args[0]))) }
         return vNil()
     }
     if clsName == "JSON" {
@@ -2126,6 +2685,22 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         }
         if len(args) < 1 { return vNil() }
         tp = vm.valToStr(args[0])
+        if mname == "open" && len(args) >= 2 {
+            modeO = vm.valToStr(args[1])
+            isWrO = modeO.contains("w") || modeO.contains("a") || modeO.contains("+")
+            if !vm.policy.canAccessPath(tp, isWrO) { vm.raiseError(vm.policy.describePathViolation(tp, isWrO)); return vNil() }
+            if !vm.chargeObject() { return vNil() }
+            try {
+                fhO = file.open(tp, modeO)
+                fidO = len(vm.fileArena)
+                vm.fileArena.push(fhO)
+                vm.fileClosed.push(false)
+                return vFileRef(fidO)
+            } catch e {
+                vm.raiseError("E_FILE: " + str(e))
+                return vNil()
+            }
+        }
         isWr = mname == "append" || canon == "append_bytes" || canon == "write_bytes" || canon == "write_hex" || canon == "write_byte_list" || canon == "write_ptr" || mname == "remove" || canon == "remove_all" || mname == "mkdir" || canon == "mkdir_all" || mname == "rmdir" || mname == "chmod" || canon == "set_mtime" || mname == "rename" || mname == "symlink"
         if !vm.policy.canAccessPath(tp, isWr) { vm.raiseError(vm.policy.describePathViolation(tp, isWr)); return vNil() }
         isRdFull = canon == "try_read_all" || canon == "read_hex" || canon == "read_bytes" || canon == "read_bytes_range"
@@ -2234,6 +2809,18 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         if mname == "hostname" { return vStr(os.hostname()) }
         if mname == "ppid" { return vInt(os.ppid()) }
         if canon == "cpu_count" { return vInt(os.cpuCount()) }
+        if canon == "cpu_time_us" {
+            if vm.policy.deterministicClock { return vInt(vm.policy.nextClockNs() / 1000) }
+            return vInt(os.cpuTimeUs())
+        }
+        if canon == "temp_dir" {
+            tdV = os.tempDir()
+            if len(vm.policy.allowedFsRoots) > 0 && !vm.policy.canAccessPath(tdV, false) {
+                vm.raiseError(vm.policy.describePathViolation(tdV, false))
+                return vNil()
+            }
+            return vStr(tdV)
+        }
         if canon == "rss_bytes" { return vInt(os.rssBytes()) }
         if mname == "umask" && len(args) >= 1 {
             if !vm.policy.allowFs { vm.raiseError(vm.policy.describeViolation("os:umask")); return vNil() }
@@ -2252,5 +2839,762 @@ func v05CallExtendedMod(vm: UsInterp, clsName: str, mname: str, canon: str, args
         }
         return vNil()
     }
+    return vNil()
+}
+
+## Computes reflect type kind string matching `up`'s `Codegen.reflectTypeKindOf`.
+func v05ReflectTypeKind(vm: UsInterp, tName: str) -> str {
+    raw = tName.trim()
+    if raw.endsWith("?") { return "optional" }
+    t = thStripOpt(raw)
+    if t.startsWith("Frozen<") && t.endsWith(">") { t = t.slice(7, len(t) - 1).trim() }
+    if t.startsWith("(") && t.endsWith(")") && !t.contains("->") { return "tuple" }
+    if t.contains("->") { return "func" }
+    if upIsSimdType(t) { return "simd" }
+    if t == "List" || t.startsWith("List<") || t.startsWith("Span<") { return "list" }
+    if t.startsWith("Array[") { return "array" }
+    if t == "Map" || t.startsWith("Map<") { return "map" }
+    if t == "Set" || t.startsWith("Set<") { return "set" }
+    base = t
+    lt = t.indexOf("<")
+    if lt > 0 { base = t.slice(0, lt).trim() }
+    if vm.p.unionTypes.has(base) { return "union" }
+    if vm.clsDecls.has(base) {
+        cnK = vm.p.nodes[vm.clsDecls[base]]
+        if cnK.i1 == 1 { return "interface" }
+        if cnK.i1 == 2 { return "abstract_class" }
+        return "class"
+    }
+    for ei in range(len(vm.p.enums)) {
+        en = vm.p.nodes[vm.p.enums[ei]]
+        if en.s1 == base { return "enum" }
+    }
+    for si in range(len(vm.p.stmts)) {
+        sn = vm.p.nodes[vm.p.stmts[si]]
+        if sn.kind == NodeKind.EnumDecl && sn.s1 == base { return "enum" }
+    }
+    if upIsIntType(t) || upIsFloatType(t) || t == "str" || t == "StrSpan" || t == "bool" || t == "nil" || t == "Ptr" { return "primitive" }
+    return "unknown"
+}
+
+## Computes reflect byte size matching `up`'s `Codegen.reflectSizeOfType`.
+func v05ReflectSizeOf(vm: UsInterp, tName: str) -> int {
+    rawT = tName.trim()
+    if rawT == "nil" { return 0 }
+    if rawT.endsWith("?") {
+        innerOpt = thStripOpt(rawT)
+        if innerOpt == "int" || innerOpt == "int64" || innerOpt == "uint64" || innerOpt == "uint" || innerOpt == "int32" || innerOpt == "uint32" || innerOpt == "int16" || innerOpt == "uint16" || innerOpt == "int8" || innerOpt == "uint8" || innerOpt == "byte" || innerOpt == "float" || innerOpt == "float64" || innerOpt == "float32" || innerOpt == "bool" {
+            return 16
+        }
+    }
+    t = thStripOpt(rawT)
+    if t == "bool" || t == "int8" || t == "uint8" || t == "byte" || t == "int4" || t == "uint4" { return 1 }
+    if t == "int16" || t == "uint16" { return 2 }
+    if t == "int32" || t == "uint32" || t == "float32" { return 4 }
+    if t == "int" || t == "int64" || t == "uint64" || t == "uint" || t == "float" || t == "float64" || t == "str" || t == "Ptr" { return 8 }
+    if t == "StrSpan" || t.startsWith("Span<") { return 16 }
+    if t.startsWith("Array[") && t.endsWith("]") {
+        barP = t.lastIndexOf("|")
+        if barP > 6 {
+            elT = t.slice(6, barP).trim()
+            cntS = t.slice(barP + 1, len(t) - 1).trim()
+            cntV = cntS.toInt()
+            if cntV > 0 { return cntV * v05ReflectSizeOf(vm, elT) }
+        }
+    }
+    if upIsSimdType(t) {
+        lanes = upSimdLanes(t)
+        if lanes > 0 {
+            if t.contains("int8") || t.contains("i8") || t.contains("uint8") || t.contains("u8") || t.contains("byte") {
+                return lanes
+            }
+            if t.contains("int16") || t.contains("i16") || t.contains("uint16") || t.contains("u16") {
+                return lanes * 2
+            }
+            if t.contains("float32") || t.contains("f32") || t.contains("int32") || t.contains("i32") || t.contains("uint32") || t.contains("u32") {
+                return lanes * 4
+            }
+            return lanes * 8
+        }
+        return 32
+    }
+    base = t
+    lt = t.indexOf("<")
+    if lt > 0 { base = t.slice(0, lt).trim() }
+    if vm.p.unionTypes.has(base) { return 16 }
+    if vm.clsDecls.has(base) {
+        fnsS = List<str>(); ftsS = List<str>()
+        v05ReflectCollectFields(vm, base, fnsS, ftsS)
+        if len(fnsS) == 0 { return 1 }
+        totSz = 0
+        for fi in range(len(ftsS)) {
+            fsz = v05ReflectSizeOf(vm, ftsS[fi])
+            if fsz < 8 { fsz = 8 }
+            totSz += fsz
+        }
+        return totSz
+    }
+    return 8
+}
+
+## Collects all field names and types along a class's inheritance chain (base-first).
+func v05ReflectCollectFields(vm: UsInterp, clsName: str, outNames: List<str>, outTypes: List<str>) -> nil {
+    base = clsName
+    lt = base.indexOf("<")
+    if lt > 0 { base = base.slice(0, lt).trim() }
+    chain = List<str>()
+    seen = Set<str>()
+    cur = base
+    while cur != "" && vm.clsDecls.has(cur) && !seen.has(cur) && len(chain) < 64 {
+        seen.add(cur)
+        chain.push(cur)
+        cur = vm.p.nodes[vm.clsDecls[cur]].s2
+        lt2 = cur.indexOf("<")
+        if lt2 > 0 { cur = cur.readN(0, lt2).toStr().trim() }
+    }
+    ci = len(chain) - 1
+    while ci >= 0 {
+        cn = vm.p.nodes[vm.clsDecls[chain[ci]]]
+        for fi in range(len(cn.slist)) {
+            outNames.push(cn.slist[fi])
+            outTypes.push(fi < len(cn.tlist) ? cn.tlist[fi] : "unknown")
+        }
+        ci -= 1
+    }
+}
+
+## Collects all method names along a class's inheritance chain.
+func v05ReflectCollectMethods(vm: UsInterp, clsName: str, outMethods: List<str>) -> nil {
+    base = clsName
+    lt = base.indexOf("<")
+    if lt > 0 { base = base.slice(0, lt).trim() }
+    seenM = Set<str>()
+    seenC = Set<str>()
+    cur = base
+    while cur != "" && vm.clsDecls.has(cur) && !seenC.has(cur) && seenC.len() < 64 {
+        seenC.add(cur)
+        cn = vm.p.nodes[vm.clsDecls[cur]]
+        pfx = cur + "__"
+        for ki in range(len(cn.kids)) {
+            mn = vm.p.nodes[cn.kids[ki]]
+            if mn.kind == NodeKind.FuncDecl && mn.s1.startsWith(pfx) {
+                shortM = mn.s1.readN(len(pfx), len(mn.s1) - len(pfx)).toStr()
+                if !seenM.has(shortM) {
+                    seenM.add(shortM)
+                    outMethods.push(shortM)
+                }
+            }
+        }
+        cur = cn.s2
+        lt2 = cur.indexOf("<")
+        if lt2 > 0 { cur = cur.readN(0, lt2).toStr().trim() }
+    }
+}
+
+## Dispatches `reflect` stdlib module methods with `up` parity.
+func v05CallReflectMod(vm: UsInterp, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    tArg = vm.callTypeArgs.trim()
+    if canon == "annotation_count" { return vInt(len(vm.p.annotations)) }
+    if canon == "annotations_json" {
+        arr = json.array()
+        for ai in range(len(vm.p.annotations)) {
+            an = vm.p.nodes[vm.p.annotations[ai]]
+            ao = json.object()
+            ao.setStr("name", an.s1)
+            ao.setStr("target", an.s2)
+            ao.setInt("line", an.line)
+            arr.push(ao)
+        }
+        return vStr(arr.stringify())
+    }
+    if canon == "type_name" {
+        tn = tArg
+        if tn == "" && len(args) >= 1 { tn = vm.valTypeName(args[0]) }
+        return vStr(tn)
+    }
+    if canon == "type_kind" {
+        tn = tArg
+        if tn == "" && len(args) >= 1 { tn = vm.valTypeName(args[0]) }
+        return vStr(v05ReflectTypeKind(vm, tn))
+    }
+    if canon == "size_of" {
+        tn = tArg
+        if tn == "" && len(args) >= 1 { tn = vm.valTypeName(args[0]) }
+        return vInt(v05ReflectSizeOf(vm, tn))
+    }
+    if canon == "field_count" {
+        tn = tArg
+        if tn == "" && len(args) >= 1 { tn = vm.valTypeName(args[0]) }
+        fns = List<str>(); fts = List<str>()
+        v05ReflectCollectFields(vm, thStripOpt(tn), fns, fts)
+        return vInt(len(fns))
+    }
+    if mname == "fields" {
+        tn = tArg
+        if tn == "" && len(args) >= 1 { tn = vm.valTypeName(args[0]) }
+        fns = List<str>(); fts = List<str>()
+        v05ReflectCollectFields(vm, thStripOpt(tn), fns, fts)
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(fns)) { vm.lists[lid].items.push(vStr(fns[i])) }
+        return vListRef(lid)
+    }
+    if mname == "methods" {
+        tn = tArg
+        if tn == "" && len(args) >= 1 { tn = vm.valTypeName(args[0]) }
+        ms = List<str>()
+        v05ReflectCollectMethods(vm, thStripOpt(tn), ms)
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        for i in range(len(ms)) { vm.lists[lid].items.push(vStr(ms[i])) }
+        return vListRef(lid)
+    }
+    if canon == "enum_variants" {
+        eb = thStripOpt(tArg)
+        lid = vm.newList()
+        if vm.hasError { return vNil() }
+        foundEv = false
+        for ei0 in range(len(vm.p.enums)) {
+            en0 = vm.p.nodes[vm.p.enums[ei0]]
+            if en0.s1 == eb {
+                for ei in range(len(en0.slist)) { vm.lists[lid].items.push(vStr(en0.slist[ei])) }
+                foundEv = true
+                break
+            }
+        }
+        if !foundEv {
+            for si in range(len(vm.p.stmts)) {
+                sn = vm.p.nodes[vm.p.stmts[si]]
+                if sn.kind == NodeKind.EnumDecl && sn.s1 == eb {
+                    for ei in range(len(sn.slist)) { vm.lists[lid].items.push(vStr(sn.slist[ei])) }
+                    break
+                }
+            }
+        }
+        return vListRef(lid)
+    }
+    if mname == "implements" {
+        parts = thSplitTopLevel(tArg, ",")
+        if len(parts) >= 2 {
+            aT = thStripOpt(parts[0].trim())
+            bT = thStripOpt(parts[1].trim())
+            return vBool(vm.isSubclassRuntime(aT, bT))
+        }
+        return vBool(false)
+    }
+    if canon == "has_field" && len(args) >= 1 {
+        want = vm.valToStr(args[0])
+        fns = List<str>(); fts = List<str>()
+        v05ReflectCollectFields(vm, thStripOpt(tArg), fns, fts)
+        for i in range(len(fns)) { if fns[i] == want { return vBool(true) } }
+        return vBool(false)
+    }
+    if canon == "has_method" && len(args) >= 1 {
+        want = vm.valToStr(args[0])
+        ms = List<str>()
+        v05ReflectCollectMethods(vm, thStripOpt(tArg), ms)
+        for i in range(len(ms)) { if ms[i] == want { return vBool(true) } }
+        return vBool(false)
+    }
+    if canon == "field_type" && len(args) >= 1 {
+        want = vm.valToStr(args[0])
+        fns = List<str>(); fts = List<str>()
+        v05ReflectCollectFields(vm, thStripOpt(tArg), fns, fts)
+        for i in range(len(fns)) { if fns[i] == want { return vStr(fts[i]) } }
+        return vStr("")
+    }
+    if canon == "type_info_json" {
+        tn = tArg
+        if tn == "" && len(args) >= 1 { tn = vm.valTypeName(args[0]) }
+        tb = thStripOpt(tn)
+        jo = json.object()
+        jo.setStr("name", tn)
+        jo.setStr("kind", v05ReflectTypeKind(vm, tn))
+        jo.setInt("size", v05ReflectSizeOf(vm, tn))
+        fns = List<str>(); fts = List<str>()
+        v05ReflectCollectFields(vm, tb, fns, fts)
+        fArr = json.array()
+        for fi in range(len(fns)) {
+            fo = json.object(); fo.setStr("name", fns[fi]); fo.setStr("type", fts[fi]); fArr.push(fo)
+        }
+        jo.set("fields", fArr)
+        ms = List<str>()
+        v05ReflectCollectMethods(vm, tb, ms)
+        mArr = json.array()
+        for mi in range(len(ms)) { mArr.pushStr(ms[mi]) }
+        jo.set("methods", mArr)
+        iArr = json.array()
+        if vm.p.classInterfaces.has(tb) {
+            iflsI = vm.p.classInterfaces[tb]
+            for ii in range(len(iflsI)) {
+                ip = iflsI[ii].trim()
+                if ip != "" { iArr.pushStr(ip) }
+            }
+        }
+        jo.set("interfaces", iArr)
+        vArr = json.array()
+        for ei0 in range(len(vm.p.enums)) {
+            en0 = vm.p.nodes[vm.p.enums[ei0]]
+            if en0.s1 == tb {
+                for ei in range(len(en0.slist)) { vArr.pushStr(en0.slist[ei]) }
+                break
+            }
+        }
+        jo.set("variants", vArr)
+        return vStr(jo.stringify())
+    }
+    if canon == "all_types_json" {
+        arrA = json.array()
+        cKeys = vm.clsDecls.keys()
+        for ci in range(len(cKeys)) {
+            ck = cKeys[ci]
+            if ck.startsWith("__tup_") || ck.startsWith("__rec_") { continue }
+            cnA = vm.p.nodes[vm.clsDecls[ck]]
+            ko = json.object()
+            ko.setStr("name", ck)
+            kk = "class"
+            if cnA.i1 == 1 { kk = "interface" }
+            else if cnA.i1 == 2 { kk = "abstract_class" }
+            ko.setStr("kind", kk)
+            ko.setInt("fieldCount", len(cnA.slist))
+            msA = List<str>()
+            v05ReflectCollectMethods(vm, ck, msA)
+            ko.setInt("methodCount", len(msA))
+            arrA.push(ko)
+        }
+        for ei in range(len(vm.p.enums)) {
+            enA = vm.p.nodes[vm.p.enums[ei]]
+            eo = json.object()
+            eo.setStr("name", enA.s1)
+            eo.setStr("kind", "enum")
+            eo.setInt("fieldCount", len(enA.slist))
+            eo.setInt("methodCount", 0)
+            arrA.push(eo)
+        }
+        return vStr(arrA.stringify())
+    }
+    if canon == "callable_id" && len(args) >= 1 {
+        fnK = vm.valToStr(args[0])
+        if vm.envHas(0, fnK) {
+            fv = vm.envGet(0, fnK)
+            if fv.kind == ValKind.VFunc { return vInt(fv.refId + 1) }
+        }
+        dotPos = fnK.indexOf(".")
+        if dotPos > 0 {
+            clsKey = fnK.readN(0, dotPos).toStr()
+            methKey = fnK.readN(dotPos + 1, len(fnK) - dotPos - 1).toStr()
+            mangled = clsKey + "__" + methKey
+            for fi in range(len(vm.funcs)) {
+                if vm.funcs[fi].name == mangled { return vInt(fi + 1) }
+            }
+            if vm.clsDecls.has(clsKey) {
+                cnR = vm.p.nodes[vm.clsDecls[clsKey]]
+                for ki in range(len(cnR.kids)) {
+                    mnId = cnR.kids[ki]
+                    mnR = vm.p.nodes[mnId]
+                    if mnR.kind == NodeKind.FuncDecl && mnR.s1 == mangled {
+                        fidNew = len(vm.funcs)
+                        vm.funcs.push(UsFuncBox(mnId, 0, mangled, clsKey))
+                        return vInt(fidNew + 1)
+                    }
+                }
+            }
+        }
+        return vInt(0)
+    }
+    if canon == "invoke_id" && len(args) >= 1 {
+        cid = args[0].iv - 1
+        if cid < 0 || cid >= len(vm.funcs) {
+            return vBool(false)
+        }
+        fbI = vm.funcs[cid]
+        cargs = List<UsVal>()
+        for ai in range(1, len(args)) { cargs.push(vClone(args[ai])) }
+        sepI = fbI.name.indexOf("__")
+        if sepI > 0 {
+            clsN = fbI.name.readN(0, sepI).toStr()
+            if vm.clsDecls.has(clsN) {
+                recvI = vm.callByName(clsN, List<UsVal>())
+                if vm.hasError { return vBool(false) }
+                _ = vm.invokeFunc(cid, cargs, recvI)
+                return vBool(!vm.hasError)
+            }
+        }
+        _ = vm.invokeFunc(cid, cargs, vNil())
+        return vBool(!vm.hasError)
+    }
+    if mname == "invoke" && len(args) >= 1 {
+        fnN = vm.valToStr(args[0])
+        foundId = -1
+        if vm.envHas(0, fnN) {
+            fv2 = vm.envGet(0, fnN)
+            if fv2.kind == ValKind.VFunc { foundId = fv2.refId }
+        }
+        if foundId < 0 {
+            dotPos2 = fnN.indexOf(".")
+            if dotPos2 > 0 {
+                clsKey2 = fnN.readN(0, dotPos2).toStr()
+                methKey2 = fnN.readN(dotPos2 + 1, len(fnN) - dotPos2 - 1).toStr()
+                mangled2 = clsKey2 + "__" + methKey2
+                for fi2 in range(len(vm.funcs)) {
+                    if vm.funcs[fi2].name == mangled2 { foundId = fi2; break }
+                }
+                if foundId < 0 && vm.clsDecls.has(clsKey2) {
+                    cnR2 = vm.p.nodes[vm.clsDecls[clsKey2]]
+                    for ki2 in range(len(cnR2.kids)) {
+                        mnId2 = cnR2.kids[ki2]
+                        mnR2 = vm.p.nodes[mnId2]
+                        if mnR2.kind == NodeKind.FuncDecl && mnR2.s1 == mangled2 {
+                            foundId = len(vm.funcs)
+                            vm.funcs.push(UsFuncBox(mnId2, 0, mangled2, clsKey2))
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if foundId < 0 { return vBool(false) }
+        cargs2 = List<UsVal>()
+        for ai2 in range(1, len(args)) { cargs2.push(vClone(args[ai2])) }
+        fbI2 = vm.funcs[foundId]
+        sepI2 = fbI2.name.indexOf("__")
+        if sepI2 > 0 {
+            clsN2 = fbI2.name.readN(0, sepI2).toStr()
+            if vm.clsDecls.has(clsN2) {
+                recvI2 = vm.callByName(clsN2, List<UsVal>())
+                if vm.hasError { return vBool(false) }
+                _ = vm.invokeFunc(foundId, cargs2, recvI2)
+                return vBool(!vm.hasError)
+            }
+        }
+        _ = vm.invokeFunc(foundId, cargs2, vNil())
+        return vBool(!vm.hasError)
+    }
+    return vNil()
+}
+
+## Dispatches `atomic` module calls via sandbox-tracked sync atomics.
+func v05CallAtomicMod(vm: UsInterp, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if mname == "new" { return v05CallModMethod(vm, "SyncMod", "atomicNew", "atomic_new", args) }
+    if mname == "load" { return v05CallModMethod(vm, "SyncMod", "atomicLoad", "atomic_load", args) }
+    if mname == "store" { return v05CallModMethod(vm, "SyncMod", "atomicStore", "atomic_store", args) }
+    if mname == "add" { return v05CallModMethod(vm, "SyncMod", "atomicAdd", "atomic_add", args) }
+    if mname == "sub" && len(args) >= 2 {
+        negArgs = List<UsVal>(); negArgs.push(args[0]); negArgs.push(vInt(0 - args[1].iv))
+        return v05CallModMethod(vm, "SyncMod", "atomicAdd", "atomic_add", negArgs)
+    }
+    if mname == "cas" { return v05CallModMethod(vm, "SyncMod", "atomicCas", "atomic_cas", args) }
+    if mname == "free" { return v05CallModMethod(vm, "SyncMod", "atomicFree", "atomic_free", args) }
+    return vNil()
+}
+
+## Dispatches `lock` module calls via sandbox-tracked sync mutexes.
+func v05CallLockMod(vm: UsInterp, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if mname == "new" { return v05CallModMethod(vm, "SyncMod", "mutex", "mutex", args) }
+    if mname == "lock" || mname == "acquire" { return v05CallModMethod(vm, "SyncMod", "mutexLock", "mutex_lock", args) }
+    if mname == "unlock" || mname == "release" { return v05CallModMethod(vm, "SyncMod", "mutexUnlock", "mutex_unlock", args) }
+    if mname == "free" { return v05CallModMethod(vm, "SyncMod", "mutexFree", "mutex_free", args) }
+    return vNil()
+}
+
+## Dispatches `mock` module calls (spy, stub, stubOnce, callCount, calledWith, reset, resetAll).
+func v05CallMockMod(vm: UsInterp, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    if mname == "spy" && len(args) >= 1 {
+        nm = vm.valToStr(args[0])
+        if !vm.mockCounts.has(nm) { vm.mockCounts[nm] = 0 }
+        if !vm.mockCalls.has(nm) { vm.mockCalls[nm] = List<str>() }
+        return vNil()
+    }
+    if mname == "stub" && len(args) >= 2 {
+        nm = vm.valToStr(args[0])
+        vm.mockStubs[nm] = vClone(args[1])
+        if !vm.mockCounts.has(nm) { vm.mockCounts[nm] = 0 }
+        return vNil()
+    }
+    if canon == "stub_once" && len(args) >= 2 {
+        nm = vm.valToStr(args[0])
+        if !vm.mockOnceStubs.has(nm) { vm.mockOnceStubs[nm] = List<UsVal>() }
+        vm.mockOnceStubs[nm].push(vClone(args[1]))
+        if !vm.mockCounts.has(nm) { vm.mockCounts[nm] = 0 }
+        return vNil()
+    }
+    if canon == "call_count" && len(args) >= 1 {
+        nm = vm.valToStr(args[0])
+        if vm.mockCounts.has(nm) { return vInt(vm.mockCounts[nm]) }
+        return vInt(0)
+    }
+    if canon == "called_with" && len(args) >= 1 {
+        nm = vm.valToStr(args[0])
+        asb = StrBuf()
+        for i in range(1, len(args)) {
+            if i > 1 { asb.append(",") }
+            asb.append(vm.valToStr(args[i]))
+        }
+        want = asb.str()
+        if vm.mockCalls.has(nm) {
+            cs = vm.mockCalls[nm]
+            for ci in range(len(cs)) { if cs[ci] == want { return vBool(true) } }
+        }
+        return vBool(false)
+    }
+    if mname == "reset" && len(args) >= 1 {
+        nm = vm.valToStr(args[0])
+        if vm.mockStubs.has(nm) { vm.mockStubs.delete(nm) }
+        if vm.mockOnceStubs.has(nm) { vm.mockOnceStubs.delete(nm) }
+        if vm.mockCounts.has(nm) { vm.mockCounts.delete(nm) }
+        if vm.mockCalls.has(nm) { vm.mockCalls.delete(nm) }
+        return vNil()
+    }
+    if canon == "reset_all" {
+        vm.mockStubs.clear()
+        vm.mockOnceStubs.clear()
+        vm.mockCounts.clear()
+        vm.mockCalls.clear()
+        return vNil()
+    }
+    return vNil()
+}
+
+## Resolves canonical Simd type string, lane count, and integer flag from generic type args.
+func v05SimdSpec(typeArgs: str) -> (int, bool, str) {
+    canon = "Simd"
+    if typeArgs != "" {
+        c = upCanonSimdType("Simd<" + typeArgs + ">")
+        if c != "" { canon = c }
+    }
+    return (upSimdLanes(canon), upSimdIsInt(canon), canon)
+}
+
+## Allocates a Simd VObj holding canonical type metadata and lane values.
+func v05MakeSimd(vm: UsInterp, lanes: int, isInt: bool, tyName: str, vals: List<UsVal>) -> UsVal {
+    if !vm.chargeMemBytes(lanes * 24 + 48) { return vNil() }
+    oid = vm.newObj("Simd")
+    if vm.hasError { return vNil() }
+    lid = vm.newList()
+    if vm.hasError { return vNil() }
+    for i in range(lanes) {
+        if i < len(vals) {
+            vm.lists[lid].items.push(isInt ? vInt(int(vNum(vals[i]))) : vFloat(vNum(vals[i])))
+        } else {
+            vm.lists[lid].items.push(isInt ? vInt(0) : vFloat(0.0))
+        }
+    }
+    vm.objs[oid].setKey("_lanes", vInt(lanes))
+    vm.objs[oid].setKey("_isInt", vBool(isInt))
+    vm.objs[oid].setKey("_type", vStr(tyName))
+    vm.objs[oid].setKey("_vals", vListRef(lid))
+    return vObjRef(oid, "Simd")
+}
+
+## Returns true when v is a runtime Simd vector object.
+func v05IsSimdVal(vm: UsInterp, v: UsVal) -> bool {
+    return v.kind == ValKind.VObj && v.refId >= 0 && vm.objs[v.refId].clsName == "Simd"
+}
+
+## Constructs a Simd vector via `Simd(a, b, ...)` or `Simd<T, N>(...)`.
+func v05CallSimdCtor(vm: UsInterp, typeArgs: str, args: List<UsVal>) -> UsVal {
+    lanes, isInt, tyName = v05SimdSpec(typeArgs)
+    if len(args) == 1 {
+        vals = List<UsVal>()
+        for i in range(lanes) { vals.push(args[0]) }
+        return v05MakeSimd(vm, lanes, isInt, tyName, vals)
+    }
+    return v05MakeSimd(vm, lanes, isInt, tyName, args)
+}
+
+## Dispatches static Simd module calls (`Simd.splat`, `Simd.load`, `Simd.store`, `Simd.lanes`).
+func v05CallSimdModMethod(vm: UsInterp, mname: str, canon: str, typeArgs: str, args: List<UsVal>) -> UsVal {
+    lanes, isInt, tyName = v05SimdSpec(typeArgs)
+    if mname == "lanes" { return vInt(lanes) }
+    if mname == "splat" && len(args) >= 1 {
+        vals = List<UsVal>()
+        for i in range(lanes) { vals.push(args[0]) }
+        return v05MakeSimd(vm, lanes, isInt, tyName, vals)
+    }
+    if mname == "load" && len(args) >= 2 && args[0].kind == ValKind.VList && args[0].refId >= 0 {
+        src = vm.lists[args[0].refId].items
+        off = args[1].iv
+        if off < 0 || off + lanes > len(src) {
+            vm.raiseError("E_BOUNDS: Simd.load out of bounds")
+            return vNil()
+        }
+        vals = List<UsVal>()
+        for i in range(lanes) { vals.push(src[off + i]) }
+        return v05MakeSimd(vm, lanes, isInt, tyName, vals)
+    }
+    if mname == "store" && len(args) >= 3 && args[0].kind == ValKind.VList && args[0].refId >= 0 && v05IsSimdVal(vm, args[2]) {
+        dst = vm.lists[args[0].refId]
+        if dst.frozen || args[0].frozen { vm.raiseError("E_FROZEN_MUT: cannot store into frozen List"); return vNil() }
+        off = args[1].iv
+        so = vm.objs[args[2].refId]
+        sLanes = so.vals["_lanes"].iv
+        sIts = vm.lists[so.vals["_vals"].refId].items
+        if off < 0 || off + sLanes > len(dst.items) {
+            vm.raiseError("E_BOUNDS: Simd.store out of bounds")
+            return vNil()
+        }
+        for i in range(sLanes) { dst.items[off + i] = vClone(sIts[i]) }
+        return vNil()
+    }
+    vm.raiseError("E_UNKNOWN_METHOD: Simd." + mname + " is not supported")
+    return vNil()
+}
+
+## Evaluates unary negation `-v` on a Simd vector.
+func v05SimdNeg(vm: UsInterp, sv: UsVal) -> UsVal {
+    ob = vm.objs[sv.refId]
+    lanes = ob.vals["_lanes"].iv
+    isInt = ob.vals["_isInt"].bv
+    tyName = ob.vals["_type"].sv
+    its = vm.lists[ob.vals["_vals"].refId].items
+    out = List<UsVal>()
+    for i in range(lanes) {
+        out.push(isInt ? vInt(0 - its[i].iv) : vFloat(-its[i].fv))
+    }
+    return v05MakeSimd(vm, lanes, isInt, tyName, out)
+}
+
+## Evaluates lane-wise arithmetic (`+`, `-`, `*`, `/`) and scalar broadcast multiply on Simd vectors.
+func v05SimdArith(vm: UsInterp, op: int, lv: UsVal, rv: UsVal) -> UsVal {
+    lIs = v05IsSimdVal(vm, lv)
+    rIs = v05IsSimdVal(vm, rv)
+    if lIs && rIs {
+        oa = vm.objs[lv.refId]; ob = vm.objs[rv.refId]
+        lanes = oa.vals["_lanes"].iv
+        isInt = oa.vals["_isInt"].bv
+        tyName = oa.vals["_type"].sv
+        la = vm.lists[oa.vals["_vals"].refId].items
+        lb = vm.lists[ob.vals["_vals"].refId].items
+        if lanes != ob.vals["_lanes"].iv { vm.raiseError("E_TYPE: Simd lane mismatch"); return vNil() }
+        out = List<UsVal>()
+        for i in range(lanes) {
+            if isInt {
+                ai = la[i].iv; bi = lb[i].iv
+                if op == TokKind.Plus || op == TokKind.AddAssign { out.push(vInt(ai + bi)) }
+                else if op == TokKind.Minus || op == TokKind.SubAssign { out.push(vInt(ai - bi)) }
+                else if op == TokKind.Star || op == TokKind.MulAssign { out.push(vInt(ai * bi)) }
+                else { vm.raiseError("E_TYPE: unsupported int Simd op"); return vNil() }
+            } else {
+                af = la[i].fv; bf = lb[i].fv
+                if op == TokKind.Plus || op == TokKind.AddAssign { out.push(vFloat(af + bf)) }
+                else if op == TokKind.Minus || op == TokKind.SubAssign { out.push(vFloat(af - bf)) }
+                else if op == TokKind.Star || op == TokKind.MulAssign { out.push(vFloat(af * bf)) }
+                else if op == TokKind.Slash || op == TokKind.DivAssign { out.push(vFloat(af / bf)) }
+                else { vm.raiseError("E_TYPE: unsupported float Simd op"); return vNil() }
+            }
+        }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    if (op == TokKind.Star || op == TokKind.MulAssign) && ((lIs && (rv.kind == ValKind.VInt || rv.kind == ValKind.VFloat)) || (rIs && (lv.kind == ValKind.VInt || lv.kind == ValKind.VFloat))) {
+        so = vm.objs[lIs ? lv.refId : rv.refId]
+        sc = lIs ? rv : lv
+        lanes = so.vals["_lanes"].iv
+        isInt = so.vals["_isInt"].bv
+        tyName = so.vals["_type"].sv
+        its = vm.lists[so.vals["_vals"].refId].items
+        out = List<UsVal>()
+        for i in range(lanes) {
+            out.push(isInt ? vInt(its[i].iv * int(vNum(sc))) : vFloat(its[i].fv * vNum(sc)))
+        }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    vm.raiseError("E_TYPE: invalid Simd binary operation")
+    return vNil()
+}
+
+## Evaluates dot product `a @ b` between two Simd vectors.
+func v05SimdDot(vm: UsInterp, lv: UsVal, rv: UsVal) -> UsVal {
+    oa = vm.objs[lv.refId]; ob = vm.objs[rv.refId]
+    lanes = oa.vals["_lanes"].iv
+    isInt = oa.vals["_isInt"].bv
+    if lanes != ob.vals["_lanes"].iv { vm.raiseError("E_TYPE: Simd lane mismatch"); return vNil() }
+    la = vm.lists[oa.vals["_vals"].refId].items
+    lb = vm.lists[ob.vals["_vals"].refId].items
+    if isInt {
+        accI = 0
+        for i in range(lanes) { accI += la[i].iv * lb[i].iv }
+        return vInt(accI)
+    }
+    accF = 0.0
+    for i in range(lanes) { accF += la[i].fv * lb[i].fv }
+    return vFloat(accF)
+}
+
+## Dispatches instance methods on a Simd vector object.
+func v05CallSimdMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, canon: str, args: List<UsVal>) -> UsVal {
+    lanes = ob.vals["_lanes"].iv
+    isInt = ob.vals["_isInt"].bv
+    tyName = ob.vals["_type"].sv
+    its = vm.lists[ob.vals["_vals"].refId].items
+    if mname == "lanes" { return vInt(lanes) }
+    if mname == "lane" && len(args) >= 1 {
+        idx = args[0].iv
+        if idx < 0 || idx >= lanes { vm.raiseError("E_BOUNDS: Simd.lane index out of range"); return vNil() }
+        return vClone(its[idx])
+    }
+    if mname == "sum" {
+        if isInt { sI = 0; for i in range(lanes) { sI += its[i].iv }; return vInt(sI) }
+        sF = 0.0; for i in range(lanes) { sF += its[i].fv }; return vFloat(sF)
+    }
+    if mname == "dot" && len(args) >= 1 && v05IsSimdVal(vm, args[0]) { return v05SimdDot(vm, recv, args[0]) }
+    if mname == "norm" {
+        sN = 0.0; for i in range(lanes) { v = vNum(its[i]); sN += v * v }
+        return vFloat(math.sqrt(sN))
+    }
+    if mname == "add" && len(args) >= 1 { return v05SimdArith(vm, TokKind.Plus, recv, args[0]) }
+    if mname == "sub" && len(args) >= 1 { return v05SimdArith(vm, TokKind.Minus, recv, args[0]) }
+    if mname == "mul" && len(args) >= 1 { return v05SimdArith(vm, TokKind.Star, recv, args[0]) }
+    if mname == "div" && len(args) >= 1 { return v05SimdArith(vm, TokKind.Slash, recv, args[0]) }
+    if mname == "scale" && len(args) >= 1 { return v05SimdArith(vm, TokKind.Star, recv, args[0]) }
+    out = List<UsVal>()
+    if mname == "fma" && len(args) >= 2 && v05IsSimdVal(vm, args[0]) && v05IsSimdVal(vm, args[1]) {
+        lb = vm.lists[vm.objs[args[0].refId].vals["_vals"].refId].items
+        lc = vm.lists[vm.objs[args[1].refId].vals["_vals"].refId].items
+        for i in range(lanes) { out.push(vFloat(its[i].fv * lb[i].fv + lc[i].fv)) }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    if mname == "relu" {
+        for i in range(lanes) { out.push(vFloat(its[i].fv > 0.0 ? its[i].fv : 0.0)) }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    if mname == "sqrt" {
+        for i in range(lanes) { out.push(vFloat(math.sqrt(its[i].fv))) }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    if mname == "abs" {
+        for i in range(lanes) { out.push(isInt ? vInt(its[i].iv < 0 ? 0 - its[i].iv : its[i].iv) : vFloat(math.abs(its[i].fv))) }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    if mname == "clamp" && len(args) >= 2 {
+        lo = args[0]; hi = args[1]
+        for i in range(lanes) {
+            if isInt {
+                v = its[i].iv; loI = int(vNum(lo)); hiI = int(vNum(hi))
+                if v < loI { v = loI } else if v > hiI { v = hiI }
+                out.push(vInt(v))
+            } else {
+                out.push(vFloat(math.clamp(its[i].fv, vNum(lo), vNum(hi))))
+            }
+        }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    if (mname == "max" || mname == "min" || mname == "band" || mname == "bor" || mname == "bxor") && len(args) >= 1 && v05IsSimdVal(vm, args[0]) {
+        lb = vm.lists[vm.objs[args[0].refId].vals["_vals"].refId].items
+        for i in range(lanes) {
+            if isInt {
+                ai = its[i].iv; bi = lb[i].iv
+                if mname == "max" { out.push(vInt(ai > bi ? ai : bi)) }
+                else if mname == "min" { out.push(vInt(ai < bi ? ai : bi)) }
+                else if mname == "band" { out.push(vInt(ai & bi)) }
+                else if mname == "bor" { out.push(vInt(ai | bi)) }
+                else { out.push(vInt(ai ^ bi)) }
+            } else {
+                af = its[i].fv; bf = lb[i].fv
+                out.push(vFloat(mname == "max" ? (af > bf ? af : bf) : (af < bf ? af : bf)))
+            }
+        }
+        return v05MakeSimd(vm, lanes, isInt, tyName, out)
+    }
+    vm.raiseError("E_UNKNOWN_METHOD: Simd." + mname + " is not supported")
     return vNil()
 }

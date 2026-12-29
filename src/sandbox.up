@@ -8,14 +8,20 @@ import file
 ## Checks whether any path component at or below `root` is a symlink on disk.
 func sandboxHasSymlinkInsideRoot(root: str, normTarget: str) -> bool {
     if file.isSymlink(normTarget) { return true }
-    if normTarget == root { return false }
+    isWinDrive = len(normTarget) >= 2 && normTarget.byteAt(1) == 58 && ((normTarget.byteAt(0) >= 65 && normTarget.byteAt(0) <= 90) || (normTarget.byteAt(0) >= 97 && normTarget.byteAt(0) <= 122))
+    isUnc = normTarget.startsWith("//")
+    rootCmp = (isWinDrive || isUnc) ? root.toLower() : root
+    tgtCmp = (isWinDrive || isUnc) ? normTarget.toLower() : normTarget
+    if tgtCmp == rootCmp { return false }
     rel = ""
-    if root == "/" && normTarget.startsWith("/") {
+    if rootCmp == "/" && tgtCmp.startsWith("/") {
         rel = normTarget.readN(1, len(normTarget) - 1).toStr()
-    } else if root == "." && !normTarget.startsWith("/") {
+    } else if rootCmp == "." && !tgtCmp.startsWith("/") {
         rel = normTarget
-    } else if normTarget.startsWith(root + "/") {
+    } else if tgtCmp.startsWith(rootCmp + "/") {
         rel = normTarget.readN(len(root) + 1, len(normTarget) - len(root) - 1).toStr()
+    } else if rootCmp.endsWith("/") && tgtCmp.startsWith(rootCmp) {
+        rel = normTarget.readN(len(root), len(normTarget) - len(root)).toStr()
     } else {
         return false
     }
@@ -26,6 +32,7 @@ func sandboxHasSymlinkInsideRoot(root: str, normTarget: str) -> bool {
         if sg == "" { continue }
         if cur == "/" { cur = "/" + sg }
         else if cur == "." { cur = sg }
+        else if cur.endsWith("/") { cur = cur + sg }
         else { cur = cur + "/" + sg }
         if file.isSymlink(cur) { return true }
     }
@@ -44,8 +51,17 @@ func sandboxNormalizePath(rawPath: str) -> str {
         else { sb.appendByte(byte(b)) }
     }
     norm = sb.str()
+    hasDrive = len(norm) >= 2 && norm.byteAt(1) == 58 && ((norm.byteAt(0) >= 65 && norm.byteAt(0) <= 90) || (norm.byteAt(0) >= 97 && norm.byteAt(0) <= 122))
+    isUnc = !hasDrive && norm.startsWith("//")
+    drivePrefix = ""
+    restNorm = norm
     isAbs = norm.startsWith("/")
-    parts = norm.split("/")
+    if hasDrive {
+        drivePrefix = norm.readN(0, 2).toStr()
+        restNorm = norm.readN(2, len(norm) - 2).toStr()
+        isAbs = restNorm.startsWith("/")
+    }
+    parts = restNorm.split("/")
     stack = List<str>()
     for i in range(len(parts)) {
         seg = parts[i]
@@ -53,7 +69,7 @@ func sandboxNormalizePath(rawPath: str) -> str {
         if seg == ".." {
             if len(stack) > 0 && stack[len(stack) - 1] != ".." {
                 stack.pop()
-            } else if !isAbs {
+            } else if !isAbs && !hasDrive {
                 stack.push("..")
             }
         } else {
@@ -61,13 +77,16 @@ func sandboxNormalizePath(rawPath: str) -> str {
         }
     }
     out = StrBuf()
-    if isAbs { out.append("/") }
+    if hasDrive { out.append(drivePrefix) }
+    if isUnc { out.append("//") }
+    else if isAbs { out.append("/") }
     for i in range(len(stack)) {
         if i > 0 { out.append("/") }
         out.append(stack[i])
     }
     res = out.str()
     if res == "" {
+        if isUnc { return "//" }
         if isAbs { return "/" }
         return "."
     }
@@ -319,6 +338,7 @@ class SandboxPolicy {
         this.osrThreshold = 1000
         this.allowedModules = List<str>()
         this.allowedModules.push("math")
+        this.allowedModules.push("bits")
         this.allowedModules.push("strings")
         this.allowedModules.push("json")
         this.allowedModules.push("time")
@@ -357,8 +377,8 @@ class SandboxPolicy {
 
     ## Checks whether importing a module is permitted by this policy.
     func canImport(modName: str) -> bool {
-        if modName.startsWith("std.") { modName = modName.slice(4, len(modName)) }
-        if modName == "file" || modName == "fs" || modName == "node:fs" { return this.allowFs }
+        if modName.startsWith("std.") || modName.startsWith("std/") { modName = modName.slice(4, len(modName)) }
+        if modName == "file" || modName == "fs" || modName == "node:fs" || modName == "asyncio" { return this.allowFs }
         if modName == "net" || modName == "http" || modName == "https" || modName == "tcp" || modName == "udp" || modName == "node:http" || modName == "node:https" {
             return this.allowNet
         }
@@ -369,8 +389,8 @@ class SandboxPolicy {
             return this.allowFfi
         }
         if modName == "env" { return this.allowEnv }
-        if modName == "fmt" { return true }
-        if modName == "threads" || modName == "thread" || modName == "sync" || modName == "worker_threads" { return this.allowThreads }
+        if modName == "fmt" || modName == "reflect" || modName == "mock" { return true }
+        if modName == "threads" || modName == "thread" || modName == "sync" || modName == "atomic" || modName == "lock" || modName == "worker_threads" { return this.allowThreads }
         for i in range(len(this.allowedModules)) {
             if this.allowedModules[i] == modName { return true }
         }
@@ -410,9 +430,13 @@ class SandboxPolicy {
         if normTarget == "" { return false }
         isWinDriveTgt = len(normTarget) >= 2 && normTarget.byteAt(1) == 58 && ((normTarget.byteAt(0) >= 65 && normTarget.byteAt(0) <= 90) || (normTarget.byteAt(0) >= 97 && normTarget.byteAt(0) <= 122))
         isUncTgt = normTarget.startsWith("//")
+        normTargetCmp = (isWinDriveTgt || isUncTgt) ? normTarget.toLower() : normTarget
         for i in range(len(this.allowedFsRoots)) {
             root = this.allowedFsRoots[i]
-            inRoot = normTarget == root || (root == "/" && normTarget.startsWith("/")) || normTarget.startsWith(root + "/") || (root == "." && !normTarget.startsWith("/") && !isWinDriveTgt && !isUncTgt && normTarget != ".." && !normTarget.startsWith("../"))
+            rootCmp = (isWinDriveTgt || isUncTgt) ? root.toLower() : root
+            rootPrefix = rootCmp.endsWith("/") ? rootCmp : rootCmp + "/"
+            rootIsUnc = rootCmp.startsWith("//")
+            inRoot = normTargetCmp == rootCmp || (!isUncTgt && rootCmp == "/" && normTargetCmp.startsWith("/")) || (isUncTgt == rootIsUnc && normTargetCmp.startsWith(rootPrefix)) || (rootCmp == "." && !normTarget.startsWith("/") && !isWinDriveTgt && !isUncTgt && normTarget != ".." && !normTarget.startsWith("../"))
             if inRoot {
                 if sandboxHasSymlinkInsideRoot(root, normTarget) { return false }
                 return true

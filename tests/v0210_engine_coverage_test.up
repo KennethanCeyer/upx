@@ -15,6 +15,7 @@ import jitIsX64Linux, JitHost from jit_runtime
 import upxReportFastError from cli
 import upxTcWriteTomlToolchainPin, upxTcReadTomlToolchainPin, upxTcRenderEnvExports, upxTcDetectShellName, upxTcEscapeDoubleQuote, upxTcEscapePwsh, upxTcSanitizeDotenv, upxTcExtractArchive, upxTcCopyFile, upxTcMaybeAutoDispatch from toolchain
 
+## Runs source in the AST interpreter with fast-path disabled for coverage tests.
 func runVmCov(src: str, fname: str, pol: SandboxPolicy) -> UsInterp {
     vm = UsInterp(src, fname, pol)
     vm.disableFastPath = true
