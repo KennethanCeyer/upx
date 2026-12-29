@@ -2,7 +2,7 @@
 
 import math
 import ValKind, UsVal, vNil, vBool, vInt, vUint64, vFloat, vStr, vListRef, vClone, vIsTruthy, vNum, usStrCmp, UsListBox, UsInterp from interp
-import v05MakePtr from builtins_v05
+import v05MakePtr, v05CloneSimd from builtins_v05
 
 ## Dispatches functional/query methods on List values (map, filter, reduce, forEach, any, all, includes, slice, join).
 func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: List<UsVal>) -> UsVal {
@@ -52,7 +52,7 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
             if vm.sigKind != 0 || vm.hasError { return vNil() }
             if vIsTruthy(keep) {
                 if !vm.chargeMemBytes(16) { return vNil() }
-                vm.lists[outId].items.push(vClone(curItem))
+                vm.lists[outId].items.push(v05CloneSimd(vm, vClone(curItem)))
             }
             i += 1
         }
@@ -160,7 +160,7 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
         if vm.hasError { return vNil() }
         for i in range(cnt) {
             if !vm.chargeMemBytes(16) { return vNil() }
-            vm.lists[outId].items.push(vClone(lb.items[i]))
+            vm.lists[outId].items.push(v05CloneSimd(vm, vClone(lb.items[i])))
         }
         return vListRef(outId)
     }
@@ -172,7 +172,7 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
         if vm.hasError { return vNil() }
         for i in range(cnt, len(lb.items)) {
             if !vm.chargeMemBytes(16) { return vNil() }
-            vm.lists[outId].items.push(vClone(lb.items[i]))
+            vm.lists[outId].items.push(v05CloneSimd(vm, vClone(lb.items[i])))
         }
         return vListRef(outId)
     }
@@ -189,7 +189,7 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
             }
             if !dup {
                 if !vm.chargeMemBytes(16) { return vNil() }
-                vm.lists[outId].items.push(vClone(el))
+                vm.lists[outId].items.push(v05CloneSimd(vm, vClone(el)))
             }
         }
         return vListRef(outId)
@@ -211,7 +211,7 @@ func builtinCallListFunctional(vm: UsInterp, lb: UsListBox, mname: str, args: Li
         i = st
         while i < ed {
             if !vm.chargeMemBytes(16) { return vNil() }
-            vm.lists[outId].items.push(vClone(lb.items[i]))
+            vm.lists[outId].items.push(v05CloneSimd(vm, vClone(lb.items[i])))
             i += 1
         }
         return vListRef(outId)
@@ -228,11 +228,11 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
     if mname == "reserve" { return vNil() }
     if mname == "first" {
         if len(lb.items) == 0 { vm.raiseError("E_BOUNDS: first() called on empty list"); return vNil() }
-        return vClone(lb.items[0])
+        return v05CloneSimd(vm, vClone(lb.items[0]))
     }
     if mname == "last" {
         if len(lb.items) == 0 { vm.raiseError("E_BOUNDS: last() called on empty list"); return vNil() }
-        return vClone(lb.items[len(lb.items) - 1])
+        return v05CloneSimd(vm, vClone(lb.items[len(lb.items) - 1]))
     }
     if mname == "clear" {
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot clear frozen list"); return vNil() }
@@ -365,7 +365,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         if vm.hasError { return vNil() }
         for i in range(len(lb.items)) {
             if (i & 255) == 0 && !vm.tickStep() { return vNil() }
-            vm.lists[outId].items.push(vClone(lb.items[i]))
+            vm.lists[outId].items.push(v05CloneSimd(vm, vClone(lb.items[i])))
         }
         return vListRef(outId)
     }
@@ -392,7 +392,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         vm.steps += srcLen
         for i in range(srcLen) {
             if (i & 255) == 0 && !vm.tickStep() { return vNil() }
-            lb.items.push(vClone(src[i]))
+            lb.items.push(v05CloneSimd(vm, vClone(src[i])))
         }
         return vNil()
     }
@@ -550,7 +550,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
     if mname == "push" {
         if lb.frozen || recv.frozen { vm.raiseError("E_FROZEN_MUT: cannot push to frozen list"); return vNil() }
         if !vm.chargeMemBytes(len(args) * 32) { return vNil() }
-        for i in range(len(args)) { lb.items.push(vClone(args[i])) }
+        for i in range(len(args)) { lb.items.push(v05CloneSimd(vm, vClone(args[i]))) }
         return vInt(len(lb.items))
     }
     if mname == "insert" && len(args) >= 2 {
@@ -559,7 +559,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         idx = args[0].iv
         if idx < 0 { idx = 0 }
         if idx > len(lb.items) { idx = len(lb.items) }
-        lb.items.insert(idx, vClone(args[1]))
+        lb.items.insert(idx, v05CloneSimd(vm, vClone(args[1])))
         return vNil()
     }
     if mname == "remove" && len(args) >= 1 {
@@ -591,7 +591,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         lidR = vm.newList()
         if vm.hasError { return vNil() }
         if !vm.chargeMemBytes((endI - off) * 16 + 32) { return vNil() }
-        for ri in range(off, endI) { vm.lists[lidR].items.push(vClone(lb.items[ri])) }
+        for ri in range(off, endI) { vm.lists[lidR].items.push(v05CloneSimd(vm, vClone(lb.items[ri]))) }
         vm.lists[lidR].frozen = true
         return vListRef(lidR)
     }
@@ -599,7 +599,7 @@ func builtinCallListMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, ar
         lidC = vm.newList()
         if vm.hasError { return vNil() }
         if !vm.chargeMemBytes(len(lb.items) * 16 + 32) { return vNil() }
-        for ci in range(len(lb.items)) { vm.lists[lidC].items.push(vClone(lb.items[ci])) }
+        for ci in range(len(lb.items)) { vm.lists[lidC].items.push(v05CloneSimd(vm, vClone(lb.items[ci]))) }
         return vListRef(lidC)
     }
     if mname == "cPtr" || mname == "c_ptr" {

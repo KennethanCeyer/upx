@@ -17,6 +17,7 @@ import http
 import net
 import sync
 import regex
+import math
 import TokKind from token
 import NodeKind, Node from ast
 import Diag from diag
@@ -599,6 +600,7 @@ class UsInterp {
     nextSyncHandle: int
     mockStubs: Map<str, UsVal>
     mockOnceStubs: Map<str, List<UsVal>>
+    mockWhenRules: Map<str, List<str>>
     mockCounts: Map<str, int>
     mockCalls: Map<str, List<str>>
     # Receiver methods: "TypeName.methodName" -> funcId
@@ -643,6 +645,7 @@ class UsInterp {
     loadedModuleEnvs: Map<str, int>
     loadedModulePrivSyms: Map<str, bool>
     builtinMods: Set<str>
+    termColorOverride: int
     strBufArena: List<StrBuf>
     regexCacheIdx: Map<str, int>
     regexCacheVals: List<Regex>
@@ -692,6 +695,7 @@ class UsInterp {
         this.nextSyncHandle = 1
         this.mockStubs = Map<str, UsVal>()
         this.mockOnceStubs = Map<str, List<UsVal>>()
+        this.mockWhenRules = Map<str, List<str>>()
         this.mockCounts = Map<str, int>()
         this.mockCalls = Map<str, List<str>>()
         this.recvFuncs = Map<str, int>()
@@ -731,6 +735,7 @@ class UsInterp {
         this.loadedModuleEnvs = Map<str, int>()
         this.loadedModulePrivSyms = Map<str, bool>()
         this.builtinMods = Set<str>()
+        this.termColorOverride = 0
         this.strBufArena = List<StrBuf>()
         this.regexCacheIdx = Map<str, int>()
         this.regexCacheVals = List<Regex>()
@@ -827,8 +832,8 @@ class UsInterp {
         this.policy.maxObjects = 0
         # Register built-in module objects (`Math`, `JSON`, `console`, `file`, `net`, `os`, `time`, `crypto`)
         mathId = this.newObj("Math")
-        this.objs[mathId].setKey("PI", vFloat(3.141592653589793))
-        this.objs[mathId].setKey("E", vFloat(2.718281828459045))
+        this.objs[mathId].setKey("PI", vFloat(math.pi()))
+        this.objs[mathId].setKey("E", vFloat(math.e()))
         this.envDefine(0, "Math", vObjRef(mathId, "Math"))
         this.envDefine(0, "math", vObjRef(mathId, "Math"))
         this.envDefine(0, "console", vObjRef(this.newObj("Console"), "Console"))
@@ -877,9 +882,17 @@ class UsInterp {
         this.envDefine(0, "lock", vObjRef(this.newObj("LockMod"), "LockMod"))
         this.envDefine(0, "mock", vObjRef(this.newObj("MockMod"), "MockMod"))
         this.envDefine(0, "asyncio", vObjRef(this.newObj("AsyncIoMod"), "AsyncIoMod"))
+        this.envDefine(0, "c", vObjRef(this.newObj("CMod"), "CMod"))
+        this.envDefine(0, "term", vObjRef(this.newObj("TermMod"), "TermMod"))
+        this.envDefine(0, "signal", vObjRef(this.newObj("SignalMod"), "SignalMod"))
+        this.envDefine(0, "accel", vObjRef(this.newObj("AccelMod"), "AccelMod"))
+        this.envDefine(0, "Accel", vObjRef(this.newObj("AccelMod"), "AccelMod"))
+        this.envDefine(0, "tcp", vObjRef(this.newObj("TcpMod"), "TcpMod"))
+        this.envDefine(0, "udp", vObjRef(this.newObj("UdpMod"), "UdpMod"))
+        this.envDefine(0, "dynlib", vObjRef(this.newObj("DynlibMod"), "DynlibMod"))
         this.envDefine(0, "Ptr", vObjRef(this.newObj("PtrMod"), "PtrMod"))
         this.envDefine(0, "Simd", vObjRef(this.newObj("SimdMod"), "SimdMod"))
-        modNames = ["Math", "math", "bits", "console", "JSON", "json", "Object", "Array", "file", "net", "os", "time", "crypto", "bytes", "date", "random", "strings", "path", "process", "http", "chan", "encoding", "compress", "toml", "yaml", "csv", "io", "regex", "jsonl", "ini", "log", "cancel", "pipe", "errors", "xml", "msgpack", "cbor", "xlsx", "env", "sys", "fmt", "sync", "thread", "reflect", "atomic", "lock", "mock", "asyncio", "Ptr", "Simd"]
+        modNames = ["Math", "math", "bits", "console", "JSON", "json", "Object", "Array", "file", "net", "os", "time", "crypto", "bytes", "date", "random", "strings", "path", "process", "http", "chan", "encoding", "compress", "toml", "yaml", "csv", "io", "regex", "jsonl", "ini", "log", "cancel", "pipe", "errors", "xml", "msgpack", "cbor", "xlsx", "env", "sys", "fmt", "sync", "thread", "reflect", "atomic", "lock", "mock", "asyncio", "c", "term", "signal", "accel", "Accel", "tcp", "udp", "dynlib", "Ptr", "Simd"]
         for mi in range(len(modNames)) { this.builtinMods.add(modNames[mi]) }
         # Built-in stdlib namespace registration should not consume user script sandbox memory/object budget
         this.policy.maxMemoryBytes = savedMaxMem
@@ -997,6 +1010,9 @@ class UsInterp {
 
     ## Performs env define on UsInterp.
     func envDefine(envId: int, name: str, val: UsVal) -> nil {
+        if envId == 0 && this.builtinMods.has(name) {
+            _ = this.builtinMods.delete(name)
+        }
         if !this.envs[envId].vars.has(name) {
             this.envs[envId].keys.push(name)
         }
@@ -1029,8 +1045,9 @@ class UsInterp {
     func envSet(envId: int, name: str, val: UsVal) -> nil {
         cur = envId
         while cur >= 0 {
-            if cur == 0 && envId > 0 && this.builtinMods.has(name) {
-                break
+            if cur == 0 && this.builtinMods.has(name) {
+                if envId > 0 { break }
+                _ = this.builtinMods.delete(name)
             }
             if this.envs[cur].vars.has(name) {
                 if this.envs[cur].frozen.has(name) {
@@ -1151,7 +1168,15 @@ class UsInterp {
                 return "<Ptr @" + str(offP) + ">"
             }
             if obj.clsName == "Simd" && obj.vals.has("_vals") {
-                return "Simd" + this.valToStrDepth(obj.vals["_vals"], 1)
+                itsS = this.lists[obj.vals["_vals"].refId].items
+                sbSm = StrBuf()
+                sbSm.append("Simd(")
+                for si in range(len(itsS)) {
+                    if si > 0 { sbSm.append(", ") }
+                    sbSm.append(this.valToStrDepth(itsS[si], 1))
+                }
+                sbSm.append(")")
+                return sbSm.str()
             }
             if obj.clsName == "Set" {
                 sbS = StrBuf()
@@ -1624,7 +1649,6 @@ class UsInterp {
         if a.kind == ValKind.VStr { return a.sv == b.sv }
         if a.kind == ValKind.VList && a.refId >= 0 && b.refId >= 0 {
             if this.lists[a.refId].isTuple != this.lists[b.refId].isTuple { return false }
-            if a.refId == b.refId { return true }
             la = this.lists[a.refId].items
             lb = this.lists[b.refId].items
             if len(la) != len(lb) { return false }
@@ -1643,9 +1667,19 @@ class UsInterp {
             return this.dateArena[a.refId].unix() == this.dateArena[b.refId].unix()
         }
         if a.kind == ValKind.VObj && a.refId >= 0 && b.refId >= 0 {
-            if a.refId == b.refId { return true }
             oa = this.objs[a.refId]
             ob = this.objs[b.refId]
+            if oa.clsName == "Simd" && ob.clsName == "Simd" {
+                if oa.vals["_lanes"].iv != ob.vals["_lanes"].iv || oa.vals["_isInt"].bv != ob.vals["_isInt"].bv { return false }
+                laS = this.lists[oa.vals["_vals"].refId].items
+                lbS = this.lists[ob.vals["_vals"].refId].items
+                if len(laS) != len(lbS) { return false }
+                for si in range(len(laS)) {
+                    if !this.valEqDepth(laS[si], lbS[si], depth + 1) { return false }
+                }
+                return true
+            }
+            if a.refId == b.refId { return true }
             if oa.clsName == "StrSpan" && ob.clsName == "StrSpan" {
                 saSp = oa.vals.has("_buf") ? oa.vals["_buf"].sv : ""
                 sbSp = ob.vals.has("_buf") ? ob.vals["_buf"].sv : ""
@@ -1655,10 +1689,6 @@ class UsInterp {
                 addrA = oa.vals.has("_addr") ? oa.vals["_addr"].iv : 0
                 addrB = ob.vals.has("_addr") ? ob.vals["_addr"].iv : 0
                 return addrA == addrB
-            }
-            if oa.clsName == "Simd" && ob.clsName == "Simd" {
-                if oa.vals["_lanes"].iv != ob.vals["_lanes"].iv || oa.vals["_isInt"].bv != ob.vals["_isInt"].bv { return false }
-                return this.valEqDepth(oa.vals["_vals"], ob.vals["_vals"], depth + 1)
             }
             aIsMap = oa.clsName == "Map" || oa.clsName == "" || oa.clsName == "Object"
             bIsMap = ob.clsName == "Map" || ob.clsName == "" || ob.clsName == "Object"

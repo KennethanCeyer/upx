@@ -65,10 +65,18 @@ enum BcOp {
 }
 
 ## Maps a source type annotation string to a compact bytecode type hint integer.
+## Non-optional hints are 1..7; optional float? uses 12 so BcCompiler emits ToFloat while JIT does not unbox optional params.
 func bcTypeHint(t: str) -> int {
     s = t.trim()
-    if s == "int" { return 1 }
-    if s == "float" || s == "number" { return 2 }
+    if s.startsWith("Frozen<") && s.endsWith(">") { s = s.slice(7, len(s) - 1).trim() }
+    isOpt = s.endsWith("?")
+    if isOpt {
+        inner = s.slice(0, len(s) - 1).trim()
+        if inner == "float" || inner == "float64" || inner == "f64" || inner == "number" { return 12 }
+        return 0
+    }
+    if s == "int" || s == "int64" || s == "i64" { return 1 }
+    if s == "float" || s == "float64" || s == "f64" || s == "number" { return 2 }
     if s == "str" || s == "string" { return 3 }
     if s == "bool" || s == "boolean" { return 4 }
     if s == "nil" || s == "void" { return 5 }
@@ -205,7 +213,7 @@ func bcPowI64(base: int, exp: int) -> int {
 
 ## Computes exact IEEE-754 float remainder matching up LLVM frem / C fmod semantics.
 func bcFloatMod(fb: float, fc: float) -> float {
-    if !isFinite(fb) || fc != fc { return 0.0 / 0.0 }
+    if !isFinite(fb) || math.isNaN(fc) { return 0.0 / 0.0 }
     if !isFinite(fc) {
         if fb == 0.0 { return 0.0 }
         return fb

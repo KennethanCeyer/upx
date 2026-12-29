@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Strict 0-byte heap memory leak verification for upx compiled with `up`.
-# Uses clang (when installed, e.g. Ubuntu/GitHub Actions) or zig cc as fallback
-# to compile emitted LLVM IR and link with alloc_tracker.c via -Wl,--wrap=*.
+# Uses `up build -c` (embedded LLVM 18, zero Zig) and links with alloc_tracker.c via -Wl,--wrap=*.
 set -euo pipefail
 
 UP_BIN="${UP_BIN:-up}"
@@ -24,56 +23,38 @@ trap cleanup EXIT
 
 TRACKER_O="$WORK_DIR/upx_alloc_tracker.o"
 
-# Choose LLVM IR compiler (clang-18 / clang / zig cc)
-if [ -n "${IR_CC:-}" ]; then
-    IR_COMPILER="$IR_CC"
-elif command -v clang-18 >/dev/null 2>&1; then
-    IR_COMPILER="clang-18"
-elif command -v clang >/dev/null 2>&1; then
-    IR_COMPILER="clang"
-elif command -v zig >/dev/null 2>&1; then
-    IR_COMPILER="zig cc"
-else
-    echo "error: clang or zig is required to compile LLVM IR for leak tracking" >&2
-    exit 1
-fi
-
-# Choose C linker supporting --wrap
+# Choose standard system C compiler/linker supporting --wrap (zero Zig required)
 if [ -n "${CC:-}" ]; then
     LINKER_CMD="$CC"
-    WRAP_FLAGS="-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free"
 elif command -v gcc >/dev/null 2>&1; then
     LINKER_CMD="gcc"
-    WRAP_FLAGS="-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free"
 elif command -v clang-18 >/dev/null 2>&1; then
     LINKER_CMD="clang-18"
-    WRAP_FLAGS="-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free"
 elif command -v clang >/dev/null 2>&1; then
     LINKER_CMD="clang"
-    WRAP_FLAGS="-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free"
-elif command -v zig >/dev/null 2>&1; then
-    LINKER_CMD="zig cc"
-    WRAP_FLAGS="-Wl,-wrap,malloc -Wl,-wrap,calloc -Wl,-wrap,realloc -Wl,-wrap,free"
+elif command -v cc >/dev/null 2>&1; then
+    LINKER_CMD="cc"
 else
-    echo "error: neither gcc, clang, nor zig found on PATH" >&2
+    echo "error: a system C compiler (gcc/clang/cc) is required to compile alloc_tracker.c" >&2
     exit 1
 fi
+WRAP_FLAGS="-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free"
+PROBE_C="$WORK_DIR/wrap_probe.c"
+printf 'int main(void){return 0;}\n' > "$PROBE_C"
+if ! $LINKER_CMD "$PROBE_C" -Wl,--wrap=free -o "$WORK_DIR/wrap_probe" >/dev/null 2>&1; then
+    WRAP_FLAGS="-Wl,-wrap,malloc -Wl,-wrap,calloc -Wl,-wrap,realloc -Wl,-wrap,free"
+fi
+rm -f "$PROBE_C" "$WORK_DIR/wrap_probe"
 
 $LINKER_CMD -O2 -c "$TRACKER_C" -o "$TRACKER_O"
 
 FAILED=0
 for src in "$@"; do
     base="$(basename "$src" .up)"
-    ll="$WORK_DIR/upx_leak_${base}_O${OPT}.ll"
     obj="$WORK_DIR/upx_leak_${base}_O${OPT}.o"
     bin="$WORK_DIR/upx_leak_${base}_O${OPT}"
 
-    "$UP_BIN" emit-llvm -o "$ll" "$src"
-    if [ "$OPT" = "0" ]; then
-        $IR_COMPILER -O0 -Wno-override-module -Wno-pass-failed -Wno-unused-command-line-argument -c "$ll" -o "$obj"
-    else
-        $IR_COMPILER -O"$OPT" -Xclang -O"$OPT" -Wno-override-module -Wno-pass-failed -Wno-unused-command-line-argument -c "$ll" -o "$obj"
-    fi
+    "$UP_BIN" build -c -O"$OPT" --no-cache -o "$obj" "$src"
     $LINKER_CMD "$obj" "$TRACKER_O" -lm -lpthread -ldl $WRAP_FLAGS -o "$bin"
 
     echo "=== Leak Check (-O${OPT}): $src ==="

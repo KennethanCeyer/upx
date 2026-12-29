@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_TOOLCHAIN_VERSION: "0.5.14"
+  UP_TOOLCHAIN_VERSION: "0.5.15"
 
 jobs:
   build-and-test:
@@ -34,18 +34,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout up compiler core (main)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: KennethanCeyer/up
           ref: main
           path: up
 
       - name: Checkout upx into up/upx
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: up/upx
 
-      - name: Install standalone up v0.5.14 (Unix)
+      - name: Install standalone up v0.5.15 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -55,7 +55,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Install standalone up v0.5.14 (Windows)
+      - name: Install standalone up v0.5.15 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -126,7 +126,8 @@ jobs:
               tests/sandbox_security_test.up \
               tests/fuzz_parser_vm_test.up \
               tests/v0213_spec_parity_test.up \
-              tests/v0214_hardening_and_stdlib_test.up
+              tests/v0214_hardening_and_stdlib_test.up \
+              tests/v0215_full_parity_test.up
 
       - name: Run full upx test suite (macOS)
         if: runner.os == 'macOS'
@@ -162,9 +163,9 @@ jobs:
 
       - name: Set up Node.js 22 for website & 100% snippet verification (Linux)
         if: matrix.coverage_gate
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: up/upx/website/package-lock.json
 
@@ -207,7 +208,7 @@ jobs:
 
       - name: Upload musl up artifact
         if: matrix.coverage_gate
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: up-musl-x86_64
           path: ${{ runner.temp }}/up-musl-art/up-musl
@@ -277,25 +278,25 @@ jobs:
           esac
 
       - name: Checkout up compiler core (main)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: KennethanCeyer/up
           ref: main
           path: up
 
       - name: Checkout upx into up/upx
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: up/upx
 
       - name: Download musl up compiler (Alpine)
         if: matrix.musl
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
 
-      - name: Install standalone up v0.5.14, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.5.15, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail
@@ -333,7 +334,8 @@ jobs:
             tests/v0211_spec_unification_test.up \
             tests/v0212_spec_parity_test.up \
             tests/v0213_spec_parity_test.up \
-            tests/v0214_hardening_and_stdlib_test.up
+            tests/v0214_hardening_and_stdlib_test.up \
+            tests/v0215_full_parity_test.up
 
           out_up=$(up run benchmarks/data_pipeline/main.up)
           out_upx=$(upx run benchmarks/data_pipeline/main.up)

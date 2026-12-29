@@ -12,9 +12,9 @@ const MAX_STEPS = 200000;
 const DEFAULT_STEPS = 50000;
 const EXEC_TIMEOUT_MS = 2500;
 const EXEC_MAX_BUFFER = 64 * 1024;
-const TMP_VM_BIN = "/tmp/upx-0.2.14";
+const TMP_VM_BIN = "/tmp/upx-0.2.15";
 const VM_RELEASE_URL =
-  "https://github.com/KennethanCeyer/upx/releases/download/v0.2.14/upx-v0.2.14-linux-x86_64.tar.gz";
+  "https://github.com/KennethanCeyer/upx/releases/download/v0.2.15/upx-v0.2.15-linux-x86_64.tar.gz";
 
 let downloadInFlight = null;
 
@@ -68,7 +68,7 @@ async function resolveUpxVmBinary() {
         fs.writeFileSync(tmpArchive, buf);
         fs.mkdirSync(tmpDir, { recursive: true });
         execFileSync("tar", ["-xzf", tmpArchive, "-C", tmpDir]);
-        const extracted = path.join(tmpDir, "upx-v0.2.14-linux-x86_64", "bin", "upx");
+        const extracted = path.join(tmpDir, "upx-v0.2.15-linux-x86_64", "bin", "upx");
         const directBin = path.join(tmpDir, "bin", "upx");
         const srcBin = fs.existsSync(extracted) ? extracted : directBin;
         fs.chmodSync(srcBin, 0o755);

@@ -52,9 +52,9 @@ export func InstallPage({ navigate }) {
                 code={`curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/upx/main/install.sh | sh
 
 # Or download the Linux x86_64 archive directly
-curl -fsSL https://github.com/KennethanCeyer/upx/releases/download/v0.2.14/upx-v0.2.14-linux-x86_64.tar.gz -o /tmp/upx.tar.gz
+curl -fsSL https://github.com/KennethanCeyer/upx/releases/download/v0.2.15/upx-v0.2.15-linux-x86_64.tar.gz -o /tmp/upx.tar.gz
 tar -xzf /tmp/upx.tar.gz -C /tmp
-install -m 755 /tmp/upx-v0.2.14-linux-x86_64/bin/upx ~/.local/bin/upx`}
+install -m 755 /tmp/upx-v0.2.15-linux-x86_64/bin/upx ~/.local/bin/upx`}
             />
 
             <h2 className="sub-heading">Run, Check & Sandbox</h2>
@@ -68,12 +68,12 @@ upx check src/
 upx run --sandbox --max-steps 50000 mod_script.up`}
             />
 
-            <h2 className="sub-heading">Build from Source (Standalone up v0.5.14)</h2>
+            <h2 className="sub-heading">Build from Source (Standalone up v0.5.15)</h2>
             <CodeBlock
                 title="shell"
                 lang="bash"
-                code={`curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.5.14/install.sh | UP_VERSION=v0.5.14 sh
-git clone --depth 1 --branch v0.5.14 https://github.com/KennethanCeyer/up.git
+                code={`curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.5.15/install.sh | UP_VERSION=v0.5.15 sh
+git clone --depth 1 --branch v0.5.15 https://github.com/KennethanCeyer/up.git
 git clone https://github.com/KennethanCeyer/upx.git
 cd upx
 UP_PATH=src:../up/src up build -O3 -o ~/.local/bin/upx src/main.up`}

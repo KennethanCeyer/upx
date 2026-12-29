@@ -1,0 +1,811 @@
+# Comprehensive v0.2.15 up <-> upx parity tests (Simd, C/Term/Signal/Accel/Tcp/Udp/Dynlib, BcVM float?, MatchExpr blocks, side RangePat, narrow unary, UpQuery Set/StrSpan/u64, Mock, Bytes.isEmpty)
+
+import UsInterp from interp
+import sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRun from bytecode
+
+## Runs a script in strict sandbox mode and asserts no errors.
+func v215RunStrict(src: str) -> str {
+    vm = UsInterp(src, "v0215.up", sandboxStrict())
+    vm.runProgram()
+    assertEq(vm.errMsg, "")
+    assertFalse(vm.hasError)
+    return vm.outputs.join("\n")
+}
+
+## Runs a script in trusted sandbox mode and asserts no errors.
+func v215RunTrusted(src: str) -> str {
+    vm = UsInterp(src, "v0215_t.up", sandboxTrusted())
+    vm.runProgram()
+    assertEq(vm.errMsg, "")
+    assertFalse(vm.hasError)
+    return vm.outputs.join("\n")
+}
+
+## Runs a script in strict sandbox mode and returns the expected error message.
+func v215RunErr(src: str) -> str {
+    vm = UsInterp(src, "v0215_err.up", sandboxStrict())
+    vm.runProgram()
+    assertTrue(vm.hasError)
+    return vm.errMsg
+}
+
+test "v0.2.15 Simd indexing, IndexAssign, compound assign, int32/float32 lanes, loadPtr/storePtr" {
+    out = v215RunStrict("""
+import bytes
+
+func main() {
+    v = Simd(1.0, 2.0, 3.0, 4.0)
+    print(str(v[0]) + "," + str(v[3]))
+    v[1] = 20.0
+    v[2] += 7.0
+    print(str(v[1]) + "," + str(v[2]) + "," + str(v.sum()))
+
+    vi = Simd<int32, 4>(1, 2, 3, 4)
+    vi[0] += 10
+    print(str(vi[0]) + "," + str(vi.sum()))
+
+    buf = bytes.alloc(32)
+    p = buf.ptr()
+    Simd.storePtr(p, 0, v)
+    v2 = Simd.loadPtr(p, 0)
+    print(str(v2[0]) + "," + str(v2[1]) + "," + str(v2[2]) + "," + str(v2[3]))
+
+    print(str(bytes.alloc(0).isEmpty()) + "," + str(buf.isEmpty()))
+}
+""")
+    assertEq(out.trim(), "1,4\n20,10,35\n11,20\n1,20,10,4\ntrue,false")
+
+    errBnd = v215RunErr("func main() { v = Simd(1.0, 2.0, 3.0, 4.0); _ = v[4] }")
+    assertTrue(errBnd.contains("E_BOUNDS"))
+
+    errFrz = v215RunErr("func main() { v = freeze(Simd(1.0, 2.0, 3.0, 4.0)); v[0] = 9.0 }")
+    assertTrue(errFrz.contains("E_FROZEN_MUT"))
+}
+
+test "v0.2.15 canonical c/term/signal/accel/tcp/udp/dynlib modules and sandbox enforcement" {
+    out = v215RunTrusted("""
+import c
+import term
+import signal
+import accel
+
+class SLayout {
+    a: int8
+    b: int32
+    c: int64
+}
+
+func main() {
+    print(str(c.sizeOf<int8>()) + "," + str(c.sizeOf<int16>()) + "," + str(c.sizeOf<int32>()) + "," + str(c.sizeOf<int64>()) + "," + str(c.sizeOf<float32>()) + "," + str(c.sizeOf<float64>()))
+    print(str(c.alignOf<int32>()) + "," + str(c.sizeOf<SLayout>()) + "," + str(c.offsetOf<SLayout>("b")) + "," + str(c.offsetOf<SLayout>("c")))
+    p = c.alloc(16)
+    p.writeI64(0, 777)
+    print(str(p.readI64(0)) + "," + str(c.null().isNull()) + "," + str(c.hasLib("nope")))
+    c.free(p)
+
+    styled = term.style("hi", "bold")
+    print(str(term.visibleLen(styled)) + "," + str(term.visibleLen(term.hr(5))) + "," + str(term.width()) + "," + str(term.height()))
+    print(str(signal.sigInt() > 0) + "," + str(signal.sigTerm() > 0) + "," + str(signal.received(signal.sigInt())))
+    print(str(accel.simdLanes()) + "," + str(accel.ilpWidth()) + "," + str(accel.dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])))
+    mm = accel.matmul([[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]])
+    mmFlat = accel.matMul([1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0], 2, 2, 2)
+    print(str(mm[0][0]) + "," + str(mm[1][1]) + "|" + str(mmFlat[0]) + "," + str(mmFlat[3]))
+    print(str(accel.sum([1.0, 2.0, 3.0])) + "," + str(accel.norm([3.0, 4.0])) + "," + str(accel.relu([-2.0, 5.0])[0]) + "," + str(accel.clamp([-1.0, 5.0], 0.0, 3.0)[1]))
+}
+""")
+    assertEq(out.trim(), "1,2,4,8,4,8\n4,16,4,8\n777,true,false\n2,5,80,24\ntrue,true,false\n4,4,32\n19,50|19,50\n6,5,0,3")
+
+    # Sandbox enforcement for c (with AND without import c!) / term.setColor / tcp / udp / dynlib / signal.raise in strict mode
+    errC = v215RunErr("import c\nfunc main() { _ = c.null() }")
+    assertTrue(errC.contains("E_SANDBOX"))
+
+    errCDirect = v215RunErr("func main() { _ = c.alloc(16) }")
+    assertTrue(errCDirect.contains("E_SANDBOX"))
+
+    errTermMut = v215RunErr("import term\nfunc main() { term.setColor(false) }")
+    assertTrue(errTermMut.contains("E_SANDBOX"))
+
+    # c.calloc multiplication overflow must be rejected cleanly
+    vmCal = UsInterp("import c\nfunc main() { _ = c.calloc(4611686018427387904, 4) }", "v0215_calloc.up", sandboxTrusted())
+    vmCal.runProgram()
+    assertTrue(vmCal.hasError)
+    assertTrue(vmCal.errMsg.contains("E_SANDBOX_MEM"))
+
+    # Simd.loadPtr negative offset must raise E_BOUNDS
+    errNegPtr = v215RunErr("import bytes\nfunc main() { b = bytes.alloc(32); _ = Simd.loadPtr(b.ptr(), -1) }")
+    assertTrue(errNegPtr.contains("E_BOUNDS"))
+
+    errTcp = v215RunErr("import tcp\nfunc main() { _ = tcp.listen(\"127.0.0.1\", 0) }")
+    assertTrue(errTcp.contains("E_SANDBOX"))
+
+    errDyn = v215RunErr("import dynlib\nfunc main() { _ = dynlib.open(\"libc.so\") }")
+    assertTrue(errDyn.contains("E_SANDBOX"))
+
+    errSig = v215RunErr("import signal\nfunc main() { _ = signal.raise(signal.sigUsr1()) }")
+    assertTrue(errSig.contains("E_SANDBOX"))
+}
+
+test "v0.2.15 BcVM float? coercion, builtin shadowing, MatchExpr block, side RangePat, narrow unary, UpQuery, Mock" {
+    bcSrc = """
+func halfOpt(x: float?) -> float? {
+    if x == nil { return nil }
+    return x / 2
+}
+func abs(x: int) -> int { return x + 100 }
+func main() {
+    a = halfOpt(5)
+    print(str(a) + "," + str(abs(7)))
+}
+"""
+    outBc = v215RunStrict(bcSrc)
+    assertEq(outBc.trim(), "2.5,107")
+
+    # Verify BcVM directly too
+    vm2 = UsInterp(bcSrc, "v0215_bc.up", sandboxStrict())
+    ch = bcCompileProgram(vm2.p, "v0215_bc.up")
+    if ch.ok {
+        outsBc = List<str>()
+        errBc = bcRun(ch, sandboxStrict(), outsBc)
+        assertEq(errBc, "")
+        assertEq(outsBc.join("\n").trim(), "2.5,107")
+    }
+
+    outM = v215RunStrict("""
+side func sideClassify(xs: List<int>) -> str {
+    for x in xs {
+        match x {
+            0..10 => { down "small" }
+            10..=20 => { down "mid" }
+            _ => { down "big" }
+        }
+    }
+    return "done"
+}
+func main() {
+    v = match 2 {
+        1 => 10
+        2 => 25
+        _ => 0
+    }
+    g = side sideClassify([5, 20, 99])
+    a = down g
+    b = down g
+    c = down g
+    i8: int8 = 5 as int8
+    ni8 = ~i8
+    mi8 = -i8
+    print(str(v) + "," + a + "," + b + "," + c + "," + str(ni8.countOnes()) + "," + str(mi8))
+}
+""")
+    assertEq(outM.trim(), "25,small,mid,big,6,-5")
+
+    outQ = v215RunStrict("""
+import mock
+func main() {
+    s = Set<int>()
+    s.add(3); s.add(1); s.add(2)
+    q1 = from x in s where x >= 2 orderby x asc select x
+    sp = "cab".readN(0, 3)
+    q2 = from ch in sp orderby ch asc select ch
+    u1: uint64 = (-1) as uint64
+    u2: uint64 = 5 as uint64
+    q3 = from u in [u1, u2] orderby u asc select u
+    mock.stub("fnA", 42)
+    print(str(q1) + "|" + q2.join("") + "|" + str(q3[0]) + "|" + str(mock.hasStub("fnA")) + "," + str(mock.called("fnA")))
+    mock.clearStubs("fnA")
+    print(str(mock.hasStub("fnA")))
+}
+""")
+    assertEq(outQ.trim(), "[2, 3]|abc|5|true,false\nfalse")
+
+    # UTF-8 UpQuery over str + narrow int (int8/uint8/int4) BcVM bailout parity
+    outU = v215RunStrict("""
+func addByte(x: uint8) -> uint8 {
+    y: int8 = (x as int8)
+    z: int4 = (5 as int4)
+    return ((y as int) + (z as int)) as uint8
+}
+func main() {
+    chs = from c in "가a나" select c
+    print(str(len(chs)) + ":" + chs.join("-") + "|" + str(addByte(255 as uint8)))
+}
+""")
+    assertEq(outU.trim(), "3:가-a-나|4")
+
+    # 32-bit Simd canonical f32/i32 sizeOf, narrowing, 4-byte loadPtr/storePtr, OptPrim ?., MatchExpr block arm, Mock call/stubWhen/handle, UpFlow Sendable Bytes
+    outDeep = v215RunTrusted("""
+import bytes
+import c
+import mock
+
+class SndPkt {
+    id: int
+    data: Bytes
+    func init(id: int, data: Bytes) {
+        this.id = id
+        this.data = data
+    }
+}
+
+func echoPkt(p: SndPkt) -> SndPkt {
+    return SndPkt(p.id + 1, bytes.fromStr(p.data.toStr() + "!"))
+}
+
+func main() {
+    print(str(c.sizeOf<Simd<float32, 4>>()) + "," + str(c.sizeOf<Simd<float32, 8>>()) + "," + str(c.sizeOf<Simd<int32, 4>>()))
+    vf = Simd<float32, 4>(1.5, 2.5, 3.5, 4.5)
+    b16 = bytes.alloc(16)
+    Simd.storePtr(b16.ptr(), 0, vf)
+    vf2 = Simd<float32, 4>.loadPtr(b16.ptr(), 0)
+    vi = Simd<int32, 4>(2147483647, 1, 2, 3)
+    vi[0] += 1
+    b16i = bytes.alloc(16)
+    Simd.storePtr(b16i.ptr(), 0, vi)
+    vi2 = Simd<int32, 4>.loadPtr(b16i.ptr(), 0)
+    print(str(vf2[0]) + "," + str(vf2[3]) + "|" + str(vi2[0]) + "," + str(vi2[1]))
+
+    oi: int? = 7
+    ni: int? = nil
+    of: float? = 2.5
+    ob: bool? = true
+    nb: bool? = nil
+    ob0: Bytes? = bytes.alloc(0)
+    obN: Bytes? = nil
+    mv = match 2 {
+        1 => 10
+        2 => { 20 + 5 }
+        _ => 0
+    }
+    print(ni.toStr() + "," + str(oi?.toStr()) + "," + str(ni?.toStr() == nil) + "," + str(oi?.countOnes()) + "," + str(of?.isNaN()) + "," + str(ob?.toFloat()) + "," + str(ob?.toFloat(2)) + "," + str(nb?.toFloat() == nil) + "," + str(ob0?.isEmpty()) + "," + str(obN?.isEmpty() == nil) + "," + str(mv))
+
+    mock.stubWhen("svc", "ping", "pong")
+    mock.stubWhenPrefix("svc", "hi:", "greet")
+    mock.stubWhenContains("svc", "err", "fail")
+    r1 = mock.call("svc", "ping")
+    r2 = mock.call("svc", "hi:all")
+    r3 = mock.call("svc", "x_err_y")
+    h = mock.on("scoped")
+    h.stub("ok")
+    r4 = h.call("a")
+    h.close()
+    print(r1 + "," + r2 + "," + r3 + "," + str(len(mock.args("svc"))) + "," + r4 + "," + str(mock.hasStub("scoped")))
+
+    fl = up echoPkt(SndPkt(41, bytes.fromStr("hi")))
+    pr = down fl
+    print(str(pr.id) + ":" + pr.data.toStr())
+}
+""")
+    assertEq(outDeep.trim(), "16,32,16\n1.5,4.5|-2147483648,1\nnil,7,true,3,false,1,1.00,true,true,true,25\npong,greet,fail,3,ok,false\n42:hi!")
+
+    # Coverage for remaining v0.2.15 stdlib branches (accel, term, signal, c, mock) + top-level `c` shadowing in loop
+    outStd = v215RunTrusted("""
+import bytes
+import c
+import term
+import signal
+import accel
+import mock
+
+func main() {
+    b = bytes.fromStr("abcd")
+    bp = c.bytesPtr(b)
+    lp = c.listPtr([1, 2])
+    cp = c.calloc(2, 8)
+    print(str(bp.isNull()) + "," + str(lp.isNull()) + "," + str(cp.isNull()) + "," + str(c.resolve("nope").isNull()) + "," + str(c.hasSym("nope")))
+
+    t1 = term.fg("a", 31)
+    t2 = term.bg("a", 41)
+    t3 = term.rgb("a", 1, 2, 3)
+    t4 = term.bgRgb("a", 4, 5, 6)
+    term.setColor(true)
+    term.resetColor()
+    print(str(term.visibleLen(t1)) + "," + str(term.visibleLen(t2)) + "," + str(term.visibleLen(t3)) + "," + str(term.visibleLen(t4)) + "," + str(term.isTty()) + "," + str(term.supportsTruecolor()) + "," + str(term.colorEnabled() || !term.colorEnabled()))
+
+    signal.clear(signal.sigUsr1())
+    print(str(signal.sigUsr1() >= 0) + "," + str(signal.sigUsr2() >= 0) + "," + str(signal.sigHup() >= 0))
+
+    ax = accel.axpy(2.0, [1.0, 2.0], [3.0, 4.0])
+    fm = accel.fma([2.0, 3.0], [4.0, 5.0], [1.0, 1.0])
+    ad = accel.add([1.0, 2.0], [3.0, 4.0])
+    sb = accel.sub([5.0, 4.0], [1.0, 2.0])
+    ml = accel.mul([2.0, 3.0], [4.0, 5.0])
+    dv = accel.div([8.0, 9.0], [2.0, 3.0])
+    sc = accel.scale([2.0, 3.0], 3.0)
+    sq = accel.sqrt([4.0, 9.0])
+    ab = accel.abs([-2.0, 3.0])
+    sg = accel.sigmoid([0.0])
+    sm = accel.softmax([0.0, 0.0])
+    print(str(ax[0]) + "," + str(fm[0]) + "," + str(ad[0]) + "," + str(sb[0]) + "," + str(ml[0]) + "," + str(dv[0]) + "," + str(sc[0]) + "," + str(sq[0]) + "," + str(ab[0]) + "," + str(sg[0]) + "," + str(sm[0]))
+
+    mock.record("rec", "alpha:1")
+    mock.record("rec", "beta:2")
+    print(str(mock.calledWithPrefix("rec", "alpha")) + "," + str(mock.calledWithContains("rec", ":2")) + "," + mock.firstArg("rec") + "," + mock.lastArg("rec") + "," + mock.argAt("rec", 1))
+    mock.clearCalls("rec")
+    print(str(mock.callCount("rec")))
+    mock.clearCalls()
+    mock.clearStubs()
+    mock.resetAll()
+}
+""")
+    assertEq(outStd.trim(), "false,false,false,true,false\n1,1,1,1,false,false,true\ntrue,true,true\n5,9,4,4,8,4,6,2,2,0.5,0.5\ntrue,true,alpha:1,beta:2,beta:2\n0")
+
+    # Top-level `c = 0` and typed `var c: int = 0` shadowing `CMod` must both update inside inner loop
+    outTopC = v215RunStrict("c = 0\nfor i in 0..3 { c += 1 }\nprint(c)")
+    assertEq(outTopC.trim(), "3")
+    outVarC = v215RunStrict("var c: int = 0\nfor i in 0..4 { c += 1 }\nprint(c)")
+    assertEq(outVarC.trim(), "4")
+
+    # Recursive c.sizeOf<RecNode>() must not infinite-recurse; int4/uint4 size is 1
+    outRec = v215RunTrusted("""
+import c
+class RecNode {
+    val: int
+    next: RecNode?
+}
+func main() {
+    print(str(c.sizeOf<RecNode>()) + "," + str(c.sizeOf<int4>()) + "," + str(c.sizeOf<uint4>()))
+}
+""")
+    assertEq(outRec.trim(), "16,1,1")
+
+    # with mock.on("s") auto-resets on exit, and user class Mock is not hijacked by builtin Mock
+    outMockWith = v215RunStrict("""
+import mock
+func main() {
+    with mock.on("auto_scoped") as m {
+        m.stub("val")
+        print(m.call("k"))
+    }
+    print(str(mock.hasStub("auto_scoped")))
+}
+""")
+    assertEq(outMockWith.trim(), "val\nfalse")
+
+    outUserMock = v215RunStrict("""
+class Mock {
+    tag: int
+    func init(tag: int) { this.tag = tag }
+    func close() -> nil {}
+    func describe() -> str { return "u_" + str(this.tag) }
+}
+func main() {
+    with Mock(9) as mk {
+        print(mk.describe())
+    }
+}
+""")
+    assertEq(outUserMock.trim(), "u_9")
+
+    # Simd.storePtr/loadPtr on ByteBuf, lane mismatch E_BOUNDS, 64-bit toInt precision, uint64 toFloat, term helpers
+    outExtra = v215RunTrusted("""
+import term
+func main() {
+    bb = ByteBuf()
+    for _ in range(32) { bb.push(0) }
+    v = Simd(1.0, 2.0, 3.0, 4.0)
+    Simd.storePtr(bb.ptr(), 0, v)
+    v2 = Simd.loadPtr(bb.ptr(), 0)
+    big = 9007199254740993
+    uMax: uint64 = (-1) as uint64
+    sBold = term.bold("ok")
+    sRed = term.red("err")
+    print(str(v2[3]) + "|" + str(big.toInt() == big) + "|" + str(uMax.toFloat() > 0.0) + "|" + term.stripAnsi(sBold) + "," + term.stripAnsi(sRed) + "," + str(term.colorDepth() >= 0))
+}
+""")
+    assertEq(outExtra.trim(), "4|true|true|ok,err,true")
+
+    errLane = v215RunErr("func main() { a = Simd<float32, 4>(1.0, 2.0, 3.0, 4.0); b = Simd<float32, 8>.splat(1.0); _ = a.max(b) }")
+    assertTrue(errLane.contains("E_BOUNDS"))
+
+    # @c.extern must fail with E_SANDBOX in strict mode and E_FFI in trusted mode (never silent nil)
+    extSrc = "@c.extern(\"libc\")\nfunc fake_c_fn(x: int) -> int\nfunc main() { _ = fake_c_fn(1) }"
+    errExtStrict = v215RunErr(extSrc)
+    assertTrue(errExtStrict.contains("E_SANDBOX"))
+    vmExtT = UsInterp(extSrc, "v0215_ext_t.up", sandboxTrusted())
+    vmExtT.runProgram()
+    assertTrue(vmExtT.hasError)
+    assertTrue(vmExtT.errMsg.contains("E_FFI"))
+
+    # mock.verify* (all 12 helpers + Mock handle expect*), Date/Simd ==, term.inverse/bar, float32 cast
+    outParity = v215RunStrict("""
+import date
+import mock
+import term
+
+func main() {
+    sa = Simd(1.0, 2.0, 3.0, 4.0)
+    sb = Simd(1.0, 2.0, 3.0, 4.0)
+    sc = Simd(1.0, 2.0, 3.0, 9.0)
+    d1 = date.of(2026, 12, 29, 10, 20, 30)
+    d2 = date.of(2026, 12, 29, 10, 20, 30)
+    d3 = date.of(2026, 12, 29, 10, 20, 31)
+    f32v = (1.1 as float32)
+    print(str(sa == sb) + "," + str(sa != sc) + "," + str(d1 == d2) + "," + str(d1 != d3) + "," + str(f32v != 1.1))
+    print(term.stripAnsi(term.inverse("inv")) + "|" + str(len(term.bar(0.5, 4)) > 0))
+
+    mock.verifyNotCalled("m1")
+    mock.record("m1", "alpha:1")
+    mock.verifyCalled("m1")
+    mock.verifyCalledOnce("m1")
+    mock.verifyTimes("m1", 1)
+    mock.verifyAtLeast("m1", 1)
+    mock.verifyAtMost("m1", 1)
+    mock.verifyCalledWith("m1", "alpha:1")
+    mock.verifyNotCalledWith("m1", "beta:2")
+    mock.verifyCalledWithPrefix("m1", "alpha:")
+    mock.verifyCalledWithContains("m1", ":1")
+    mock.verifyLastArg("m1", "alpha:1")
+    mock.verifyNthArg("m1", 0, "alpha:1")
+
+    mh = mock.on("mh1")
+    mh.expectNotCalled()
+    _ = mh.call("hi:world")
+    mh.expectCalled()
+    mh.expectCalledOnce()
+    mh.expectTimes(1)
+    mh.expectAtLeast(1)
+    mh.expectAtMost(1)
+    mh.expectCalledWith("hi:world")
+    mh.expectNotCalledWith("nope")
+    mh.expectCalledWithPrefix("hi:")
+    mh.expectCalledWithContains("world")
+    mh.expectLastArg("hi:world")
+    mh.expectNthArg(0, "hi:world")
+    mh.close()
+
+    fails = 0
+    try { mock.verifyCalled("never") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyNotCalled("m1") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyCalledOnce("never") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyTimes("m1", 2) } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyAtLeast("m1", 2) } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyAtMost("m1", 0) } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyCalledWith("m1", "x") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyNotCalledWith("m1", "alpha:1") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyCalledWithPrefix("m1", "zz") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyCalledWithContains("m1", "zz") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyLastArg("m1", "x") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    try { mock.verifyNthArg("m1", 5, "x") } catch e { if e.message().contains("E_MOCK_VERIFY") { fails += 1 } }
+    print("fails=" + str(fails))
+}
+""")
+    assertEq(outParity.trim(), "true,true,true,true,true\ninv|true\nfails=12")
+
+    # Security & parity fixes: Simd NaN==NaN, Simd value-copy, Simd<i32,4>.sqrt storePtr,
+    # str/StrSpan.toFloat(prec), VBool.toFloat clamp, UpQuery nil join/orderby, c.sizeOf<OptPrim>,
+    # accel.matmul malformed rowsB E_TYPE + sandbox step/mem enforcement.
+    outSecPar = v215RunTrusted("""
+import bytes
+import c
+
+class QRow {
+    id: int?
+    label: str
+    func init(id: int?, label: str) {
+        this.id = id
+        this.label = label
+    }
+}
+
+func main() {
+    # Simd NaN == NaN must be false even for same variable; Simd assignment copies value
+    sNan = Simd(0.0 / 0.0, 2.0, 3.0, 4.0)
+    a = Simd(1.0, 2.0, 3.0, 4.0)
+    b = a
+    b[0] = 99.0
+    print(str(sNan == sNan) + "," + str(sNan != sNan) + "," + str(a[0]) + "," + str(b[0]))
+
+    # Simd<i32,4>.sqrt() returns float Simd whose storePtr writes floats (not zeroed ints)
+    vi = Simd<int32, 4>(4, 9, 16, 25)
+    vsq = vi.sqrt()
+    buf = bytes.alloc(32)
+    Simd.storePtr(buf.ptr(), vsq)
+    vld = Simd.loadPtr(buf.ptr())
+    print(str(vld[0]) + "," + str(vld[3]))
+
+    # str / StrSpan toFloat(prec) + bool.toFloat huge prec clamped safely + c.sizeOf<int?> == 16
+    sF = "3.14159".toFloat(2)
+    spF = "3.14159".readN(0, 7).toFloat(2)
+    bClamp = true.toFloat(999999)
+    print(sF + "|" + spF + "|" + str(len(bClamp) <= 70) + "|" + str(c.sizeOf<int?>()) + "," + str(c.sizeOf<bool?>()))
+
+    # UpQuery nil join skips nil==nil and orderby sorts nil first
+    lRows = [QRow(1, "a"), QRow(nil, "n"), QRow(2, "b")]
+    rRows = [QRow(2, "R2"), QRow(1, "R1"), QRow(nil, "RN")]
+    joined = from l in lRows join r in rRows on l.id == r.id orderby l.id asc select l.label + ":" + r.label
+    ordRows = from l in lRows orderby l.id asc select l.label
+    print(str(len(joined)) + ":" + joined[0] + "," + joined[1] + "|" + ordRows[0] + "," + ordRows[1] + "," + ordRows[2])
+}
+""")
+    assertEq(outSecPar.trim(), "false,true,1,99\n2,5\n3.14|3.14|true|16,16\n2:a:R1,b:R2|n,a,b")
+
+    # Malformed rowsB in accel.matmul raises E_TYPE (never OOB panic)
+    errMatType = v215RunErr("import accel\nfunc main() { _ = accel.matmul([[1.0, 2.0]], [[3.0], 999]) }")
+    assertTrue(errMatType.contains("E_TYPE"))
+
+    # Strict sandbox blocks accel DoS via maxSteps & maxMemoryBytes
+    polTiny = sandboxStrict()
+    polTiny.maxSteps = 50
+    vmStepDos = UsInterp("import accel\nfunc main() { a = [1.0, 2.0, 3.0, 4.0]; _ = accel.matMul(a, a, 20, 20, 20) }", "dos_step.up", polTiny)
+    vmStepDos.runProgram()
+    assertTrue(vmStepDos.hasError)
+    assertTrue(vmStepDos.errMsg.contains("E_SANDBOX"))
+
+    polMem = sandboxStrict()
+    polMem.maxMemoryBytes = 1024
+    vmMemDos = UsInterp("import accel\nfunc main() { _ = accel.matMul([1.0], [1.0], 100, 1, 100) }", "dos_mem.up", polMem)
+    vmMemDos.runProgram()
+    assertTrue(vmMemDos.hasError)
+    assertTrue(vmMemDos.errMsg.contains("E_SANDBOX_MEM"))
+
+    # Deep v0.2.15 parity: Simd value-copy on function call, Simd.toStr() / str(Simd) parens,
+    # float Simd band error, Frozen<List<int>> BcVM bailout, halfOpt(nil) BcVM, NaN list self-eq,
+    # UpQuery join over Set & compound && nil-skip, c.sizeOf<uint?>()
+    outMore = v215RunTrusted("""
+import c
+func mutateSimd(v: Simd<float64, 4>) -> Simd<float64, 4> {
+    v[0] = 99.0
+    return v
+}
+func main() {
+    a = Simd(1.0, 2.0, 3.0, 4.0)
+    b = mutateSimd(a)
+    print(str(a[0]) + "," + str(b[0]) + "|" + a.toStr() + "|" + str(a))
+    nanL = [0.0 / 0.0]
+    print(str(nanL == nanL) + "|" + str(c.sizeOf<uint?>()) + "," + str(c.sizeOf<Simd<float64, 4>?>()))
+    s = Set<int>()
+    s.add(1); s.add(2)
+    qj = from x in [1, nil, 2] join y in s on x == y && x > 0 orderby x asc select x
+    print(str(qj))
+}
+""")
+    assertEq(outMore.trim(), "1,99|Simd(1, 2, 3, 4)|Simd(1, 2, 3, 4)\nfalse|16,64\n[1, 2]")
+
+    errBandF = v215RunErr("func main() { a = Simd(1.0, 2.0, 3.0, 4.0); _ = a.band(a) }")
+    assertTrue(errBandF.contains("E_TYPE"))
+
+    # BcVM must bail out on Frozen<List<int>> so E_FROZEN_MUT is enforced
+    frzBcSrc = "func bad(xs: Frozen<List<int>>) { xs[0] = 9 }\nfunc main() { bad(freeze([1, 2])) }"
+    vmFrzBc = UsInterp(frzBcSrc, "v0215_frz_bc.up", sandboxStrict())
+    chFrz = bcCompileProgram(vmFrzBc.p, "v0215_frz_bc.up")
+    assertFalse(chFrz.ok)
+    errFrzBc = v215RunErr(frzBcSrc)
+    assertTrue(errFrzBc.contains("E_FROZEN_MUT"))
+
+    # Fluent Mock handle chaining, Exact > Prefix > Contains > Once > Default precedence,
+    # Date.toStr() & Json.toStr() parity
+    outMockDateJson = v215RunTrusted("""
+import mock
+import date
+import json
+func main() {
+    m = mock.fn("api")
+        .returns("def")
+        .returnsOnce("once1")
+        .whenContains("sub", "cnt")
+        .whenPrefix("pre_", "pfx")
+        .when("pre_sub", "exact")
+    r1 = m.call("pre_sub")
+    r2 = m.call("pre_other")
+    r3 = m.call("x_sub_y")
+    r4 = m.call("other1")
+    r5 = m.call("other2")
+    m.expectCalled().expectTimes(5).expectFirstArg("pre_sub").expectLastArg("other2")
+    d = date.of(2026, 12, 29, 0, 0, 0)
+    j = json.object().setInt("k", 1)
+    print(m.name() + "|" + r1 + "," + r2 + "," + r3 + "," + r4 + "," + r5 + "|" + d.toStr() + "|" + j.toStr())
+}
+""")
+    assertEq(outMockDateJson.trim(), "api|exact,pfx,cnt,once1,def|2026-12-29T00:00:00Z|{\"k\":1}")
+
+    # Additional branch coverage across builtins_v05.up & interp_exec.up:
+    # term styles/colors/clamps, Simd int fma/relu/errors, UpQuery join on str/StrSpan,
+    # mock.verifyFirstArg fail & empty fallback, c.offsetOf miss & Frozen sizeOf, accel edge cases,
+    # tcp/udp/dynlib trusted E_NET/E_FFI errors.
+    outCov = v215RunTrusted("""
+import bytes
+import c
+import term
+import signal
+import accel
+import mock
+import tcp
+import udp
+import dynlib
+
+class CovS {
+    x: int16
+    y: uint64
+}
+
+func main() {
+    # term style/color/clamp helpers
+    ts = [
+        term.dim("a"), term.italic("b"), term.underline("c"),
+        term.green("d"), term.yellow("e"), term.blue("f"),
+        term.magenta("g"), term.cyan("h"), term.white("i"), term.gray("j")
+    ]
+    joinedT = ""
+    for item in ts { joinedT += term.stripAnsi(item) }
+    hMin = term.hr(-1)
+    hMax = term.hr(5000)
+    bMin = term.bar(0.5, -1)
+    bMax = term.bar(0.5, 5000)
+    print(joinedT + "|" + str(len(hMin)) + "," + str(len(hMax) > 0) + "," + str(len(bMin)) + "," + str(len(bMax) > 0) + "," + str(term.isStdinTty()))
+
+    # Simd int fma/relu & error branches + ByteBuf/non-Ptr storePtr/loadPtr errors
+    vi1 = Simd<int32, 4>(-2, 3, -4, 5)
+    vi2 = Simd<int32, 4>(2, 2, 2, 2)
+    vi3 = Simd<int32, 4>(1, 1, 1, 1)
+    vfma = vi1.fma(vi2, vi3)
+    vrel = vi1.relu()
+    print(str(vfma[0]) + "," + str(vfma[1]) + "|" + str(vrel[0]) + "," + str(vrel[3]))
+
+    errs = 0
+    try { _ = vi1.fma(Simd<int32, 4>(1, 1, 1, 1), Simd<float32, 8>.splat(1.0)) } catch e { errs += 1 }
+    try { _ = Simd.loadPtr(123, 0) } catch e { errs += 1 }
+    try { _ = Simd.storePtr(bytes.alloc(32).ptr(), 0, 123) } catch e { errs += 1 }
+    fbb = freeze(ByteBuf())
+    try { Simd.storePtr(fbb.ptr(), 0, Simd(1.0, 2.0, 3.0, 4.0)) } catch e { errs += 1 }
+    try { Simd.storePtr(c.null(), 0, Simd(1.0, 2.0, 3.0, 4.0)) } catch e { errs += 1 }
+    try { _ = accel.matmul([[1.0, 2.0]], [[3.0]]) } catch e { errs += 1 }
+    try { _ = accel.matmul([123], [[1.0]]) } catch e { errs += 1 }
+    try { _ = accel.matMul([1.0], [1.0], -1, 1, 1) } catch e { errs += 1 }
+    try { mock.verifyFirstArg("empty_m", "x") } catch e { errs += 1 }
+    try { _ = tcp.listen("127.0.0.1", 0) } catch e { errs += 1 }
+    try { _ = udp.bind("127.0.0.1", 0) } catch e { errs += 1 }
+    try { _ = dynlib.open("libc.so") } catch e { errs += 1 }
+    emptyCall = mock.call("no_stub_m", "k")
+    mock.reset("no_stub_m")
+    sigR = signal.raise(signal.sigUsr1())
+    smEmpty = accel.softmax([])
+    qStr = from a in "ab" join b in "bc".readN(0, 2) on a == b select a + b
+    qStr2 = from a in "xy".readN(0, 2) join b in "yz" on a == b select a + b
+    print(str(errs) + "|" + str(emptyCall == "") + "|" + str(sigR) + "|" + str(len(smEmpty)) + "|" + qStr.join(",") + "," + qStr2.join(",") + "|" + str(c.sizeOf<Frozen<int>>()) + "," + str(c.offsetOf<CovS>("missing")))
+}
+""")
+    assertEq(outCov.trim(), "abcdefghij|0,true,3,true,false\n-3,7|0,5\n12|true|false|0|bb,yy|8,-1")
+
+    vmNegAlloc = UsInterp("import c\nfunc main() { _ = c.alloc(-5) }", "v0215_neg_alloc.up", sandboxTrusted())
+    vmNegAlloc.runProgram()
+    assertTrue(vmNegAlloc.hasError)
+    assertTrue(vmNegAlloc.errMsg.contains("E_SANDBOX_MEM"))
+}
+
+test "v0.2.15 audit regression: Simd value-copy everywhere, freeze(a) preserves a, accel List<int> parity" {
+    out = v215RunStrict("""
+import accel
+
+class SBox {
+    v: Simd<float64, 4>
+}
+
+side func yieldSimd(v: Simd<float64, 4>) -> Simd<float64, 4> {
+    down v
+}
+
+func main() {
+    a = Simd(1.0, 2.0, 3.0, 4.0)
+    # 1. ListLit / push / insert / clone / slice / unique / for-in value semantics
+    ls = [a]
+    ls[0][0] = 99.0
+    a2 = Simd(10.0, 20.0, 30.0, 40.0)
+    ls.push(a2)
+    ls[1][0] = 88.0
+    ls.insert(0, a)
+    ls[0][1] = 77.0
+    cl = ls.clone()
+    cl[0][2] = 66.0
+    for item in ls {
+        item[3] = 55.0
+    }
+    # 2. Class constructor without init
+    b = SBox(a)
+    b.v[0] = 44.0
+    # 3. side yield
+    gen = side yieldSimd(a)
+    yv = down gen
+    yv[0] = 33.0
+    # 4. freeze(a) must NOT freeze original Simd variable a
+    fz = freeze(a)
+    a[0] = 9.0
+    fzMutErr = false
+    try { fz[0] = 1.0 } catch e { fzMutErr = true }
+    print(str(a[0]) + "," + str(a[1]) + "," + str(a[2]) + "," + str(a[3]) + "|" + str(a2[0]) + "|" + str(fz[0]) + "," + str(fzMutErr))
+
+    # 5. accel List<int> return-type parity with native up
+    ia = [1, -2, 3, -4]
+    ib = [2, 3, 4, 5]
+    dI = accel.dot(ia, ib)
+    sI = accel.sum(ia)
+    addI = accel.add(ia, ib)
+    subI = accel.sub(ib, ia)
+    mulI = accel.mul(ia, ib)
+    divI = accel.div([10, 9], [2, 3])
+    scI = accel.scale(ia, 3)
+    relI = accel.relu(ia)
+    absI = accel.abs(ia)
+    clI = accel.clamp(ia, -1, 2)
+    print(typeof(dI) + ":" + str(dI) + "|" + typeof(sI) + ":" + str(sI) + "|" + typeof(addI[0]) + ":" + str(addI[0]) + "," + str(subI[0]) + "," + str(mulI[0]) + "," + str(divI[0]) + "," + str(scI[0]) + "," + str(relI[1]) + "," + str(absI[1]) + "," + str(clI[3]))
+}
+""")
+    assertEq(out.trim(), "9,2,3,4|10|1,true\nint:-12|int:-2|int:3,1,2,5,3,0,2,-1")
+}
+
+test "v0.2.15 parity: exact term ANSI SGR codes, per-VM term isolation, int4 unary ops, and Mock class shadowing" {
+    # 1. Exact ANSI SGR codes & per-VM setColor isolation
+    out1 = v215RunTrusted("""
+import term
+func main() {
+    term.setColor(true)
+    print(term.bold("B").replace("\x1b", "ESC"))
+    print(term.dim("D").replace("\x1b", "ESC"))
+    print(term.italic("I").replace("\x1b", "ESC"))
+    print(term.underline("U").replace("\x1b", "ESC"))
+    print(term.red("R").replace("\x1b", "ESC"))
+    print(term.white("W").replace("\x1b", "ESC"))
+    print(term.gray("G").replace("\x1b", "ESC"))
+    print(term.style("S", "1;31").replace("\x1b", "ESC"))
+    term.setColor(false)
+    print(term.red("plain"))
+    term.resetColor()
+}
+""")
+    assertEq(out1.trim(), "ESC[1mBESC[0m\nESC[2mDESC[0m\nESC[3mIESC[0m\nESC[4mUESC[0m\nESC[31mRESC[0m\nESC[97mWESC[0m\nESC[90mGESC[0m\nESC[1;31mSESC[0m\nplain")
+
+    # 2. int4 unary - and ~ parity
+    out2 = v215RunStrict("""
+func main() {
+    a: int4 = 5
+    b: int4 = -a
+    c: int4 = ~a
+    m: int4 = -8
+    nm: int4 = -m
+    print(str(b) + "," + str(c) + "," + str(nm))
+}
+""")
+    assertEq(out2.trim(), "-5,-6,-8")
+
+    # 3. User class Mock coexisting with builtin mock.on(...) handle
+    out3 = v215RunStrict("""
+import mock
+class Mock {
+    tag: str
+    func init(t: str) { this.tag = t }
+    func label() -> str { return "user:" + this.tag }
+}
+func main() {
+    u = Mock("ok")
+    with mock.on("svc") as m {
+        _ = m.returns("42")
+        r = m.call("ping")
+        print(u.label() + "|" + r + "|" + str(m.callCount()))
+    }
+    print(str(mock.hasStub("svc")))
+}
+""")
+    assertEq(out3.trim(), "user:ok|42|1\nfalse")
+
+    # 4. Simd value-copy in listFill & UpQuery, Simd?.norm() + unwrapOr, and Frozen<T>? BcCompiler bailout
+    out4 = v215RunStrict("""
+func checkOptFrozen(xs: Frozen<List<int>>?) -> bool {
+    if xs == nil { return true }
+    mutErr = false
+    try { xs.push(9) } catch e { mutErr = true }
+    return mutErr
+}
+func main() {
+    filled = listFill(3, Simd(1.0, 2.0, 3.0, 4.0))
+    filled[0][0] = 99.0
+    src = [Simd(3.0, 4.0, 0.0, 0.0)]
+    q = from sv in src select sv
+    q[0][0] = 77.0
+    vo: Simd<float64, 4>? = src[0]
+    vn: Simd<float64, 4>? = nil
+    frz: Frozen<List<int>>? = freeze([1, 2])
+    print(str(filled[1][0]) + "|" + str(src[0][0]) + "|" + str(vo?.norm() ?? -1.0) + "|" + str(vn.unwrapOr(Simd.splat(8.0))[0]) + "|" + str(checkOptFrozen(frz)))
+}
+""")
+    assertEq(out4.trim(), "1|3|5|8|true")
+}

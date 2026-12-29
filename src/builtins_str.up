@@ -1,6 +1,7 @@
 # upx builtins submodule: shared String & Numeric methods for Interpreter and Bytecode VM.
 
 import bytes
+import fmt
 import math
 import strings
 import ValKind, UsVal, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vStrSpanRef, vNum, usSafeFloatToInt, UsInterp from interp
@@ -161,7 +162,13 @@ func builtinCallStrMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
             return v05PushBytes(vm, bytes.fromStr(s))
         }
         if canon == "to_int" { return vInt(s.toInt()) }
-        if canon == "to_float" { return vFloat(s.toFloat()) }
+        if canon == "to_float" {
+            if len(args) >= 1 {
+                precS = clamp(args[0].iv, 0, 64)
+                return vStr(fmt.formatFloat(s.toFloat(), "." + str(precS) + "f"))
+            }
+            return vFloat(s.toFloat())
+        }
         if canon == "to_str" { return recv }
     }
     return vNil()
@@ -235,15 +242,19 @@ func builtinCallNumMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
         if canon == "is_inf" { return vBool(math.isInf(vNum(recv))) }
         if canon == "is_finite" { return vBool(math.isFinite(vNum(recv))) }
         if canon == "to_float" {
+            fv = (recv.kind == ValKind.VInt && recv.isUnsigned) ? float(recv.iv as uint64) : vNum(recv)
             if len(args) >= 1 {
                 precN = args[0].iv
                 if precN < 0 { precN = 0 }
                 if precN > 64 { precN = 64 }
-                return vStr(vNum(recv).toFloat(precN))
+                return vStr(fv.toFloat(precN))
             }
-            return vFloat(vNum(recv))
+            return vFloat(fv)
         }
-        if canon == "to_int" { return vInt(usSafeFloatToInt(vNum(recv))) }
+        if canon == "to_int" {
+            if recv.kind == ValKind.VInt { return vInt(recv.iv) }
+            return vInt(usSafeFloatToInt(vNum(recv)))
+        }
     }
     return vNil()
 }

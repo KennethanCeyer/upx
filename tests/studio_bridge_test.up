@@ -355,7 +355,7 @@ test "upstudio bridge loads extension.json manifests, directories, manages lifec
     assert(len(rJ) == 1 && rJ[0].ok && rJ[0].output == "built0")
 
     # 2. registerFromDir using a temporary extension directory
-    tmpDir = "/tmp/upx_studio_ext_test_" + str(time.nowUs())
+    tmpDir = path.join(file.tempDir(), "upx_studio_ext_test_" + str(time.nowUs()))
     file.mkdirAll(tmpDir)
     file.writeAll(path.join(tmpDir, "extension.json"), "{\"id\":\"ext.dir\",\"name\":\"Dir Ext\",\"version\":\"1.0.0\",\"entry\":\"main.up\",\"hooks\":[\"onCommand\"],\"capabilities\":[]}\n")
     file.writeAll(path.join(tmpDir, "main.up"), "func onCommand(arg: str) -> str => \"dir:\" + arg\n")

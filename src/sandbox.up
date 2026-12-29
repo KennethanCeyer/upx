@@ -389,7 +389,7 @@ class SandboxPolicy {
             return this.allowFfi
         }
         if modName == "env" { return this.allowEnv }
-        if modName == "fmt" || modName == "reflect" || modName == "mock" { return true }
+        if modName == "fmt" || modName == "reflect" || modName == "mock" || modName == "term" || modName == "signal" || modName == "accel" || modName == "Accel" { return true }
         if modName == "threads" || modName == "thread" || modName == "sync" || modName == "atomic" || modName == "lock" || modName == "worker_threads" { return this.allowThreads }
         for i in range(len(this.allowedModules)) {
             if this.allowedModules[i] == modName { return true }

@@ -4,6 +4,7 @@
 
 import file
 import os
+import path
 import time
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
 import upxParseSource, upxCheckProgram from upx_frontend
@@ -306,7 +307,7 @@ test "adversarial engine 4: CLI error paths, stats formatting, colored diagnosti
     assertEq(upxRunCli(["upx", "eval", "--bogus-flag", "1+1"]), 1)
     assertEq(upxRunCli(["upx", "check", "--bogus-flag", "missing.up"]), 1)
 
-    tmpFile = "/tmp/upx_cli_stats_" + str(time.nowUs()) + ".up"
+    tmpFile = path.join(file.tempDir(), "upx_cli_stats_" + str(time.nowUs()) + ".up")
     _ = file.writeAll(tmpFile, "func main() {\n  s = 0\n  for i in range(100) { s += i }\n  print(s)\n}\n")
     assertEq(upxRunCli(["upx", "run", "--stats", "--no-color", tmpFile]), 0)
     assertEq(upxRunCli(["upx", "run", "--stats", "--no-jit", "--no-color", tmpFile]), 0)

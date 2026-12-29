@@ -10,6 +10,7 @@
 
 import file
 import os
+import path
 import time
 import net
 import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
@@ -464,7 +465,7 @@ func main() {
     assertTrue(vmCrlf.errMsg.contains("E_HTTP"))
 
     # 5. FS confinement: reading a directory, tempDir outside allowedFsRoots, symlink write check
-    tmpRoot = "/tmp/upx_adv_matrix_" + str(time.nowUs())
+    tmpRoot = path.join(file.tempDir(), "upx_adv_matrix_" + str(time.nowUs())).replace("\\", "/")
     _ = file.mkdirAll(tmpRoot + "/sub")
     _ = file.writeAll(tmpRoot + "/big.txt", "x".repeat(8192))
 

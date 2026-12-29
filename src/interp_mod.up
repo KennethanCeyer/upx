@@ -11,6 +11,7 @@ import NodeKind, Node from ast
 import upCanonBuiltin from type_helpers
 import upxParseSource from upx_frontend
 import ValKind, UsVal, vNil, vBool, vInt, vUintNarrow, vFloat, vStr, vListRef, vObjRef, vPipeRef, vGroupRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usSafeFloatToInt, usPow, UsPipeBox, UsGroupBox, UsInterp from interp
+import v05CloneSimd from builtins_v05
 
 ## Safely converts a float to int64 without LLVM fptosi UB on NaN/Inf/overflow (delegates to `usSafeFloatToInt`).
 func interpSafeFloatToInt(fv: float) -> int { return usSafeFloatToInt(fv) }
@@ -377,7 +378,7 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
         vm.steps += cnt
         for i in range(cnt) {
             if (i & 255) == 0 && !vm.tickStep() { return vNil() }
-            vm.lists[lid].items.push(vClone(args[1]))
+            vm.lists[lid].items.push(v05CloneSimd(vm, vClone(args[1])))
         }
         return vListRef(lid)
     }

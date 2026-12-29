@@ -14,7 +14,7 @@ import os
 import io
 import SandboxPolicy from sandbox
 import BcOp, BcChunk, bcValidateChunk, bcRunResult from bytecode
-import jitSysMmap, jitSysMprotect, jitSysMunmap, jitIsX64Linux, jitIsArm64, jitDetectAvx, jitChunkUsesFloat, JitResult, JitHost, jitInitCtx, jitErrMessage, jitShouldCompile, JitReport from jit_runtime
+import jitSysMmap, jitSysMprotect, jitSysMunmap, jitIsX64Linux, jitDetectAvx, jitChunkUsesFloat, JitResult, JitHost, jitInitCtx, jitErrMessage, jitShouldCompile, JitReport from jit_runtime
 import RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15, JitMagic, jitMagicSigned64, JitAsm from jit_asm_x64
 import JT_UNK, JT_INT, JT_FLT, JT_STR, JT_BOOL, JT_NIL, JT_LIST_I, JT_LIST_F, JT_LIST_UNK, JT_CONFLICT, JitFuncInfo, jitCfgMarkRegClass, jitCfgIsBadRead, jitCfgMarkFltAtCall, jitCfgAnalyzeFuncFlow, jitCfgComputeLiveness, jitCfgAnalyze from jit_cfg
 import jitRaAllocateRegs from jit_regalloc

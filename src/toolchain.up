@@ -3,7 +3,7 @@
 
 import TcConfig, TcResolvedVersion, TcReleaseInfo, tcCoreShellQuote, tcCoreIsDigits, tcCoreNormalizeVersion, tcCoreIsValidSemver, tcCoreParseSemverParts, tcCoreCompareSemver, tcCoreNormalizeOs, tcCoreNormalizeArch, tcCoreDetectOs, tcCoreDetectArch, tcCoreBinName, tcCoreHomeDir, tcCoreRootDir, tcCoreInstallDir, tcCoreVersionsDir, tcCoreVersionDir, tcCoreVersionBinPath, tcCoreDefaultFile, tcCoreRepoSlug, tcCoreReleasesApiUrl, tcCoreIsTruthy, tcCoreReadTomlToolchainPin, tcCoreWriteTomlToolchainPin, tcCoreReadGlobalDefault, tcCoreListInstalled, tcCoreResolveVersion, tcCoreIsCliTag, tcCoreParseReleasesJson, tcCoreParseSha256Sums, tcCoreExtractHex64, tcCoreComputeFileSha256, tcCoreFetchText, tcCoreCopyFile, tcCoreDownloadFile, tcCoreRemoveTree, tcCoreExtractArchive, tcCoreLocateBin, tcCoreAtomicPlaceBin, tcCoreActivateVersion, tcCoreEscapeDoubleQuote, tcCoreEscapePwsh, tcCoreSanitizeDotenv, tcCoreRenderShimScript, tcCoreDetectShellName, tcCoreRenderEnvExports, tcCoreMaybeAutoDispatch, tcCoreCmdPin, tcCoreCmdEnv, tcCoreCmdUpgrade from tc_core
 
-const UPX_CURRENT_VERSION = "0.2.14"
+const UPX_CURRENT_VERSION = "0.2.15"
 const UPX_DEFAULT_REPO = "KennethanCeyer/upx"
 
 ## Resolved upx toolchain version metadata (shared `TcResolvedVersion`).

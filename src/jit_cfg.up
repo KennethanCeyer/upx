@@ -668,10 +668,10 @@ func jitCfgAnalyze(jc: JitCompiler) -> bool {
             for pi in range(finfo.arity) {
                 ht = 0
                 if pi < len(ph) { ht = ph[pi] }
-                if ht == 0 { allKnown = false }
+                if ht <= 0 || ht >= 10 { allKnown = false }
                 else { finfo.paramTy[pi] = ht }
             }
-            if fi < len(jc.ch.fnRetHint) && jc.ch.fnRetHint[fi] != 0 {
+            if fi < len(jc.ch.fnRetHint) && jc.ch.fnRetHint[fi] > 0 && jc.ch.fnRetHint[fi] < 10 {
                 finfo.retTy = jc.ch.fnRetHint[fi]
             }
             if allKnown { finfo.isCalled = true }

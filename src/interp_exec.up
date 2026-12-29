@@ -14,7 +14,7 @@ import Parser from parser
 import upIsIntType, upIsFloatType, thStripOpt, thSplitTopLevel from type_helpers
 import ValKind, UsVal, vNil, vBool, vInt, vUint64, vUintNarrow, vIntNarrow, vFloat, vStr, vListRef, vObjRef, vFuncRef, vFlowRef, vSideRef, vPipeRef, vGroupRef, vJsonRef, vBytesRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, usFloorInt, UsFuncBox, UsFlowBox, UsSideFrame, UsSideBox, UsPipeBox, UsGroupBox, usNativeFlowWorker, UsInterp from interp
 import interpExecImport, interpExecImportNode, interpSafeFloatToInt from interp_mod
-import v05IsSimdVal, v05CallSimdCtor, v05SimdNeg, v05SimdArith, v05SimdDot from builtins_v05
+import v05IsSimdVal, v05CloneSimd, v05CallSimdCtor, v05SimdNeg, v05SimdArith, v05SimdDot, v05CallMockMod from builtins_v05
 
 ## Calls by name.
 func interpCallByName(vm: UsInterp, fnName: str, args: List<UsVal>) -> UsVal {
@@ -43,7 +43,6 @@ func interpHoistDecl(vm: UsInterp, nid: int, envId: int) -> nil {
     if nid < 0 || nid >= len(vm.p.nodes) { return }
     n = vm.p.nodes[nid]
     if n.kind == NodeKind.FuncDecl {
-        if n.i1 == 4 || n.a < 0 { return }
         fid = len(vm.funcs)
         vm.funcs.push(UsFuncBox(nid, envId, n.s1, ""))
         if n.i1 == 3 && len(n.tlist) > 0 {
@@ -182,6 +181,8 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                     }
                 }
             }
+            rhs = v05CloneSimd(vm, rhs)
+            if vm.hasError { return vNil() }
             if n.c == -2 || n.c == 1 {
                 vm.envDefine(envId, n.s1, rhs)
                 if n.s2 != "" { vm.envs[envId].varTypes[n.s1] = n.s2 }
@@ -218,6 +219,8 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             }
             fAnn = interpLookupClassFieldType(vm, box.clsName, n.s1)
             if n.i1 == TokKind.Assign {
+                rhs = v05CloneSimd(vm, rhs)
+                if vm.hasError { return vNil() }
                 if fAnn != "" { rhs = interpCoerceAnnotated(fAnn, rhs) }
                 box.setKey(n.s1, rhs)
             } else {
@@ -259,20 +262,60 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                 vm.raiseError("E_BOUNDS: list index out of bounds")
                 return vNil()
             }
-            if n.i1 == TokKind.Assign { lb.items[ix] = vClone(rhs) }
+            if n.i1 == TokKind.Assign {
+                rhs = v05CloneSimd(vm, rhs)
+                if vm.hasError { return vNil() }
+                lb.items[ix] = vClone(rhs)
+            }
             else {
                 nvL = vm.applyCompoundOp(n.i1, lb.items[ix], rhs)
                 if vm.sigKind == 0 && !vm.hasError { lb.items[ix] = nvL }
             }
         } else if cont.kind == ValKind.VObj && cont.refId >= 0 {
             ob = vm.objs[cont.refId]
+            if ob.clsName == "Simd" {
+                if ob.frozen || cont.frozen {
+                    vm.raiseError("E_FROZEN_MUT: cannot mutate frozen Simd")
+                    return vNil()
+                }
+                if idx.kind != ValKind.VInt && idx.kind != ValKind.VFloat {
+                    vm.raiseError("E_TYPE: Simd index must be int")
+                    return vNil()
+                }
+                ixS = idx.kind == ValKind.VFloat ? interpSafeFloatToInt(idx.fv) : idx.iv
+                sLanes = ob.vals["_lanes"].iv
+                sIsInt = ob.vals["_isInt"].bv
+                sTy = ob.vals["_type"].sv
+                if ixS < 0 || ixS >= sLanes {
+                    vm.raiseError("E_BOUNDS: Simd index out of bounds")
+                    return vNil()
+                }
+                sList = vm.lists[ob.vals["_vals"].refId]
+                valS = rhs
+                if n.i1 != TokKind.Assign {
+                    valS = vm.applyCompoundOp(n.i1, sList.items[ixS], rhs)
+                    if vm.sigKind != 0 || vm.hasError { return vNil() }
+                }
+                if sIsInt {
+                    ivS = int(vNum(valS))
+                    if sTy.contains("i32") || sTy.contains("int32") { ivS = (ivS as int32) as int }
+                    sList.items[ixS] = vInt(ivS)
+                } else {
+                    fvS = vNum(valS)
+                    if sTy.contains("f32") || sTy.contains("float32") { fvS = (fvS as float32) as float }
+                    sList.items[ixS] = vFloat(fvS)
+                }
+                return vNil()
+            }
             if ob.frozen || cont.frozen {
                 vm.raiseError("E_FROZEN_MUT: cannot mutate frozen map")
                 return vNil()
             }
             ks = vm.mapKeyForVal(idx)
-            if n.i1 == TokKind.Assign { ob.setTypedKey(ks, idx, rhs) }
-            else {
+            if n.i1 == TokKind.Assign {
+                rhsM = v05CloneSimd(vm, rhs)
+                if !vm.hasError { ob.setTypedKey(ks, idx, rhsM) }
+            } else {
                 cur = vNil()
                 if ob.vals.has(ks) { cur = ob.vals[ks] }
                 nvO = vm.applyCompoundOp(n.i1, cur, rhs)
@@ -430,7 +473,7 @@ func interpExecLoopStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             if it.kind == ValKind.VList && it.refId >= 0 {
                 snap = List<UsVal>()
                 origIts = vm.lists[it.refId].items
-                for si in range(len(origIts)) { snap.push(vClone(origIts[si])) }
+                for si in range(len(origIts)) { snap.push(v05CloneSimd(vm, vClone(origIts[si]))) }
                 for i in range(len(snap)) {
                     if !vm.tickStep() { break }
                     iterEnv = vm.newEnv(envId)
@@ -584,6 +627,7 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
                     aliasS = n.s2
                     if aliasS == "" { aliasS = stdMod }
                     vm.envDefine(envId, aliasS, vClone(modObj))
+                    if envId == 0 { vm.builtinMods.add(aliasS) }
                 } else if len(n.slist) > 0 && modObj.kind == ValKind.VObj && modObj.refId >= 0 {
                     for si in range(len(n.slist)) {
                         origS = n.slist[si]
@@ -806,6 +850,12 @@ func interpExecStmt(vm: UsInterp, nid: int, envId: int) -> UsVal {
                 return vNil()
             }
             ob = vm.objs[res.refId]
+            if ob.clsName == "__BuiltinMock" {
+                mArgsW = List<UsVal>()
+                mArgsW.push(ob.vals.has("_name") ? ob.vals["_name"] : vStr(""))
+                _ = v05CallMockMod(vm, "reset", "reset", mArgsW)
+                return vNil()
+            }
             closeFid = -1
             if ob.clsName != "" {
                 cmid = vm.findClassMethod(ob.clsName, "close")
@@ -922,6 +972,16 @@ func interpEvalMatch(vm: UsInterp, n: Node, envId: int) -> UsVal {
         }
         if matched {
             if n.kind == NodeKind.MatchExpr {
+                if arm.a >= 0 && vm.p.nodes[arm.a].kind == NodeKind.Block {
+                    bNode = vm.p.nodes[arm.a]
+                    bRes = vNil()
+                    bEnv = vm.newEnv(armEnv)
+                    for bi in range(len(bNode.kids)) {
+                        bRes = vm.execStmt(bNode.kids[bi], bEnv)
+                        if vm.sigKind != 0 || vm.hasError { return bRes }
+                    }
+                    return bRes
+                }
                 return vm.evalExpr(arm.a, armEnv)
             }
             return vm.execStmt(arm.a, armEnv)
@@ -991,6 +1051,19 @@ func interpEvalAccessAndCall(vm: UsInterp, nid: int, k: int, envId: int) -> UsVa
         }
         if cont.kind == ValKind.VObj && cont.refId >= 0 {
             obIx = vm.objs[cont.refId]
+            if obIx.clsName == "Simd" {
+                if idx.kind != ValKind.VInt && idx.kind != ValKind.VFloat {
+                    vm.raiseError("E_TYPE: Simd index must be int")
+                    return vNil()
+                }
+                iSm = idx.kind == ValKind.VFloat ? interpSafeFloatToInt(idx.fv) : idx.iv
+                sLanes = obIx.vals["_lanes"].iv
+                if iSm < 0 || iSm >= sLanes {
+                    vm.raiseError("E_BOUNDS: Simd index out of bounds")
+                    return vNil()
+                }
+                return vClone(vm.lists[obIx.vals["_vals"].refId].items[iSm])
+            }
             if obIx.clsName == "StrSpan" {
                 spIx = obIx.vals.has("_buf") ? obIx.vals["_buf"].sv : ""
                 if idx.kind != ValKind.VInt && idx.kind != ValKind.VFloat {
@@ -1046,11 +1119,26 @@ func interpEvalAccessAndCall(vm: UsInterp, nid: int, k: int, envId: int) -> UsVa
         return vNil()
     }
     if k == NodeKind.Call {
-        if n.s1 == "freeze" && len(n.kids) == 1 && vm.p.nodes[n.kids[0]].kind == NodeKind.Ident {
-            vm.envFreeze(envId, vm.p.nodes[n.kids[0]].s1)
+        if n.s1 == "freeze" && len(n.kids) == 1 {
+            if vm.p.nodes[n.kids[0]].kind == NodeKind.Ident {
+                curFC = vm.envGet(envId, vm.p.nodes[n.kids[0]].s1)
+                if v05IsSimdVal(vm, curFC) {
+                    fcS = v05CloneSimd(vm, curFC)
+                    fcS.frozen = true
+                    if fcS.kind == ValKind.VObj && fcS.refId >= 0 { vm.objs[fcS.refId].frozen = true }
+                    return fcS
+                }
+                vm.envFreeze(envId, vm.p.nodes[n.kids[0]].s1)
+            }
         }
         args = vm.evalArgs(n.kids, envId)
         if vm.hasError || vm.sigKind != 0 { return vNil() }
+        if n.s1 == "freeze" && len(args) >= 1 && v05IsSimdVal(vm, args[0]) {
+            fcE = v05CloneSimd(vm, args[0])
+            fcE.frozen = true
+            if fcE.kind == ValKind.VObj && fcE.refId >= 0 { vm.objs[fcE.refId].frozen = true }
+            return fcE
+        }
         if n.s1 == "Simd" { return v05CallSimdCtor(vm, n.s2, args) }
         prevArgNames = vm.callArgNames
         prevTypeArgs = vm.callTypeArgs
@@ -1100,7 +1188,7 @@ func interpEvalAccessAndCall(vm: UsInterp, nid: int, k: int, envId: int) -> UsVa
         # Inside a `side func`, `down val` yields a value to the coroutine buffer!
         if vm.activeSideId >= 0 {
             yv = vm.evalExpr(n.a, envId)
-            vm.sides[vm.activeSideId].yields.push(vClone(yv))
+            vm.sides[vm.activeSideId].yields.push(v05CloneSimd(vm, vClone(yv)))
             return yv
         }
         fv = vm.evalExpr(n.a, envId)
@@ -1227,11 +1315,19 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
     }
     if k == NodeKind.FreezeExpr {
         if n.a >= 0 && vm.p.nodes[n.a].kind == NodeKind.Ident {
+            curF = vm.envGet(envId, vm.p.nodes[n.a].s1)
+            if v05IsSimdVal(vm, curF) {
+                fc = v05CloneSimd(vm, curF)
+                fc.frozen = true
+                if fc.kind == ValKind.VObj && fc.refId >= 0 { vm.objs[fc.refId].frozen = true }
+                return fc
+            }
             vm.envFreeze(envId, vm.p.nodes[n.a].s1)
             return vm.envGet(envId, vm.p.nodes[n.a].s1)
         }
         v = vm.evalExpr(n.a, envId)
         if vm.sigKind != 0 || vm.hasError { return vNil() }
+        if v05IsSimdVal(vm, v) { v = v05CloneSimd(vm, v) }
         v.frozen = true
         if v.kind == ValKind.VList && v.refId >= 0 { vm.lists[v.refId].frozen = true }
         if v.kind == ValKind.VObj && v.refId >= 0 { vm.objs[v.refId].frozen = true }
@@ -1247,7 +1343,7 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
             evL = vm.evalExpr(n.kids[i], envId)
             if vm.sigKind != 0 || vm.hasError { return vNil() }
             if !vm.chargeMemBytes(24) { return vNil() }
-            vm.lists[lid].items.push(evL)
+            vm.lists[lid].items.push(v05CloneSimd(vm, evL))
         }
         return vListRef(lid)
     }
@@ -1258,7 +1354,7 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
             ev = vm.evalExpr(n.kids[i], envId)
             if vm.sigKind != 0 || vm.hasError { return vNil() }
             if !vm.chargeMemBytes(32) { return vNil() }
-            vm.objs[sid].setKey(vm.setKeyForVal(ev), ev)
+            vm.objs[sid].setKey(vm.setKeyForVal(ev), v05CloneSimd(vm, ev))
         }
         return vObjRef(sid, "Set")
     }
@@ -1273,7 +1369,7 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
             vvO = vm.evalExpr(n.kids[i + 1], envId)
             if vm.sigKind != 0 || vm.hasError { return vNil() }
             if !vm.chargeMemBytes(len(ks) + 32) { return vNil() }
-            vm.objs[oid].setTypedKey(ks, kvO, vvO)
+            vm.objs[oid].setTypedKey(ks, kvO, v05CloneSimd(vm, vvO))
             i += 2
         }
         return vObjRef(oid, "")
@@ -1301,6 +1397,10 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
         if vm.sigKind != 0 || vm.hasError { return vNil() }
         if n.i1 == TokKind.Minus {
             if sub.kind == ValKind.VInt {
+                if sub.intBits == 4 { return vIntNarrow(0 - sub.iv, 4) }
+                if sub.intBits == 8 { outM = vInt(((0 - sub.iv) as int8) as int); outM.intBits = 8; return outM }
+                if sub.intBits == 16 { outM = vInt(((0 - sub.iv) as int16) as int); outM.intBits = 16; return outM }
+                if sub.intBits == 32 { outM = vInt(((0 - sub.iv) as int32) as int); outM.intBits = 32; return outM }
                 if sub.iv == -9223372036854775807 - 1 { return sub }
                 return vInt(0 - sub.iv)
             }
@@ -1317,6 +1417,10 @@ func interpEvalExpr(vm: UsInterp, nid: int, envId: int) -> UsVal {
         if n.i1 == TokKind.Tilde {
             if sub.uMask > 0 { return vUintNarrow(~sub.iv, sub.uMask) }
             if sub.isUnsigned { return vUint64(~sub.iv) }
+            if sub.intBits == 4 { return vIntNarrow(~sub.iv, 4) }
+            if sub.intBits == 8 { outT = vInt(((~sub.iv) as int8) as int); outT.intBits = 8; return outT }
+            if sub.intBits == 16 { outT = vInt(((~sub.iv) as int16) as int); outT.intBits = 16; return outT }
+            if sub.intBits == 32 { outT = vInt(((~sub.iv) as int32) as int); outT.intBits = 32; return outT }
             return vInt(~sub.iv)
         }
         return sub
@@ -2423,8 +2527,23 @@ func interpStepSide(vm: UsInterp, sideId: int) -> bool {
                                 loM = vm.evalExpr(pnM.a, fr.envId)
                                 hiM = vm.evalExpr(pnM.b, fr.envId)
                                 if vm.hasError { sb.done = true; return false }
-                                hiOkM = pnM.i1 == 1 ? (vNum(subjM) <= vNum(hiM)) : (vNum(subjM) < vNum(hiM))
-                                if vNum(subjM) >= vNum(loM) && hiOkM { matchedM = true; break }
+                                if (subjM.kind == ValKind.VInt || subjM.kind == ValKind.VFloat) && (loM.kind == ValKind.VInt || loM.kind == ValKind.VFloat) && (hiM.kind == ValKind.VInt || hiM.kind == ValKind.VFloat) {
+                                    if subjM.kind == ValKind.VInt && loM.kind == ValKind.VInt && hiM.kind == ValKind.VInt {
+                                        if subjM.isUnsigned || loM.isUnsigned || hiM.isUnsigned {
+                                            suM: uint64 = subjM.iv as uint64
+                                            louM: uint64 = loM.iv as uint64
+                                            hiuM: uint64 = hiM.iv as uint64
+                                            hiOkMU = pnM.i1 == 1 ? (suM <= hiuM) : (suM < hiuM)
+                                            if suM >= louM && hiOkMU { matchedM = true; break }
+                                        } else {
+                                            hiOkMI = pnM.i1 == 1 ? (subjM.iv <= hiM.iv) : (subjM.iv < hiM.iv)
+                                            if subjM.iv >= loM.iv && hiOkMI { matchedM = true; break }
+                                        }
+                                    } else {
+                                        hiOkM = pnM.i1 == 1 ? (vNum(subjM) <= vNum(hiM)) : (vNum(subjM) < vNum(hiM))
+                                        if vNum(subjM) >= vNum(loM) && hiOkM { matchedM = true; break }
+                                    }
+                                }
                             } else if pnM.kind == NodeKind.Ident && !vm.envHas(fr.envId, pnM.s1) {
                                 vm.envDefine(armEnvM, pnM.s1, subjM)
                                 matchedM = true
@@ -2764,20 +2883,71 @@ func interpSideDone(vm: UsInterp, sideId: int) -> bool {
 
 # --- Declarative `upquery` Execution ---
 
+## Evaluates a join `on` predicate while rejecting `nil == nil` across bare and `&&`-chained equalities.
+func interpEvalJoinCond(vm: UsInterp, condId: int, envId: int) -> bool {
+    if condId < 0 || condId >= len(vm.p.nodes) { return true }
+    cn = vm.p.nodes[condId]
+    if cn.kind == NodeKind.Binary && cn.i1 == TokKind.And {
+        if !interpEvalJoinCond(vm, cn.a, envId) { return false }
+        if vm.sigKind != 0 || vm.hasError { return false }
+        return interpEvalJoinCond(vm, cn.b, envId)
+    }
+    if cn.kind == NodeKind.Binary && cn.i1 == TokKind.Eq {
+        jlV = vm.evalExpr(cn.a, envId)
+        if vm.sigKind != 0 || vm.hasError { return false }
+        jrV = vm.evalExpr(cn.b, envId)
+        if vm.sigKind != 0 || vm.hasError { return false }
+        if jlV.kind == ValKind.VNil || jrV.kind == ValKind.VNil { return false }
+        return vm.valEq(jlV, jrV)
+    }
+    cvJ = vm.evalExpr(condId, envId)
+    if vm.sigKind != 0 || vm.hasError { return false }
+    return vIsTruthy(cvJ)
+}
+
 ## Evaluates extended upquery clauses (joins, group/groupby, having, multi-key orderby, distinct, skip, take, select).
 func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
     srcV = vm.evalExpr(n.a, envId)
     if vm.sigKind != 0 || vm.hasError { return vNil() }
     outId = vm.newList()
     if vm.hasError { return vNil() }
-    if srcV.kind != ValKind.VList || srcV.refId < 0 { return vListRef(outId) }
-    rawItems = vm.lists[srcV.refId].items
+    rawItems = List<UsVal>()
+    if srcV.kind == ValKind.VList && srcV.refId >= 0 {
+        rawItems = vm.lists[srcV.refId].items
+    } else if srcV.kind == ValKind.VObj && srcV.refId >= 0 && vm.objs[srcV.refId].clsName == "Set" {
+        obSet = vm.objs[srcV.refId]
+        for kiS in range(len(obSet.keys)) {
+            kkS = obSet.keys[kiS]
+            if obSet.vals.has(kkS) { rawItems.push(obSet.vals[kkS]) }
+        }
+    } else if srcV.kind == ValKind.VStr {
+        snQ = len(srcV.sv)
+        biQ = 0
+        while biQ < snQ {
+            clenQ = strings.utf8ByteLen(srcV.sv.byteAt(biQ))
+            if clenQ < 1 || biQ + clenQ > snQ { clenQ = 1 }
+            rawItems.push(vStr(srcV.sv.readN(biQ, clenQ).toStr()))
+            biQ += clenQ
+        }
+    } else if srcV.kind == ValKind.VObj && srcV.refId >= 0 && vm.objs[srcV.refId].clsName == "StrSpan" {
+        spQ = vm.objs[srcV.refId].vals.has("_buf") ? vm.objs[srcV.refId].vals["_buf"].sv : ""
+        snSp = len(spQ)
+        biSp = 0
+        while biSp < snSp {
+            clenSp = strings.utf8ByteLen(spQ.byteAt(biSp))
+            if clenSp < 1 || biSp + clenSp > snSp { clenSp = 1 }
+            rawItems.push(vStr(spQ.readN(biSp, clenSp).toStr()))
+            biSp += clenSp
+        }
+    } else {
+        return vListRef(outId)
+    }
     # Row environments: each row is a fresh child env of envId holding bound query variables
     rows = List<int>()
     for si in range(len(rawItems)) {
         if !vm.tickStep() { return vNil() }
         re = vm.newEnv(envId)
-        vm.envDefine(re, n.s1, vClone(rawItems[si]))
+        vm.envDefine(re, n.s1, v05CloneSimd(vm, vClone(rawItems[si])))
         rows.push(re)
     }
     # 1. Process canonical `NodeKind.UpQueryClause` children (`kids[3..]`)
@@ -2803,7 +2973,29 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
                 jItems = List<UsVal>()
                 if jSrcV.kind == ValKind.VList && jSrcV.refId >= 0 {
                     jRaw = vm.lists[jSrcV.refId].items
-                    for ji in range(len(jRaw)) { jItems.push(vClone(jRaw[ji])) }
+                    for ji in range(len(jRaw)) { jItems.push(v05CloneSimd(vm, vClone(jRaw[ji]))) }
+                } else if jSrcV.kind == ValKind.VObj && jSrcV.refId >= 0 && vm.objs[jSrcV.refId].clsName == "Set" {
+                    setObJ = vm.objs[jSrcV.refId]
+                    for ji in range(len(setObJ.keys)) { jItems.push(v05CloneSimd(vm, vClone(setObJ.vals[setObJ.keys[ji]]))) }
+                } else if jSrcV.kind == ValKind.VStr {
+                    snJ = len(jSrcV.sv)
+                    biJ = 0
+                    while biJ < snJ {
+                        clenJ = strings.utf8ByteLen(jSrcV.sv.byteAt(biJ))
+                        if clenJ < 1 || biJ + clenJ > snJ { clenJ = 1 }
+                        jItems.push(vStr(jSrcV.sv.readN(biJ, clenJ).toStr()))
+                        biJ += clenJ
+                    }
+                } else if jSrcV.kind == ValKind.VObj && jSrcV.refId >= 0 && vm.objs[jSrcV.refId].clsName == "StrSpan" {
+                    spJ = vm.objs[jSrcV.refId].vals.has("_buf") ? vm.objs[jSrcV.refId].vals["_buf"].sv : ""
+                    snSJ = len(spJ)
+                    biSJ = 0
+                    while biSJ < snSJ {
+                        clenSJ = strings.utf8ByteLen(spJ.byteAt(biSJ))
+                        if clenSJ < 1 || biSJ + clenSJ > snSJ { clenSJ = 1 }
+                        jItems.push(vStr(spJ.readN(biSJ, clenSJ).toStr()))
+                        biSJ += clenSJ
+                    }
                 }
                 matched = false
                 for ji in range(len(jItems)) {
@@ -2812,9 +3004,8 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
                     vm.envDefine(re2, jVar, vClone(jItems[ji]))
                     okJ = true
                     if cl.b >= 0 {
-                        cvJ = vm.evalExpr(cl.b, re2)
+                        okJ = interpEvalJoinCond(vm, cl.b, re2)
                         if vm.sigKind != 0 || vm.hasError { return vNil() }
-                        okJ = vIsTruthy(cvJ)
                     }
                     if okJ {
                         matched = true
@@ -2865,7 +3056,7 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
                 glid = vm.newList()
                 if vm.hasError { return vNil() }
                 grpOrder.push(ks)
-                grpKeyVals[ks] = vClone(kv)
+                grpKeyVals[ks] = v05CloneSimd(vm, vClone(kv))
                 grpListIds[ks] = glid
             }
             elemV = vm.envGet(rows[ri], n.s1)
@@ -2873,7 +3064,7 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
                 elemV = vm.evalExpr(grpElemE, rows[ri])
                 if vm.sigKind != 0 || vm.hasError { return vNil() }
             }
-            vm.lists[grpListIds[ks]].items.push(vClone(elemV))
+            vm.lists[grpListIds[ks]].items.push(v05CloneSimd(vm, vClone(elemV)))
         }
         gRows = List<int>()
         for gi in range(len(grpOrder)) {
@@ -2934,10 +3125,22 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
                 for oi in range(len(allOrdEs)) {
                     aV = rowKeys[j][oi]
                     bV = curK[oi]
-                    if aV.kind == ValKind.VStr && bV.kind == ValKind.VStr {
+                    if aV.kind == ValKind.VNil && bV.kind == ValKind.VNil {
+                        cmp = 0
+                    } else if aV.kind == ValKind.VNil {
+                        cmp = -1
+                    } else if bV.kind == ValKind.VNil {
+                        cmp = 1
+                    } else if aV.kind == ValKind.VStr && bV.kind == ValKind.VStr {
                         if aV.sv < bV.sv { cmp = -1 } else if aV.sv > bV.sv { cmp = 1 }
                     } else if aV.kind == ValKind.VInt && bV.kind == ValKind.VInt {
-                        if aV.iv < bV.iv { cmp = -1 } else if aV.iv > bV.iv { cmp = 1 }
+                        if aV.isUnsigned || bV.isUnsigned {
+                            auQ: uint64 = aV.iv as uint64
+                            buQ: uint64 = bV.iv as uint64
+                            if auQ < buQ { cmp = -1 } else if auQ > buQ { cmp = 1 }
+                        } else {
+                            if aV.iv < bV.iv { cmp = -1 } else if aV.iv > bV.iv { cmp = 1 }
+                        }
                     } else {
                         an = vNum(aV); bn = vNum(bV)
                         if an < bn { cmp = -1 } else if an > bn { cmp = 1 }
@@ -2984,7 +3187,7 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
             idx += 1
             continue
         }
-        vm.lists[outId].items.push(sv)
+        vm.lists[outId].items.push(v05CloneSimd(vm, sv))
         emitted += 1
         idx += 1
     }
@@ -3079,13 +3282,13 @@ func interpInstantiateClass(vm: UsInterp, clsName: str, args: List<UsVal>) -> Us
             if ai < len(argNames) { aname = argNames[ai] }
             if aname != "" && aname != "__trailing__" {
                 fAnnN = interpLookupClassFieldType(vm, clsName, aname)
-                avN = vClone(args[ai])
+                avN = v05CloneSimd(vm, vClone(args[ai]))
                 if fAnnN != "" { avN = interpCoerceAnnotated(fAnnN, avN) }
                 vm.objs[oid].setKey(aname, avN)
             } else if posIdx < len(fnames) {
                 fnP = fnames[posIdx]
                 fAnnP = interpLookupClassFieldType(vm, clsName, fnP)
-                avP = vClone(args[ai])
+                avP = v05CloneSimd(vm, vClone(args[ai]))
                 if fAnnP != "" { avP = interpCoerceAnnotated(fAnnP, avP) }
                 vm.objs[oid].setKey(fnP, avP)
                 posIdx += 1
@@ -3409,7 +3612,7 @@ func interpEvalCast(vm: UsInterp, v: UsVal, target: str, isSafe: bool) -> UsVal 
             }
         }
         if hasOutF {
-            if db == "float32" { return vFloat(math.bitsToF32(math.f32ToBits(outF))) }
+            if db == "float32" || db == "f32" { return vFloat(math.bitsToF32(math.f32ToBits(outF))) }
             return vFloat(outF)
         }
         if isSafe { return vNil() }
@@ -3751,6 +3954,8 @@ func interpInvokeFunc(vm: UsInterp, funcId: int, args: List<UsVal>, thisVal: UsV
             av = interpCoerceAnnotated(fn.tlist[sIdx], av)
             vm.envs[fenv].varTypes[pname] = fn.tlist[sIdx]
         }
+        av = v05CloneSimd(vm, av)
+        if vm.hasError { return vNil() }
         vm.envDefine(fenv, pname, av)
     }
     res = vNil()
@@ -3767,10 +3972,16 @@ func interpInvokeFunc(vm: UsInterp, funcId: int, args: List<UsVal>, thisVal: UsV
     }
     if fn.kind == NodeKind.Lambda && fn.i1 == 1 {
         res = vm.evalExpr(fn.a, fenv)
+    } else if fn.kind == NodeKind.FuncDecl && fn.a < 0 {
+        if !vm.policy.allowFfi {
+            vm.raiseError(vm.policy.describeViolation("@c.extern " + fb.name))
+        } else {
+            vm.raiseError("E_FFI: @c.extern '" + fb.name + "' requires native FFI runtime")
+        }
     } else {
         vm.execStmt(fn.a, fenv)
         if vm.sigKind == 1 {
-            res = vClone(vm.sigVal)
+            res = v05CloneSimd(vm, vClone(vm.sigVal))
             vm.sigKind = 0
             vm.sigVal = vNil()
         }
