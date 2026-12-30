@@ -187,7 +187,7 @@ class JitCompiler {
         }
         for fi in range(nf) {
             fn = this.funcs[fi]
-            if !fn.isCalled || fn.arity > 2 { continue }
+            if !fn.isCalled || fn.arity > 3 { continue }
             okSig = fn.retTy == JT_INT || fn.retTy == JT_FLT || fn.retTy == JT_BOOL || fn.retTy == JT_NIL
             for pi in range(fn.arity) {
                 pt = fn.paramTy[pi]
@@ -211,6 +211,20 @@ class JitCompiler {
                 else if p0f { this.asm.movqXR(0, RDX); this.asm.movRR(RDI, RCX) }
                 else if p1f { this.asm.movRR(RDI, RDX); this.asm.movqXR(0, RCX) }
                 else { this.asm.movRR(RDI, RDX); this.asm.movRR(RSI, RCX) }
+            } else if fn.arity == 3 {
+                inRegs = [RDX, RCX, R8]
+                outInt = [RDI, RSI, RDX]
+                iSlot = 0
+                fSlot = 0
+                for pi in range(3) {
+                    if fn.paramTy[pi] == JT_FLT {
+                        this.asm.movqXR(fSlot, inRegs[pi])
+                        fSlot += 1
+                    } else {
+                        this.asm.movRR(outInt[iSlot], inRegs[pi])
+                        iSlot += 1
+                    }
+                }
             }
             cOff = this.asm.callRel32()
             this.asm.patchRel32(cOff, fn.codeOff)
@@ -254,6 +268,7 @@ class JitModule {
     fnRetTy: Map<str, int>
     fnParam0Ty: Map<str, int>
     fnParam1Ty: Map<str, int>
+    fnParam2Ty: Map<str, int>
     lastErr: str
 
     func init(pol: SandboxPolicy, outputs: List<str>) {
@@ -263,7 +278,7 @@ class JitModule {
         this.lastFnName = ""; this.lastFnOff = -1; this.lastFnArity = -1; this.lastFnP0 = 0; this.lastFnRet = 0
         this.host = JitHost(List<str>(), outputs); this.baseStrCount = 0; this.pol = pol; this.maxDepth = 512
         this.fnOff = Map<str, int>(); this.fnArity = Map<str, int>(); this.fnRetTy = Map<str, int>()
-        this.fnParam0Ty = Map<str, int>(); this.fnParam1Ty = Map<str, int>(); this.lastErr = ""
+        this.fnParam0Ty = Map<str, int>(); this.fnParam1Ty = Map<str, int>(); this.fnParam2Ty = Map<str, int>(); this.lastErr = ""
     }
 
     ## Checks whether a compiled trampoline exists for function name and arity.
@@ -384,6 +399,38 @@ class JitModule {
         return this.callRaw2(name, v0, v1)
     }
 
+    ## Low-level 3-arg JIT call (caller must validate signature).
+    func callRaw3(name: str, arg0: int, arg1: int, arg2: int) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 3)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        this.ctx.writeI64(112, c.handleOf(this.host).addr())
+        this.callSlot[0] = this.mem.addr() + off
+        fn = c.fromHandle<(Ptr, int, int, int) -> int>(c.handleOf(this.callSlot))
+        res = fn(this.ctx.ptr(), arg0, arg1, arg2)
+        this.host.resetStrings(this.baseStrCount); this.host.freeLists(); this.host.memBytes = 0
+        rc = int(this.ctx.readI64(24))
+        if rc != 0 { this.lastErr = jitErrMessage(rc, this.pol.maxSteps, this.maxDepth); return 0 }
+        return res
+    }
+
+    ## Invokes a 3-arg compiled function.
+    func callInt3(name: str, arg0: int, arg1: int, arg2: int) -> int {
+        this.lastErr = ""
+        off = this.resolveOff(name, 3)
+        if off < 0 { this.lastErr = "E_JIT: function not compiled: " + name; return 0 }
+        p0 = this.fnParam0Ty[name]
+        p1 = this.fnParam1Ty.has(name) ? this.fnParam1Ty[name] : 0
+        p2 = this.fnParam2Ty.has(name) ? this.fnParam2Ty[name] : 0
+        if (p0 != JT_INT && p0 != JT_BOOL) || (p1 != JT_INT && p1 != JT_BOOL) || (p2 != JT_INT && p2 != JT_BOOL) || (this.lastFnRet != JT_INT && this.lastFnRet != JT_BOOL) {
+            this.lastErr = "E_JIT_TYPE: int/float signature mismatch for " + name; return 0
+        }
+        v0 = (p0 == JT_BOOL && arg0 != 0) ? 1 : arg0
+        v1 = (p1 == JT_BOOL && arg1 != 0) ? 1 : arg1
+        v2 = (p2 == JT_BOOL && arg2 != 0) ? 1 : arg2
+        return this.callRaw3(name, v0, v1, v2)
+    }
+
     ## Invokes a 1-float-arg compiled function.
     func callFloat1(name: str, arg0: float) -> float {
         this.lastErr = ""
@@ -439,6 +486,7 @@ func jitCompileModule(ch: BcChunk, pol: SandboxPolicy, outputs: List<str>) -> Ji
             mod.fnOff[fname] = fn.trampOff; mod.fnArity[fname] = fn.arity; mod.fnRetTy[fname] = fn.retTy
             if fn.arity >= 1 { mod.fnParam0Ty[fname] = fn.paramTy[0] }
             if fn.arity >= 2 { mod.fnParam1Ty[fname] = fn.paramTy[1] }
+            if fn.arity >= 3 { mod.fnParam2Ty[fname] = fn.paramTy[2] }
             anyFn = true
         }
     }

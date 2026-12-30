@@ -449,13 +449,6 @@ func jitCbListFillI(ctx: Ptr, n: int64, val: int64) -> int64 {
     return h.fillListI(int(n), int(val))
 }
 
-## Performs cb list fill f and returns int64.
-@c.callback
-func jitCbListFillF(ctx: Ptr, n: int64) -> int64 {
-    h = c.fromHandle<JitHost>(c.ptr(ctx.readI64(112)))
-    return h.fillListF(int(n), ctx.readF64(120))
-}
-
 # Direct x86-64 machine code emitter writing straight into an mmap RW page.
 
 ## Performs init ctx and returns int.

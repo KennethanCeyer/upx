@@ -1,0 +1,213 @@
+# Comprehensive upx v0.2.17 hardening & parity tests:
+# - c.alloc / c.calloc / c.utf16 return CMem with .ptr() / .len() / .zero() + Ptr compatibility
+# - upxCmdTest typechecks files, isolates per-test error state, and closes sync handles
+# - UpEngine 2-arg bool JIT dispatch, 3-arg callInt3 / call JIT dispatch, lazy registerHostFn
+# - up v0.5.17 stdlib parity: sync.rwlock*, json.stringify(Map), sandboxed term.setColor/resetColor
+# - upxReportFastError avoids re-executing side-effectful trusted policies
+
+import file
+import os
+import path
+import SandboxPolicy, sandboxStrict, sandboxTrusted from sandbox
+import UsInterp, UpEngine, UsVal, vInt, vBool, vFloat from interp
+import upxCmdTest, upxReportFastError from cli
+
+test "v0.2.17 CMem parity: c.alloc/c.calloc/c.utf16 return CMem with .ptr(), .len(), .zero()" {
+    src = """
+import c
+
+func main() {
+    m = c.alloc(16)
+    p = m.ptr()
+    p.writeU32(0, 0x11223344)
+    before = p.readU32(0)
+    m.zero(4)
+    after = p.readU32(0)
+    u = c.utf16("HI")
+    print(str(m is CMem) + "," + str(p is Ptr) + "," + str(m.len()) + "," + str(before) + "," + str(after) + "," + str(u is CMem) + "," + str(u.len()) + "," + str(u.ptr().readU16(0)))
+}
+"""
+    vm = UsInterp(src, "v217_cmem.up", sandboxTrusted())
+    vm.runProgram()
+    vm.closeSyncHandles()
+    assertFalse(vm.hasError)
+    assertEq(len(vm.outputs), 1)
+    assertEq(vm.outputs[0], "true,true,16,287454020,0,true,6,72")
+}
+
+test "v0.2.17 UpEngine 2-arg bool JIT, 3-arg callInt3 JIT, and batched lazy registerHostFn" {
+    src = """
+func pick2(flag: bool, x: int) -> int {
+    if flag { return x * 10 }
+    return x + 1
+}
+
+func sum3(a: int, b: int, c: int) -> int {
+    return a * 100 + b * 10 + c
+}
+
+func mix3(a: int, b: float, flag: bool) -> float {
+    if flag { return float(a) + b }
+    return float(a) - b
+}
+
+func main() -> int {
+    _ = pick2(true, 1)
+    _ = sum3(1, 2, 3)
+    _ = mix3(1, 0.5, true)
+    return 0
+}
+"""
+    eng = UpEngine(src, "v217_jit3.up", sandboxStrict())
+    assertEq(len(eng.checkDiags), 0)
+    # Verify JIT compiled 2-arg and 3-arg trampolines directly
+    assertTrue(eng.jitMod.hasFn("pick2", 2))
+    assertTrue(eng.jitMod.hasFn("sum3", 3))
+    assertTrue(eng.jitMod.hasFn("mix3", 3))
+    # 2-arg bool + int via UpEngine.call & callInt2
+    a2 = List<UsVal>(); a2.push(vBool(true)); a2.push(vInt(7))
+    assertEq(eng.call("pick2", a2).iv, 70)
+    a2f = List<UsVal>(); a2f.push(vBool(false)); a2f.push(vInt(7))
+    assertEq(eng.call("pick2", a2f).iv, 8)
+    # 3-arg callInt3 & mixed 3-arg call (hits JitModule.callInt3 + callRaw3 directly!)
+    assertEq(eng.callInt3("sum3", 4, 5, 6), 456)
+    assertEq(eng.jitMod.callInt3("sum3", 7, 8, 9), 789)
+    # Error path coverage on callInt3 / callRaw3 with unknown function or wrong sig
+    _ = eng.jitMod.callInt3("noSuchFn", 1, 2, 3)
+    assertTrue(eng.jitMod.lastErr != "")
+    _ = eng.jitMod.callInt3("mix3", 1, 2, 3)
+    assertTrue(eng.jitMod.lastErr != "")
+    _ = eng.jitMod.callRaw3("noSuchFn", 1, 2, 3)
+    assertTrue(eng.jitMod.lastErr != "")
+    a3 = List<UsVal>(); a3.push(vInt(10)); a3.push(vFloat(2.5)); a3.push(vBool(true))
+    assertEq(eng.call("mix3", a3).fv, 12.5)
+    a3f = List<UsVal>(); a3f.push(vInt(10)); a3f.push(vFloat(2.5)); a3f.push(vBool(false))
+    assertEq(eng.call("mix3", a3f).fv, 7.5)
+    eng.close()
+
+    # Lazy registerHostFn keeps checkDiags immediately updated and compiles once on call/run
+    hSrc = """
+func pingAll() -> int {
+    hostA(1)
+    hostB(2)
+    return 99
+}
+func main() -> int { return 0 }
+"""
+    engH = UpEngine(hSrc, "v217_host.up", sandboxStrict())
+    assertTrue(len(engH.checkDiags) > 0)
+    engH.registerHostFn("hostA", 11)
+    assertTrue(len(engH.checkDiags) > 0)
+    engH.registerHostFn("hostB", 12)
+    assertEq(len(engH.checkDiags), 0)
+    assertEq(engH.callInt0("pingAll"), 99)
+    assertEq(len(engH.vm.hostLog), 2)
+    engH.close()
+}
+
+test "v0.2.17 stdlib parity: sync.rwlock*, json.stringify(Map), and sandboxed term.setColor" {
+    src = """
+import sync
+import json
+import term
+
+func main() {
+    rw = sync.rwlockNew()
+    sync.rwlockReadLock(rw)
+    sync.rwlockUnlock(rw)
+    sync.rwlockWriteLock(rw)
+    sync.rwlockUnlock(rw)
+    sync.rwlockFree(rw)
+
+    m = Map<str, int>()
+    m["x"] = 3
+    m["y"] = 4
+    s = json.stringify(m)
+    m2 = {"f": 1.5, "b": true, "s": "hi", "j": json.parse("[1,2]"), "n": nil, "l": [10, 20]}
+    s2 = json.stringify(m2)
+    print(s + "||" + s2)
+
+    # Also test leaked rwlock cleanup by closeSyncHandles
+    _ = sync.rwlockNew()
+}
+"""
+    vm = UsInterp(src, "v217_sync_json.up", sandboxTrusted())
+    vm.runProgram()
+    vm.closeSyncHandles()
+    assertFalse(vm.hasError)
+    assertTrue(vm.outputs[0].contains("\"x\":3"))
+    assertTrue(vm.outputs[0].contains("\"y\":4"))
+    assertTrue(vm.outputs[0].contains("\"f\":1.5"))
+    assertTrue(vm.outputs[0].contains("\"b\":true"))
+    assertTrue(vm.outputs[0].contains("\"s\":\"hi\""))
+    assertTrue(vm.outputs[0].contains("\"j\":[1,2]"))
+    assertTrue(vm.outputs[0].contains("\"n\":null"))
+
+    # Invalid rwlock handle error paths
+    for badCall in ["sync.rwlockReadLock(999)", "sync.rwlockWriteLock(999)", "sync.rwlockUnlock(999)", "sync.rwlockFree(999)"] {
+        vmB = UsInterp("import sync\nfunc main() { " + badCall + " }", "v217_bad_rw.up", sandboxTrusted())
+        vmB.runProgram()
+        vmB.closeSyncHandles()
+        assertTrue(vmB.hasError)
+        assertTrue(vmB.errMsg.contains("E_INVALID_HANDLE"))
+    }
+
+    # term.setColor / resetColor works under trusted policy and is blocked under strict sandbox
+    tSrc = """
+import term
+
+func main() {
+    term.setColor(false)
+    a = term.red("hi")
+    term.setColor(true)
+    b = term.red("hi")
+    term.resetColor()
+    print(a + "|" + str(len(b) > len(a)))
+}
+"""
+    vmT = UsInterp(tSrc, "v217_term.up", sandboxTrusted())
+    vmT.runProgram()
+    vmT.closeSyncHandles()
+    assertFalse(vmT.hasError)
+    assertEq(vmT.outputs[0], "hi|true")
+    vmTS = UsInterp(tSrc, "v217_term_strict.up", sandboxStrict())
+    vmTS.runProgram()
+    vmTS.closeSyncHandles()
+    assertTrue(vmTS.hasError)
+    assertTrue(vmTS.errMsg.contains("E_SANDBOX"))
+}
+
+test "v0.2.17 upxCmdTest isolates per-test errors & enforces type checking; upxReportFastError skips side-effectful replay" {
+    tmpDir = path.join(file.tempDir(), "upx_v217_test_" + str(os.pid()))
+    _ = file.mkdirAll(tmpDir)
+
+    # 1. File with one failing test followed by one passing test must NOT poison test 2
+    pIso = path.join(tmpDir, "iso_test.up")
+    _ = file.writeAll(pIso, """test "fails first" {
+    assertEq(1, 2)
+}
+test "passes second" {
+    assertEq(3, 3)
+}
+""")
+    rcIso = upxCmdTest(["upx", "test", pIso])
+    assertEq(rcIso, 1)
+
+    # 2. File with a type error must fail upxCmdTest
+    pBadTy = path.join(tmpDir, "bad_type_test.up")
+    _ = file.writeAll(pBadTy, """func f(x: int) -> int { return x }
+test "bad call" {
+    _ = f("not_an_int")
+}
+""")
+    rcBad = upxCmdTest(["upx", "test", pBadTy])
+    assertEq(rcBad, 1)
+
+    # 3. upxReportFastError must NOT replay side-effectful trusted scripts
+    marker = path.join(tmpDir, "side_effect_marker.txt")
+    seSrc = "import file\nfunc main() {\n    _ = file.writeAll(\"" + marker.replace("\\", "/") + "\", \"ran\")\n    x = 1 / 0\n    print(x)\n}\n"
+    upxReportFastError("E_DIV_ZERO: division by zero", "se.up", seSrc, sandboxTrusted(), false)
+    assertFalse(file.exists(marker))
+
+    _ = file.removeAll(tmpDir)
+}

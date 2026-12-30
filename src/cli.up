@@ -187,26 +187,28 @@ func upxFormatRuntimeError(errMsg: str, file: str, src: str, line: int, col: int
 
 ## Performs report fast error.
 func upxReportFastError(errMsg: str, filePath: str, src: str, pol: SandboxPolicy, useColor: bool) -> nil {
-    # Re-run through bytecode VM / AST interpreter ONLY on error path to get exact line + stack trace
-    p = upxParseSource(src, filePath)
-    if len(p.errs) == 0 {
-        bc = bcCompileProgram(p, filePath)
-        if bc.ok {
-            dummyOut = List<str>()
-            res = bcRunResult(bc, pol, dummyOut)
-            if !res.ok && (res.errLine > 0 || len(res.errStack) > 0) {
-                io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, res.errLine, 1, res.errStack, useColor))
+    # Re-run through bytecode VM / AST interpreter ONLY on pure sandboxed policies to avoid duplicating side effects
+    if !pol.allowFsWrite && !pol.allowNet && !pol.allowProcess && !pol.allowEnv && !pol.allowFfi {
+        p = upxParseSource(src, filePath)
+        if len(p.errs) == 0 {
+            bc = bcCompileProgram(p, filePath)
+            if bc.ok {
+                dummyOut = List<str>()
+                res = bcRunResult(bc, pol, dummyOut)
+                if !res.ok && (res.errLine > 0 || len(res.errStack) > 0) {
+                    io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, res.errLine, 1, res.errStack, useColor))
+                    return
+                }
+            }
+            vm = UsInterp(src, filePath, pol)
+            vm.disableFastPath = true
+            vm.policy.allowJit = false
+            vm.runProgram()
+            vm.closeSyncHandles()
+            if vm.hasError && (vm.errLine > 0 || len(vm.errStack) > 0) {
+                io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, vm.errLine, vm.errCol, vm.errStack, useColor))
                 return
             }
-        }
-        vm = UsInterp(src, filePath, pol)
-        vm.disableFastPath = true
-        vm.policy.allowJit = false
-        vm.runProgram()
-        vm.closeSyncHandles()
-        if vm.hasError && (vm.errLine > 0 || len(vm.errStack) > 0) {
-            io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, vm.errLine, vm.errCol, vm.errStack, useColor))
-            return
         }
     }
     io.eprintln(upxFormatRuntimeError(errMsg, filePath, src, 0, 0, List<str>(), useColor))
@@ -568,15 +570,35 @@ func upxCmdTest(args: List<str>) -> int {
         fp = files[fi]
         src = file.readAll(fp)
         vm = UsInterp(src, fp, sandboxTrusted())
+        if len(vm.p.errs) > 0 {
+            print("FAIL " + fp + ": " + vm.p.errs[0])
+            vm.closeSyncHandles()
+            failed += 1
+            continue
+        }
+        diags = upxCheckProgram(vm.p)
+        if len(diags) > 0 {
+            print("FAIL " + fp + ": " + diags[0].code + ": " + diags[0].msg)
+            vm.closeSyncHandles()
+            failed += 1
+            continue
+        }
         vm.runProgram()
         if vm.hasError {
             print("FAIL " + fp + ": " + vm.errMsg)
+            vm.closeSyncHandles()
             failed += 1
             continue
         }
         for ti in range(len(vm.p.tests)) {
             tn = vm.p.nodes[vm.p.tests[ti]]
             tname = vm.p.testNames[ti]
+            vm.hasError = false
+            vm.errMsg = ""
+            vm.errLine = 0
+            vm.errCol = 0
+            vm.errStack.clear()
+            vm.steps = 0
             vm.callByName(tn.s1, List<UsVal>())
             if vm.hasError {
                 print("FAIL " + tname + " (" + fp + "): " + vm.errMsg)
@@ -586,6 +608,7 @@ func upxCmdTest(args: List<str>) -> int {
                 passed += 1
             }
         }
+        vm.closeSyncHandles()
     }
     print("upx test: " + str(passed) + " passed, " + str(failed) + " failed")
     if failed > 0 { return 1 }

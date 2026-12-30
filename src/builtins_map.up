@@ -645,6 +645,25 @@ func builtinCallStdMod(vm: UsInterp, ob: UsObjBox, mname: str, canon: str, args:
         if mname == "array" { return vm.pushJson(json.array(), 64) }
         if mname == "stringify" && len(args) >= 1 {
             if args[0].kind == ValKind.VJson && args[0].refId >= 0 { return vStr(vm.jsons[args[0].refId].stringify()) }
+            if args[0].kind == ValKind.VObj && args[0].refId >= 0 {
+                mob = vm.objs[args[0].refId]
+                if mob.clsName == "" || mob.clsName == "Map" || mob.clsName.startsWith("Map<") {
+                    jo = json.object()
+                    for ki in range(len(mob.keys)) {
+                        kk = mob.keys[ki]
+                        if !mob.vals.has(kk) { continue }
+                        mv = mob.vals[kk]
+                        if mv.kind == ValKind.VInt { _ = jo.setInt(kk, mv.iv) }
+                        else if mv.kind == ValKind.VFloat { _ = jo.setFloat(kk, mv.fv) }
+                        else if mv.kind == ValKind.VBool { _ = jo.setBool(kk, mv.bv) }
+                        else if mv.kind == ValKind.VStr { _ = jo.setStr(kk, mv.sv) }
+                        else if mv.kind == ValKind.VJson && mv.refId >= 0 { _ = jo.set(kk, vm.jsons[mv.refId]) }
+                        else if mv.kind == ValKind.VNil { _ = jo.set(kk, json.parse("null")) }
+                        else { _ = jo.setStr(kk, vm.valToStr(mv)) }
+                    }
+                    return vStr(jo.stringify())
+                }
+            }
             return vStr(vm.valToStr(args[0]))
         }
         return v05CallExtendedMod(vm, ob.clsName, mname, canon, args)
@@ -765,7 +784,7 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
     if recv.kind != ValKind.VObj || recv.refId < 0 { return vNil() }
     ob = vm.objs[recv.refId]
     if ob.clsName != "" {
-        if ob.clsName == "Ptr" { return v05CallPtrMethod(vm, recv, ob, mname, canon, args) }
+        if ob.clsName == "Ptr" || ob.clsName == "CMem" { return v05CallPtrMethod(vm, recv, ob, mname, canon, args) }
         if ob.clsName == "CMod" { return v05CallCModMethod(vm, mname, canon, vm.callTypeArgs, args) }
         if ob.clsName == "SimdMod" { return v05CallSimdModMethod(vm, mname, canon, vm.callTypeArgs, args) }
         if ob.clsName == "Simd" { return v05CallSimdMethod(vm, recv, ob, mname, canon, args) }

@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_TOOLCHAIN_VERSION: "0.5.16"
+  UP_TOOLCHAIN_VERSION: "0.5.17"
 
 jobs:
   build-and-test:
@@ -32,11 +32,11 @@ jobs:
             coverage_gate: false
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout up compiler core (v0.5.16)
+      - name: Checkout up compiler core (v0.5.17)
         uses: actions/checkout@v7
         with:
           repository: KennethanCeyer/up
-          ref: v0.5.16
+          ref: v0.5.17
           path: up
 
       - name: Checkout upx into up/upx
@@ -44,7 +44,7 @@ jobs:
         with:
           path: up/upx
 
-      - name: Install standalone up v0.5.16 (Unix)
+      - name: Install standalone up v0.5.17 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -54,7 +54,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Install standalone up v0.5.16 (Windows)
+      - name: Install standalone up v0.5.17 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -126,7 +126,8 @@ jobs:
               tests/fuzz_parser_vm_test.up \
               tests/v0213_spec_parity_test.up \
               tests/v0214_hardening_and_stdlib_test.up \
-              tests/v0215_full_parity_test.up
+              tests/v0215_full_parity_test.up \
+              tests/v0217_hardening_and_parity_test.up
 
       - name: Run full upx test suite (macOS)
         if: runner.os == 'macOS'
@@ -276,11 +277,11 @@ jobs:
               ;;
           esac
 
-      - name: Checkout up compiler core (v0.5.16)
+      - name: Checkout up compiler core (v0.5.17)
         uses: actions/checkout@v7
         with:
           repository: KennethanCeyer/up
-          ref: v0.5.16
+          ref: v0.5.17
           path: up
 
       - name: Checkout upx into up/upx
@@ -295,7 +296,7 @@ jobs:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
 
-      - name: Install standalone up v0.5.16, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.5.17, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail

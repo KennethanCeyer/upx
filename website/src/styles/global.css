@@ -3000,7 +3000,7 @@ html[data-theme="dark"] .theme-img-dark { display: block; }
   color: var(--text-secondary);
 }
 
-/* wrapup-v0.2.2 mobile responsiveness hardening */
+/* wrapup mobile responsiveness hardening */
 .hero-grid > *,
 .bento-grid > *,
 .install-cmd {

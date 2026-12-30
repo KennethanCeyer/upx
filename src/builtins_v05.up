@@ -53,6 +53,19 @@ func v05MakePtr(vm: UsInterp, kind: str, refId: int, off: int) -> UsVal {
     return vObjRef(oid, "Ptr")
 }
 
+## Constructs a sandbox-safe CMem buffer object backed by a Bytes arena entry.
+func v05MakeCMem(vm: UsInterp, refId: int) -> UsVal {
+    oid = vm.newObj("CMem")
+    if vm.hasError { return vNil() }
+    addr = 0
+    if refId >= 0 { addr = (1 << 44) + (refId << 32) }
+    vm.objs[oid].setKey("_kind", vStr("bytes"))
+    vm.objs[oid].setKey("_ref", vInt(refId))
+    vm.objs[oid].setKey("_off", vInt(0))
+    vm.objs[oid].setKey("_addr", vInt(addr))
+    return vObjRef(oid, "CMem")
+}
+
 ## Reconstructs a sandbox-safe Ptr object from a synthetic address returned by Ptr.addr().
 func v05PtrFromAddr(vm: UsInterp, addr: int) -> UsVal {
     if addr == 0 { return v05MakePtr(vm, "null", -1, 0) }
@@ -119,6 +132,33 @@ func v05CallPtrMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, canon
     paddr = ob.vals.has("_addr") ? ob.vals["_addr"].iv : 0
     if canon == "is_null" { return vBool(pk == "null" || paddr == 0) }
     if mname == "addr" { return vInt(paddr) }
+    if mname == "ptr" {
+        if pk == "null" { return v05MakePtr(vm, "null", -1, 0) }
+        return v05MakePtr(vm, pk, pref, poff)
+    }
+    if mname == "len" {
+        if pk == "bytes" && pref >= 0 && pref < len(vm.bytesArena) {
+            remL = vm.bytesArena[pref].len() - poff
+            return vInt(remL > 0 ? remL : 0)
+        }
+        if pk == "bytebuf" && pref >= 0 && pref < len(vm.byteBufArena) {
+            remB = vm.byteBufArena[pref].len() - poff
+            return vInt(remB > 0 ? remB : 0)
+        }
+        return vInt(0)
+    }
+    if mname == "zero" {
+        if pk == "bytes" && pref >= 0 && pref < len(vm.bytesArena) {
+            if vm.frozenBytes.has(pref) { vm.raiseError("E_FROZEN_MUT: cannot zero frozen buffer"); return vNil() }
+            bz = vm.bytesArena[pref]
+            remZ = bz.len() - poff
+            cntZ = len(args) >= 1 ? args[0].iv : remZ
+            if cntZ < 0 { cntZ = 0 }
+            if cntZ > remZ { cntZ = remZ }
+            for zi in range(cntZ) { _ = bz.set(poff + zi, 0) }
+        }
+        return vNil()
+    }
     if mname == "offset" && len(args) >= 1 {
         if pk == "null" { return v05MakePtr(vm, "null", -1, 0) }
         return v05MakePtr(vm, pk, pref, poff + args[0].iv)
@@ -1968,6 +2008,47 @@ func v05CallModMethod(vm: UsInterp, clsName: str, mname: str, canon: str, args: 
             vm.syncAtomics.delete(args[0].iv)
             return vNil()
         }
+        if mname == "rwlock" || canon == "rwlock_new" {
+            rawRw = sync.rwlockNew()
+            if rawRw == 0 { vm.raiseError("E_SYNC: failed to allocate rwlock"); return vNil() }
+            hid = vm.nextSyncHandle
+            vm.nextSyncHandle += 1
+            vm.syncRwLocks[hid] = rawRw
+            return vInt(hid)
+        }
+        if canon == "rwlock_read_lock" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncRwLocks.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync rwlock handle")
+                return vNil()
+            }
+            sync.rwlockReadLock(vm.syncRwLocks[args[0].iv])
+            return vNil()
+        }
+        if canon == "rwlock_write_lock" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncRwLocks.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync rwlock handle")
+                return vNil()
+            }
+            sync.rwlockWriteLock(vm.syncRwLocks[args[0].iv])
+            return vNil()
+        }
+        if canon == "rwlock_unlock" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncRwLocks.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync rwlock handle")
+                return vNil()
+            }
+            sync.rwlockUnlock(vm.syncRwLocks[args[0].iv])
+            return vNil()
+        }
+        if canon == "rwlock_free" && len(args) >= 1 {
+            if args[0].kind != ValKind.VInt || !vm.syncRwLocks.has(args[0].iv) {
+                vm.raiseError("E_INVALID_HANDLE: invalid or freed sync rwlock handle")
+                return vNil()
+            }
+            sync.rwlockFree(vm.syncRwLocks[args[0].iv])
+            vm.syncRwLocks.delete(args[0].iv)
+            return vNil()
+        }
         return vNil()
     }
     if clsName == "ThreadMod" {
@@ -3731,6 +3812,9 @@ func v05CallCModMethod(vm: UsInterp, mname: str, canon: str, typeArgs: str, args
         if !vm.chargeMemBytes(nBytes + 32) { return vNil() }
         bRef = v05PushBytes(vm, bytes.alloc(nBytes))
         if vm.hasError { return vNil() }
+        if mname == "alloc" || mname == "calloc" {
+            return v05MakeCMem(vm, bRef.refId)
+        }
         return v05MakePtr(vm, "bytes", bRef.refId, 0)
     }
     if mname == "realloc" && len(args) >= 2 {
@@ -3743,7 +3827,7 @@ func v05CallCModMethod(vm: UsInterp, mname: str, canon: str, typeArgs: str, args
         nbR = bytes.alloc(nBytesR)
         if args[0].kind == ValKind.VObj && args[0].refId >= 0 && args[0].refId < len(vm.objs) {
             oldPtrObj = vm.objs[args[0].refId]
-            if oldPtrObj.clsName == "Ptr" && oldPtrObj.vals.has("_kind") && oldPtrObj.vals["_kind"].sv == "bytes" && oldPtrObj.vals.has("_ref") {
+            if (oldPtrObj.clsName == "Ptr" || oldPtrObj.clsName == "CMem") && oldPtrObj.vals.has("_kind") && oldPtrObj.vals["_kind"].sv == "bytes" && oldPtrObj.vals.has("_ref") {
                 oldRef = oldPtrObj.vals["_ref"].iv
                 oldOff = oldPtrObj.vals.has("_off") ? oldPtrObj.vals["_off"].iv : 0
                 if oldRef >= 0 && oldRef < len(vm.bytesArena) {
@@ -3779,7 +3863,7 @@ func v05CallCModMethod(vm: UsInterp, mname: str, canon: str, typeArgs: str, args
         if !vm.chargeMemBytes(uBytes.len() + 32) { return vNil() }
         bRefU = v05PushBytes(vm, uBytes)
         if vm.hasError { return vNil() }
-        return v05MakePtr(vm, "bytes", bRefU.refId, 0)
+        return v05MakeCMem(vm, bRefU.refId)
     }
     if canon == "set_global" && len(args) >= 2 {
         vm.cGlobals[args[0].iv] = args[1]
@@ -3858,9 +3942,9 @@ func v05CallTermMod(vm: UsInterp, mname: str, canon: str, args: List<UsVal>) -> 
         vm.raiseError(vm.policy.describeViolation("term." + mname))
         return vNil()
     }
-    if canon == "eof" { return vBool(true) }
     if canon == "set_color" && len(args) >= 1 { vm.termColorOverride = args[0].bv ? 1 : -1; return vNil() }
     if canon == "reset_color" { vm.termColorOverride = 0; return vNil() }
+    if canon == "eof" { return vBool(true) }
     if canon == "clear_line" || canon == "hide_cursor" || canon == "show_cursor" || canon == "move_to" || mname == "clear" { return vNil() }
     return vNil()
 }

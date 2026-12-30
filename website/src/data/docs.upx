@@ -178,8 +178,8 @@ func main() {
         slug: "execution-model",
         group: "Bytecode VM",
         title: "Execution Model & Bytecode",
-        shortDesc: "4-int register opcodes, OSR hot-loop promotion, and safe JIT deoptimization.",
-        description: "How `upx` compiles ASTs into register bytecode, validates chunks before execution, promotes hot loops via OSR, and safely falls back on type guard failures.",
+        shortDesc: "4-int register opcodes, hot-loop counters, and safe whole-function JIT fallback.",
+        description: "How `upx` compiles ASTs into register bytecode, validates chunks before execution, tracks hot-loop counters, and safely falls back to the Bytecode VM on type guard failures.",
         related: ["vm-architecture", "performance-tuning", "step-budgets", "serialization-snapshots"],
         sections: [
             {
@@ -188,7 +188,7 @@ func main() {
                 body: "Unlike stack-based VMs that push and pop temporaries on every expression, `upx` compiles functions into fixed-width 4-integer register instructions (`op, dst, srcA, srcB`) executed over pre-allocated register windows. Constant arithmetic is folded at compile time (`tryFoldBinary`), while division or modulo by zero is preserved for exact runtime `E_DIV_ZERO` reporting.",
                 bullets: [
                     "**Pre-execution validation (`bcValidateChunk`)**: rejects empty chunks, out-of-range jump targets, invalid constant pool indices, and unknown opcodes with `E_INVALID_BYTECODE` before dispatching a single instruction.",
-                    "**OSR (On-Stack Replacement) counters**: hot backward edges increment per-loop counters (`osrThreshold`, default `1000`) to identify compute-heavy functions eligible for native JIT promotion.",
+                    "**Hot-loop telemetry counters**: backward edges increment per-loop counters (`osrThreshold`, default `1000`) for profiling, while whole-function native JIT compilation runs up front via `jitCompileModule` for monomorphic functions.",
                     "**Zero per-op heap allocation**: integer, float, and boolean arithmetic stays unboxed in register slots."
                 ]
             },
@@ -1715,7 +1715,7 @@ uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html -
                 codeLang: "bash",
                 code: `upx version
 upx rnu app.up`,
-                output: "upx 0.2.16 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)",
+                output: "upx 0.2.17 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)",
                 errorOutput: `upx: unknown command 'rnu'
   Did you mean 'run'?`,
                 errorOutputLabel: "Verified typo suggestion on unknown command"

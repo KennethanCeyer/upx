@@ -601,6 +601,7 @@ class UsInterp {
     frozenByteBufs: Map<int, bool>
     syncMutexes: Map<int, int>
     syncAtomics: Map<int, int>
+    syncRwLocks: Map<int, int>
     nextSyncHandle: int
     mockStubs: Map<str, UsVal>
     mockOnceStubs: Map<str, List<UsVal>>
@@ -698,6 +699,7 @@ class UsInterp {
         this.frozenByteBufs = Map<int, bool>()
         this.syncMutexes = Map<int, int>()
         this.syncAtomics = Map<int, int>()
+        this.syncRwLocks = Map<int, int>()
         this.nextSyncHandle = 1
         this.mockStubs = Map<str, UsVal>()
         this.mockOnceStubs = Map<str, List<UsVal>>()
@@ -830,6 +832,11 @@ class UsInterp {
             sync.atomicFree(this.syncAtomics[aKeys[ai]])
         }
         this.syncAtomics.clear()
+        rwKeys = this.syncRwLocks.keys()
+        for ri in range(len(rwKeys)) {
+            sync.rwlockFree(this.syncRwLocks[rwKeys[ri]])
+        }
+        this.syncRwLocks.clear()
     }
 
     ## Performs init globals on UsInterp.
@@ -2001,6 +2008,7 @@ class UpEngine {
     checkDiags: List<Diag>
     jitMod: JitModule
     vmReady: bool
+    hostDirty: bool
 
     func init(src: str, file: str, policy: SandboxPolicy) {
         this.hostFnNames = List<str>()
@@ -2011,10 +2019,24 @@ class UpEngine {
         this.checkDiags = upxCheckProgramWithHosts(this.vm.p, this.hostFnNames, this.hostFnParams, this.hostFnRets, this.hostFnVar)
         this.jitMod = JitModule(policy, this.vm.outputs)
         this.vmReady = false
+        this.hostDirty = false
         if len(this.checkDiags) == 0 && len(this.vm.p.errs) == 0 {
             bc = bcCompileProgram(this.vm.p, file)
             if bc.ok {
                 this.jitMod = jitCompileModule(bc, policy, this.vm.outputs)
+            }
+        }
+    }
+
+    ## Lazily recompiles the JIT module once after one or more host function registrations.
+    func ensureJitSynced() -> nil {
+        if !this.hostDirty { return }
+        this.hostDirty = false
+        if len(this.checkDiags) == 0 && len(this.vm.p.errs) == 0 {
+            this.jitMod.close()
+            bc2 = bcCompileProgram(this.vm.p, this.vm.file)
+            if bc2.ok {
+                this.jitMod = jitCompileModule(bc2, this.vm.policy, this.vm.outputs)
             }
         }
     }
@@ -2026,19 +2048,13 @@ class UpEngine {
         this.hostFnParams.push(List<str>())
         this.hostFnRets.push("unknown")
         this.hostFnVar.push(true)
-        this.vm.p = upxParseSource(this.vm.src, this.vm.file)
         this.checkDiags = upxCheckProgramWithHosts(this.vm.p, this.hostFnNames, this.hostFnParams, this.hostFnRets, this.hostFnVar)
-        if len(this.checkDiags) == 0 && len(this.vm.p.errs) == 0 {
-            this.jitMod.close()
-            bc2 = bcCompileProgram(this.vm.p, this.vm.file)
-            if bc2.ok {
-                this.jitMod = jitCompileModule(bc2, this.vm.policy, this.vm.outputs)
-            }
-        }
+        this.hostDirty = true
     }
 
     ## Runs the target operation.
     func run() -> UsVal {
+        this.ensureJitSynced()
         if len(this.checkDiags) > 0 {
             this.vm.raiseError(this.checkDiags[0].code + ": " + this.checkDiags[0].msg)
             return vNil()
@@ -2049,6 +2065,7 @@ class UpEngine {
 
     ## Calls int0.
     func callInt0(fnName: str) -> int {
+        this.ensureJitSynced()
         if this.jitMod.hasFn(fnName, 0) && this.jitMod.fnRetTy[fnName] == JT_INT {
             res = this.jitMod.callInt0(fnName)
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
@@ -2060,6 +2077,7 @@ class UpEngine {
 
     ## Calls int.
     func callInt(fnName: str, arg0: int) -> int {
+        this.ensureJitSynced()
         if this.jitMod.canCallInt1(fnName) {
             res = this.jitMod.callInt1(fnName, arg0)
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
@@ -2072,6 +2090,7 @@ class UpEngine {
 
     ## Calls int2.
     func callInt2(fnName: str, arg0: int, arg1: int) -> int {
+        this.ensureJitSynced()
         if this.jitMod.hasFn(fnName, 2) && this.jitMod.fnParam0Ty[fnName] == JT_INT && this.jitMod.fnParam1Ty[fnName] == JT_INT && this.jitMod.fnRetTy[fnName] == JT_INT {
             res = this.jitMod.callInt2(fnName, arg0, arg1)
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
@@ -2084,6 +2103,12 @@ class UpEngine {
 
     ## Calls a 3-integer script function directly without manual bit-packing.
     func callInt3(fnName: str, arg0: int, arg1: int, arg2: int) -> int {
+        this.ensureJitSynced()
+        if this.jitMod.hasFn(fnName, 3) && this.jitMod.fnParam0Ty[fnName] == JT_INT && this.jitMod.fnParam1Ty[fnName] == JT_INT && this.jitMod.fnParam2Ty[fnName] == JT_INT && this.jitMod.fnRetTy[fnName] == JT_INT {
+            res = this.jitMod.callInt3(fnName, arg0, arg1, arg2)
+            if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0 }
+            return res
+        }
         args = List<UsVal>()
         args.push(vInt(arg0))
         args.push(vInt(arg1))
@@ -2094,6 +2119,7 @@ class UpEngine {
 
     ## Calls a script function with an arbitrary list of integer arguments.
     func callInts(fnName: str, intArgs: List<int>) -> int {
+        this.ensureJitSynced()
         args = List<UsVal>()
         for i in range(len(intArgs)) { args.push(vInt(intArgs[i])) }
         v = this.call(fnName, args)
@@ -2102,6 +2128,7 @@ class UpEngine {
 
     ## Calls float.
     func callFloat(fnName: str, arg0: float) -> float {
+        this.ensureJitSynced()
         if this.jitMod.hasFn(fnName, 1) && this.jitMod.fnParam0Ty[fnName] == JT_FLT && this.jitMod.fnRetTy[fnName] == JT_FLT {
             res = this.jitMod.callFloat1(fnName, arg0)
             if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return 0.0 }
@@ -2122,6 +2149,7 @@ class UpEngine {
 
     ## Calls the target operation.
     func call(fnName: str, args: List<UsVal>) -> UsVal {
+        this.ensureJitSynced()
         this.vm.steps = 0
         argc = len(args)
         if this.jitMod.hasFn(fnName, argc) {
@@ -2156,14 +2184,41 @@ class UpEngine {
                 p1 = this.jitMod.fnParam1Ty[fnName]
                 a0 = args[0]
                 a1 = args[1]
-                ok0 = (p0 == JT_INT && a0.kind == ValKind.VInt) || (p0 == JT_FLT && a0.kind == ValKind.VFloat)
-                ok1 = (p1 == JT_INT && a1.kind == ValKind.VInt) || (p1 == JT_FLT && a1.kind == ValKind.VFloat)
+                ok0 = (p0 == JT_INT && a0.kind == ValKind.VInt) || (p0 == JT_FLT && a0.kind == ValKind.VFloat) || (p0 == JT_BOOL && a0.kind == ValKind.VBool)
+                ok1 = (p1 == JT_INT && a1.kind == ValKind.VInt) || (p1 == JT_FLT && a1.kind == ValKind.VFloat) || (p1 == JT_BOOL && a1.kind == ValKind.VBool)
                 if ok0 && ok1 {
                     r0 = a0.iv
                     if p0 == JT_FLT { r0 = this.jitMod.floatToBits(a0.fv) }
+                    else if p0 == JT_BOOL { r0 = a0.bv ? 1 : 0 }
                     r1 = a1.iv
                     if p1 == JT_FLT { r1 = this.jitMod.floatToBits(a1.fv) }
+                    else if p1 == JT_BOOL { r1 = a1.bv ? 1 : 0 }
                     raw = this.jitMod.callRaw2(fnName, r0, r1)
+                    if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
+                    return this.wrapJitRet(rt, raw)
+                }
+            }
+            if argc == 3 {
+                p0 = this.jitMod.fnParam0Ty[fnName]
+                p1 = this.jitMod.fnParam1Ty[fnName]
+                p2 = this.jitMod.fnParam2Ty[fnName]
+                a0 = args[0]
+                a1 = args[1]
+                a2 = args[2]
+                ok0 = (p0 == JT_INT && a0.kind == ValKind.VInt) || (p0 == JT_FLT && a0.kind == ValKind.VFloat) || (p0 == JT_BOOL && a0.kind == ValKind.VBool)
+                ok1 = (p1 == JT_INT && a1.kind == ValKind.VInt) || (p1 == JT_FLT && a1.kind == ValKind.VFloat) || (p1 == JT_BOOL && a1.kind == ValKind.VBool)
+                ok2 = (p2 == JT_INT && a2.kind == ValKind.VInt) || (p2 == JT_FLT && a2.kind == ValKind.VFloat) || (p2 == JT_BOOL && a2.kind == ValKind.VBool)
+                if ok0 && ok1 && ok2 {
+                    r0 = a0.iv
+                    if p0 == JT_FLT { r0 = this.jitMod.floatToBits(a0.fv) }
+                    else if p0 == JT_BOOL { r0 = a0.bv ? 1 : 0 }
+                    r1 = a1.iv
+                    if p1 == JT_FLT { r1 = this.jitMod.floatToBits(a1.fv) }
+                    else if p1 == JT_BOOL { r1 = a1.bv ? 1 : 0 }
+                    r2 = a2.iv
+                    if p2 == JT_FLT { r2 = this.jitMod.floatToBits(a2.fv) }
+                    else if p2 == JT_BOOL { r2 = a2.bv ? 1 : 0 }
+                    raw = this.jitMod.callRaw3(fnName, r0, r1, r2)
                     if this.jitMod.lastErr != "" { this.vm.raiseError(this.jitMod.lastErr); return vNil() }
                     return this.wrapJitRet(rt, raw)
                 }
