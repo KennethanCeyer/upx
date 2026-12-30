@@ -33,9 +33,9 @@ jobs:
           cache: "npm"
           cache-dependency-path: "website/package-lock.json"
 
-      - name: Install uptrans (v0.3.15 or latest)
+      - name: Install uptrans (v0.3.16 or latest)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uptrans/main/install.sh | UPTRANS_VERSION=v0.3.15 sh || curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uptrans/main/install.sh | sh
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors https://raw.githubusercontent.com/KennethanCeyer/uptrans/main/install.sh | UPTRANS_VERSION=v0.3.16 sh || curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors https://raw.githubusercontent.com/KennethanCeyer/uptrans/main/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/uptrans" version
 

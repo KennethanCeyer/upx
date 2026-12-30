@@ -11,7 +11,7 @@ import math
 import TokKind from token
 import NodeKind, Node from ast
 import Parser from parser
-import upIsIntType, upIsFloatType, thStripOpt, thSplitTopLevel from type_helpers
+import upIsIntType, upIsFloatType, thStripOpt, thSplitTopLevel, upCanonSimdType, upIsSimdType from type_helpers
 import ValKind, UsVal, vNil, vBool, vInt, vUint64, vUintNarrow, vIntNarrow, vFloat, vStr, vListRef, vObjRef, vFuncRef, vFlowRef, vSideRef, vPipeRef, vGroupRef, vJsonRef, vBytesRef, vByteBufRef, vChanRef, vCancelTokRef, vClone, vIsTruthy, vNum, usStrCmp, usPow, usFloorInt, UsFuncBox, UsFlowBox, UsSideFrame, UsSideBox, UsPipeBox, UsGroupBox, usNativeFlowWorker, UsInterp from interp
 import interpExecImport, interpExecImportNode, interpSafeFloatToInt from interp_mod
 import v05IsSimdVal, v05CloneSimd, v05CallSimdCtor, v05SimdNeg, v05SimdArith, v05SimdDot, v05CallMockMod from builtins_v05
@@ -142,7 +142,13 @@ func interpDefaultForType(ty: str) -> UsVal {
 func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
     n = vm.p.nodes[nid]
     if k == NodeKind.VarAssign {
+        prevSimdTy = vm.expectedSimdTy
+        if n.s2 != "" {
+            candSimd = upCanonSimdType(thStripOpt(n.s2))
+            if upIsSimdType(candSimd) { vm.expectedSimdTy = candSimd }
+        }
         rhs = vm.evalExpr(n.a, envId)
+        vm.expectedSimdTy = prevSimdTy
         if vm.sigKind != 0 { return vNil() }
         if n.i1 == TokKind.Assign {
             if n.s2 != "" {
@@ -216,6 +222,25 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
             if box.frozen || obj.frozen {
                 vm.raiseError("E_FROZEN_MUT: cannot mutate field '" + n.s1 + "' on frozen object")
                 return vNil()
+            }
+            if box.clsName.startsWith("Module:") && box.vals.has("_modEnv") {
+                mEnvF = box.vals["_modEnv"].iv
+                mKeyF = box.clsName.readN(7, len(box.clsName) - 7).toStr()
+                if vm.loadedModulePrivSyms.has(mKeyF + "|" + n.s1) {
+                    vm.raiseError("E_PRIVATE_SYMBOL: cannot access private symbol '" + n.s1 + "' of module '" + mKeyF + "'")
+                    return vNil()
+                }
+                if n.i1 == TokKind.Assign {
+                    rhs = v05CloneSimd(vm, rhs)
+                    if vm.hasError { return vNil() }
+                    vm.envSet(mEnvF, n.s1, rhs)
+                } else {
+                    curM = vm.envGet(mEnvF, n.s1)
+                    nvM = vm.applyCompoundOp(n.i1, curM, rhs)
+                    if vm.sigKind == 0 && !vm.hasError { vm.envSet(mEnvF, n.s1, nvM) }
+                    rhs = nvM
+                }
+                return rhs
             }
             fAnn = interpLookupClassFieldType(vm, box.clsName, n.s1)
             if n.i1 == TokKind.Assign {
@@ -297,7 +322,7 @@ func interpExecAssignStmt(vm: UsInterp, nid: int, k: int, envId: int) -> UsVal {
                     if vm.sigKind != 0 || vm.hasError { return vNil() }
                 }
                 if sIsInt {
-                    ivS = int(vNum(valS))
+                    ivS = valS.kind == ValKind.VInt ? valS.iv : interpSafeFloatToInt(vNum(valS))
                     if sTy.contains("i32") || sTy.contains("int32") { ivS = (ivS as int32) as int }
                     sList.items[ixS] = vInt(ivS)
                 } else {
@@ -3131,8 +3156,10 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
                         cmp = -1
                     } else if bV.kind == ValKind.VNil {
                         cmp = 1
-                    } else if aV.kind == ValKind.VStr && bV.kind == ValKind.VStr {
-                        if aV.sv < bV.sv { cmp = -1 } else if aV.sv > bV.sv { cmp = 1 }
+                    } else if (aV.kind == ValKind.VStr || (aV.kind == ValKind.VObj && aV.refId >= 0 && vm.objs[aV.refId].clsName == "StrSpan" && vm.objs[aV.refId].vals.has("_buf"))) && (bV.kind == ValKind.VStr || (bV.kind == ValKind.VObj && bV.refId >= 0 && vm.objs[bV.refId].clsName == "StrSpan" && vm.objs[bV.refId].vals.has("_buf"))) {
+                        asO = aV.kind == ValKind.VStr ? aV.sv : vm.objs[aV.refId].vals["_buf"].sv
+                        bsO = bV.kind == ValKind.VStr ? bV.sv : vm.objs[bV.refId].vals["_buf"].sv
+                        if asO < bsO { cmp = -1 } else if asO > bsO { cmp = 1 }
                     } else if aV.kind == ValKind.VInt && bV.kind == ValKind.VInt {
                         if aV.isUnsigned || bV.isUnsigned {
                             auQ: uint64 = aV.iv as uint64
@@ -3162,10 +3189,16 @@ func interpEvalUpQuery(vm: UsInterp, n: Node, envId: int) -> UsVal {
     }
     # 5. Apply `select` -> `distinct` -> `skip` -> `take` (matches canonical up order)
     skipN = 0
-    if skipE >= 0 { skipN = vm.evalExpr(skipE, envId).iv }
+    if skipE >= 0 {
+        skipN = vm.evalExpr(skipE, envId).iv
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
+    }
     if skipN < 0 { skipN = 0 }
     takeN = len(rows)
-    if takeE >= 0 { takeN = vm.evalExpr(takeE, envId).iv }
+    if takeE >= 0 {
+        takeN = vm.evalExpr(takeE, envId).iv
+        if vm.sigKind != 0 || vm.hasError { return vNil() }
+    }
     if takeN < 0 { takeN = 0 }
     seenDistinct = Map<str, bool>()
     isDist = (n.i1 & 1) != 0
@@ -4025,6 +4058,13 @@ func interpGetField(vm: UsInterp, obj: UsVal, field: str) -> UsVal {
     }
     if obj.kind == ValKind.VObj && obj.refId >= 0 {
         ob = vm.objs[obj.refId]
+        if ob.clsName.startsWith("Module:") && ob.vals.has("_modEnv") {
+            mEnvG = ob.vals["_modEnv"].iv
+            mKeyG = ob.clsName.readN(7, len(ob.clsName) - 7).toStr()
+            if !vm.loadedModulePrivSyms.has(mKeyG + "|" + field) && vm.envs[mEnvG].vars.has(field) {
+                return vClone(vm.envs[mEnvG].vars[field])
+            }
+        }
         if ob.vals.has(field) { return vClone(ob.vals[field]) }
     }
     return vNil()

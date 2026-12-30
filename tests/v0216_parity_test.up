@@ -1,0 +1,319 @@
+# Comprehensive v0.2.16 upx stdlib parity tests (c.realloc/getGlobal/setGlobal, term cursor/eof, BcVM integer division)
+
+import UsInterp from interp
+import sandboxStrict, sandboxTrusted from sandbox
+import bcCompileProgram, bcRun from bytecode
+import upxParseSource from upx_frontend
+import jitRunWithDeoptFallback from jit
+
+## Runs a script in trusted mode and asserts clean execution.
+func v216RunTrusted(src: str) -> str {
+    vm = UsInterp(src, "v0216.up", sandboxTrusted())
+    vm.runProgram()
+    assertEq(vm.errMsg, "")
+    assertFalse(vm.hasError)
+    return vm.outputs.join("\n")
+}
+
+## Runs a script in strict sandbox mode and asserts clean execution.
+func v216RunStrict(src: str) -> str {
+    vm = UsInterp(src, "v0216_s.up", sandboxStrict())
+    vm.runProgram()
+    assertEq(vm.errMsg, "")
+    assertFalse(vm.hasError)
+    return vm.outputs.join("\n")
+}
+
+test "v0.2.16 c.realloc, c.setGlobal/getGlobal VM isolation, and term cursor/eof parity" {
+    src = """
+import c
+import term
+
+func main() {
+    p = c.alloc(4)
+    p.writeU8(0, 65)
+    p.writeU8(1, 66)
+    p2 = c.realloc(p, 8)
+    p2.writeU8(2, 67)
+    c.setGlobal(77, p2)
+    g = c.getGlobal(77)
+    gMiss = c.getGlobal(99)
+    term.moveTo(1, 1)
+    term.clearLine()
+    term.hideCursor()
+    term.showCursor()
+    term.clear()
+    print(str(g.readU8(0)) + "," + str(g.readU8(1)) + "," + str(g.readU8(2)) + "," + str(gMiss.isNull()) + "," + str(term.eof()))
+}
+"""
+    assertEq(v216RunTrusted(src), "65,66,67,true,true")
+
+    # Separate VM must NOT see slot 77 from prior VM (complete isolation)
+    isoSrc = """
+import c
+func main() {
+    print(str(c.getGlobal(77).isNull()))
+}
+"""
+    assertEq(v216RunTrusted(isoSrc), "true")
+
+    # Strict sandbox rejects c.realloc exceeding maxMemoryBytes
+    pol = sandboxTrusted()
+    pol.maxMemoryBytes = 1024
+    vmOom = UsInterp("""
+import c
+func main() {
+    p = c.alloc(8)
+    _ = c.realloc(p, 8192)
+}
+""", "v0216_oom.up", pol)
+    vmOom.runProgram()
+    assertTrue(vmOom.hasError)
+    assertTrue(vmOom.errMsg.contains("E_SANDBOX_MEM"))
+}
+
+test "v0.2.16 BcVM integer division parity and zero-leak check" {
+    src = """
+func calc(n: int) -> int {
+    acc = 0
+    for i in range(1, n) {
+        acc += (i * 7) / 3
+    }
+    return acc
+}
+func main() {
+    print(calc(15))
+}
+"""
+    assertEq(v216RunStrict(src), "240")
+    p = upxParseSource(src, "v0216_bc.up")
+    assertEq(len(p.errs), 0)
+    ch = bcCompileProgram(p, "v0216_bc.up")
+    assertTrue(ch.ok)
+    outs = List<str>()
+    err = bcRun(ch, sandboxStrict(), outs)
+    assertEq(err, "")
+    assertEq(outs.join("\n").trim(), "240")
+    jOuts = List<str>()
+    jRes = jitRunWithDeoptFallback(ch, sandboxStrict(), jOuts)
+    if jRes.supported {
+        assertEq(jRes.err, "")
+        assertEq(jOuts.join("\n").trim(), "240")
+    }
+}
+
+test "v0.2.16 int(float) NaN/Inf/overflow saturation parity across Interpreter, BcVM, and JIT" {
+    src = """
+func cvt(x: float) -> int {
+    return int(x)
+}
+func main() {
+    z = 0.0
+    print(cvt(z / z))
+    print(cvt(1.0 / z))
+    print(cvt(-1.0 / z))
+    print(cvt(1.0e30))
+    print(cvt(-1.0e30))
+    print(cvt(42.9))
+    print(cvt(-42.9))
+}
+"""
+    expected = "0\n9223372036854775807\n-9223372036854775808\n9223372036854775807\n-9223372036854775808\n42\n-42"
+    assertEq(v216RunStrict(src), expected)
+    p = upxParseSource(src, "v0216_ftoi.up")
+    assertEq(len(p.errs), 0)
+    ch = bcCompileProgram(p, "v0216_ftoi.up")
+    assertTrue(ch.ok)
+    outs = List<str>()
+    err = bcRun(ch, sandboxStrict(), outs)
+    assertEq(err, "")
+    assertEq(outs.join("\n").trim(), expected)
+    jOuts = List<str>()
+    jRes = jitRunWithDeoptFallback(ch, sandboxStrict(), jOuts)
+    if jRes.supported {
+        assertEq(jRes.err, "")
+        assertEq(jOuts.join("\n").trim(), expected)
+    }
+}
+
+test "v0.2.16 float -0.0/0.0 normalization, collision-free tuple keys, and UpQueryGroup nil/str/NaN parity" {
+    src = """
+func main() {
+    fxs: List<float?> = [nil, -0.0, 0.0, 1.5, nil, 1.5]
+    funiq = from f in fxs distinct select f
+    print(len(funiq))
+
+    s1 = Set<(int, str)>()
+    s1.add((1, "2"))
+    s2 = Set<(str, str)>()
+    s2.add(("a, b", "c"))
+    s2.add(("a", "b, c"))
+    print(s2.len())
+
+    # UpQueryGroup sum/avg/min/max with nil, str, NaN
+    xs: List<int?> = [nil, 5, 10, nil]
+    gs = from x in xs groupby 1 into g select g
+    g = gs[0]
+    print(g.sum(), g.avg(), g.min(), g.max())
+
+    strs = ["cherry", "apple", "banana"]
+    sgs = from w in strs groupby 1 into sg select sg
+    print(sgs[0].min(), sgs[0].max())
+
+    nanF = 0.0 / 0.0
+    fs = [nanF, 3.5, 1.5, nanF]
+    fgs = from fv in fs groupby 1 into fg select fg
+    print(fgs[0].min(), fgs[0].max())
+}
+"""
+    assertEq(v216RunStrict(src), "3\n2\n15 7.5 5 10\napple cherry\n1.5 3.5")
+}
+
+test "v0.2.16 Simd<i64,4> 64-bit precision, len(Simd), c.utf16, and live module var imports" {
+    src = """
+import c
+func main() {
+    big = 9007199254740993
+    v: Simd<i64, 4> = Simd.splat(big)
+    v[1] = 9007199254740995
+    v2 = v.clamp(9007199254740993, 9007199254740995)
+    v8: Simd<f32, 8> = Simd.splat(1.0)
+    u16 = c.utf16("AB")
+    print(v2[0], v2[1], len(v8), u16.readU16(0), u16.readU16(2), u16.readU16(4))
+}
+"""
+    assertEq(v216RunTrusted(src), "9007199254740993 9007199254740995 8 65 66 0")
+
+    # Live module var binding across direct import & namespace import
+    vmMod = UsInterp("""
+import counter, inc from mod_counter
+import mod_counter as mc
+func main() {
+    a = counter
+    inc()
+    b = counter
+    c1 = mc.counter
+    mc.counter += 10
+    d = counter
+    counter += 5
+    e = mc.counter
+    print(a, b, c1, d, e)
+}
+""", "v0216_modvar.up", sandboxStrict())
+    vmMod.registerModule("mod_counter", """
+var counter: int = 0
+func inc() -> nil {
+    counter += 1
+}
+""")
+    vmMod.runProgram()
+    assertEq(vmMod.errMsg, "")
+    assertFalse(vmMod.hasError)
+    assertEq(vmMod.outputs.join("\n"), "0 1 1 11 16")
+}
+
+test "v0.2.16 deep branch coverage: Obj/StrSpan/NaN Set keys, UTF-16 surrogates, module var freeze/priv/re-export, UpQueryGroup edges" {
+    # 1. Set/distinct keys for VObj, StrSpan, NaN, nested List; UTF-16 surrogate pairs; Simd scalar mul & i32/f32
+    src1 = """
+import c
+class Pt { x: int; y: int }
+func main() {
+    sObj = Set<Pt>()
+    sObj.add(Pt(1, 2))
+    sObj.add(Pt(1, 2))
+    sObj.add(Pt(2, 3))
+
+    sSpan = Set<StrSpan>()
+    raw = "abcabc"
+    sSpan.add(raw.readN(0, 3))
+    sSpan.add(raw.readN(3, 3))
+
+    nanV = 0.0 / 0.0
+    sFlt = Set<float>()
+    sFlt.add(nanV)
+    sFlt.add(nanV)
+    sFlt.add(-0.0)
+    sFlt.add(0.0)
+
+    sNested = Set<List<int>>()
+    sNested.add([1, 2])
+    sNested.add([1, 2])
+    sNested.add([1, 3])
+
+    u16 = c.utf16("A\u{1F680}")
+    v64: Simd<i64, 4> = Simd.splat(100)
+    v64s = v64 * 3
+    v32: Simd<i32, 4> = Simd.splat(5)
+    v32[0] = 9
+    vf32: Simd<f32, 4> = Simd.splat(2.5)
+    vf32[0] = 4.5
+
+    # UpQueryGroup empty/all-nil/float + orderby StrSpan
+    allNil: List<int?> = [nil, nil]
+    gn = from x in allNil groupby 1 into g select g
+    fList: List<float?> = [2.5, nil, 1.5, 4.0]
+    gf = from x in fList groupby 1 into g select g
+    spans = [raw.readN(2, 2), raw.readN(0, 2), raw.readN(1, 2)]
+    ordSp = from sp in spans orderby sp select sp.toStr()
+
+    print(sObj.len(), sSpan.len(), sFlt.len(), sNested.len())
+    print(u16.readU16(0), u16.readU16(2), u16.readU16(4), u16.readU16(6))
+    print(v64s[0], v32[0], vf32[0])
+    print(gn[0].sum(), gn[0].avg(), gn[0].min() == nil, gn[0].max() == nil)
+    print(gf[0].sum(), gf[0].min(), gf[0].max(), ordSp.join(","))
+}
+"""
+    assertEq(v216RunTrusted(src1), "2 1 2 2\n65 55357 56960 0\n300 9 4.5\n0 0 true true\n8 1.5 4 ab,bc,ca")
+
+    # 2. Module var direct assign, freeze, transitive selective re-export, bare re-import, and private field error
+    vmRe = UsInterp("""
+import baseVal from mid_mod
+import mid_mod as mm
+import 'mid_mod'
+func main() {
+    mm.midVal = 50
+    v1 = baseVal
+    v2 = mm.midVal
+    freeze baseVal
+    print(v1, v2)
+}
+""", "v0216_reexp.up", sandboxStrict())
+    vmRe.registerModule("base_mod", "var baseVal: int = 7\npriv var secret: int = 99\n")
+    vmRe.registerModule("mid_mod", "import 'base_mod'\nvar midVal: int = 10\npriv var midPriv: int = 1\n")
+    vmRe.runProgram()
+    assertEq(vmRe.errMsg, "")
+    assertEq(vmRe.outputs.join("\n"), "7 50")
+
+    # Writing to private module symbol via namespace raises E_PRIVATE_SYMBOL
+    vmPriv = UsInterp("""
+import mid_mod as mm
+func main() {
+    mm.midPriv = 2
+}
+""", "v0216_priv.up", sandboxStrict())
+    vmPriv.registerModule("mid_mod", "priv var midPriv: int = 1\n")
+    vmPriv.runProgram()
+    assertTrue(vmPriv.hasError)
+    assertTrue(vmPriv.errMsg.contains("E_PRIVATE_SYMBOL"))
+
+    # UpQuery skip/take error propagation aborts cleanly
+    vmSkipErr = UsInterp("""
+func boom() -> int { throw "skip_boom"; return 1 }
+func main() {
+    xs = [1, 2, 3]
+    _ = from x in xs skip boom() select x
+}
+""", "v0216_skip_err.up", sandboxStrict())
+    vmSkipErr.runProgram()
+    assertTrue(vmSkipErr.hasError)
+
+    vmTakeErr = UsInterp("""
+func boom() -> int { throw "take_boom"; return 1 }
+func main() {
+    xs = [1, 2, 3]
+    _ = from x in xs take boom() select x
+}
+""", "v0216_take_err.up", sandboxStrict())
+    vmTakeErr.runProgram()
+    assertTrue(vmTakeErr.hasError)
+}

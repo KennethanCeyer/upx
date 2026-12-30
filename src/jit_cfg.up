@@ -199,7 +199,7 @@ func jitCfgStepLoadAndArith(jc: JitCompiler, fn: JitFuncInfo, pc: int, op: int, 
             if recordNow && ((tb != JT_FLT && tb != JT_INT) || (tc != JT_FLT && tc != JT_INT)) { return -1 }
             dst = JT_FLT
         } else if tb == JT_INT && tc == JT_INT {
-            if jc.ch.isUpFile { dst = JT_INT } else { dst = JT_FLT }
+            dst = JT_INT
         } else if recordNow {
             return -1
         }

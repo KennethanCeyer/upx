@@ -949,7 +949,7 @@ func jitX64EmitConvAndLen(jc: JitCompiler, st: JitEmitState, op: int, a: int, b:
         if tb == JT_FLT {
             xb = jc.loadFlt(st.fn, b, tb, 14, st.fcReg)
             d = jc.dstGpr(st.fn, a, RAX)
-            # Match bcSafeFloatToInt / interpSafeFloatToInt: NaN/±Inf -> 0, saturate finite |x| >= 2^63
+            # Match up v0.5.16 / bcSafeFloatToInt / usSafeFloatToInt: NaN -> 0, saturate ±Inf & finite |x| >= 2^63
             jc.asm.movqRX(RAX, xb)
             jc.asm.movAbs(RDX, 9223372036854775807)
             jc.asm.movRR(RCX, RAX)
@@ -959,7 +959,7 @@ func jitX64EmitConvAndLen(jc: JitCompiler, st: JitEmitState, op: int, a: int, b:
             jInRange = jc.asm.jccRel32(JCC_B)
             jc.asm.movAbs(RDX, 9218868437227405312)
             jc.asm.cmpRR(RCX, RDX)
-            jNonFinite = jc.asm.jccRel32(JCC_AE)
+            jNonFinite = jc.asm.jccRel32(JCC_A)
             jc.asm.testRR(RAX, RAX)
             jNegSat = jc.asm.jccRel32(JCC_S)
             jc.asm.movAbs(d, 9223372036854775807)

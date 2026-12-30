@@ -34,7 +34,7 @@ import term
 import signal
 import TokKind from token
 import NodeKind from ast
-import UsInterp, UsVal, UsObjBox, UsFuncBox, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vFileRef, vNum, vClone from interp
+import UsInterp, UsVal, UsObjBox, UsFuncBox, ValKind, vNil, vBool, vInt, vFloat, vStr, vListRef, vObjRef, vJsonRef, vBytesRef, vByteBufRef, vDateRef, vProcResRef, vChildProcRef, vHttpRespRef, vChanRef, vCancelTokRef, vFileRef, vNum, vClone, usSafeFloatToInt from interp
 import interpFormatWithSpec from interp_mod
 import upCanonBuiltin, thStripOpt, thSplitTopLevel, upIsIntType, upIsFloatType, upCanonSimdType, upIsSimdType, upSimdIsInt, upSimdLanes from type_helpers
 
@@ -3733,6 +3733,62 @@ func v05CallCModMethod(vm: UsInterp, mname: str, canon: str, typeArgs: str, args
         if vm.hasError { return vNil() }
         return v05MakePtr(vm, "bytes", bRef.refId, 0)
     }
+    if mname == "realloc" && len(args) >= 2 {
+        nBytesR = args[1].iv
+        if nBytesR < 0 || nBytesR > 67108864 || (vm.policy.maxMemoryBytes > 0 && nBytesR > vm.policy.maxMemoryBytes) {
+            vm.raiseError("E_SANDBOX_MEM: c.realloc exceeds memory limit")
+            return vNil()
+        }
+        if !vm.chargeMemBytes(nBytesR + 32) { return vNil() }
+        nbR = bytes.alloc(nBytesR)
+        if args[0].kind == ValKind.VObj && args[0].refId >= 0 && args[0].refId < len(vm.objs) {
+            oldPtrObj = vm.objs[args[0].refId]
+            if oldPtrObj.clsName == "Ptr" && oldPtrObj.vals.has("_kind") && oldPtrObj.vals["_kind"].sv == "bytes" && oldPtrObj.vals.has("_ref") {
+                oldRef = oldPtrObj.vals["_ref"].iv
+                oldOff = oldPtrObj.vals.has("_off") ? oldPtrObj.vals["_off"].iv : 0
+                if oldRef >= 0 && oldRef < len(vm.bytesArena) {
+                    oldB = vm.bytesArena[oldRef]
+                    copyN = oldB.len() - oldOff
+                    if copyN > nBytesR { copyN = nBytesR }
+                    if copyN > 0 && oldOff >= 0 {
+                        for ci in range(copyN) { _ = nbR.set(ci, oldB[oldOff + ci]) }
+                    }
+                }
+            }
+        }
+        bRefR = v05PushBytes(vm, nbR)
+        if vm.hasError { return vNil() }
+        return v05MakePtr(vm, "bytes", bRefR.refId, 0)
+    }
+    if mname == "utf16" && len(args) >= 1 {
+        sU = vm.valToStr(args[0])
+        cps = strings.utf8Codepoints(sU)
+        uBuf = ByteBuf(len(cps) * 2 + 2)
+        for ci in range(len(cps)) {
+            cp = cps[ci]
+            if cp <= 65535 {
+                uBuf.pushU16Le(cp)
+            } else {
+                cp2 = cp - 65536
+                uBuf.pushU16Le(55296 + (cp2 >> 10))
+                uBuf.pushU16Le(56320 + (cp2 & 1023))
+            }
+        }
+        uBuf.pushU16Le(0)
+        uBytes = uBuf.toBytes()
+        if !vm.chargeMemBytes(uBytes.len() + 32) { return vNil() }
+        bRefU = v05PushBytes(vm, uBytes)
+        if vm.hasError { return vNil() }
+        return v05MakePtr(vm, "bytes", bRefU.refId, 0)
+    }
+    if canon == "set_global" && len(args) >= 2 {
+        vm.cGlobals[args[0].iv] = args[1]
+        return vNil()
+    }
+    if canon == "get_global" && len(args) >= 1 {
+        if vm.cGlobals.has(args[0].iv) { return vm.cGlobals[args[0].iv] }
+        return v05MakePtr(vm, "null", -1, 0)
+    }
     if mname == "free" { return vNil() }
     if canon == "has_lib" || canon == "has_sym" { return vBool(false) }
     if mname == "resolve" { return v05MakePtr(vm, "null", -1, 0) }
@@ -3802,8 +3858,10 @@ func v05CallTermMod(vm: UsInterp, mname: str, canon: str, args: List<UsVal>) -> 
         vm.raiseError(vm.policy.describeViolation("term." + mname))
         return vNil()
     }
+    if canon == "eof" { return vBool(true) }
     if canon == "set_color" && len(args) >= 1 { vm.termColorOverride = args[0].bv ? 1 : -1; return vNil() }
     if canon == "reset_color" { vm.termColorOverride = 0; return vNil() }
+    if canon == "clear_line" || canon == "hide_cursor" || canon == "show_cursor" || canon == "move_to" || mname == "clear" { return vNil() }
     return vNil()
 }
 
@@ -4072,11 +4130,11 @@ func v05CallAccelMod(vm: UsInterp, mname: str, canon: str, args: List<UsVal>) ->
     return vNil()
 }
 
-## Resolves canonical Simd type string, lane count, and integer flag from generic type args.
+## Resolves canonical Simd type string, lane count, and integer flag from generic type args or canonical Simd type.
 func v05SimdSpec(typeArgs: str) -> (int, bool, str) {
     canon = "Simd"
     if typeArgs != "" {
-        c = upCanonSimdType("Simd<" + typeArgs + ">")
+        c = typeArgs.startsWith("Simd") ? upCanonSimdType(typeArgs) : upCanonSimdType("Simd<" + typeArgs + ">")
         if c != "" { canon = c }
     }
     return (upSimdLanes(canon), upSimdIsInt(canon), canon)
@@ -4092,7 +4150,7 @@ func v05MakeSimd(vm: UsInterp, lanes: int, isInt: bool, tyName: str, vals: List<
     for i in range(lanes) {
         if i < len(vals) {
             if isInt {
-                iv = int(vNum(vals[i]))
+                iv = vals[i].kind == ValKind.VInt ? vals[i].iv : usSafeFloatToInt(vNum(vals[i]))
                 if tyName.contains("i32") || tyName.contains("int32") { iv = (iv as int32) as int }
                 vm.lists[lid].items.push(vInt(iv))
             } else {
@@ -4135,7 +4193,8 @@ func v05CloneSimd(vm: UsInterp, v: UsVal) -> UsVal {
 
 ## Constructs a Simd vector via `Simd(a, b, ...)` or `Simd<T, N>(...)`.
 func v05CallSimdCtor(vm: UsInterp, typeArgs: str, args: List<UsVal>) -> UsVal {
-    lanes, isInt, tyName = v05SimdSpec(typeArgs)
+    effArgs = typeArgs != "" ? typeArgs : vm.expectedSimdTy
+    lanes, isInt, tyName = v05SimdSpec(effArgs)
     if len(args) == 1 {
         vals = List<UsVal>()
         for i in range(lanes) { vals.push(args[0]) }
@@ -4146,7 +4205,8 @@ func v05CallSimdCtor(vm: UsInterp, typeArgs: str, args: List<UsVal>) -> UsVal {
 
 ## Dispatches static Simd module calls (`Simd.splat`, `Simd.load`, `Simd.store`, `Simd.lanes`).
 func v05CallSimdModMethod(vm: UsInterp, mname: str, canon: str, typeArgs: str, args: List<UsVal>) -> UsVal {
-    lanes, isInt, tyName = v05SimdSpec(typeArgs)
+    effArgs = typeArgs != "" ? typeArgs : vm.expectedSimdTy
+    lanes, isInt, tyName = v05SimdSpec(effArgs)
     if mname == "lanes" { return vInt(lanes) }
     if mname == "splat" && len(args) >= 1 {
         vals = List<UsVal>()
@@ -4324,7 +4384,8 @@ func v05SimdArith(vm: UsInterp, op: int, lv: UsVal, rv: UsVal) -> UsVal {
         its = vm.lists[so.vals["_vals"].refId].items
         out = List<UsVal>()
         for i in range(lanes) {
-            out.push(isInt ? vInt(its[i].iv * int(vNum(sc))) : vFloat(its[i].fv * vNum(sc)))
+            scI = sc.kind == ValKind.VInt ? sc.iv : usSafeFloatToInt(vNum(sc))
+            out.push(isInt ? vInt(its[i].iv * scI) : vFloat(its[i].fv * vNum(sc)))
         }
         return v05MakeSimd(vm, lanes, isInt, tyName, out)
     }
@@ -4420,7 +4481,9 @@ func v05CallSimdMethod(vm: UsInterp, recv: UsVal, ob: UsObjBox, mname: str, cano
         lo = args[0]; hi = args[1]
         for i in range(lanes) {
             if isInt {
-                v = its[i].iv; loI = int(vNum(lo)); hiI = int(vNum(hi))
+                v = its[i].iv
+                loI = lo.kind == ValKind.VInt ? lo.iv : usSafeFloatToInt(vNum(lo))
+                hiI = hi.kind == ValKind.VInt ? hi.iv : usSafeFloatToInt(vNum(hi))
                 if v < loI { v = loI } else if v > hiI { v = hiI }
                 out.push(vInt(v))
             } else {

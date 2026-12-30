@@ -160,7 +160,15 @@ func interpExecImport(vm: UsInterp, mod: str, envId: int) -> nil {
             for mk in range(len(mkeys)) {
                 kn = mkeys[mk]
                 if vm.loadedModulePrivSyms.has(modKey + "|" + kn) { continue }
-                vm.envDefine(envId, kn, vClone(vm.envs[modEnv].vars[kn]))
+                vm.envLink(envId, kn, modEnv, kn)
+            }
+            lkeys = vm.envs[modEnv].linkEnv.keys()
+            for lk in range(len(lkeys)) {
+                kn = lkeys[lk]
+                if vm.loadedModulePrivSyms.has(modKey + "|" + kn) { continue }
+                if !vm.envs[modEnv].vars.has(kn) {
+                    vm.envLink(envId, kn, vm.envs[modEnv].linkEnv[kn], vm.envs[modEnv].linkName[kn])
+                }
             }
         }
     }
@@ -192,7 +200,9 @@ func interpExecImportNode(vm: UsInterp, n: Node, envId: int) -> nil {
             locS = origS
             if si < len(n.tlist) && n.tlist[si] != "" { locS = n.tlist[si] }
             if vm.envs[modEnv].vars.has(origS) {
-                vm.envDefine(envId, locS, vClone(vm.envs[modEnv].vars[origS]))
+                vm.envLink(envId, locS, modEnv, origS)
+            } else if vm.envs[modEnv].linkEnv.has(origS) {
+                vm.envLink(envId, locS, vm.envs[modEnv].linkEnv[origS], vm.envs[modEnv].linkName[origS])
             }
         }
         return
@@ -200,6 +210,7 @@ func interpExecImportNode(vm: UsInterp, n: Node, envId: int) -> nil {
     if n.s2 != "" {
         nsObj = vm.newObj("Module:" + modKey)
         if vm.hasError { return }
+        vm.objs[nsObj].setKey("_modEnv", vInt(modEnv))
         mkeys = vm.envs[modEnv].vars.keys()
         for mk in range(len(mkeys)) {
             kn = mkeys[mk]
@@ -214,7 +225,15 @@ func interpExecImportNode(vm: UsInterp, n: Node, envId: int) -> nil {
     for mk in range(len(mkeys2)) {
         kn = mkeys2[mk]
         if vm.loadedModulePrivSyms.has(modKey + "|" + kn) { continue }
-        vm.envDefine(envId, kn, vClone(vm.envs[modEnv].vars[kn]))
+        vm.envLink(envId, kn, modEnv, kn)
+    }
+    lkeys2 = vm.envs[modEnv].linkEnv.keys()
+    for lk in range(len(lkeys2)) {
+        kn = lkeys2[lk]
+        if vm.loadedModulePrivSyms.has(modKey + "|" + kn) { continue }
+        if !vm.envs[modEnv].vars.has(kn) {
+            vm.envLink(envId, kn, vm.envs[modEnv].linkEnv[kn], vm.envs[modEnv].linkName[kn])
+        }
     }
 }
 
@@ -291,6 +310,9 @@ func interpCallCoreBuiltins(vm: UsInterp, name: str, canon: str, args: List<UsVa
             if ob.clsName == "StrBuf" && ob.vals.has("_sbIdx") {
                 sbI = ob.vals["_sbIdx"].iv
                 if sbI >= 0 && sbI < len(vm.strBufArena) { return vInt(vm.strBufArena[sbI].len()) }
+            }
+            if ob.clsName == "Simd" && ob.vals.has("_lanes") {
+                return vInt(ob.vals["_lanes"].iv)
             }
             if (ob.clsName == "StrSpan" || ob.clsName == "Bytes") && ob.vals.has("_buf") {
                 return vInt(len(ob.vals["_buf"].sv))

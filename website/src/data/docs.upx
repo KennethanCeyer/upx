@@ -1715,7 +1715,7 @@ uptrans web bundle src/main.upx -o dist --minify --sourcemap --html index.html -
                 codeLang: "bash",
                 code: `upx version
 upx rnu app.up`,
-                output: "upx 0.2.15 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)",
+                output: "upx 0.2.16 (Native x86-64 JIT, Bytecode VM, and Sandboxed Interpreter Engine)",
                 errorOutput: `upx: unknown command 'rnu'
   Did you mean 'run'?`,
                 errorOutputLabel: "Verified typo suggestion on unknown command"

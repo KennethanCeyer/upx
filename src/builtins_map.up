@@ -815,10 +815,18 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
                     return vInt(cntG)
                 }
                 if mname == "sum" || mname == "avg" || mname == "min" || mname == "max" {
-                    if len(its) == 0 { return vFloat(0.0) }
+                    if len(its) == 0 {
+                        if mname == "avg" { return vFloat(0.0) }
+                        return vInt(0)
+                    }
                     allInt = true
+                    hasAny = false
+                    nonNilCnt = 0
                     sumF = 0.0
                     sumI = 0
+                    hasBest = false
+                    bestIsStr = false
+                    bestS = ""
                     bestF = 0.0
                     bestI = 0
                     for gi in range(len(its)) {
@@ -827,19 +835,52 @@ func builtinCallObjMethod(vm: UsInterp, recv: UsVal, mname: str, canon: str, arg
                             ivG = vm.invokeFunc(args[0].refId, [its[gi]], vNil())
                             if vm.sigKind != 0 || vm.hasError { return vNil() }
                         }
+                        if ivG.kind == ValKind.VNil { continue }
+                        hasAny = true
+                        nonNilCnt += 1
+                        if (mname == "min" || mname == "max") && ivG.kind == ValKind.VStr {
+                            allInt = false
+                            if !hasBest {
+                                hasBest = true
+                                bestIsStr = true
+                                bestS = ivG.sv
+                            } else if mname == "min" && ivG.sv < bestS {
+                                bestS = ivG.sv
+                            } else if mname == "max" && ivG.sv > bestS {
+                                bestS = ivG.sv
+                            }
+                            continue
+                        }
                         if ivG.kind != ValKind.VInt { allInt = false }
                         nvG = vNum(ivG)
                         sumF += nvG
                         if ivG.kind == ValKind.VInt { sumI += ivG.iv }
-                        if gi == 0 { bestF = nvG; bestI = ivG.iv }
-                        else if mname == "min" && nvG < bestF { bestF = nvG; bestI = ivG.iv }
-                        else if mname == "max" && nvG > bestF { bestF = nvG; bestI = ivG.iv }
+                        if mname == "min" || mname == "max" {
+                            if isNaN(nvG) { continue }
+                            if !hasBest {
+                                hasBest = true
+                                bestF = nvG
+                                bestI = ivG.iv
+                            } else if allInt {
+                                if mname == "min" && ivG.iv < bestI { bestI = ivG.iv; bestF = nvG }
+                                else if mname == "max" && ivG.iv > bestI { bestI = ivG.iv; bestF = nvG }
+                            } else {
+                                if mname == "min" && nvG < bestF { bestF = nvG; bestI = ivG.iv }
+                                else if mname == "max" && nvG > bestF { bestF = nvG; bestI = ivG.iv }
+                            }
+                        }
                     }
-                    if mname == "avg" { return vFloat(sumF / float(len(its))) }
+                    if mname == "avg" {
+                        if nonNilCnt == 0 { return vFloat(0.0) }
+                        return vFloat(sumF / float(nonNilCnt))
+                    }
                     if mname == "sum" {
+                        if !hasAny { return vInt(0) }
                         if allInt { return vInt(sumI) }
                         return vFloat(sumF)
                     }
+                    if !hasBest { return vNil() }
+                    if bestIsStr { return vStr(bestS) }
                     if allInt { return vInt(bestI) }
                     return vFloat(bestF)
                 }

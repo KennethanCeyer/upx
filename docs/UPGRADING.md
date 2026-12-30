@@ -36,7 +36,7 @@ upx upgrade --list
 
 1. **`UPX_VERSION`** environment variable (highest precedence, suited for CI, containers, and one-off runs)
 2. **`.upx-version`** file (walked upward from the current working directory)
-3. **`upkg.toml`** `[toolchain]` section (`upx = "0.2.15"`; `upx`'s own repository pins `up = "0.5.15"` for building from source)
+3. **`upkg.toml`** `[toolchain]` section (`upx = "0.2.16"`; `upx`'s own repository pins `up = "0.5.16"` for building from source)
 4. **Global default** (`$UPX_HOME/default`)
 5. **Running binary fallback**
 

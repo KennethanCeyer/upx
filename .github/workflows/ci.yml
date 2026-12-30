@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -13,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_TOOLCHAIN_VERSION: "0.5.15"
+  UP_TOOLCHAIN_VERSION: "0.5.16"
 
 jobs:
   build-and-test:
@@ -33,11 +32,11 @@ jobs:
             coverage_gate: false
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout up compiler core (main)
+      - name: Checkout up compiler core (v0.5.16)
         uses: actions/checkout@v7
         with:
           repository: KennethanCeyer/up
-          ref: main
+          ref: v0.5.16
           path: up
 
       - name: Checkout upx into up/upx
@@ -45,7 +44,7 @@ jobs:
         with:
           path: up/upx
 
-      - name: Install standalone up v0.5.15 (Unix)
+      - name: Install standalone up v0.5.16 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -55,7 +54,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" version | grep -q "up ${UP_TOOLCHAIN_VERSION}"
 
-      - name: Install standalone up v0.5.15 (Windows)
+      - name: Install standalone up v0.5.16 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -277,11 +276,11 @@ jobs:
               ;;
           esac
 
-      - name: Checkout up compiler core (main)
+      - name: Checkout up compiler core (v0.5.16)
         uses: actions/checkout@v7
         with:
           repository: KennethanCeyer/up
-          ref: main
+          ref: v0.5.16
           path: up
 
       - name: Checkout upx into up/upx
@@ -296,7 +295,7 @@ jobs:
           name: up-musl-x86_64
           path: /tmp/up-musl-boot
 
-      - name: Install standalone up v0.5.15, build upx, run tests, and verify parity (${{ matrix.label }})
+      - name: Install standalone up v0.5.16, build upx, run tests, and verify parity (${{ matrix.label }})
         shell: bash
         run: |
           set -euo pipefail

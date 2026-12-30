@@ -223,7 +223,7 @@ func usStrCmp(a: str, b: str) -> int {
 
 ## Safely converts float to int64 without LLVM fptosi UB on NaN/Inf/overflow.
 func usSafeFloatToInt(x: float) -> int {
-    if !isFinite(x) { return 0 }
+    if isNaN(x) { return 0 }
     if x >= 9223372036854775808.0 { return 9223372036854775807 }
     if x <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
     return int(x)
@@ -231,7 +231,7 @@ func usSafeFloatToInt(x: float) -> int {
 
 ## Performs floor int and returns int.
 func usFloorInt(x: float) -> int {
-    if !isFinite(x) { return 0 }
+    if isNaN(x) { return 0 }
     if x >= 9223372036854775808.0 { return 9223372036854775807 }
     if x <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
     n = int(x)
@@ -241,7 +241,7 @@ func usFloorInt(x: float) -> int {
 
 ## Performs ceil int and returns int.
 func usCeilInt(x: float) -> int {
-    if !isFinite(x) { return 0 }
+    if isNaN(x) { return 0 }
     if x >= 9223372036854775808.0 { return 9223372036854775807 }
     if x <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
     n = int(x)
@@ -329,6 +329,8 @@ class UsEnv {
     vars: Map<str, UsVal>
     varTypes: Map<str, str>
     frozen: Map<str, int>
+    linkEnv: Map<str, int>
+    linkName: Map<str, str>
 
     func init(parent: int) {
         this.parent = parent
@@ -336,6 +338,8 @@ class UsEnv {
         this.vars = Map<str, UsVal>()
         this.varTypes = Map<str, str>()
         this.frozen = Map<str, int>()
+        this.linkEnv = Map<str, int>()
+        this.linkName = Map<str, str>()
     }
 }
 
@@ -646,6 +650,8 @@ class UsInterp {
     loadedModulePrivSyms: Map<str, bool>
     builtinMods: Set<str>
     termColorOverride: int
+    cGlobals: Map<int, UsVal>
+    expectedSimdTy: str
     strBufArena: List<StrBuf>
     regexCacheIdx: Map<str, int>
     regexCacheVals: List<Regex>
@@ -736,6 +742,8 @@ class UsInterp {
         this.loadedModulePrivSyms = Map<str, bool>()
         this.builtinMods = Set<str>()
         this.termColorOverride = 0
+        this.cGlobals = Map<int, UsVal>()
+        this.expectedSimdTy = ""
         this.strBufArena = List<StrBuf>()
         this.regexCacheIdx = Map<str, int>()
         this.regexCacheVals = List<Regex>()
@@ -904,17 +912,69 @@ class UsInterp {
         this.sigKind = 0
     }
 
-    ## Returns a type-tagged key string for Set elements so `1` and `"1"` never collide.
-    func setKeyForVal(v: UsVal) -> str {
+    ## Returns a collision-free, type-tagged key string for Set/Map/UpQuery elements.
+    func setKeyForValDepth(v: UsVal, depth: int) -> str {
         if v.kind == ValKind.VInt {
             if v.isUnsigned { return "u:" + str(v.iv as uint64) }
             return "i:" + str(v.iv)
         }
-        if v.kind == ValKind.VFloat { return "f:" + str(v.fv) }
-        if v.kind == ValKind.VStr { return "s:" + v.sv }
+        if v.kind == ValKind.VFloat {
+            if v.fv == 0.0 { return "f:0.0" }
+            if isNaN(v.fv) { return "f:nan" }
+            return "f:" + str(v.fv)
+        }
+        if v.kind == ValKind.VStr { return "s:" + str(len(v.sv)) + ":" + v.sv }
         if v.kind == ValKind.VBool { if v.bv { return "b:1" }; return "b:0" }
         if v.kind == ValKind.VNil { return "n:nil" }
+        if depth < 8 && v.kind == ValKind.VList && v.refId >= 0 && v.refId < len(this.lists) {
+            lb = this.lists[v.refId]
+            sb = StrBuf()
+            sb.append(lb.isTuple ? "t:" : "l:")
+            sb.append(str(len(lb.items)))
+            sb.append("[")
+            for i in range(len(lb.items)) {
+                ek = this.setKeyForValDepth(lb.items[i], depth + 1)
+                sb.append(str(len(ek)))
+                sb.append(":")
+                sb.append(ek)
+                sb.append(";")
+            }
+            sb.append("]")
+            return sb.str()
+        }
+        if depth < 8 && v.kind == ValKind.VObj && v.refId >= 0 && v.refId < len(this.objs) {
+            ob = this.objs[v.refId]
+            if ob.clsName == "StrSpan" && ob.vals.has("_buf") {
+                ss = ob.vals["_buf"].sv
+                return "s:" + str(len(ss)) + ":" + ss
+            }
+            sb = StrBuf()
+            sb.append("o:")
+            sb.append(ob.clsName)
+            sb.append("{")
+            for i in range(len(ob.keys)) {
+                fk = ob.keys[i]
+                if ob.vals.has(fk) {
+                    vk = this.setKeyForValDepth(ob.vals[fk], depth + 1)
+                    sb.append(str(len(fk)))
+                    sb.append(":")
+                    sb.append(fk)
+                    sb.append("=")
+                    sb.append(str(len(vk)))
+                    sb.append(":")
+                    sb.append(vk)
+                    sb.append(";")
+                }
+            }
+            sb.append("}")
+            return sb.str()
+        }
         return "o:" + this.valToStr(v)
+    }
+
+    ## Returns a type-tagged key string for Set elements so `1` and `"1"` never collide.
+    func setKeyForVal(v: UsVal) -> str {
+        return this.setKeyForValDepth(v, 0)
     }
 
     ## Returns a collision-free Map key string preserving raw string keys for JS/object field access
@@ -1013,16 +1073,37 @@ class UsInterp {
         if envId == 0 && this.builtinMods.has(name) {
             _ = this.builtinMods.delete(name)
         }
+        if this.envs[envId].linkEnv.has(name) {
+            _ = this.envs[envId].linkEnv.delete(name)
+            _ = this.envs[envId].linkName.delete(name)
+        }
         if !this.envs[envId].vars.has(name) {
             this.envs[envId].keys.push(name)
         }
         this.envs[envId].vars[name] = vClone(val)
     }
 
+    ## Binds a live module-variable alias in `envId` pointing directly to `targetEnv.targetName`.
+    func envLink(envId: int, localName: str, targetEnv: int, targetName: str) -> nil {
+        if envId == 0 && this.builtinMods.has(localName) {
+            _ = this.builtinMods.delete(localName)
+        }
+        if this.envs[envId].vars.has(localName) {
+            _ = this.envs[envId].vars.delete(localName)
+        }
+        this.envs[envId].linkEnv[localName] = targetEnv
+        this.envs[envId].linkName[localName] = targetName
+    }
+
     ## Performs env get on UsInterp and returns UsVal.
     func envGet(envId: int, name: str) -> UsVal {
         cur = envId
         while cur >= 0 {
+            if this.envs[cur].linkEnv.has(name) {
+                tEnv = this.envs[cur].linkEnv[name]
+                tName = this.envs[cur].linkName[name]
+                if tEnv != cur { return this.envGet(tEnv, tName) }
+            }
             if this.envs[cur].vars.has(name) {
                 return vClone(this.envs[cur].vars[name])
             }
@@ -1035,6 +1116,7 @@ class UsInterp {
     func envHas(envId: int, name: str) -> bool {
         cur = envId
         while cur >= 0 {
+            if this.envs[cur].linkEnv.has(name) { return true }
             if this.envs[cur].vars.has(name) { return true }
             cur = this.envs[cur].parent
         }
@@ -1048,6 +1130,14 @@ class UsInterp {
             if cur == 0 && this.builtinMods.has(name) {
                 if envId > 0 { break }
                 _ = this.builtinMods.delete(name)
+            }
+            if this.envs[cur].linkEnv.has(name) {
+                tEnv = this.envs[cur].linkEnv[name]
+                tName = this.envs[cur].linkName[name]
+                if tEnv != cur {
+                    this.envSet(tEnv, tName, val)
+                    return
+                }
             }
             if this.envs[cur].vars.has(name) {
                 if this.envs[cur].frozen.has(name) {
@@ -1071,6 +1161,14 @@ class UsInterp {
     func envFreeze(envId: int, name: str) -> nil {
         cur = envId
         while cur >= 0 {
+            if this.envs[cur].linkEnv.has(name) {
+                tEnv = this.envs[cur].linkEnv[name]
+                tName = this.envs[cur].linkName[name]
+                if tEnv != cur {
+                    this.envFreeze(tEnv, tName)
+                    return
+                }
+            }
             if this.envs[cur].vars.has(name) {
                 this.envs[cur].frozen[name] = 1
                 v = this.envs[cur].vars[name]

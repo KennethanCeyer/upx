@@ -255,7 +255,7 @@ func bcVmValStr(st: BcVmState, idx: int) -> str {
 
 ## Safely converts a float to int without LLVM fptosi UB on NaN/Inf/out-of-range.
 func bcSafeFloatToInt(fv: float) -> int {
-    if !isFinite(fv) { return 0 }
+    if isNaN(fv) { return 0 }
     if fv >= 9223372036854775808.0 { return 9223372036854775807 }
     if fv <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
     return int(fv)
@@ -359,14 +359,9 @@ func bcVmExecArith(st: BcVmState, op: int, a: int, b: int, c: int, curPc: int) -
             if dv == 0 { st.fail(curPc, "E_DIV_ZERO: division by zero"); return false }
             lv = regsI[ib]
             if regsK[ia] == 3 { regsS[ia] = "" }
-            if st.isUpFile {
-                regsK[ia] = 1
-                if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = lv }
-                else { regsI[ia] = lv / dv }
-            } else {
-                regsK[ia] = 2
-                regsF[ia] = float(lv) / float(dv)
-            }
+            regsK[ia] = 1
+            if lv == -9223372036854775807 - 1 && dv == -1 { regsI[ia] = lv }
+            else { regsI[ia] = lv / dv }
             return true
         }
         if kb == 5 || kb == 6 || kb == 7 || kc == 5 || kc == 6 || kc == 7 {
