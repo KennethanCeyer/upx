@@ -60,25 +60,25 @@ func main() -> int {
 """
     eng = UpEngine(src, "v217_jit3.up", sandboxStrict())
     assertEq(len(eng.checkDiags), 0)
-    # Verify JIT compiled 2-arg and 3-arg trampolines directly
-    assertTrue(eng.jitMod.hasFn("pick2", 2))
-    assertTrue(eng.jitMod.hasFn("sum3", 3))
-    assertTrue(eng.jitMod.hasFn("mix3", 3))
-    # 2-arg bool + int via UpEngine.call & callInt2
+    # Verify JIT compiled 2-arg and 3-arg trampolines directly when native x86-64 Linux JIT is active
+    if eng.jitMod.supported {
+        assertTrue(eng.jitMod.hasFn("pick2", 2))
+        assertTrue(eng.jitMod.hasFn("sum3", 3))
+        assertTrue(eng.jitMod.hasFn("mix3", 3))
+        assertEq(eng.jitMod.callInt3("sum3", 7, 8, 9), 789)
+        _ = eng.jitMod.callInt3("noSuchFn", 1, 2, 3)
+        assertTrue(eng.jitMod.lastErr != "")
+        _ = eng.jitMod.callInt3("mix3", 1, 2, 3)
+        assertTrue(eng.jitMod.lastErr != "")
+        _ = eng.jitMod.callRaw3("noSuchFn", 1, 2, 3)
+        assertTrue(eng.jitMod.lastErr != "")
+    }
+    # 2-arg bool + int via UpEngine.call & 3-arg callInt3 / mixed call (works across JIT & interpreter)
     a2 = List<UsVal>(); a2.push(vBool(true)); a2.push(vInt(7))
     assertEq(eng.call("pick2", a2).iv, 70)
     a2f = List<UsVal>(); a2f.push(vBool(false)); a2f.push(vInt(7))
     assertEq(eng.call("pick2", a2f).iv, 8)
-    # 3-arg callInt3 & mixed 3-arg call (hits JitModule.callInt3 + callRaw3 directly!)
     assertEq(eng.callInt3("sum3", 4, 5, 6), 456)
-    assertEq(eng.jitMod.callInt3("sum3", 7, 8, 9), 789)
-    # Error path coverage on callInt3 / callRaw3 with unknown function or wrong sig
-    _ = eng.jitMod.callInt3("noSuchFn", 1, 2, 3)
-    assertTrue(eng.jitMod.lastErr != "")
-    _ = eng.jitMod.callInt3("mix3", 1, 2, 3)
-    assertTrue(eng.jitMod.lastErr != "")
-    _ = eng.jitMod.callRaw3("noSuchFn", 1, 2, 3)
-    assertTrue(eng.jitMod.lastErr != "")
     a3 = List<UsVal>(); a3.push(vInt(10)); a3.push(vFloat(2.5)); a3.push(vBool(true))
     assertEq(eng.call("mix3", a3).fv, 12.5)
     a3f = List<UsVal>(); a3f.push(vInt(10)); a3f.push(vFloat(2.5)); a3f.push(vBool(false))
